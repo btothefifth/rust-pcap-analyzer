@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [a rotated-capture walkthrough](docs/product/ROTATED_SESSION.md) with
+  exact scope, time, tuple and transport filters. Rust search summaries now
+  include the session key and midstream flag. Exports preserve leading gaps.
 - Added optional [Modbus register maps](docs/product/MODBUS_TCP.md#operator-register-maps)
   to the transaction view, product and depth commands. Wire fields keep
   their original values and references.

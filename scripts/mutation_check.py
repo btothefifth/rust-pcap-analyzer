@@ -290,7 +290,61 @@ MUTANTS = [
         "application",
         "exact_response_boundary_distinguishes_a_gap_from_an_adjacent_version",
     ),
+    (
+        "crates/export/src/replay/input.rs",
+        'interface: number(row, "logical_interface")?,',
+        "interface: 0,",
+        "pcap-evidence-export",
+        "rotated",
+        "two_logical_taps_in_one_export_cannot_complete_the_split_request",
+    ),
+    (
+        "crates/index/src/ledger.rs",
+        "window: SequenceWindow::Frontier,",
+        "window: SequenceWindow::Anchor,",
+        "pcap-evidence-export",
+        "rotated",
+        "long_session_advances_beyond_both_anchors_and_replays_every_field",
+    ),
+    (
+        "crates/snapshot/src/correlate.rs",
+        "flow: application.flow,\n            // A protocol label",
+        "flow: 0,\n            // A protocol label",
+        "pcap-evidence-export",
+        "rotated",
+        "contiguous_bytes_decode_without_a_break_but_neither_reconstruct_nor_pair_across_a_link",
+    ),
+    (
+        "crates/search/src/main.rs",
+        ".is_none_or(|scope| *scope == s.key.scope)",
+        ".is_none_or(|_| true)",
+        "pcap-evidence-search",
+        "filters",
+        "each_filter_excludes_exactly_one_decoy_on_both_rotations",
+    ),
+    (
+        "crates/bundle/src/source.rs",
+        "object: Some(idx.object().clone()),",
+        "object: None,",
+        "pcap-evidence-bundle",
+        "rotated",
+        "fc23_crosses_objects_and_uses_the_paired_request_to_address_response_words",
+    ),
 ]
+
+
+# A reconstruction cut isolates flows and the midstream start independently
+# splits pairs. To simulate cross-cut pairing, remove both guards while
+# leaving the byte reconstruction epochs intact.
+COMPANIONS = {
+    "contiguous_bytes_decode_without_a_break_but_neither_reconstruct_nor_pair_across_a_link": [
+        (
+            "crates/snapshot/src/engine/replay.rs",
+            "if completed(request) != completed(response) {",
+            "if false {",
+        ),
+    ],
+}
 
 
 def run(root: Path, package: str, suite: str, test: str) -> subprocess.CompletedProcess:
@@ -366,11 +420,14 @@ def main() -> int:
             assert baseline.returncode == 0 and "1 passed" in baseline.stdout, (
                 baseline.stdout + baseline.stderr
             )
-            path = root / file
-            original = path.read_text()
-            assert original.count(old) == 1, (file, "mutation anchor must be unique")
-            path.write_text(original.replace(old, new))
+            originals = {}
             try:
+                for name, anchor, replacement in [(file, old, new), *COMPANIONS.get(test, [])]:
+                    path = root / name
+                    original = path.read_text()
+                    assert original.count(anchor) == 1, (name, "mutation anchor must be unique")
+                    originals[path] = original
+                    path.write_text(original.replace(anchor, replacement))
                 mutant = run(root, package, suite, test)
                 killed = (
                     mutant.returncode != 0
@@ -385,13 +442,15 @@ def main() -> int:
                 receipts.append(
                     {
                         "file": file,
+                        "mutated_files": [str(p.relative_to(root)) for p in originals],
                         "test": f"{suite}::{test}",
                         "status": "SEMANTIC_MUTANT_KILLED",
                         "stdout": mutant.stdout,
                     }
                 )
             finally:
-                path.write_text(original)
+                for path, original in originals.items():
+                    path.write_text(original)
     print(
         json.dumps(
             {"status": "PASS", "mutations_executed": len(receipts), "receipts": receipts}, indent=2

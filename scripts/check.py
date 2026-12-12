@@ -160,6 +160,7 @@ def python_tests(*, research: bool) -> Command:
 FIXTURE_GENERATORS = (
     "make_fixtures",
     "make_semantic_fixtures",
+    "make_rotated_fixtures",
     "product_fixtures",
     "history_fixtures",
     "history_stores",

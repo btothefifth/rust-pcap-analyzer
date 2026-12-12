@@ -127,6 +127,7 @@ impl Scan {
         &mut self,
         input: &mut Input,
         request: &Requested,
+        first_gap: Option<u32>,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
         let member = &mut input.member;
@@ -205,6 +206,15 @@ impl Scan {
                     );
                     if row.raw("tcp")? != "null" && row.raw("tcp.midstream")? == "true" {
                         self.mark(budget, number, start, &id, "midstream_start")?;
+                        // A missing first member has no session to close. Keep
+                        // the preceding gap on the midstream birth itself.
+                        if let Some(first) = first_gap {
+                            if row.raw("possible_predecessor")? == "null" {
+                                for missing in first..number {
+                                    self.mark(budget, missing, 0, &id, "chain_gap")?;
+                                }
+                            }
+                        }
                     }
                     if row.raw("possible_predecessor")? != "null" {
                         let prior = row.string("possible_predecessor")?;
@@ -382,8 +392,14 @@ pub(super) fn select(
 ) -> Result<Selection> {
     let request = requested(&inputs, options, budget)?;
     let mut scan = Scan::default();
+    let mut first_gap = None;
     for input in &mut inputs {
-        scan.sessions(input, &request, budget)?;
+        scan.sessions(input, &request, first_gap, budget)?;
+        if input.boundary == Some("chain_gap") {
+            first_gap.get_or_insert(input.member.number);
+        } else {
+            first_gap = None;
+        }
     }
     if scan.spans.len() != request.selected.len() {
         return Err(bad("export_session_missing"));

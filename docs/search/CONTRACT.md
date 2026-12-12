@@ -29,6 +29,37 @@ member positions containing assigned frames. An empty catalog returns `null`.
 An indexed session remains open until it leaves the ledger. A TCP close and
 the last observation in a ledger can occur at different times.
 
+### Filter whole sessions
+
+The chain fixes the capture point and epoch. For example, the following
+query selects the untagged TCP connection on logical interface 7 in the
+[rotated Modbus fixture](../../fixtures/rotated/modbus/chain.json).
+
+```sh
+scope='{"section":0,"interface":7,"link_interface":null,"vlans":[],"tunnel_path":[]}'
+pcap-search query fixtures/rotated/modbus/chain.json ledger catalog \
+  --scope "$scope" --time-ns 1700000000000000000 1700000001000000000 \
+  --tuple 192.0.2.1:41000 192.0.2.2:502 --transport tcp
+```
+
+- `--scope JSON` matches all five fields of the session scope. Use the logical
+  interface after applying the chain declaration. A null link interface
+  matches only an absent link-header index. The ordered VLAN and tunnel
+  paths must match exactly. Empty arrays mean no tags or tunnels. The JSON
+  argument accepts up to 65,536 bytes and 1,024 values.
+- `--time-ns START END` takes signed integer Unix nanoseconds with
+  `START < END`. A session matches if its earliest exact timestamp is before
+  `END` and its latest is at or after `START`. This tests overlap with the
+  session's time range. There can be gaps between packets inside that range.
+  A session with no exact timestamp is excluded.
+- `--tuple A B` matches both IP addresses and ports in either direction.
+  Write IPv4 endpoints as `192.0.2.1:41000` and IPv6 as `[2001:db8::1]:41000`.
+- `--transport NAME` accepts `tcp`, `udp`, `sctp`, `icmp` and `icmpv6`.
+  The tuple alone leaves transport unrestricted.
+
+These filters intersect with `--member`, `--session` and `--open` on the same
+visible or pinned view. They preserve every assigned member of each match.
+
 The [template](session-template.v1.json) retains the original row in each
 segment document. Frame counts and member times describe the local observations.
 The embedded ledger counters and extrema cover the session so far. For a

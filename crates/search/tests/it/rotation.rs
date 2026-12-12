@@ -299,3 +299,4 @@ fn late_repair_swaps_the_tail_and_keeps_historical_exports_reproducible() {
     );
     assert_eq!(current(&db).pin, pin);
 }
+mod milestone;

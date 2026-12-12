@@ -10,8 +10,8 @@ use pcap_evidence_index::{
     chain::{declaration::Declaration, Chain},
     cli_options, IndexConfig, ObjectIdentity,
 };
-use pcap_evidence_search::{Catalog, Limits, Pin, View};
-use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
+use pcap_evidence_search::{document::SessionScope, Catalog, Limits, Pin, View};
+use std::{collections::BTreeSet, io::Write, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 const HELP: &str = r#"pcap-search COMMAND DECLARATION CHAIN CATALOG [ARGUMENTS] [OPTIONS]
 
@@ -25,7 +25,9 @@ migrate         MEMBER STORE KEY VERSION COPY
                                      Verify the copy and switch the locator
 export-session  SESSION DIRECTORY    Export verified packets as PCAPNG
 
-query: --session SHA256, --member N, --open
+query: --session SHA256, --member N, --open, --scope JSON, --time-ns START END
+       --tuple IP:PORT IP:PORT, --transport tcp|udp|sctp|icmp|icmpv6
+       Use the complete session scope object. Time overlap is [START, END).
 query, manifest, export-session: --pin SEQUENCE MANIFEST_SHA256
 cleanup: --grace-seconds N (default 86400)
 Limits: --indices N, --shards N, --members N, --documents N, --projection-bytes N
@@ -55,6 +57,10 @@ struct Filter {
     session: Option<String>,
     member: Option<u32>,
     open: bool,
+    scope: Option<SessionScope>,
+    time: Option<(i128, i128)>,
+    tuple: Option<[SocketAddr; 2]>,
+    transport: Option<String>,
 }
 impl Filter {
     fn result(&self, view: &View) -> J {
@@ -63,6 +69,19 @@ impl Filter {
             self.session.as_ref().is_none_or(|id| *id == s.identity)
                 && self.member.is_none_or(|n| s.members.contains(&n))
                 && (!self.open || s.open)
+                && self
+                    .scope
+                    .as_ref()
+                    .is_none_or(|scope| *scope == s.key.scope)
+                && self.time.is_none_or(|(start, end)| {
+                    s.first_timestamp_ns.is_some_and(|first| first < end)
+                        && s.last_timestamp_ns.is_some_and(|last| last >= start)
+                })
+                && self.tuple.is_none_or(|tuple| tuple == s.key.endpoints)
+                && self
+                    .transport
+                    .as_ref()
+                    .is_none_or(|t| *t == s.key.transport)
         });
         J::object([
             ("schema", "pcap-evidence.session-search.v1".into()),
@@ -144,6 +163,35 @@ fn run() -> Result<()> {
                 filter.member = Some(args.parse("member")?)
             }
             "--open" if matches!(cmd, Command::Query) => filter.open = true,
+            "--scope" if matches!(cmd, Command::Query) => {
+                filter.scope = Some(args.parse("session scope JSON")?);
+            }
+            "--time-ns" if matches!(cmd, Command::Query) => {
+                let start = args.parse("window start")?;
+                let end = args.parse("window end")?;
+                if start >= end {
+                    return Err(usage("--time-ns requires START < END"));
+                }
+                filter.time = Some((start, end));
+            }
+            "--tuple" if matches!(cmd, Command::Query) => {
+                let mut tuple = [
+                    args.parse("first endpoint")?,
+                    args.parse("second endpoint")?,
+                ];
+                tuple.sort_unstable();
+                filter.tuple = Some(tuple);
+            }
+            "--transport" if matches!(cmd, Command::Query) => {
+                let transport = args.text("transport")?;
+                if !matches!(
+                    transport.as_str(),
+                    "tcp" | "udp" | "sctp" | "icmp" | "icmpv6"
+                ) {
+                    return Err(usage("unknown transport"));
+                }
+                filter.transport = Some(transport);
+            }
             "--grace-seconds" if matches!(cmd, Command::Cleanup) => {
                 limits.grace_seconds = args.parse("grace seconds")?
             }

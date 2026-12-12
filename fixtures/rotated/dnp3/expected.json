@@ -1,0 +1,692 @@
+{
+  "sessions": {
+    "target": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 20000
+      },
+      "packets": [
+        {
+          "label": "F1",
+          "member": 1,
+          "frame": "1",
+          "record_offset": "60",
+          "record_length": 88,
+          "record_sha256": "75b5258ead177a05c6ac3d46e34a6bdbcfae26878d0121ddf2f316a0238f86e2",
+          "data_offset": 28,
+          "packet_sha256": "f76033cde64196a52a4bb3fd0de5511a6c7c716c053178aeddc7deae62529c0d",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000000000000",
+          "ticks": "1700000000000000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "F2",
+          "member": 1,
+          "frame": "4",
+          "record_offset": "328",
+          "record_length": 88,
+          "record_sha256": "ba4b21b298f3f70b3e51db9f58fb0a4e4c702b6f369a5187d1e04c918b51796e",
+          "data_offset": 28,
+          "packet_sha256": "70bd026048e01a7c6a3c4685c3a9f3e441f2f1d8ec846f9d1a795ae446a08e58",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000003000000",
+          "ticks": "1700000000003000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "F3",
+          "member": 1,
+          "frame": "6",
+          "record_offset": "508",
+          "record_length": 88,
+          "record_sha256": "d68f275b723b6b28691832ac067bdd0db31e007d4080b46a2a40850a7d60d50a",
+          "data_offset": 28,
+          "packet_sha256": "bbcf2dfbd335514b8dd75043a0fa5b72b0ced69fb2466d758392368e86f1e2a4",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000005000000",
+          "ticks": "1700000000005000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "F4",
+          "member": 1,
+          "frame": "8",
+          "record_offset": "684",
+          "record_length": 108,
+          "record_sha256": "43d5a28d7d1efefa11b2137628f83c08c8bc584a2303b3faf84f21c903f4bb45",
+          "data_offset": 28,
+          "packet_sha256": "3139ee0bc2fef713bb732913ae1790362372c04c0cc97dce6cf3aea5c96b47e4",
+          "captured_length": 74,
+          "original_length": 74,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000007000000",
+          "ticks": "1700000000007000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "F5",
+          "member": 1,
+          "frame": "9",
+          "record_offset": "792",
+          "record_length": 100,
+          "record_sha256": "3db7c747855e49bef148185d162263374d154d496527ee4cedebc2fd1f0e341c",
+          "data_offset": 28,
+          "packet_sha256": "bb67907e7501c93651e933dd7300dbd58faccd9e5ea4405382b745e78b16e4d1",
+          "captured_length": 68,
+          "original_length": 68,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000008000000",
+          "ticks": "1700000000008000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "F6",
+          "member": 2,
+          "frame": "2",
+          "record_offset": "180",
+          "record_length": 96,
+          "record_sha256": "a1960b48b9646afc1fd5f62017643089313b079ec9441e27c9b0b80bf59ad302",
+          "data_offset": 28,
+          "packet_sha256": "c0be0718cfd93becae8ff8a6b779d8e6b7d49136d686e26ed5c59af429aaf16e",
+          "captured_length": 64,
+          "original_length": 64,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000010000123",
+          "ticks": "1700000000010000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "FIN1",
+          "member": 2,
+          "frame": "7",
+          "record_offset": "648",
+          "record_length": 88,
+          "record_sha256": "5c1ab68a035e25bc521835a7dd95de72477be7ca4358ec05e3441d534e765e73",
+          "data_offset": 28,
+          "packet_sha256": "00b01d9e30656f1bfec404527ec1311d6758a732f05e01c3670add390c313da5",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000015000123",
+          "ticks": "1700000000015000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "FIN2",
+          "member": 2,
+          "frame": "8",
+          "record_offset": "736",
+          "record_length": 88,
+          "record_sha256": "33d6e113c43eab4b50bc27bf1cfeb57a501f656b1afb1d20b153965f2ff71cdf",
+          "data_offset": 28,
+          "packet_sha256": "f0208d8435aa288b537b75335c19177895c300df36a14a37c748e1fef8943733",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000016000123",
+          "ticks": "1700000000016000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "ACK",
+          "member": 2,
+          "frame": "9",
+          "record_offset": "824",
+          "record_length": 88,
+          "record_sha256": "9ddd6dc95ab593a0c304e39c6b42299ffa1fcfa32be3dd2af80471acd5cad198",
+          "data_offset": 28,
+          "packet_sha256": "6a3756ec0c0cb0ac2133c3b7c8e8a4035267df0fb7c70f485da33d0a60bba88a",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000017000123",
+          "ticks": "1700000000017000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        }
+      ],
+      "fields": [
+        {
+          "name": "iin",
+          "role": "response",
+          "transaction": null,
+          "value": 2192,
+          "spans": [
+            {
+              "label": "F5",
+              "member": 1,
+              "frame": "9",
+              "packet_offset": 67,
+              "length": 1,
+              "hex": "90",
+              "bytes_sha256": "9e076ceaf246b6003d9c2680a2b4cf0bffd069805902b0b5edeebf49039fe4bd"
+            },
+            {
+              "label": "F6",
+              "member": 2,
+              "frame": "2",
+              "packet_offset": 54,
+              "length": 1,
+              "hex": "08",
+              "bytes_sha256": "beead77994cf573341ec17b58bbf7eb34d2711c993c1d976b128b3188dc1829a"
+            }
+          ]
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "1",
+      "identity": "82df94b14399aa12bfc211a3a0f801caabf88b7b411c9d7213f11f03f6cd8775",
+      "first_timestamp_ns": "1700000000000000000",
+      "last_timestamp_ns": "1700000000017000123",
+      "resume_identity": "6e3ec931950e2c868ccd3ad9659c7728e69362b9b526e1d9e42338193f0a01dd"
+    },
+    "vlan": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [
+          42
+        ],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 20000
+      },
+      "packets": [
+        {
+          "label": "V1",
+          "member": 1,
+          "frame": "2",
+          "record_offset": "148",
+          "record_length": 92,
+          "record_sha256": "42b8253c1af99c3485f1eab14fe0f15d9e3ce054b458d2000db285f490d5ada9",
+          "data_offset": 28,
+          "packet_sha256": "5dabe028c22039504e167ee499b81b6028f049d605e8eaa02ad0459c4e1a74ba",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000001000000",
+          "ticks": "1700000000001000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "V2",
+          "member": 1,
+          "frame": "5",
+          "record_offset": "416",
+          "record_length": 92,
+          "record_sha256": "22acc0da750a174a7a5ca2f04bb4b820ba000cc0a249a12b6bcc25934ff67268",
+          "data_offset": 28,
+          "packet_sha256": "387e344ab31586cf2f4816713c242c047ecfce2c59c3c66305d31dcda11b1067",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000004000000",
+          "ticks": "1700000000004000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "V3",
+          "member": 2,
+          "frame": "4",
+          "record_offset": "356",
+          "record_length": 92,
+          "record_sha256": "dfaee3c9e3a76625b06d0777229054c2eeba4f81ce32d4ec49623740e6c902c0",
+          "data_offset": 28,
+          "packet_sha256": "2bf7993e2ba202d6efccd0e65910795f995516bc175c34c33906366d30216dcd",
+          "captured_length": 58,
+          "original_length": 58,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000012000123",
+          "ticks": "1700000000012000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "2",
+      "identity": "fa1cdc268c1fe313d8042826e8da85e2bb4ad29452bfb34a2bb3474cf256f148",
+      "first_timestamp_ns": "1700000000001000000",
+      "last_timestamp_ns": "1700000000012000123"
+    },
+    "udp": {
+      "transport": "udp",
+      "protocol": 17,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 20000
+      },
+      "packets": [
+        {
+          "label": "D1",
+          "member": 2,
+          "frame": "3",
+          "record_offset": "276",
+          "record_length": 80,
+          "record_sha256": "036f1dfd2aebd905ae6aa1b9f9214deae6d606f936dd8fc5547a808717f27b7d",
+          "data_offset": 28,
+          "packet_sha256": "8ddf53a56009b64c1b500236b2c9f640fdf34a0747754118a92f7521a7081a53",
+          "captured_length": 46,
+          "original_length": 46,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000011000123",
+          "ticks": "1700000000011000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        }
+      ],
+      "birth_member": 2,
+      "birth_frame": "3",
+      "identity": "578cb99d97b4e6ac938d20e584436eb3fb3b1974397aab212aab34f8491e502e",
+      "first_timestamp_ns": "1700000000011000123",
+      "last_timestamp_ns": "1700000000011000123"
+    },
+    "unrelated": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41001
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "U1",
+          "member": 1,
+          "frame": "3",
+          "record_offset": "240",
+          "record_length": 88,
+          "record_sha256": "2d0a695c49458a08274b1ef0621f851341502a234afeb0bb3a54b598925d937d",
+          "data_offset": 28,
+          "packet_sha256": "ad575bcc0726beb5e682fe5543c6198a429b3f090174b560ac65154be9dcb3ae",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000002000000",
+          "ticks": "1700000000002000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "U2",
+          "member": 1,
+          "frame": "7",
+          "record_offset": "596",
+          "record_length": 88,
+          "record_sha256": "450c0e1b284cabb01bb92e86cd73dd5055b269ad9c9f01e1bca27fcaabde231d",
+          "data_offset": 28,
+          "packet_sha256": "5b8e15d92cf05cd83b7a30e93fd3dcf14b5d3a282f6ac39f0e3ab5a84733aca3",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000006000000",
+          "ticks": "1700000000006000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "dc0c77e37e23c1a45cdc4ede2c8e77b9ddec56250bf678010f9ece129e33b37c"
+        },
+        {
+          "label": "U3",
+          "member": 2,
+          "frame": "1",
+          "record_offset": "92",
+          "record_length": 88,
+          "record_sha256": "4bac157af01284232dd2373c654a22a94cac67b62e387b23226259cccfc4c8c0",
+          "data_offset": 28,
+          "packet_sha256": "d87255686116ecfc978de8b6e0a39fbb4c0d2332908376cf2d3b7bf6ce2cd2b1",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000009000123",
+          "ticks": "1700000000009000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "U4",
+          "member": 2,
+          "frame": "5",
+          "record_offset": "448",
+          "record_length": 100,
+          "record_sha256": "8e5e7a9504ea992b993c099aa1e563213ddbf401a6de0602e1bb6eb7cf39168e",
+          "data_offset": 28,
+          "packet_sha256": "5341195b6801ae048b4e878fa77c2748a0e1d224cc18410196a878a831f39dea",
+          "captured_length": 66,
+          "original_length": 66,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000013000123",
+          "ticks": "1700000000013000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "U5",
+          "member": 2,
+          "frame": "6",
+          "record_offset": "548",
+          "record_length": 100,
+          "record_sha256": "d9e1c96a5901cec12e0d1a824470e29d67c0ee9dab785931911c5229a8979209",
+          "data_offset": 28,
+          "packet_sha256": "bbf5afd990142c92e1c6d4eb409d18b5cc9d179b9d00daff4d60ac84fcffc3c1",
+          "captured_length": 65,
+          "original_length": 65,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000014000123",
+          "ticks": "1700000000014000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "3",
+      "identity": "06ae8d7a70418091e5c23c5d52da29def3f48472e92f2ec7fddc7c3fb7d998e9",
+      "first_timestamp_ns": "1700000000002000000",
+      "last_timestamp_ns": "1700000000014000123"
+    },
+    "reused": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 20000
+      },
+      "packets": [
+        {
+          "label": "R1",
+          "member": 2,
+          "frame": "10",
+          "record_offset": "912",
+          "record_length": 88,
+          "record_sha256": "df8aebf5949dfc2faf167f78a7078ed6ff9372a21962080d96944423416db7db",
+          "data_offset": 28,
+          "packet_sha256": "a379912af6ba9650325da7369eee57fa832d22ccd9c2895a6de0fdd25ad51d0b",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001018000123",
+          "ticks": "1700000001018000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "R2",
+          "member": 2,
+          "frame": "11",
+          "record_offset": "1000",
+          "record_length": 88,
+          "record_sha256": "f2c5a6c03c0a7f92c3e03c735e18dce8ab6e45373f8e3d855cd2776ecc7ab9c6",
+          "data_offset": 28,
+          "packet_sha256": "73d855dbc92bbbc1955ee928320ff26246bf2276464dc31c93dc75dc7601206d",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001019000123",
+          "ticks": "1700000001019000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        },
+        {
+          "label": "R3",
+          "member": 2,
+          "frame": "12",
+          "record_offset": "1088",
+          "record_length": 88,
+          "record_sha256": "8f3b4c0e25f3fcffeb0ab7d7909f3fdf69484557360b933f4d736d9a048b5fc2",
+          "data_offset": 28,
+          "packet_sha256": "2d259c536ab0fcce5b85081924d9eb839d9c5c44ff2eaecd7d27bef94e037965",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000001020000123",
+          "ticks": "1700000001020000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "dnp3.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "5a3b79b53c3aea0cdb357b4149a94e8784ead870741c327ec5f0fcdeaa9120c7"
+        }
+      ],
+      "birth_member": 2,
+      "birth_frame": "10",
+      "identity": "fd4d95adbeafe8c688afc57f847dc4b90b84b6f98659ef878b6f214f25478746",
+      "first_timestamp_ns": "1700000001018000123",
+      "last_timestamp_ns": "1700000001020000123"
+    }
+  },
+  "capture_point": "local",
+  "epoch": "a289719aec8393b06e0ee135da47bfd94a3e643f560ec4da6a230c7e8a27ac6c"
+}

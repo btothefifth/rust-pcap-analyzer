@@ -22,6 +22,24 @@ pub struct View {
     pub manifest: Manifest,
     pub sessions: Vec<document::Session>,
 }
+impl View {
+    /// The segment describes its own bytes. The preceding committed
+    /// position determines whether a midstream start follows a gap.
+    pub fn follows_gap(&self, identity: &str) -> bool {
+        let Some(session) = self.sessions.iter().find(|s| s.identity == identity) else {
+            return false;
+        };
+        session.midstream
+            && session
+                .members
+                .first()
+                .and_then(|n| n.checked_sub(2))
+                .and_then(|i| self.manifest.entries.get(i as usize))
+                .is_some_and(|entry| {
+                    entry.status == pcap_evidence_index::chain::cursor::Status::Gap
+                })
+    }
+}
 impl Catalog<'_> {
     pub(super) fn manifest(&self, alias: &Alias) -> Result<Manifest> {
         let bytes = self

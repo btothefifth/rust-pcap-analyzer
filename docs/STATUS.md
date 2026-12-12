@@ -45,6 +45,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and DNP3 fields, conflicts and pairing decisions in the desktop or CLI.
   Optional [Modbus register maps](product/MODBUS_TCP.md#operator-register-maps)
   add readings with explicit device scope, validity and source references.
+- **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).
+  The offline examples cover two protocols, remapped interfaces, a missing
+  member and replay across a ledger cut.
 - **Local session search** ([`pcap-search`](search/CONTRACT.md)). The native
   catalog publishes atomic views of committed rotations, verifies source
   migrations and keeps historical packet exports available after compaction.

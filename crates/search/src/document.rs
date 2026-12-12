@@ -1,6 +1,8 @@
 //! A document retains its exact session table row. Its ID and searchable
 //! fields depend on evidence, never on a staging index or projection manifest.
+mod key;
 mod row;
+pub use key::{SessionKey, SessionScope};
 #[cfg(test)]
 mod tests;
 
@@ -155,6 +157,8 @@ fn table(
 #[derive(Debug, PartialEq, Eq)]
 pub struct Session {
     pub identity: String,
+    /// Exact lookup fields. The search result JSON retains its original summary shape.
+    pub key: SessionKey,
     /// Members contributing assigned packets, in capture order.
     pub members: Vec<u32>,
     /// Still in the ledger. A final ACK may follow a TCP close.
@@ -165,6 +169,8 @@ pub struct Session {
     pub last_timestamp_ns: Option<i128>,
     pub end_reason: String,
     pub tcp_closed: Option<bool>,
+    /// The first TCP segment had no observed opening handshake.
+    pub midstream: bool,
 }
 
 impl Session {
