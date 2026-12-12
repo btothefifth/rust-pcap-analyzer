@@ -136,7 +136,10 @@ OpenSearch instance. Generate the mixed file with `--mib 16`. Its
 `7247a8d8b020edf5fdf00626fbc4d2e387c80aeaec198a6bf075c94883182d0e`.
 Use a 17 MiB input limit, 210,000 packet limit and 128 MiB of index
 work space. We checked this file with the buffered reader before the
-subsequent allocation and filtered-query changes.
+subsequent allocation and filtered-query changes. With the revised reader
+the index receipt and all six stored files matched the earlier run byte
+for byte. The original and revised search programs also produced identical
+pinned results across all sessions and each TCP and UDP selection.
 
 All three observers counted **200,266 packets**. Grouping the packet
 counts by Community ID gave identical totals for each of 961 groups.

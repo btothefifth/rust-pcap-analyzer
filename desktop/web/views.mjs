@@ -1,6 +1,6 @@
 // The navigation rail, and the dispatch from the selected view to the module that draws it.
 import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
-import {$, button, el, notice, panel} from './ui.mjs';
+import {$, button, el, panel} from './ui.mjs';
 import {icon} from './icons.mjs';
 import {library} from './library.mjs';
 import {packetExplorer} from './packets.mjs';
@@ -63,12 +63,11 @@ export async function render() {
   $('#title').textContent = S.view;
   const main = $('#main');
   main.replaceChildren();
-  if ($('#transaction-inspection') || $('#investigator-inspector')) {
+  if (S.view === 'Packet inspector' || $('#transaction-inspection') || $('#investigator-inspector')) {
     beginInspection();
     $('#inspector').replaceChildren();
   }
   if (S.view === 'Capture library') {
-    if (S.job) notice('Select a file from your local capture directory.');
     library(main, binding);
     return;
   }

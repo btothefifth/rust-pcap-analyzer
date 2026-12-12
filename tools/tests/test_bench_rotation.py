@@ -1,12 +1,45 @@
 """Check the seal-to-search timing and fault schedule independently of host speed."""
 
+import json
 import unittest
 from queue import Queue
 
-from scripts.bench_rotation import MEMBERS, batches, metrics
+from scripts.bench_rotation import FIXTURE, MEMBERS, batches, check_origins, metrics
 
 
 class RotationBench(unittest.TestCase):
+    def test_export_rejects_reordered_or_relabelled_packet_origins(self):
+        packets = json.loads((FIXTURE / "expected.json").read_bytes())["sessions"]["target"][
+            "packets"
+        ]
+        origins = [
+            {
+                key: p[key]
+                for key in (
+                    "member",
+                    "frame",
+                    "section",
+                    "interface",
+                    "source_sha256",
+                    "object",
+                    "record_offset",
+                    "data_offset",
+                    "record_sha256",
+                )
+            }
+            for p in packets
+        ]
+        rows = [{"origin": origin} for origin in origins]
+        manifest = dict(verification="record_verified", packets=rows)
+        check_origins(manifest, packets)
+        rows.reverse()
+        with self.assertRaisesRegex(ValueError, "packet origins"):
+            check_origins(manifest, packets)
+        rows.reverse()
+        rows[2]["origin"]["record_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "packet origins"):
+            check_origins(manifest, packets)
+
     def test_members_share_a_publication_but_wait_from_individual_seals(self):
         tick = 1_000_000
         seals = [i * tick for i in range(20)]

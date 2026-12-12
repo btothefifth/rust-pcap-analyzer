@@ -33,6 +33,9 @@ searches the listed page. For a subfolder, enter the relative path. Choose a
 protocol profile and **Analyze**, or select a previous run from **Saved runs**.
 During processing use **Packets & events** to browse committed observations.
 A completed run opens the packet list, field tree and hex/ASCII panes.
+Check the engine label beside the file name. Container-only runs have no
+network or protocol analysis. For a DNP3 frame with several messages,
+select its application message to inspect object fields.
 
 - Choose a traffic bar to limit the display to that time bin. Untimed frames
   remain available after **Clear time**. The time column shows seconds

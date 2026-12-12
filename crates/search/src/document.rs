@@ -215,7 +215,8 @@ impl SessionFilter {
                 .as_ref()
                 .is_none_or(|scope| *scope == s.key.scope)
             && self.time.is_none_or(|(start, end)| {
-                s.first_timestamp_ns.is_some_and(|first| first < end)
+                start < end
+                    && s.first_timestamp_ns.is_some_and(|first| first < end)
                     && s.last_timestamp_ns.is_some_and(|last| last >= start)
             })
             && self.tuple.is_none_or(|tuple| tuple == s.key.endpoints)

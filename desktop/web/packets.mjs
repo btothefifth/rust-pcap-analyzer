@@ -64,6 +64,7 @@ export async function packetExplorer(main, binding, drawView) {
   main.append(root);
   const state = S.status;
   const title = el('div', {class: 'capture-strip'}, icon('file'), el('h2', {}, state.source_name),
+    el('span', {class: 'engine-tag'}, state.mode === 'container' ? 'Container only' : 'Rust engine'),
     el('span', {}, count(state.packets) + ' packets'), el('span', {}, fileSize(state.source_bytes)),
     el('span', {}, count(state.events) + ' events'));
   root.append(title);
@@ -184,7 +185,7 @@ export async function packetExplorer(main, binding, drawView) {
     }
     for (const row of batch.rows) {
       const net = row.network;
-      const protocol = row.messages[0]?.protocol ?? net?.transport ?? 'Frame';
+      const protocol = row.messages[0]?.protocol ?? net?.transport ?? net?.protocol ?? 'Frame';
       const label = el('b', {class: 'proto', 'data-protocol': protocol}, protocol);
       const time = row.ns == null ? '—' : secondsText(BigInt(row.ns) - BigInt(batch.first_ns));
       const line = el('tr', {tabindex: -1, 'data-frame': row.frame, 'aria-selected': 'false',

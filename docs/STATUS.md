@@ -336,7 +336,7 @@ bytes at two sessions to 502,731 at 246 and 4,622,418 at 2,443.
 Median wall time rose from 9.6 to 25.2 to 73.5 ms in three trials per
 shape on a shared host. This is a separate scaling cost from wait
 overhead. A [selective reader](search/CONTRACT.md#selective-query-cost) now avoids
-materializing excluded sessions while retaining full verification. On the
+retaining excluded session summaries while retaining full verification. On the
 2,443-session case, paired median times fell from 73.6 to 64.5 ms. Logical
 read volume still scales with the visible catalog.
 

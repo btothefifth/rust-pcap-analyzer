@@ -41,6 +41,12 @@ async function init() {
   await render();
 }
 
+function runNotice(mode) {
+  notice(mode === 'container'
+    ? 'Container inspection only. Protocol analysis is unavailable for this run.'
+    : 'Rust observations remain provisional until complete source binding.');
+}
+
 async function startJob() {
   $('#start').disabled = true;
   try {
@@ -52,13 +58,7 @@ async function startJob() {
     selectJob(r.id);
     S.view = 'Packet inspector';
     await refreshJobs();
-    notice(
-      r.mode === 'container'
-        ? 'Container inspection only. No network, stream, protocol, or attack inference is ' +
-            'performed.'
-        : 'Rust observations remain provisional until complete source ' +
-            'binding.'
-    );
+    runNotice(r.mode);
     await render();
   } finally {
     $('#start').disabled = false;
@@ -80,9 +80,15 @@ adoptSessionToken();
 buildNav();
 $('#jobs').addEventListener('change', () =>
   safe(async () => {
-    selectJob($('#jobs').value);
-    S.view = S.job ? 'Packet inspector' : 'Capture library';
+    const chosen = $('#jobs').value;
+    const changed = chosen !== S.job;
+    selectJob(chosen);
+    S.view = chosen ? 'Packet inspector' : 'Capture library';
     await render();
+    if (changed && S.job === chosen) {
+      if (S.status) runNotice(S.status.mode);
+      else notice('Select a file from your local capture directory.');
+    }
   })
 );
 $('#open-library').addEventListener('click', () => safe(async () => {

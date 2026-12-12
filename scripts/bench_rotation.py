@@ -91,6 +91,26 @@ def pin(view):
     return ["--pin", view["visibility_sequence"], view["projection_manifest_sha256"]]
 
 
+def check_origins(manifest, packets):
+    fields = (
+        "member",
+        "object",
+        "source_sha256",
+        "section",
+        "interface",
+        "frame",
+        "record_offset",
+        "data_offset",
+        "record_sha256",
+    )
+    expected = [{key: packet[key] for key in fields} for packet in packets]
+    if (
+        manifest["verification"] != "record_verified"
+        or [row["origin"] for row in manifest["packets"]] != expected
+    ):
+        raise ValueError("changed split FC23 packet origins")
+
+
 class Consumer:
     def __init__(self, root, binary):
         self.root = root
@@ -148,7 +168,8 @@ class Consumer:
         session = json.loads((FIXTURE / "expected.json").read_bytes())["sessions"]["target"]
         folder = self.root / "export"
         folder.mkdir()
-        self.search("export-session", session["identity"], folder, *pin(early))
+        manifest = self.search("export-session", session["identity"], folder, *pin(early))
+        check_origins(manifest, session["packets"])
         replay = self.run(
             "pcap-session",
             "replay-session",
@@ -221,7 +242,6 @@ def trial(root, binary, files, profile):
                     action["held_until_delivery"] = 8
             command = "ingest"
             if stressed and n == 14:
-                # Stop after the evidence commit. Search still sees the prior generation.
                 cursor = consumer.index("chain")
                 if cursor["head"]["member"] != n or consumer.search("query") != view:
                     raise ValueError("lost evidence or published without a sync")

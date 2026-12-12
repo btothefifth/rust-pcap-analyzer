@@ -7,7 +7,7 @@ import {icon} from './icons.mjs';
 const BYTE_PAGE = 256;
 const hexAt = n => n.toString(16).toUpperCase().padStart(4, '0');
 
-export function localSpans(item, frame) {
+function localSpans(item, frame) {
   return (item?.evidence?.spans ?? []).filter(s => s.frame === frame).map(s => {
     const start = Number(s.packet_start);
     return [start, start + Number(BigInt(s.end) - BigInt(s.start))];
@@ -42,9 +42,12 @@ function wireGrid(page, ranges, choose) {
 }
 
 function wireFields(event, frame, select, items) {
-  const subset = event.data.semantic_subset;
+  const {semantic_subset, object_fields, object_semantic_subset, object_semantic_subsets} = event.data;
+  const subset = semantic_subset ?? object_fields ?? object_semantic_subset;
+  const reports = subset ? (subset.interpretations ?? [subset]) :
+    (object_semantic_subsets ?? []).map(fragment => fragment.object_fields);
   const groups = [];
-  for (const report of subset?.interpretations ?? (subset ? [subset] : [])) {
+  for (const report of reports) {
     for (const record of report.records ?? []) {
       const fields = [];
       for (const field of record.fields ?? []) {
@@ -135,8 +138,8 @@ export async function frameDetails(dock, row, origin, follow, related, message =
       facts({'Time (s)': timestamp(row.ns), 'Wire length': row.original, 'Link type': row.link,
         'Section / interface': row.section + ' / ' + row.interface, 'Source offset': packet.source_start,
         'Packet SHA-256': packet.packet_sha256})));
-  if (net) info.append(wireSection((net.transport ?? 'Network').toUpperCase(),
-    [net.source_port, net.destination_port].join(' → '), !message,
+  if (net) info.append(wireSection((net.transport ?? net.protocol ?? 'Network').toUpperCase(),
+    net.source_port == null ? '' : [net.source_port, net.destination_port].join(' → '), !message,
     facts({'Source': net.source_ip, 'Destination': net.destination_ip,
       'Source port': net.source_port, 'Destination port': net.destination_port,
       'Session': net.session})));

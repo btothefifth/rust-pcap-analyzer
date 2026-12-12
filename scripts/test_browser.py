@@ -17,7 +17,8 @@ def run(binary, root):
     sources = root / "captures"
     sources.mkdir()
     split = Path(__file__).resolve().parents[1] / "fixtures/semantics/modbus_fc23_split.pcap"
-    (sources / split.name).write_bytes(split.read_bytes())
+    for capture_file in (split, split.with_name("dnp3_split_valid.pcap")):
+        (sources / capture_file.name).write_bytes(capture_file.read_bytes())
     (sources / "sample.pcapng").write_bytes(capture())
     (sources / "map.json").write_text(json.dumps(model()), encoding="utf-8")
     (sources / "saved.ndjson").write_text(

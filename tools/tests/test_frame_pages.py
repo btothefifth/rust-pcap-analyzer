@@ -39,8 +39,8 @@ class PacketPages(unittest.TestCase):
                 ),
             )
 
-    def link(self, seq, session, protocol=None, **data):
-        kind = "protocol.message" if protocol else "network.observed"
+    def link(self, seq, session, protocol=None, *, network=False, **data):
+        kind = "network.observed" if network or not protocol else "protocol.message"
         with self.db:
             self.db.execute(
                 "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -113,6 +113,50 @@ class PacketPages(unittest.TestCase):
             ],
             "dns",
         )
+
+    def test_link_protocol_and_sctp_metadata_are_filterable(self):
+        self.link(3, None, "arp", network=True)
+        self.link(
+            4,
+            None,
+            "sctp",
+            network=True,
+            source_ip="192.0.2.1",
+            destination_ip="192.0.2.2",
+            metadata={"source_port": 999, "destination_port": 444},
+        )
+        for term in ("arp", "sctp ip:192.0.2.1 port:999"):
+            result = frames.page(self.path, {"filter": "frame:1025 " + term})
+            (row,) = result["rows"]
+            self.assertEqual(row["network"]["protocol"], term.split()[0])
+        self.assertFalse(frames.page(self.path, {"filter": "frame:1025 arp port:444"})["rows"])
+
+    def test_shared_observations_preserve_numeric_order_and_cursor(self):
+        self.link(12, "7", "modbus")
+        self.link(4, "7", "modbus")
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO event_packets VALUES (?,?)",
+                [(seq, str(n)) for seq in ("12", "4") for n in range(1, 321, 2)],
+            )
+        first = frames.page(self.path, {"filter": "modbus"})
+        self.assertEqual((first["next"], first["scanned"]), ("299", 299))
+        self.assertTrue(
+            all([m["seq"] for m in r["messages"]] == ["4", "12"] for r in first["rows"])
+        )
+        second = frames.page(self.path, {"filter": "modbus", "after": first["next"]})
+        self.assertEqual(
+            [r["frame"] for r in second["rows"]], [str(n) for n in range(301, 321, 2)] + ["1025"]
+        )
+
+    def test_observation_limit_is_per_frame(self):
+        for seq in range(1, 257):
+            self.link(seq, "1", "modbus")
+        (row,) = frames.page(self.path, {"filter": "frame:1025"})["rows"]
+        self.assertEqual((row["message_count"], len(row["messages"])), (256, 8))
+        self.link(257, "1", "modbus")
+        with self.assertRaisesRegex(ValueError, "256 observation"):
+            frames.page(self.path, {"filter": "frame:1025"})
 
     def test_rejects_bad_bounds_and_filter_terms(self):
         for term in (

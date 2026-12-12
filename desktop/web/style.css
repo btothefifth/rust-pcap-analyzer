@@ -507,22 +507,6 @@ main {
   font: 10px system-ui;
 }
 
-/* Start page and footer */
-.provenance-path {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 18px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.provenance-path b {
-  color: #bacbff;
-  font-weight: 500;
-}
-
 footer {
   padding: 10px var(--gutter);
   border-top: 1px solid var(--line);

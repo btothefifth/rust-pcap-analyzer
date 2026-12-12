@@ -59,6 +59,28 @@ async function exercise(browser, {origin, token}) {
     await click(page, 'Open capture');
     await page.locator('#library .file-line').first().waitFor();
 
+    await page.getByTitle('Analyze dnp3_split_valid.pcap', {exact: true}).click();
+    await page.locator('tr[data-frame="4"]').click();
+    const messages = page.getByLabel('Message in frame');
+    await messages.selectOption({index: 1});
+    const group = page.locator('.wire-field').filter({hasText: /^group1$/});
+    await group.click();
+    assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), ['01']);
+    await click(page, 'Events');
+    await page.locator('#main [data-seq]').first().click();
+    await contains(page.locator('#inspector'), 'EVENT');
+    await page.locator('#nav button[data-view="Packet inspector"]').click();
+    await page.locator('tr[data-frame="5"]').click();
+    await contains(page.locator('.wire-tree'), 'Frame 5');
+    await click(page, 'Events');
+    await contains(page.locator('#title'), 'Packets & events');
+    assert.equal(await page.locator('#inspector').textContent(), '');
+    await click(page, 'Open capture');
+    await page.locator('#mode').selectOption('container');
+    await page.getByTitle('Analyze sample.pcapng', {exact: true}).click();
+    await page.locator('tr[data-frame="1"]').waitFor();
+    await contains(page.locator('.capture-strip'), 'Container only');
+
     await page.locator('#nav button[data-view=Investigator]').click();
     for (const point of ['local', 'relay']) {
       await page.locator('#ws-path').fill('sample.pcapng');

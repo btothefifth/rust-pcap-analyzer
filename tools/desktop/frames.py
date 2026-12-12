@@ -7,6 +7,8 @@ from .store import decimal, read_db
 
 SCAN = 1024
 PAGE = 150
+BATCH = 32
+MAX_OBSERVATIONS = 256
 
 
 def _filters(text):
@@ -46,25 +48,49 @@ def _matches(f, network):
     return True
 
 
-# Read narrow scalars even when the linked semantic record is several MiB.
-_LINKS = """
-SELECT e.seq,e.kind,e.protocol,e.session,
-       json_extract(e.body,'$.data.transport'),
-       json_extract(e.body,'$.data.source_ip'),json_extract(e.body,'$.data.source_port'),
-       json_extract(e.body,'$.data.destination_ip'),json_extract(e.body,'$.data.destination_port'),
-       json_extract(e.body,'$.data.role'),json_extract(e.body,'$.data.function'),
-       json_extract(e.body,'$.data.transaction_id')
-FROM event_packets ep JOIN events e ON e.seq=ep.seq
-WHERE ep.frame=? AND e.kind IN ('network.observed','protocol.message')
-ORDER BY e.seq_sort LIMIT 257
+_FIELDS = """
+SELECT seq,kind,protocol,session,
+       json_extract(body,'$.data.transport'),
+       json_extract(body,'$.data.source_ip'),
+       coalesce(json_extract(body,'$.data.source_port'),json_extract(body,'$.data.metadata.source_port')),
+       json_extract(body,'$.data.destination_ip'),
+       coalesce(json_extract(body,'$.data.destination_port'),json_extract(body,'$.data.metadata.destination_port')),
+       json_extract(body,'$.data.role'),json_extract(body,'$.data.function'),
+       json_extract(body,'$.data.transaction_id')
+FROM events WHERE seq IN ({})
 """
 
 
-def _describe(db, packet, f):
+def _linked(db, frames, cache):
+    """Batch frame lookups, reusing decoded scalars for messages spanning packets."""
+    links = {frame: [] for frame in frames}
+    if not links:
+        return
+    sql = """
+        SELECT ep.frame, e.seq FROM event_packets ep JOIN events e ON e.seq=ep.seq
+        WHERE ep.frame IN ({}) AND e.kind IN ('network.observed','protocol.message')
+    """.format(",".join("?" for _ in frames))
+    missing = set()
+    for frame, seq in db.execute(sql, frames):
+        if len(links[frame]) <= MAX_OBSERVATIONS:
+            links[frame].append(seq)
+            if seq not in cache:
+                missing.add(seq)
+    ids = list(missing)
+    for i in range(0, len(ids), 256):
+        group = ids[i : i + 256]
+        for row in db.execute(_FIELDS.format(",".join("?" for _ in group)), group):
+            cache[row[0]] = row
+    for frame, sequences in links.items():
+        if len(sequences) > MAX_OBSERVATIONS:
+            raise ValueError("frame exceeds the 256 observation limit")
+        yield frame, [cache[seq] for seq in sorted(sequences, key=int)]
+    if len(cache) > 2048:
+        cache.clear()
+
+
+def _describe(packet, f, observations):
     frame, stamp, size, original, link, interface, section = packet
-    observations = db.execute(_LINKS, (frame,)).fetchall()
-    if len(observations) > 256:
-        raise ValueError("frame exceeds the 256 observation limit")
     networks = []
     messages = []
     for seq, kind, protocol, session, transport, src, sp, dst, dp, role, func, tx in observations:
@@ -74,6 +100,7 @@ def _describe(db, packet, f):
                     seq=seq,
                     session=session,
                     transport=transport,
+                    protocol=protocol,
                     source_ip=src,
                     source_port=sp,
                     destination_ip=dst,
@@ -98,7 +125,7 @@ def _describe(db, packet, f):
         if net and not _matches(f, net):
             continue
         linked = [m for m in messages if not net or m["session"] == net["session"]]
-        if proto and proto != (net or {}).get("transport"):
+        if proto and not (net and proto in (net["transport"], net["protocol"])):
             linked = [m for m in linked if m["protocol"] == proto]
             if not linked:
                 continue
@@ -116,6 +143,14 @@ def _describe(db, packet, f):
             network_count=len(networks),
         )
     return None
+
+
+def _in_time(ns, bounds):
+    return not bounds or (
+        ns is not None
+        and ("start_ns" not in bounds or int(ns) >= bounds["start_ns"])
+        and ("end_ns" not in bounds or int(ns) <= bounds["end_ns"])
+    )
 
 
 def page(path, params):
@@ -150,20 +185,23 @@ def page(path, params):
         ).fetchone()
         rows = []
         scanned = 0
-        for packet in records[:SCAN]:
-            after, ns = packet[:2]
-            scanned += 1
-            if bounds and (
-                ns is None
-                or ("start_ns" in bounds and int(ns) < bounds["start_ns"])
-                or ("end_ns" in bounds and int(ns) > bounds["end_ns"])
-            ):
-                continue
-            row = _describe(db, packet, f)
-            if row:
-                rows.append(row)
+        cache = {}
+        limit = min(len(records), SCAN)
+        for i in range(0, limit, BATCH):
+            batch = records[i : min(i + BATCH, limit)]
+            selected = {packet[0]: packet for packet in batch if _in_time(packet[1], bounds)}
+            for frame, observations in _linked(db, list(selected), cache):
+                row = _describe(selected[frame], f, observations)
+                if row:
+                    rows.append(row)
+                if len(rows) == PAGE:
+                    break
             if len(rows) == PAGE:
+                after = rows[-1]["frame"]
+                scanned = i + next(j for j, packet in enumerate(batch, 1) if packet[0] == after)
                 break
+            after = batch[-1][0]
+            scanned += len(batch)
     return dict(
         rows=rows,
         next=after,
