@@ -6,6 +6,7 @@ import json
 import math
 import os
 import platform
+import resource
 import statistics
 import struct
 import subprocess
@@ -77,8 +78,11 @@ def run(root, command):
     clock = root / "timing"
     output = root / "stdout"
     before_bytes, before_calls = io_counts()
+    cpu = resource.getrusage(resource.RUSAGE_CHILDREN)
     begin = time.monotonic_ns()
     with output.open("wb") as sink:
+        # GNU timeout enforces the deadline. A second Python timeout polls
+        # for exit in steps up to 50 ms, distorting short search times.
         subprocess.run(
             [
                 "/usr/bin/time",
@@ -97,15 +101,17 @@ def run(root, command):
             ],
             check=True,
             stdout=sink,
-            timeout=240,
         )
     elapsed = time.monotonic_ns() - begin
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
     after_bytes, after_calls = io_counts()
     if output.stat().st_size > DOCUMENT:
         raise ValueError("output budget")
     raw = output.read_bytes()
     return json.loads(raw), dict(
         elapsed_ns=elapsed,
+        user_seconds=used.ru_utime - cpu.ru_utime,
+        system_seconds=used.ru_stime - cpu.ru_stime,
         peak_rss_kib=int(clock.read_text()),
         logical_bytes=after_bytes - before_bytes,
         read_calls=after_calls - before_calls,

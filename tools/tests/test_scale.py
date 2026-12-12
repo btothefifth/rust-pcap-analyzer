@@ -19,6 +19,12 @@ class Scale(unittest.TestCase):
                 with tempfile.TemporaryDirectory(dir=source) as run:
                     trials.append(bench_scale.trial(source, Path(run), binary().parent, count))
             self.assertEqual([t["sessions"] for t in trials], [4, 4, 4])
+            for trial in trials:
+                # Includes the wrapper, catalog and spill reads as well as the source.
+                self.assertLess(trial["ingest"]["read_calls"], count)
+                for phase in ("ingest", "first_search", "repeat_search"):
+                    for key in ("user_seconds", "system_seconds"):
+                        self.assertGreaterEqual(trial[phase][key], 0)
             times = bench_scale.summarize(trials)
             self.assertEqual(len(times), 7)
             self.assertEqual(

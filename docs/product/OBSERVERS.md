@@ -1,0 +1,167 @@
+# Comparing offline observers and choosing a capture path
+
+## What we compared
+
+We ran the release indexer, [Arkime Capture 7.0.0-rc2](https://github.com/arkime/arkime/releases/tag/v7.0.0-rc2)
+and Zeek 9.0.2 on identical local inputs. We used Arkime's offline test
+output and [Zeek's connection log](https://docs.zeek.org/en/current/logs/conn.html).
+The [per-input counts and SHA-256 digests](observer-counts.csv) include
+the disagreements. Each tool ran separately on each file.
+
+| Inputs | Packets | Native sessions | Arkime documents | Zeek connections | Tuples with equal packet counts |
+|---|---:|---:|---:|---:|---:|
+| 22 local synthetic inputs | 13,599 | 256 | 255 | 255 | 246 of 250 |
+| 9 public Zeek traces | 576 | 58 | 58 | 65 | 55 of 57 |
+| Total | 14,175 | 314 | 313 | 320 | 301 of 307 |
+
+One mixed file contributes 13,152 packets. The sample represents specific
+protocols and boundary cases. It cannot establish a site's traffic mix,
+capture loss, Viewer search latency, packet retrieval cost or sustained rate.
+Keep the [Arkime deployment decision](ARKIME.md#deployment-decision) open.
+The [enriched Zeek contract](ZEEK.md) also needs the operator's scripts,
+scope fields and policy. Stock logs lack some of those fields.
+
+Within **each file**, group by IP protocol and unordered address/port
+endpoints. In the CSV, `keys` counts those groups. `counts` counts groups
+with equal packet sums. `ids` counts groups where every Community ID
+agrees with the independently computed v1 digest. Never merge native
+sessions on that basis. Grouping deliberately loses VLAN and generation
+distinctions so one can see how each tool splits the same traffic.
+
+For the 299 groups with one row per tool (`single`), all 299 starts
+agreed at Arkime's floored millisecond and within one microsecond of Zeek
+(`start`). In 296 groups the ordered packet counts agreed (`vector`).
+Native assigned 14,168 packets and recorded seven unassigned. Arkime
+reported 14,167 and Zeek 14,172. These are sums of the tools' counters,
+not a measurement of sensor drops.
+
+### Fresh-process cost on the mixed input
+
+Six trials per tool ran in all six tool orders with fresh outputs and
+a warm file cache. Wall time includes startup. The columns show medians
+apart from maximum RSS. Native wrote a durable index, Arkime emitted test
+JSON without OpenSearch and Zeek wrote JSON logs. This measures the
+cost of each stated operation on a 1,093,848-byte file. Do not rank
+deployment throughput or retention cost from these different outputs.
+
+| Operation | Wall ms | Maximum RSS KiB | Output KiB |
+|---|---:|---:|---:|
+| Native index build | 66.5 | 8,208 | 1,139 |
+| Arkime Capture dry run | 61.4 | 66,448 | 379 |
+| Zeek offline logs | 222.9 | 130,036 | 912 |
+
+## What differed
+
+- On the mixed capture, all three tools counted 13,152 packets across
+  193 tuples. Arkime emitted four linked DNS documents for the native
+  768-packet UDP session. Zeek reported one connection. All three
+  identified 48 Modbus sessions. Arkime identified 48 BGP and 48 IEC
+  104 sessions as well. Zeek's default service labels omitted both on
+  this input. The native index marked 48 IEC 104 candidates. The index
+  probe and a full protocol replay answer different questions.
+- On the seven-packet split FC23 exchange all packet counts agreed.
+  Arkime labeled it TCP, Zeek logged a Modbus request and response,
+  and native replay mapped the read to address 43981 with quantity 2.
+  On the public small Modbus trace all three identified 16 Modbus
+  conversations. Both native snapshot and Zeek logged 32 messages.
+- On that same public trace, 17 of 19 connections had different
+  Community IDs in Zeek. The two IP addresses were identical. Hashing
+  the lower port first reproduced native and Arkime results. Reversing
+  the ports reproduced Zeek's values. Those are the only 17 disagreements
+  in 307 groups. Keep mismatched IDs visible to reviewers. The
+  [Community ID specification](https://github.com/corelight/community-id-spec)
+  describes the ordering. A tuple comparison can explain a disagreement
+  without overriding a rejected join.
+- The six packet-total disagreements came from a retransmitted DNP3
+  segment (Arkime counted six, the others seven), overlapping TCP
+  generations (native left frame 7 unassigned), the two rotated
+  industrial cases (three fewer packets in Arkime for each reused
+  tuple with VLAN 42 traffic), fragmented IPv6 DNS (four native
+  unassigned fragments) and port 502 reuse (two native frames
+  following closure lacked a new SYN). Equal totals can also hide
+  different boundaries. Zeek split the long DNS tuple into eight
+  connections. On DNP3 over UDP Zeek reported 4/19 packets by direction
+  where native and Arkime reported 19/4.
+- A second Zeek pass with checksum validation enabled changed the small
+  Modbus trace from 19 connections with 32 Modbus messages to 35
+  connection rows with no Modbus messages. Zeek warned about possible
+  checksum offload. Capture provenance must settle that question.
+
+## Repeating the comparison
+
+Use the 16 capture files under `fixtures/semantics`, the topology fixture,
+and all four directories under `fixtures/rotated`. For each rotation
+append its numbered members in order with `mergecap -a -F pcap`. Also
+convert the setpoint PCAPNG to classic PCAP with that tool. Compare the
+resulting file on all three sides. This flattens interface metadata and
+precision. Test chain continuity separately on the original files.
+Generate the mixed input with `python3 -m scripts.bench generate mixed.pcap --mib 1`.
+
+The nine public samples come from the [Zeek test traces](https://github.com/zeek/zeek/tree/v9.0.2/testing/btest/Traces).
+The CSV prefixes their stems with `zeek_`. Use `dnp3/dnp3.pcap`,
+`dnp3/dnp3_udp_read.pcap`, `dns/long-connection.pcap`, `http/get.pcap`,
+`http/get_nosyn.pcap`, `ipv6-fragmented-dns.pcap`,
+`modbus/modbusSmall.pcap`, `modbus/modbus-and-non-modbus-p502.pcap`
+and `ntp/ntp.pcap`. Check every source digest before comparing.
+
+Use a new directory per case with a local input of at most 2 MiB and
+32,768 packets. Set CAPTURE and BIN to absolute paths. Use an isolated
+Arkime configuration pointing to its distributed parsers, with one packet
+thread, maxStreams 10000 and a private output directory. The local runs
+used 25-second deadlines, a 64 MiB per-file cap and address-space bounds
+of 512 MiB for native, 1536 MiB for Zeek and 3072 MiB for Arkime.
+
+```sh
+"$BIN/pcap-index" build "$CAPTURE" index --object-key sample --object-version v1 \
+  --source-bytes 2097152 --max-sessions 4096 --work-bytes 33554432 \
+  --sort-memory 2097152 --metadata-records 128 --fragment-bytes 65536 --tcp-provisional-fins 8
+capture --dryrun --tests -q -c "$ARKIME_CONFIG" -n test -r "$CAPTURE" --packetcnt 32768 2>arkime.json
+zeek -C -r "$CAPTURE" LogAscii::use_json=T policy/protocols/conn/community-id-logging policy/protocols/conn/vlan-logging
+```
+
+Read native `sessions.ndjson` and the receipt's assigned and unassigned
+counts. For this Arkime version take each `sessions3[].body` and its
+`header.index._id`. Preserve `rootId` when grouping linked records.
+`--tests` is version-specific. [Dry run](https://arkime.com/settings)
+bypasses database publication. Read Zeek `conn.log` and `modbus.log`
+as JSON lines. Repeat Zeek in a separate directory without `-C` to
+check policy sensitivity. Keep the saved-query and enriched-log
+comparators separate from this offline count audit.
+
+## Capture architecture
+
+Zeek can [read a file or listen on an interface](https://docs.zeek.org/en/current/quickstart.html).
+Its [event engine](https://docs.zeek.org/en/current/about/architecture.html)
+turns packet, session and file analysis into events. Script handlers
+choose what to log. Linux deployments can use
+[AF_PACKET fanout](https://docs.zeek.org/en/current/cluster-setup.html)
+to distribute flows among workers. Zeek's
+[capture loss estimate](https://docs.zeek.org/en/current/scripts/policy/misc/capture-loss.zeek.html)
+uses acknowledgements across gaps. A kernel socket drop counter measures
+something different.
+
+This project already has a [Linux AF_PACKET writer](FFI_LIVE.md) and a
+separate [sealed-file index](../index/CONTRACT.md). The writer requires
+explicit opt-in, captures on one Ethernet interface, uses kernel timestamps,
+enforces packet and file limits, and publishes one closed PCAP with a
+drop summary. The local gate exercises permission denial only. It has no
+continuous rotation, worker fanout or script runtime.
+
+**Recommended next step.** Keep capture independent of analysis. Accept
+closed files from an existing rotating recorder first. Bind each file to
+a capture point, sequence, source digest, original clock and interface
+metadata. Record filter, snap length and drop-counter availability with
+the acquisition receipt. Feed ordered members to the existing
+[chain and catalog](../search/CONTRACT.md), with explicit gaps, a bounded
+queue and a backlog metric. Retain packets for replay. Publish derived
+events to downstream consumers or correlate independent Zeek logs at
+the same observation point. Keep kernel drops, inferred transport gaps
+and missing files separate.
+
+Before adding live workers, rehearse restart, duplicate delivery, a
+missing rotation, clock reversal and a reader slower than the writer.
+Measure the oldest unindexed file and seal-to-search p95 under the
+intended rate. If one ordered consumer cannot keep up, shard independent
+capture points first. Any later flow fanout needs explicit fragment
+ownership, consistent bidirectional assignment and preserved packet
+references across rotation.
