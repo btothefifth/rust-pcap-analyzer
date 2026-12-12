@@ -2,6 +2,11 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Combined range index verification during pinned selection and reduced
+  resident sort slot sizes while retaining spill thresholds.
+- Added [host question adapters](docs/product/QUESTIONS.md), a
+  [movable desktop](docs/product/DEPLOYMENT.md), a [pilot kit](docs/product/PILOT.md)
+  and an optional [service recovery exercise](docs/product/SERVICES.md).
 - Added a [process timeline](docs/product/PROCESS_TIMELINE.md) for Modbus
   observations, register interpretations, readbacks and offline cases.
 - Added [communication topology](docs/product/TOPOLOGY.md) with counts

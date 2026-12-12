@@ -26,6 +26,40 @@ the checkout, ignored files, external build trees and other project storage
 and budget for the build under the [disk ceiling](../../AGENTS.md).
 Build from the checkout root with `cargo build --locked --offline --workspace --bins`.
 
+## Stage a movable Linux desktop
+
+From a trusted checkout, build the default executables with
+`cargo build --locked --offline --workspace --bins --release`. Choose a
+new private directory under an existing parent. Set EXTERNAL_BYTES to the
+other project storage outside the checkout and binary tree. Staging uses
+Git to select tracked Python, schema and web files and copies their working
+bytes. Use a clean checkout. It includes eight executables and the license,
+excludes tests and captures, and limits the payload to 1,024 files and
+512 MiB. A failure can leave an incomplete directory. Start again at a
+new destination.
+
+```sh
+python3 -B -m scripts.stage_desktop /private/desktop --bin target/release --external-bytes "$EXTERNAL_BYTES"
+python3 -B -m scripts.stage_desktop /private/desktop --verify "$MANIFEST_SHA256"
+```
+
+Keep the printed `manifest_sha256` independently. After copying with file
+modes preserved, use a trusted verifier and that digest before running the
+copy. Verification checks the payload inventory, hashes, modes, OS and
+machine type. It cannot authenticate the sender or check system library
+compatibility. On a compatible Linux host with Python 3.11 or newer, run
+from the installed directory. Keep the workspace and sources outside it.
+
+```sh
+cd /private/desktop
+python3 -EBS -m tools.desktop.workspace --workspace /private/investigation --capture-root /private/captures --bin-dir bin init
+python3 -EBS -m tools.desktop.server --workspace /private/investigation --capture-root /private/captures --engine bin/pcap-product --disk-budget 1073741824
+```
+
+The CLI and desktop take turns owning the workspace. The installed backup
+command takes `--bin bin`. The [pilot](PILOT.md) uses the source checkout
+to prepare fixtures. Test a different host independently before rollout.
+
 ## Profile A demo
 
 ```sh
