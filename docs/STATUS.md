@@ -109,6 +109,13 @@ and the fixes made since are in the [CHANGELOG](../CHANGELOG.md).
 
 ## Measured
 
+**Arkime and Zeek.** Offline runs on 22 local inputs and nine public
+Zeek traces agreed on packet totals for 301 of 307 transport tuples.
+See the [measurements, exceptions and capture design](product/OBSERVERS.md).
+On the mixed file, all 13,152 packets matched in order within each
+session across native exports and a local Arkime Viewer. The Linux
+acquisition helper has a denial test. Live throughput remains unmeasured.
+
 **Fuzzing.** All 18 libFuzzer targets ran for one hour each with
 AddressSanitizer, debug assertions and overflow checks: 1.02 billion inputs,
 no crash, timeout or leak. The minimized corpus (10,882 inputs) is checked in
@@ -236,32 +243,91 @@ highest and lowest maxima divided by the highest.
 | 2 | 5508 | 5984 | 5804 | 8.0% |
 | 3 | 5880 | 6068 | 6300 | 6.7% |
 
-The 5% plateau target remains open. All size-matched trials preserved
-packet counts, ledger cuts, published byte counts, spill bytes and peak
-work bytes. The separate one-session check preserved all frames in order
-at 1, 2, 4 and 8 MiB with zero cuts and peaks at or below 3576 KiB.
-The [memory bounds](index/CONTRACT.md#memory) include counts
-whose byte sizes depend on scope. A full process ceiling remains open.
+**Memory target.** Keep 5% as an investigation threshold for growth in
+peak live heap after the workload has reached steady state. Treat
+maximum RSS as a separate operational signal. The original maximum-RSS
+criterion remains open. No process limit was raised. The
+[memory bounds](index/CONTRACT.md#memory) include session counts whose
+byte cost depends on scope. The small CI workload still checks a 10 MiB
+RSS ceiling for the indexer.
 
-**Pinned search and replay at scale.** Three fresh Linux release runs
-per size used one synthetic capture containing one nine-frame Modbus
-exchange and UDP sessions of up to 4096 packets each. The OS cache was
-left alone. These are median wall times for the first operation on each
-new catalog. All trials and repeat reads produced matching output hashes.
+After buffering source reads, glibc memory usage instrumentation on
+the index executable alone reported the following heap peaks. Independent
+runs sampled anonymous RSS from Linux `smaps_rollup` roughly every 5 ms.
+Each RSS value is the median of three sampled high-water marks. Sampling
+can miss short peaks. Neither series includes files in the OS page cache
+outside the process.
 
-| Packets | Ingest | Search | Export nine frames | Replay | Peak child RSS (KiB) |
-|---|---|---|---|---|---|
-| 1 million | 3.67 s | 32 ms | 415 ms | 8.3 ms | 8240 |
-| 10 million | 37.20 s | 114 ms | 3.42 s | 8.2 ms | 19812 |
+| Small input MiB | Requested heap peak in bytes | Anonymous RSS KiB |
+|---|---:|---:|
+| 16 | 1,965,472 | 2,632 |
+| 24 | 2,218,211 | 2,876 |
+| 32 | 2,218,211 | 2,948 |
+| 48 | 2,218,211 | 2,944 |
+| 64 | 2,218,211 | 2,768 |
+| 96 | 2,218,211 | 2,832 |
+| 120 | 2,218,212 | 3,384 |
 
-At ten million packets, checking the range index seal and receipt digest
-together eliminated another 640 MB of logical reads per export. The
-median for nine frames fell from 6.10 to 3.42 seconds. The same comparison
-showed longer ingest (35.08 to 37.20 seconds) and first search (64 to
-114 ms). Repeat search took 64 ms. These wall times include process
-startup and waiting for completion. Host load and timing variation are
-uncontrolled. Full source and index verification still dominate export.
-The reported nearest-rank p95 is the largest of three trials.
+Spilling all three sorts at 16 MiB did not exercise the later peak.
+At 96 MiB the row sort also wrote intermediate runs. From 24 through
+120 MiB the requested peak varied by one byte. The resident footprint
+still varied. The extended scale run gave seven-trial RSS maxima of
+6,104, 6,388, 6,136 and 6,324 KiB at 16, 32, 64 and 96 MiB, a 4.4%
+spread. Yet at 32 MiB alone the peaks ranged from 4,832 to 6,388 KiB.
+A single passing series is weak evidence of repeatability.
+Cumulative requested allocation reached 1.38 GB on the
+64 MiB case. Investigate allocator retention and short-lived packet
+allocations separately before attributing RSS drift to live state.
+Repeat on high-cardinality, fragmented and deeply scoped captures before
+generalizing. The opt-in scale command retains the ramp-up point and
+now includes 96 MiB.
+
+**Pinned search and replay at scale.** On the same Linux x86-64 host,
+three trials per build and size used identical release build flags,
+rotated build order and fresh catalogs. The synthetic file contains
+one nine-frame Modbus exchange and UDP sessions of up to 4096 packets
+each. We left OS caches alone. All seven operation output digests
+agreed between builds and trials at each size. The table gives medians
+on ten million packets. Earlier measurements included a polling delay.
+
+| Build | Ingest s | System CPU s on ingest | Read calls on ingest | First search ms | Repeat ms | Export nine frames s |
+|---|---:|---:|---:|---:|---:|---:|
+| Before combined range verification and compact sort buffers | 35.37 | 4.09 | 20,212,709 | 62.5 | 55.2 | 6.16 |
+| Combined verification and compact buffers | 35.63 | 4.33 | 20,679,253 | 64.2 | 60.2 | 3.37 |
+| Plus buffered capture input | 32.14 | 1.91 | 690,848 | 62.9 | 59.0 | 3.36 |
+
+The smaller merge cache coincided with more reads. The much larger
+cost was already present. Reading a record header and body separately
+required about two system calls per packet. A 64 KiB reader above the
+byte-limited hasher now batches those reads. The extra live heap measured
+exactly 65,536 bytes at 16, 32 and 64 MiB. Ingest peak RSS at ten million
+packets was 20,096 KiB and median replay took 4.8 ms. At one million,
+ingest read calls fell from 2,028,735 to 29,893. Host load varied sharply
+during the smaller trials. Treat timings as local observations.
+Combined verification still saves about 640 MB of logical reads per
+ten-million-packet export.
+
+**Search timing.** In 30 more pinned queries against a compact 2,443-session
+catalog, a second thread watched a Linux process descriptor for child exit.
+Median exit time was 66.0 ms. The Python timed wait reported 114.4 ms on
+those same queries. It polls in intervals up to 50 ms on this host.
+The benchmark now blocks on exit and leaves enforcement to GNU timeout.
+It records child user and system CPU time separately from elapsed time.
+The previous 64 to 114 ms difference is not evidence of a corresponding
+search regression. A fresh query still reads and verifies the entire
+visible projection before applying the transport filter, about 4.16 MB
+and 119 reads here even for one result. The nearest-rank p95 of three
+trials is only the maximum.
+
+**Session count changes search cost.** With 2,451 packets, 186,287
+source bytes and one TCP result held fixed, we changed only the UDP
+source distribution. Median first-query logical reads rose from 44,768
+bytes at two sessions to 502,731 at 246 and 4,622,418 at 2,443.
+Median wall time rose from 9.6 to 25.2 to 73.5 ms in three trials per
+shape on a shared host. This is a separate scaling cost from wait
+overhead. A secondary lookup would need to preserve pinned
+visibility and integrity checks. Compare it with full verification on
+these same inputs before changing the reader.
 
 Build the workspace binaries in release mode. Use Linux with procfs, GNU
 time, timeout, prlimit and over 6 GiB of free scratch. Set EXTERNAL_BYTES

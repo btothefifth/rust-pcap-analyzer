@@ -478,6 +478,25 @@ fn small_sort_memory_spills_and_publishes_the_same_bytes() {
 }
 
 #[test]
+fn source_hash_and_byte_limit_hold_across_buffer_refills() {
+    let root = scratch!("refill");
+    let capture = pcap(&connection(C, S, 7, 2000));
+    assert!(capture.len() > 2 * (64 << 10));
+    let mut c = config("v1");
+    c.max_source_bytes = capture.len() as u64;
+    let indexed = run(&root, "exact", &capture, &c).unwrap();
+    assert_eq!(
+        indexed.receipt.str_at("source.sha256"),
+        sha256::hex(&capture)
+    );
+    assert_eq!(indexed.receipt.dec_at("source.bytes"), c.max_source_bytes);
+    c.max_source_bytes -= 1;
+    let error = run(&root, "over", &capture, &c).err().unwrap();
+    assert_eq!(error.field, "source_bytes");
+    assert_nothing_published(&root.join("over"));
+}
+
+#[test]
 fn a_truncated_or_compressed_capture_publishes_nothing() {
     let root = scratch!("refused");
     let capture = pcap(&connection(C, S, 7, 1));

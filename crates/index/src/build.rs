@@ -825,6 +825,9 @@ fn pass(
     config.object.encode(&mut object)?;
     let mut walk = LayerWalk::new(walk_config(config, sha256::digest(&object.0)));
     let reader = HashReader::new(File::open(source)?, config.max_source_bytes);
+    // Batch record-header and payload reads inside the source limit. A
+    // successful pass runs through EOF, including the hash reader's limit probe.
+    let reader = io::BufReader::with_capacity(64 << 10, reader);
     let mut reader = CaptureReader::new(reader, config.reader_limits(), config.parse_mode)?;
     let mut records = 0u64;
     let mut packets = 0u64;
@@ -868,7 +871,7 @@ fn pass(
         }
         state.flush_ended()
     })();
-    let read = reader.into_inner();
+    let read = reader.into_inner().into_inner();
     result.map_err(|e| read.cause(e))?;
     hook(Step::BeforeFinalize)?;
     let source_bytes = read.bytes_read();

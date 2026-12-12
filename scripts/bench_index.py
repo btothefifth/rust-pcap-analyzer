@@ -247,7 +247,9 @@ def measure(binaries, capture, scratch, only=None, expected=None, *, steady=Fals
 
 def scale(binaries, scratch):
     """Repeat the fixed-capacity experiment independently of the small acceptance gate."""
-    for shape, sizes in (("small", (16, 32, 64)), ("long", (1, 2, 4, 8))):
+    # Keep 16 MiB as a ramp-up control. At 96 MiB the row sort also
+    # encounters an intermediate merge under the same limits.
+    for shape, sizes in (("small", (16, 32, 64, 96)), ("long", (1, 2, 4, 8))):
         for size in sizes:
             with TemporaryDirectory(dir=scratch) as directory:
                 path = Path(directory) / f"{shape}-{size}.pcap"
