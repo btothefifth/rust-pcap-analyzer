@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tools.schemas import Validator
 
-from .common import MAX_DOC, Problem, canonical, check_cancel, digest, read
+from .common import MAX_DOC, Problem, canonical, check_cancel, digest, need, read
 
 RULES = "pcap-evidence.baseline-rules.v1"
 RUN = "pcap-evidence.anomaly-run.v1"
@@ -28,11 +28,6 @@ REASONS = dict(
     write_rate="write_rate_above_threshold",
     process_range="outside_baseline_range",
 )
-
-
-def need(ok, field):
-    if not ok:
-        raise Problem("invalid_request", field, "check_request")
 
 
 class Budget:

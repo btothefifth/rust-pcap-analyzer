@@ -32,7 +32,6 @@ def capture(normal=False):
     c.end("pump")
     if normal:
         return bytes(c.raw)
-    # The last request is both the third write and the only FC23.
     with patch.object(fixture, "CLIENT", bytes([192, 0, 2, 3])):
         c.start("second")
         c.exchange("second", "new", "17006400010007000102009c", "17020064")
@@ -88,7 +87,6 @@ class Baseline(unittest.TestCase):
         self.assertNotRegex(canonical(self.run1).decode(), r"attack|malicious|intent")
 
     def test_synthetic_labels(self):
-        # Independent expected outcomes by feature key for the held-out bin.
         new_peer = baseline.topology_graph.endpoint_id(
             "local",
             dict(section=0, interface=0, vlans=[], tunnel_path=[], link_interface=None),
@@ -110,7 +108,6 @@ class Baseline(unittest.TestCase):
             self.assertEqual(true_positive, 1, feature)
             self.assertEqual(pairs.count((False, True)), 0, feature)
             self.assertEqual(pairs.count((True, False)), 0, feature)
-        # Keep both writes in the comparison bin, exactly at the threshold.
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         src = root / "inputs"
         src.mkdir()
@@ -235,12 +232,14 @@ class Baseline(unittest.TestCase):
             ):
                 self.ws.call("baseline-run", dict(self.request, limits={limit: 0}))
             self.assertEqual(issue.exception.artifact, limit)
-        with patch.object(baseline, "seal", wraps=baseline.seal) as seal:
+        original = baseline.seal
 
-            def cancel(*args):
-                self.ws.native.flag.set()
+        def cancel(path, run):
+            original(path, run)
+            self.assertTrue(path.is_file())
+            self.assertTrue(self.ws.call("cancel", {})["requested"])
 
-            seal.side_effect = cancel
+        with patch.object(baseline, "seal", side_effect=cancel):
             with self.assertRaisesRegex(Problem, "import_cancelled"):
                 self.ws.call("baseline-run", dict(self.request, limits={"alerts": 5}))
         self.assertEqual(set(folder.iterdir()), before)

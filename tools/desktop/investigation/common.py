@@ -39,6 +39,11 @@ class Problem(ValueError):
         return dict(error=self.code, artifact=self.artifact, action=self.action, **self.details)
 
 
+def need(condition, field):
+    if not condition:
+        raise Problem("invalid_request", field, "check_request")
+
+
 def canonical(obj):
     return json.dumps(
         obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False

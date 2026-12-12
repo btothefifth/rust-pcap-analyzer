@@ -151,11 +151,7 @@ class Replay:
             checkpoint("export")
             result = case_writer.replay(native, out, key)
             seal(stage / "replay.json", result)
-            indexes = {
-                r["member"]: data["directory"] / data["runs"][str(r["member"])] / "range-index.bin"
-                for r in export["pins"]["receipts"]
-                if r["source_sha256"]
-            }
+            indexes = case_writer.export_indexes(data, export)
             bundles = case_writer.build(
                 native,
                 out,

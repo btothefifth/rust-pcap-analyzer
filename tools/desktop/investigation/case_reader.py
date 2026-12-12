@@ -323,32 +323,7 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
             warning=casefile.WARNING,
             **extra,
         )
-    except Problem as exc:
-        if (
-            exc.code == "case_mismatch"
-            and exc.details.get("layer") == "inventory"
-            and "/attachments/" in str(exc.artifact)
-        ):
-            from . import archive
-
-            manifest = document(archive.decode(raw), "manifest.json")
-            for i, item in enumerate(manifest.get("findings", [])):
-                if isinstance(item, dict) and isinstance(item.get("extensions"), dict):
-                    for kind in ("correlation", "baseline"):
-                        ids = item["extensions"].get(kind)
-                        if isinstance(ids, list) and any(
-                            exc.artifact == f"findings/{i}/attachments/{sha}" for sha in ids
-                        ):
-                            closure._unsupported({kind})
-        if (
-            exc.code == "case_mismatch"
-            and exc.details.get("layer") == "inventory"
-            and str(exc.artifact).endswith("/model.json")
-        ):
-            from . import archive
-
-            if "timeline.json" in archive.decode(raw):
-                closure._unsupported({"map"})
+    except Problem:
         raise
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError) as error:
         raise Problem("invalid_case", "manifest.json", "check_package", layer="manifest") from error

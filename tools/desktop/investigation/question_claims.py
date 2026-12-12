@@ -64,7 +64,6 @@ def evidence(workspace, snapshot, inputs, rows, checkpoint):
             model = next(
                 (i for i in bundle["interpretations"] if i["field_references"][0] == ref), None
             )
-            # Only decoded values and original coordinates leave the evidence reader.
             item = dict(
                 row=row["id"],
                 bundle_sha256=row["bundle_sha256"],
@@ -102,9 +101,6 @@ def evidence(workspace, snapshot, inputs, rows, checkpoint):
 
 
 def _chain(rows, root):
-    # Optional flat v1 graph supplied with a citation. It may describe a
-    # reference, never add it to the trusted set. Check depth without recursion
-    # over unbounded input or repeatedly walking shared subgraphs.
     if not isinstance(rows, list) or not 1 <= len(rows) <= 4096:
         raise ValueError
     refs = derivations._References(rows, {}).refs
@@ -276,8 +272,6 @@ def verifier(workspace, snapshot, inputs, checkpoint):
             if job_key.envelope(snapshot, d, item["session"])["key"] == key
         ]
         if basis == "source_records":
-            # The pairing reason can depend on records beyond the displayed
-            # value and address. Include every original span of this bundle.
             folder = workspace.repo.path / "results" / checked(key)
             (bundle,) = [
                 b

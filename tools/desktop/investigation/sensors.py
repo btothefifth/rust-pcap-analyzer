@@ -5,9 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import closure, retention, sensor_groups, sensor_observations, snapshots
-from .common import Problem, canonical, checked, digest, read, seal, sync
+from .common import Problem, canonical, checked, digest, need, read, seal, sync
 from .repository import file_hash
-from .sensor_groups import CLOCK, PROFILE, RESULT, Budget, need, validate
+from .sensor_groups import CLOCK, PROFILE, RESULT, Budget, validate
 
 OPERATIONS = {"correlate-sensors", "sensor-correlation", "delete-sensor-correlation"}
 KINDS = {CLOCK: "clock_model", PROFILE: "correlation_profile", RESULT: "correlation_result"}
@@ -94,8 +94,6 @@ def operate(workspace, op, request):
         decisions = retention.decisions(
             repo.path, [(KINDS[d["schema"]], digest(d)) for d in _documents(result)]
         )
-        # Models and the profile are embedded in each result. A shared model
-        # also survives cleanup through the separately pinned result.
         if decisions["correlation_result", digest(result)]["holders"]:
             return dict(
                 outcome="retained_pinned_by_case",

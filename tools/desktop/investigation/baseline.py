@@ -20,8 +20,8 @@ from . import (
     timeline_service,
     topology_graph,
 )
-from .baseline_rules import RUN, SCHEMAS, Budget, evaluate, need, validate
-from .common import Problem, canonical, checked, digest, read, seal, sync
+from .baseline_rules import RUN, SCHEMAS, Budget, evaluate, validate
+from .common import Problem, canonical, checked, digest, need, read, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {"baseline-run", "baseline-open", "baseline-diff", "baseline-evict", "baseline-review"}
@@ -97,9 +97,7 @@ def _observations(inputs, report, search):
         ):
             value = mapped["value"]
             model = {k: mapped[k] for k in ("map_id", "map_sha256", "version", "name", "unit")}
-        # Job and case exports have different manifest pins. Wire references
-        # survive that change. Pairing and derived address references do not.
-        refs = sorted(
+        wire_references = sorted(
             {
                 row[k]
                 for k in (
@@ -121,7 +119,7 @@ def _observations(inputs, report, search):
             flow=event["flow"],
             transaction=event["transaction"],
             analysis_key=row["analysis_key"],
-            references=refs,
+            references=wire_references,
             pairing_status=row["pairing_status"],
             bundle_sha256=row["bundle_sha256"],
         )
@@ -320,7 +318,7 @@ def operate(workspace, op, request):
 def _bind(run, link, choice, bundle):
     need(choice.keys() == {"run", "alert"} and checked(choice["run"]) == run["run"], "run")
     need(link["snapshot"] == run["basis"]["snapshot"], "snapshot")
-    refs = {r["sha256"] for r in bundle["references"]}
+    wire_references = {r["sha256"] for r in bundle["references"]}
     alert = checked(choice["alert"])
     matches = [
         e
@@ -332,7 +330,7 @@ def _bind(run, link, choice, bundle):
         and int(bundle["transaction"]) == e["transaction"]
         and bundle["pairing"]["status"] == e["pairing_status"]
         and e["references"]
-        and set(e["references"]) <= refs
+        and set(e["references"]) <= wire_references
     ]
     need(matches and bundle["protocol"] == "modbus", "alert")
 

@@ -5,7 +5,7 @@ import time
 from collections import defaultdict
 from itertools import combinations
 
-from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
+from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need
 
 CLOCK = "pcap-evidence.clock-model.v1"
 PROFILE = "pcap-evidence.correlation-profile.v1"
@@ -20,11 +20,6 @@ MAXIMUM = dict(
     comparisons=2_000_000,
 )
 DEFAULTS = dict(MAXIMUM, groups=4096, state_bytes=64 << 20, time_ms=60000)
-
-
-def need(ok, field):
-    if not ok:
-        raise Problem("invalid_request", field, "check_request")
 
 
 class Budget:
@@ -215,8 +210,8 @@ def visibility(view, basis, scope, sessions, interval, clock, window):
             if row["packet_scope"] != scope:
                 continue
         elif row["reason"] != "chain_gap" and row["metric"] != "time":
-            # The receipt repeats scoped diagnostics at member and capture-point levels.
-            if all("session" in link for link in row["links"]):
+            repeated_session_diagnostic = all("session" in link for link in row["links"])
+            if repeated_session_diagnostic:
                 continue
         at = row["bin_start_ns"]
         if at not in (None, "unknown_time"):
@@ -271,14 +266,12 @@ def _pair(left, right, window, cap, budget):
     for b in right:
         buckets[b["key_sha256"]].append(b)
     matches = defaultdict(list)
-    seen = set()
     degrees = defaultdict(int)
     for a in left:
         partners = []
         for b in buckets[a["key_sha256"]]:
             budget.compare()
             if _within(a, b, window):
-                seen.add(b["id"])
                 degrees[b["id"]] += 1
                 if len(partners) <= cap:
                     budget.retain([a["id"], b["id"]])
@@ -289,13 +282,11 @@ def _pair(left, right, window, cap, budget):
             yield [a], [], False, False
     by_id = {b["id"]: b for b in right}
     for ids, anchors in matches.items():
-        # Cap the neighborhood on either side. Never combine two different
-        # truncated neighborhoods into a definitive candidate claim.
         overflow = len(ids) > cap or any(degrees[k] > cap for k in ids)
         ambiguous = len(ids) > 1 or any(degrees[k] > 1 for k in ids)
         yield anchors[:cap], [by_id[k] for k in ids[:cap]], overflow, ambiguous
     for b in right:
-        if b["id"] not in seen:
+        if b["id"] not in degrees:
             yield [], [b], False, False
 
 
@@ -332,8 +323,6 @@ def build(profile, observations, views, models, budget):
                     and basis != "session"
                     and present["key_sha256"] not in keys[other]
                 ):
-                    # A counterpart conversation without this packet is evidence
-                    # of partial visibility. Tuple reuse alone is insufficient.
                     for candidate in local[other][present["conversation"]]:
                         budget.compare()
                         if (

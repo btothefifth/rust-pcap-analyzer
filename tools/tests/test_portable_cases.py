@@ -16,6 +16,15 @@ from tools.tests.native import binary
 
 
 class Cases(unittest.TestCase):
+    def test_malformed_claims_do_not_mask_missing_members(self):
+        name = "findings/0/attachments/" + "1" * 64
+        _, raw = casefile.encode(dict(schema=casefile.SCHEMA, findings=42), {name: b"abc"})
+        files = archive.decode(raw)
+        del files[name]
+        with self.assertRaisesRegex(Problem, "case_mismatch") as err:
+            case_reader.verify(archive.encode(files))
+        self.assertEqual(err.exception.artifact, name)
+
     @classmethod
     def setUpClass(cls):
         cls.base = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))

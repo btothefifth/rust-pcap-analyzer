@@ -29,13 +29,15 @@ def _packets(data):
     return rows
 
 
-def _verify(read, sample, identity):
+def _verify(read, sample, session):
+    identity = session["identity"]
     raw = read(sample["export"])
     metadata = read(sample["manifest"])
     doc = load_json(metadata)
     if not (
         doc["schema"] == "pcap-evidence.session-export-manifest.v1"
         and doc["verification"] == "record_verified"
+        and doc["pins"]["capture_point"] == session["capture_point"]
         and doc["sessions"] == [identity]
         and doc["sha256"] == sha256(raw).hexdigest()
         and unsigned(doc["bytes"]) == len(raw)
@@ -62,8 +64,9 @@ def _verify(read, sample, identity):
         previous = coord
         digest_hex(o["record_sha256"])
         required[coord] = (o, p)
-    if not required:
-        raise ValueError("empty sample")
+    counts = Counter(n for n, _ in required)
+    if not required or counts != Counter(session["members"]):
+        raise ValueError("missing or extra session frames")
     for member in sorted({n for n, _ in required}):
         source = read(sample["sources"][str(member)])
         if sha256(source).hexdigest() != pins[member]["source_sha256"]:
@@ -93,9 +96,9 @@ def _raw(p):
     return dict(frame=p.frame, ticks=str(p.ticks), resolution=p.resolution, offset_seconds=p.offset)
 
 
-def compare(read, sample, identity):
+def compare(read, sample, session):
     try:
-        native, manifest = _verify(read, sample, identity)
+        native, manifest = _verify(read, sample, session)
     except (ValueError, KeyError, TypeError, OSError):
         return dict(status="failed_provenance")
     external = _packets(read(sample["pcap"]))
@@ -139,8 +142,8 @@ def compare(read, sample, identity):
                 )
         return dict(result, status="different", differences=diffs)
     if original != observed:
-        # Multiple copies in the same bucket can have different raw timestamps.
-        def clocks(rows):
+
+        def raw_packet_timestamps(rows):
             return [
                 dict(_raw(p), packet_sha256=_key(p)[0], original_length=p.original_length)
                 for p in rows
@@ -149,7 +152,7 @@ def compare(read, sample, identity):
         return dict(
             result,
             status="matched_after_normalization",
-            native_clock=clocks(native),
-            arkime_clock=clocks(external),
+            native_clock=raw_packet_timestamps(native),
+            arkime_clock=raw_packet_timestamps(external),
         )
     return dict(result, status="matched")

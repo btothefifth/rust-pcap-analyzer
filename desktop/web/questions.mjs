@@ -1,4 +1,3 @@
-// Optional offline adapter. No operation runs when the snapshot changes.
 import {StaleResponse} from './state.mjs';
 import {button, el, facts, jsonPreview} from './ui.mjs';
 import {transactionPages} from './witnesses.mjs';

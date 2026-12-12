@@ -375,10 +375,21 @@ class Questions(unittest.TestCase):
         ask = dict(tool="request_replay", arguments=link)
         with patch.object(question.Fake, "plan", return_value=canonical([ask])):
             self.assertIn("replay_jobs", ws.call("question", req)["reasons"])
+
+    def test_one_enabled_replay_creates_a_queued_job(self):
+        ws, req = workspace(self.root / "queue", SEARCH)
+        pin = req["snapshot"]
+        link = ws.call("query", dict(snapshot=pin))["sessions"][0]["link"]
+        ask = dict(tool="request_replay", arguments=link)
+        invalid = dict(ask, arguments=dict(link, session=OTHER))
         enabled = question.Session(ws, req, replay_jobs=1)
-        enabled._call(dict(ask, arguments=dict(link, session=OTHER)))
-        self.assertIn("argument_out_of_scope", enabled.answer["reasons"])
-        enabled._call(ask)
-        self.assertEqual(enabled.answer["calls"][-1]["status"], "ok")
-        with self.assertRaisesRegex(question._Stop, "replay_jobs"):
-            enabled._call(ask)
+        with patch.object(question.Fake, "plan", return_value=canonical([invalid, ask, ask])):
+            result = enabled.run()
+        self.assertEqual(result["reasons"], ["argument_out_of_scope", "replay_jobs"])
+        self.assertEqual([c["status"] for c in result["calls"]], ["refused", "ok", "refused"])
+        job = question.job_key.envelope(
+            enabled.snapshot, enabled.inputs[link["input"]], link["session"]
+        )
+        status = ws.call("job-status", dict(key=job["key"], snapshot=pin))
+        self.assertEqual(status["state"], "queued")
+        self.assertEqual(status["attempts"], 0)

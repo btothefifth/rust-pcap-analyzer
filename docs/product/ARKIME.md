@@ -56,8 +56,10 @@ The session match uses both endpoints, protocol, the first timestamp floored
 to milliseconds and all supplied scope components. The report keeps every
 candidate when time precision or missing scope prevents a unique match.
 Two independent roots competing for the same native identity stay unresolved.
-A long Arkime record spanning distinct native identities needs manual review.
-Only explicitly linked documents form a split. To compare decoded fields,
+A linked root with several documents and one native identity is a split.
+A merged root requires one unique native start for each distinct document
+start, identical scope and nonoverlapping native intervals. A single long
+record spanning distinct sessions still needs manual review. To compare decoded fields,
 include `native_fields` keyed by native identity with the corresponding flat
 `modbus.*` or `dnp3.*` fields. Missing fields and unequal values are separate
 outcomes. CSV fields outside the normalized tuple and time columns are text.

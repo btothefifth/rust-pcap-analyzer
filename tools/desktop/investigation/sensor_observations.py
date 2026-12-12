@@ -141,17 +141,12 @@ def _frames(data, budget):
 
 
 def _transactions(workspace, snapshot, data, session):
-    # Produce the same bundle a case can cite, without mutating the replay cache.
     pin = digest(snapshot)
     with TemporaryDirectory(dir=workspace.repo.path) as folder:
         out = Path(folder) / "export"
         out.mkdir()
         manifest = drilldown.export(workspace.native, data, session, pin, out)
-        indexes = {
-            r["member"]: data["directory"] / data["runs"][str(r["member"])] / "range-index.bin"
-            for r in manifest["pins"]["receipts"]
-            if r["source_sha256"]
-        }
+        indexes = case_writer.export_indexes(data, manifest)
         bundles = case_writer.build(
             workspace.native,
             out,
@@ -191,14 +186,19 @@ def collect(workspace, snapshot, key, data, basis, aliases, clock, budget):
     budget.retain(report)
     rows = []
     sessions = defaultdict(list)
-    extents = []
+    capture_extent = None
     excluded = Counter()
     conversations = {}
     related = defaultdict(list)
     for row, packet, origin, stamp in _frames(data, budget):
         interval, _ = normalize(clock, [stamp])
         if interval:
-            extents.extend([int(interval["start_ns"]), int(interval["end_ns"])])
+            lo, hi = int(interval["start_ns"]), int(interval["end_ns"])
+            capture_extent = (
+                (lo, hi)
+                if capture_extent is None
+                else (min(capture_extent[0], lo), max(capture_extent[1], hi))
+            )
         if not row:
             excluded["unassigned"] += 1
             continue
@@ -213,7 +213,8 @@ def collect(workspace, snapshot, key, data, basis, aliases, clock, budget):
         budget.check()
         s = items[-1][0]
         scope = s["scope"]
-        scope_key = aliases.get((point, digest(scope)), digest(scope))
+        scope_sha = digest(scope)
+        scope_key = aliases.get((point, scope_sha), scope_sha)
         endpoints = sorted([s["initiator"], s["responder"]], key=canonical)
         conversation = digest([scope_key, s["protocol"], endpoints])
         conversations[conversation] = scope
@@ -298,7 +299,7 @@ def collect(workspace, snapshot, key, data, basis, aliases, clock, budget):
     view = dict(
         rows=report["rows"],
         bin_ns=report["receipt"]["bin_ns"],
-        extent=(min(extents), max(extents)) if extents else None,
+        extent=capture_extent,
         conversations=conversations,
         sessions=related,
     )

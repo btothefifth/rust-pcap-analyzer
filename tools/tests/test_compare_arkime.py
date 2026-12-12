@@ -98,6 +98,32 @@ class Saved(unittest.TestCase):
         self.q["samples"] = {self.sid: self.sample}
         return self.sessions()[0]["packets"]
 
+    def test_merged_root_requires_disjoint_unique_starts(self):
+        self.rows.append(
+            dict(
+                self.rows[0],
+                id="b",
+                rootId="a",
+                firstPacket=1700000000020,
+                lastPacket=1700000000040,
+            )
+        )
+        self.parts.append(
+            dict(
+                self.parts[0],
+                identity="e" * 64,
+                first_timestamp_ns="1700000000020000000",
+                last_timestamp_ns="1700000000040000000",
+            )
+        )
+        self.assertEqual(self.sessions()[0]["status"], "merged")
+        self.parts[0]["last_timestamp_ns"] = "1700000000020000001"
+        self.assertEqual(self.sessions()[0]["status"], "unresolved")
+
+    def test_export_cannot_omit_a_session_member(self):
+        self.parts.pop()
+        self.assertEqual(self.packets_result(self.raw)["status"], "failed_provenance")
+
     def test_rotation_exact_manifest_and_schema(self):
         self.assertEqual(self.packets_result(self.raw)["status"], "matched")
         row = self.sessions()[0]

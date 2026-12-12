@@ -11,7 +11,7 @@ from unittest.mock import patch
 from scripts import fixture_builder as fixture
 from scripts.make_rotated_fixtures import sized
 from scripts.make_semantic_fixtures import adu, handshake, tcp
-from tools.desktop.investigation import archive, case_reader, casefile, retention
+from tools.desktop.investigation import archive, case_reader, casefile, retention, sensors
 from tools.desktop.investigation import sensor_groups as groups
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.workspace import Workspace
@@ -130,7 +130,10 @@ class Sensors(unittest.TestCase):
 
     def test_comparison_and_cases(self):
         self.pair()
-        for basis, count in zip(groups.BASES, [1, 6, 6, 1], strict=True):
+        by_basis = {}
+        for basis, count in dict(
+            session=1, ip_packet_exact=6, transport_segment=6, transaction=1
+        ).items():
             result = self.compare(basis)
             self.assertEqual([g["status"] for g in result["groups"]], ["candidate"] * count)
             self.assertEqual(result, self.compare(basis))
@@ -141,6 +144,10 @@ class Sensors(unittest.TestCase):
             self.assertEqual(group["order"], "order_unknown")
             self.assertEqual(a["normalized"], b["normalized"])
             self.check_schema(result)
+            by_basis[basis] = result
+        result = by_basis["transaction"]
+        group = result["groups"][0]
+        a, b = group["members"]
         version = result["version"]
         choice = dict(link=a["link"], correlation=dict(version=version, group=group["id"]))
         case = self.call(
@@ -294,16 +301,19 @@ class Sensors(unittest.TestCase):
         self.assertEqual(self.compare()["groups"][0]["status"], "candidate")
 
     def test_no_address_translation_or_tuple_reuse(self):
-        def datagram(host):
+        def datagram(host, payload=b"test"):
             client = bytes([192, 0, 2, host])
             server = bytes([192, 0, 2, 9])
-            udp = fixture.udp(b"test", client, server, 1200, 1201)
+            udp = fixture.udp(payload, client, server, 1200, 1201)
             return fixture.ethernet(fixture.ipv4(udp, 17, client, server))
 
-        self.pair(first=[datagram(1), datagram(2)], other=[datagram(3)] * 2)
+        self.pair(
+            first=[datagram(1), datagram(2), datagram(4)],
+            other=[datagram(4, b"longer"), datagram(3), datagram(3)],
+        )
         for basis in ("session", "transport_segment", "ip_packet_exact"):
             rows = self.compare(basis)["groups"]
-            self.assertGreaterEqual(len(rows), 3)
+            self.assertEqual(len(rows), 5 if basis == "session" else 6)
             self.assertTrue(all(g["status"] == "no_candidate" for g in rows))
 
     def test_routed_header_difference(self):
@@ -328,17 +338,24 @@ class Sensors(unittest.TestCase):
 
     def test_cancel_and_tamper(self):
         self.pair()
+        original = sensors.seal
+
+        def cancel(path, result):
+            original(path, result)
+            self.assertTrue(path.is_file())
+            self.assertTrue(self.call("cancel", {})["requested"])
+
         with (
-            patch.object(
-                groups, "check_cancel", side_effect=Problem("cancelled", "sensor", "retry")
-            ),
-            self.assertRaises(Problem),
+            patch.object(sensors, "seal", side_effect=cancel),
+            self.assertRaisesRegex(Problem, "import_cancelled"),
         ):
             self.compare()
-        self.assertFalse((self.ws.repo.path / "correlations").exists())
+        folder = self.ws.repo.path / "correlations"
+        self.assertEqual(list(folder.iterdir()), [])
         path = next(self.ws.repo.path.glob("work/*/sources/1.pcap"))
         data = path.read_bytes()
         path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
-        with self.assertRaises(Problem):
+        with self.assertRaisesRegex(Problem, "identity_mismatch") as issue:
             self.compare()
-        self.assertFalse((self.ws.repo.path / "correlations").exists())
+        self.assertEqual(issue.exception.artifact, "sensor_record")
+        self.assertEqual(list(folder.iterdir()), [])

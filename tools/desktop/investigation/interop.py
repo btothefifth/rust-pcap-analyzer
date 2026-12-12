@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import drilldown, job_key, replay, semantic_search, snapshots, transaction_rows
-from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, sync
+from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need, sync
 from .repository import file_hash
 
 LINK = "pcap-evidence.evidence-link.v1"
@@ -24,11 +24,6 @@ MAXIMA = dict(
     output_bytes=MAX_DOC,
     comparisons=2_000_000,
 )
-
-
-def need(condition, field):
-    if not condition:
-        raise Problem("invalid_request", field, "check_request")
 
 
 class Limits:
@@ -98,10 +93,13 @@ def projected(workspace, snapshot, data, session):
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     job = job_key.envelope(snapshot, data, session)
-    if not (workspace.repo.path / "results" / job["key"]).exists():
-        return job, None, None, None
     service = replay.Replay(workspace, read_only=True)
-    manifest, result = service.read_verified(job)
+    try:
+        manifest, result = service.read_verified(job)
+    except Problem as error:
+        if error.code == "cache_entry_missing":
+            return job, None, None, None
+        raise
     return job, digest(manifest), transaction_rows.build(result, data), result["bundles"]
 
 

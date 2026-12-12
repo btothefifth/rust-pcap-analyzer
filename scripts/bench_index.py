@@ -96,7 +96,6 @@ def _check_counts(receipt, expected, published, steady):
         max(0, expected["sessions"] - 256) if steady else 0,
     ):
         raise ValueError(f"index counts {seen} disagree with generator {expected}")
-    # Fixed object identity, classic PCAP header, untagged fixture endpoints.
     per_row = 1536 if expected["shape"] == "mixed" else 1152
     maximum = (
         256

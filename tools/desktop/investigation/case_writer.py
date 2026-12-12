@@ -22,6 +22,14 @@ def replay(call, out, pin):
     return call("pcap-session", "replay-session", out, "--snapshot", pin, *drilldown.LIMITS)
 
 
+def export_indexes(data, manifest):
+    return {
+        r["member"]: data["directory"] / data["runs"][str(r["member"])] / "range-index.bin"
+        for r in manifest["pins"]["receipts"]
+        if r["source_sha256"]
+    }
+
+
 def build(call, out, pin, indexes, model=None, omit=False, point="local"):
     flags = []
     for n, path in sorted(indexes.items()):

@@ -278,6 +278,15 @@ class Interop(unittest.TestCase):
             self.ingest(path="https://invalid")
         self.assertEqual(self.row(interface="unknown")["reason"], "interface_unmapped")
 
+    def test_reader_stops_before_decoding_excess_rows(self):
+        for fmt in ("ndjson", "csv"):
+            header = dict(query=dict(fields=["id"]))
+            raw = interop_export.encode(header, [dict(id=1)], fmt) + b"invalid\n"
+            limits = interop.Limits(dict(limits=dict(rows=1)), self.ws.native.flag)
+            with self.subTest(fmt=fmt), self.assertRaisesRegex(Problem, "interop_limit") as err:
+                interop_export.decode(raw, fmt, limits)
+            self.assertEqual(err.exception.artifact, "rows")
+
     def test_v1_reader_refuses_closure_claim(self):
         doc = self.export(kinds=["session"])
         doc["case_dependency_closure"] = True

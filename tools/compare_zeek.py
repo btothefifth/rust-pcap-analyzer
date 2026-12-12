@@ -2,7 +2,6 @@
 
 import argparse
 import hashlib
-import json
 import re
 import sys
 from collections import Counter, defaultdict
@@ -15,7 +14,8 @@ from tools.desktop.investigation import job_key, replay, semantic_search, transa
 from tools.desktop.investigation.common import Problem, canonical, checked, digest, read
 from tools.desktop.investigation.repository import Repository
 from tools.desktop.storage import StorageDenied, census
-from tools.research.contract import decode_json, safe_file
+from tools.research.contract import safe_file
+from tools.saved_logs import saved_log
 from tools.schemas import Validator
 from tools.zeek_scope import mismatch
 
@@ -54,7 +54,6 @@ def validate(contract):
     expected = {f"{log}.{name}" for log, fields in FIELDS.items() for name in fields}
     _need(contract["fields"].keys() == expected, "unknown or missing contract field")
     for name, item in contract["fields"].items():
-        # No deployment inventory or authenticated deployment evidence exists here.
         _need(item["category"] in ("missing", "different"), "unproven mapping")
         log, key = name.split(".")
         if key in COMPARE[log]:
@@ -174,10 +173,7 @@ def _decimal(value):
 
 
 def _parse(raw, log):
-    # Reuse the strict duplicate, depth and node checks. Parse fractions again
-    # with Decimal so a Unix timestamp never passes through binary rounding.
-    decode_json(raw, MAX_LINE)
-    obj = json.loads(raw, parse_float=_decimal)
+    obj = saved_log(raw, MAX_LINE, _decimal)
     _need(
         isinstance(obj, dict) and isinstance(obj.get("uid"), str) and 0 < len(obj["uid"]) <= 128,
         "missing uid",

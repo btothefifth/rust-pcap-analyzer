@@ -19,9 +19,7 @@ ORACLE_BYTES = 128 << 10
 WORKSPACE_BYTES = 320 * MIB
 JOB_LIMITS = dict(max_bytes=8 * MIB, timeout_ms=30_000)
 DISK_CEILING = 200_000_000_000
-# Includes input copies, sender, receiver, two restored workspaces, separate
-# versioned objects, reindex scratch and headroom for small file allocation.
-RESERVE = 2 << 30
+MIGRATION_SCRATCH_RESERVE = 2 << 30
 FIXTURES = ROOT / "fixtures/rotated"
 
 
@@ -61,8 +59,10 @@ def preflight(binary, temporary, external):
     for flags in ("-sb", "-sB1"):
         output = subprocess.check_output(["du", flags, *roots], timeout=60)
         used = max(used, external + sum(int(row.split()[0]) for row in output.splitlines()))
-    require(used + RESERVE < DISK_CEILING, "disk_budget", "project")
-    require(shutil.disk_usage(temporary).free > RESERVE, "disk_budget", "temporary")
+    require(used + MIGRATION_SCRATCH_RESERVE < DISK_CEILING, "disk_budget", "project")
+    require(
+        shutil.disk_usage(temporary).free > MIGRATION_SCRATCH_RESERVE, "disk_budget", "temporary"
+    )
     return used
 
 
@@ -181,7 +181,6 @@ def demonstrate(root, binary, extra=None):
         extra(ws, findings)
     request = dict(snapshot=pin, selections=findings, include_raw_bytes=True)
     case = call("case-export", request)
-    # Give the receiver only the package. The sender's sources are outside its capture root.
     inbox = root / "inbox"
     inbox.mkdir()
     shutil.copyfile(root / "source" / case["file"], inbox / "case.zip")
@@ -201,7 +200,7 @@ def demonstrate(root, binary, extra=None):
         "case_mismatch",
         case["manifest_sha256"],
     )
-    require(census(root).bytes <= RESERVE, "disk_budget", "demo")
+    require(census(root).bytes <= MIGRATION_SCRATCH_RESERVE, "disk_budget", "demo")
     report = dict(
         profile="native",
         previous=first,

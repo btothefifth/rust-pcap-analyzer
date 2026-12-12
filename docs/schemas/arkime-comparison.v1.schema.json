@@ -26,7 +26,7 @@
             "type": "object",
             "required": ["status"],
             "properties": {
-              "status": {"enum": ["matched", "only_in_arkime", "only_here", "unresolved", "split", "range_semantics", "outside_window", "missing_time", "unresolved_relative_time", "check_bounding"]},
+              "status": {"enum": ["matched", "only_in_arkime", "only_here", "unresolved", "split", "merged", "range_semantics", "outside_window", "missing_time", "unresolved_relative_time", "check_bounding"]},
               "candidates": {"type": "array", "items": {"type":"string","pattern":"^[0-9a-f]{64}$"}},
               "packets": {
                 "type": "object",

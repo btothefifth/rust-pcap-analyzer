@@ -187,7 +187,6 @@ def copy_file(source, target, row):
 
 
 def generation(path):
-    # A local generation guard in addition to the native store's immutable version token.
     stat = path.stat()
     return digest([stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns])
 
@@ -292,7 +291,6 @@ def map_objects(ws, destination, manifest):
             )
             compare_reindex(run, fresh)
             continue
-        # Native sync consults the existing ledger and never advances the cursor.
         search(ws, data, "sync", data["directory"] / "sources")
         for item, _ in objects(data):
             entry = mappings[digest(item["object"])]
@@ -308,7 +306,6 @@ def map_objects(ws, destination, manifest):
                 loc["version"],
                 mapped_path(destination, entry),
             )
-            # The native row references a separate single-object binary manifest.
             expected = dict(
                 mapping, migration_manifest_sha256=checked(actual["migration_manifest_sha256"])
             )

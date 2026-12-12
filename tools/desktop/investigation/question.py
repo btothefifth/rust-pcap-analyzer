@@ -10,6 +10,7 @@ from tools.research.contract import decode_json
 
 from . import job_key, quality, question_claims, replay, semantic_search, topology, topology_graph
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, read
+from .common import need as _need
 
 OPERATIONS = {"question", "question-preview"}
 SCHEMA = "pcap-evidence.investigation-answer.v1"
@@ -27,11 +28,6 @@ TOOLS = {
 
 class _Stop(Exception):
     """Stop without publishing a completion. Carry only static reason codes."""
-
-
-def _need(ok, field):
-    if not ok:
-        raise Problem("invalid_request", field, "check_request")
 
 
 def _matches(model, point, scope):
@@ -149,8 +145,6 @@ class Session:
     """Host policy and provider are injected locally, never loaded from JSON."""
 
     def __init__(self, workspace, request, *, replay_jobs=0):
-        # Keep verification local to this request. It must never quarantine a
-        # corrupt result or repair a missing cache anchor as normal replay does.
         self.workspace = SimpleNamespace(
             repo=workspace.repo,
             native=workspace.native,

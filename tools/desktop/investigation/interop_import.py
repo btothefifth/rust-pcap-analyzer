@@ -1,17 +1,18 @@
 """Bounded saved metadata adapters and scope-aware session matching."""
 
 import hashlib
-import json
+import io
 import re
 from collections import Counter, defaultdict
 from ipaddress import ip_address
 
 from tools import arkime, zeek_scope
 from tools.research.contract import decode_json
+from tools.saved_logs import saved_log
 
 from . import semantic_search, views
-from .common import MAX_DOC, Problem, canonical, confined, digest
-from .interop import link, need, publish
+from .common import MAX_DOC, Problem, canonical, confined, digest, need
+from .interop import link, publish
 
 OBSERVATION = "pcap-evidence.external-observation.v1"
 MAP = "pcap-evidence.sensor-map.v1"
@@ -116,7 +117,7 @@ def _scope(row, binding):
     return result
 
 
-def observation(raw, origin, request, bindings):
+def observation(raw, origin, request, bindings, map_sha):
     ark = request["system"] == "arkime"
     supported = (ark and request["version"] == "7" and request["log"] == "sessions") or (
         request["system"] == "zeek"
@@ -183,8 +184,6 @@ def observation(raw, origin, request, bindings):
     binding = bindings.get(_text(sensor), {}) if sensor is not None else {}
     scope = _scope(row, binding)
     if scope is None and not binding:
-        # A local interface cannot be inferred without a sensor binding. Suggestions
-        # still compare the other stated dimensions and never become links.
         partial = dict(row, scope=dict(row.get("scope", {})))
         partial.pop("interface", None)
         partial["scope"].pop("interface", None)
@@ -202,7 +201,7 @@ def observation(raw, origin, request, bindings):
         precision_ns=str(precision),
         tolerance_ns=request.get("tolerance_ns", 0),
         packet_count=count,
-        sensor_map_sha256=digest(request["sensor_map"]),
+        sensor_map_sha256=map_sha,
     )
     item.update(basis=basis, status="no_candidate", reason=None)
     if scope is None and binding:
@@ -225,7 +224,7 @@ def _index(inputs):
     return index
 
 
-def _match(workspace, inputs, index, bindings, item, limits):
+def _match(workspace, inputs, index, bindings, item, limits, known_point):
     if item["reason"]:
         return
     basis = item["basis"]
@@ -298,13 +297,7 @@ def _match(workspace, inputs, index, bindings, item, limits):
         item["reason"] = "sensor_unmapped"
     elif item["candidates"]:
         item["status"] = "linked" if len(item["candidates"]) == 1 else "ambiguous"
-    elif not valid and (
-        any(d["entry"]["capture_point"] == mapped for d in inputs.values())
-        or any(
-            workspace.repo.dataset(v)["entry"]["capture_point"] == mapped
-            for v in workspace.repo.load()["inputs"].values()
-        )
-    ):
+    elif not valid and known_point(mapped):
         item["reason"] = "outside_snapshot"
     elif excluded["community_id_disagrees"]:
         item["reason"] = "community_id_disagrees"
@@ -313,9 +306,7 @@ def _match(workspace, inputs, index, bindings, item, limits):
 
 
 def _parse(raw):
-    # Preflight structure and duplicate keys, then retain decimal lexemes exactly.
-    decode_json(raw, MAX_DOC)
-    return json.loads(raw, parse_float=str)
+    return saved_log(raw, MAX_DOC, str)
 
 
 def ingest(workspace, inputs, request, limits):
@@ -349,13 +340,27 @@ def ingest(workspace, inputs, request, limits):
         rows = obj["data"] if isinstance(obj, dict) else obj
         need(isinstance(rows, list), "records")
     else:
-        rows = (_parse(line) for line in raw.splitlines() if line.strip())
+        rows = (_parse(line) for line in io.BytesIO(raw) if line.strip())
+    map_sha = digest(request["sensor_map"])
+    current = None
+
+    def known_point(point):
+        nonlocal current
+        if any(d["entry"]["capture_point"] == point for d in inputs.values()):
+            return True
+        if current is None:
+            current = [
+                workspace.repo.dataset(v)["entry"]["capture_point"]
+                for v in workspace.repo.load()["inputs"].values()
+            ]
+        return point in current
+
     index = _index(inputs)
     results = []
     for n, row in enumerate(rows, 1):
         limits.check("records", n)
-        item = observation(row, dict(origin, position=n), request, bindings)
-        _match(workspace, inputs, index, bindings, item, limits)
+        item = observation(row, dict(origin, position=n), request, bindings, map_sha)
+        _match(workspace, inputs, index, bindings, item, limits, known_point)
         limits.charge(item)
         results.append(item)
     need(results, "records")

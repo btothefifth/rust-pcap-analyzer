@@ -6,15 +6,11 @@ from types import SimpleNamespace
 
 from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
+from .common import need as _need
 
 DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=64 << 20, time_ms=60000)
 MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, replay_bytes=256 << 20, time_ms=120000)
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
-
-
-def _need(condition, field):
-    if not condition:
-        raise Problem("invalid_request", field, "check_request")
 
 
 def sessions(data):
@@ -204,11 +200,11 @@ def _page(hits, limit, pin, manifest, query, cursor):
 
 def _committed(workspace, data, job, manifests):
     """Rebuild from verified default results without opening SQLite or submitting a job."""
-    if not (workspace.repo.path / "results" / job["key"]).is_dir():
-        return "pending", None, None
     try:
         manifest, result = workspace.replays.read_verified(job)
     except Problem as error:
+        if error.code == "cache_entry_missing":
+            return "pending", None, None
         if error.code != "cache_entry_corrupt":
             raise
         return "unavailable", None, "replay_failed"

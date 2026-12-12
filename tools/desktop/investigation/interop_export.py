@@ -6,9 +6,18 @@ import io
 
 from tools.research.contract import decode_json
 
-from . import archive, case_writer, casefile, predicate, quality, semantic_search, transaction_rows
-from .common import MAX_DOC, Problem, canonical, checked, digest
-from .interop import LINK, link, need, projected, publish
+from . import (
+    archive,
+    case_writer,
+    casefile,
+    predicate,
+    quality,
+    semantic_search,
+    snapshots,
+    transaction_rows,
+)
+from .common import MAX_DOC, Problem, canonical, checked, digest, need
+from .interop import LINK, link, projected, publish
 
 SCHEMA = "pcap-evidence.evidence-export.v1"
 FORMATS = ("json", "ndjson", "csv")
@@ -18,8 +27,6 @@ KINDS = {
     "coverage": (predicate.SCHEMA,),
     "quality": (quality.SCHEMA,),
 }
-# Only scalar wire fields may become CSV columns. A conditional object
-# (for example an object-valued capture point) is rejected at the row.
 CSV_FIELDS = {
     "session": frozenset(
         """
@@ -68,14 +75,7 @@ def _case_references(workspace, pin, refs):
     for sha in refs:
         path = workspace.repo.path / "cases" / (checked(sha) + ".zip")
         _, manifest, _ = casefile.unpack(case_writer._file(path, archive.MAX_PACKAGE), sha)
-        if manifest["snapshot"] != pin:
-            raise Problem(
-                "snapshot_mismatch",
-                "case",
-                "reopen_under_snapshot",
-                expected=pin,
-                supplied=manifest["snapshot"],
-            )
+        snapshots.require_snapshot(pin, manifest["snapshot"], "case")
     return sorted(set(refs))
 
 
@@ -122,7 +122,10 @@ def _query(request, inputs, fmt):
 def _rows(workspace, snapshot, inputs, query, limits):
     rows = []
     pin = digest(snapshot)
-    kinds = query["kinds"]
+    kinds = set(query["kinds"])
+    wanted = None if query["sessions"] is None else set(query["sessions"])
+    basis = dict(source="ledger", query_sha256=digest(query))
+    structured = not query["fields"]
     seen = set()
 
     def add(kind, key, record, **links):
@@ -156,14 +159,19 @@ def _rows(workspace, snapshot, inputs, query, limits):
                     total_rows=len(report["rows"]),
                 ),
             )
+        if kinds == {"quality"} and wanted is None:
+            continue
         for session, s in sorted(semantic_search.sessions(data).items()):
-            if query["sessions"] is not None and session not in query["sessions"]:
+            if wanted is not None and session not in wanted:
                 continue
             seen.add(session)
-            basis = dict(source="ledger", query_sha256=digest(query))
-            token = link(workspace, pin, key, data, s, basis)
+            token = None
+            if structured and (
+                "session" in kinds or ("coverage" in kinds and s["transport"] == "tcp")
+            ):
+                token = link(workspace, pin, key, data, s, basis)
             add("session", key, s, link=token)
-            if s["transport"] != "tcp" or not set(kinds).intersection({"transaction", "coverage"}):
+            if s["transport"] != "tcp" or not kinds.intersection({"transaction", "coverage"}):
                 continue
             job, manifest, projection, _ = projected(workspace, snapshot, data, session)
             transactions = projection["rows"] if projection else []
@@ -178,6 +186,9 @@ def _rows(workspace, snapshot, inputs, query, limits):
             add("coverage", key, coverage, link=token)
             if "transaction" in kinds:
                 for row in transactions:
+                    if not structured:
+                        add("transaction", key, row)
+                        continue
                     tx = link(
                         workspace,
                         pin,
@@ -201,7 +212,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                         manifest=manifest,
                     )
                     add("transaction", key, row, link=tx, value_link=ref)
-    need(query["sessions"] is None or seen == set(query["sessions"]), "sessions")
+    need(wanted is None or seen == wanted, "sessions")
     return rows
 
 
@@ -220,14 +231,19 @@ def encode(header, rows, fmt):
     return stream.getvalue().encode()
 
 
-def _decode(raw, fmt):
+def _decode(raw, fmt, limits):
     if fmt == "json":
         data = decode_json(raw, MAX_DOC)
         rows = data.pop("rows")
         return data, rows
     if fmt == "ndjson":
         lines = io.BytesIO(raw)
-        return decode_json(next(lines), MAX_DOC), [decode_json(line, MAX_DOC) for line in lines]
+        header = decode_json(next(lines), MAX_DOC)
+        rows = []
+        for count, line in enumerate(lines, 1):
+            limits.check("rows", count)
+            rows.append(decode_json(line, MAX_DOC))
+        return header, rows
     reader = csv.reader(io.StringIO(raw.decode(), newline=""), strict=True)
     marker, meta = next(reader)
     need(marker == SCHEMA, "schema")
@@ -235,7 +251,8 @@ def _decode(raw, fmt):
     fields = next(reader)
     need(fields == header["query"]["fields"], "csv_fields")
     rows = []
-    for cells in reader:
+    for count, cells in enumerate(reader, 1):
+        limits.check("rows", count)
         row = {
             name: decode_json(cell.encode(), MAX_DOC)
             for name, cell in zip(fields, cells, strict=True)
@@ -247,7 +264,9 @@ def _decode(raw, fmt):
 
 def decode(raw, fmt, limits):
     try:
-        header, rows = _decode(raw, fmt)
+        header, rows = _decode(raw, fmt, limits)
+        if isinstance(rows, list):
+            limits.check("rows", len(rows))
         need(
             header.keys() == HEADER
             and header["schema"] == SCHEMA
@@ -261,7 +280,6 @@ def decode(raw, fmt, limits):
         )
         checked(header["snapshot"])
         checked(header["profile_sha256"])
-        limits.check("rows", len(rows))
         if fmt != "csv":
             for row in rows:
                 kind = row["kind"]

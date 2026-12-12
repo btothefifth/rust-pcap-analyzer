@@ -60,6 +60,18 @@ EXTENSION_KINDS = {
 }
 
 
+def _attachment_kind(category, files, index, sha):
+    if category in ("baseline", "correlation"):
+        from . import baseline_rules, sensors
+
+        doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
+        if category == "correlation":
+            return sensors.KINDS[doc["schema"]] if "schema" in doc else None
+        if doc.get("schema") == baseline_rules.RULES:
+            return "rule_set"
+    return EXTENSION_KINDS[category]
+
+
 def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
     deps = [
         dict(kind=kind, key=key, sha256=sha) for kind, key, sha, _ in dependencies(repo, snapshot)
@@ -71,18 +83,9 @@ def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
                 # The package embeds the cited rows. Its inputs already have pins.
                 continue
             for sha in ids:
-                kind = EXTENSION_KINDS[category]
-                if category == "baseline":
-                    doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
-                    if doc.get("schema") == "pcap-evidence.baseline-rules.v1":
-                        kind = "rule_set"
-                if category == "correlation":
-                    from . import sensors
-
-                    doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
-                    if "schema" not in doc:
-                        continue
-                    kind = sensors.KINDS[doc["schema"]]
+                kind = _attachment_kind(category, files, index, sha)
+                if kind is None:
+                    continue
                 deps.append(dict(kind=kind, key=sha, sha256=sha))
     for path, raw in (files or {}).items():
         if path == "answer.json":

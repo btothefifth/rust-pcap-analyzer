@@ -21,9 +21,11 @@ def _tuple(protocol, a, b):
 
 def _segments(data, point):
     rows = {}
-    for i, line in enumerate(data.splitlines(), 1):
+    for i, line in enumerate(io.BytesIO(data), 1):
+        if i > MAX_ROWS:
+            raise ValueError("native segment limit")
         s = load_json(line)
-        if i > MAX_ROWS or s["schema"] not in (
+        if s["schema"] not in (
             "pcap-evidence.session-segment.v1",
             "pcap-evidence.session-record.v1",
         ):
@@ -39,11 +41,11 @@ def _segments(data, point):
             key=_tuple(s["protocol"], *ends),
         )
         if sid not in rows:
-            rows[sid] = dict(session, members=[], first_timestamp_ns=None, last_timestamp_ns=None)
+            rows[sid] = dict(session, members={}, first_timestamp_ns=None, last_timestamp_ns=None)
         row = rows[sid]
         if any(v != row[k] for k, v in session.items()) or s.get("member", 0) in row["members"]:
             raise ValueError("inconsistent or repeated segment")
-        row["members"].append(s.get("member", 0))
+        row["members"][s.get("member", 0)] = int(s["frames"]["count"])
         for name, select in (("first_timestamp_ns", min), ("last_timestamp_ns", max)):
             if s[name] is not None:
                 n = int(s[name])
@@ -53,11 +55,17 @@ def _segments(data, point):
 
 def _external(data, csv_format):
     if not csv_format:
-        return arkime.records(load_json(data))
+        yield from arkime.records(load_json(data))
+        return
     table = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
     if not table.fieldnames or len(set(table.fieldnames)) != len(table.fieldnames):
         raise ValueError("missing or duplicate CSV column")
-    return arkime.records([{k: v for k, v in r.items() if v != ""} for r in table])
+    for count, row in enumerate(table, 1):
+        if count > MAX_ROWS:
+            raise ValueError("session limit")
+        if None in row or None in row.values():
+            raise ValueError("inconsistent CSV columns")
+        yield from arkime.records([{k: v for k, v in row.items() if v != ""}])
 
 
 def _scope(item, query):
@@ -65,7 +73,10 @@ def _scope(item, query):
     row_scope = dict(item.get("scope", {}))
     if "vlan" in item:
         tag = item["vlan"]
-        row_scope["vlans"] = [int(t) for t in (tag if isinstance(tag, list) else [tag])]
+        tags = [int(t) for t in (tag if isinstance(tag, list) else [tag])]
+        if row_scope.get("vlans", tags) != tags:
+            raise ValueError("inconsistent VLAN fields")
+        row_scope["vlans"] = tags
     for k, v in row_scope.items():
         if k in scope and v != scope[k]:
             raise ValueError("inconsistent Arkime scope")
@@ -113,6 +124,14 @@ def _fields(native, items):
 
 def _query(read, query):
     params = query["parameters"]
+    if not isinstance(query["capture_point"], str) or not query["capture_point"]:
+        raise ValueError("named capture point required")
+    if "date" not in params and not (
+        type(params.get("startTime")) is int
+        and type(params.get("stopTime")) is int
+        and params["startTime"] < params["stopTime"]
+    ):
+        raise ValueError("expected increasing absolute times")
     if (
         not {"expression", "fields", "length", "bounding", "strictly"} <= params.keys()
         or ("date" not in params and not {"startTime", "stopTime"} <= params.keys())
@@ -147,13 +166,25 @@ def _query(read, query):
         }
         if len(keys) != 1:
             raise ValueError("linked documents disagree on endpoints")
-        pool = by_key[next(iter(keys)), first]
-        cost += len(pool) * len(items)
-        if cost > 100000:
-            raise ValueError("candidate budget")
+        key = next(iter(keys))
         scopes = [_scope(x, query) for x in items]
-        candidates = sorted(
-            sid for sid in pool if all(not mismatch(local[sid], s, 0) for s in scopes)
+        starts = sorted({x["firstPacket"] for x in items})
+        pools = []
+        for stamp in starts:
+            pool = by_key[key, stamp]
+            cost += (len(pool) + 1) * len(items)
+            if cost > 100000:
+                raise ValueError("candidate budget")
+            pools.append(
+                [sid for sid in pool if all(not mismatch(local[sid], s, 0) for s in scopes)]
+            )
+        candidates = sorted({sid for bucket in pools for sid in bucket})
+        ordered = [local[bucket[0]] for bucket in pools if len(bucket) == 1]
+        merged = len(ordered) == len(pools) > 1 and all(
+            a["last_timestamp_ns"] is not None
+            and a["last_timestamp_ns"] < b["first_timestamp_ns"]
+            and a["scope"] == b["scope"]
+            for a, b in zip(ordered, ordered[1:], strict=False)
         )
         for sid in candidates:
             edges[sid].append(group)
@@ -163,15 +194,21 @@ def _query(read, query):
                 documents=[x["id"] for x in items],
                 candidates=candidates,
                 arkime_first_ms=first,
+                relationship=("merged" if merged else "unresolved" if not pools[0] else None),
             )
         )
     samples = dict(query.get("samples", {}))
     for result in results:
         candidates = result["candidates"]
         group = result["root"]
+        relationship = result.pop("relationship")
         if not candidates:
             result["status"] = "only_in_arkime"
-        elif len(candidates) > 1 or len(edges[candidates[0]]) > 1:
+        elif any(len(edges[s]) > 1 for s in candidates):
+            result["status"] = "unresolved"
+        elif relationship:
+            result["status"] = relationship
+        elif len(candidates) > 1:
             result["status"] = "unresolved"
         else:
             sid = candidates[0]
@@ -188,7 +225,7 @@ def _query(read, query):
                 result["packets"] = (
                     dict(status="packets_unavailable", reason=sample["unavailable"])
                     if "unavailable" in sample
-                    else arkime_packets.compare(read, sample, sid)
+                    else arkime_packets.compare(read, sample, row)
                 )
     for sid, row in local.items():
         if sid not in edges:
@@ -236,6 +273,8 @@ def compare(path):
         <= doc["settings"].keys()
     ):
         raise ValueError("pin Arkime API 7, settings and queries")
+    if doc.get("measurements") is not None and not isinstance(doc["measurements"], dict):
+        raise ValueError("measurements must be an object")
     return dict(
         schema="pcap-evidence.arkime-comparison.v1",
         api_version="7",
@@ -252,7 +291,15 @@ def main():
         data = canonical(compare(p.parse_args().spec))
         if len(data) > 16 * MIB:
             raise ValueError("report over 16 MiB")
-    except (KeyError, TypeError, ValueError, OSError, csv.Error) as exc:
+    except (
+        KeyError,
+        AttributeError,
+        RecursionError,
+        TypeError,
+        ValueError,
+        OSError,
+        csv.Error,
+    ) as exc:
         p.error(str(exc))
     print(data.decode())
 

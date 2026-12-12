@@ -187,7 +187,7 @@ def rehearsal(root, binary, report):
         verify(manifest, inventory(manager.current()))
         demo.require(observations(manager, request) == expected, "observation_mismatch", operation)
         retained = census(root).bytes
-        demo.require(retained < demo.RESERVE, "disk_budget", operation)
+        demo.require(retained < demo.MIGRATION_SCRATCH_RESERVE, "disk_budget", operation)
         report["recovery"].append(
             dict(
                 operation=operation,
@@ -219,7 +219,7 @@ def main():
         cloud="not_run",
         scale="not_run",
         limits=dict(
-            reserve_bytes=demo.RESERVE,
+            reserve_bytes=demo.MIGRATION_SCRATCH_RESERVE,
             copy_bytes=COPY_LIMIT,
             native_timeout_seconds=30,
             probe_timeout_seconds=60,

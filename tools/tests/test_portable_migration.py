@@ -1,5 +1,6 @@
 """Exercise the exact native evidence path with disposable, exclusively owned copies."""
 
+import hashlib
 import json
 import os
 import socket
@@ -49,8 +50,8 @@ class Portable(unittest.TestCase):
             patch("scripts.demo.subprocess.check_output", return_value=b"1 .\n"),
             patch("scripts.demo.shutil.disk_usage") as disk,
         ):
-            disk.return_value.free = demo.RESERVE + 1
-            threshold = demo.DISK_CEILING - demo.RESERVE
+            disk.return_value.free = demo.MIGRATION_SCRATCH_RESERVE + 1
+            threshold = demo.DISK_CEILING - demo.MIGRATION_SCRATCH_RESERVE
             self.assertEqual(
                 demo.preflight(binary().parent, self.root, threshold - 2), threshold - 1
             )
@@ -84,7 +85,22 @@ class Portable(unittest.TestCase):
             peak_rss_kib=1024,
         )
         data.write_bytes(canonical(row) + b"\n")
-        self.assertNotIn("private", str(qualify.benchmark_rows(data)))
+        self.assertEqual(
+            qualify.benchmark_rows(data),
+            dict(
+                input_sha256=hashlib.sha256(data.read_bytes()).hexdigest(),
+                samples=[
+                    dict(
+                        command="pcap-index",
+                        source_bytes=1000,
+                        seconds=0.123,
+                        exit=0,
+                        output_bytes=300,
+                        peak_rss_kib=1024,
+                    )
+                ],
+            ),
+        )
         data.write_bytes(canonical(dict(row, seconds=True)))
         with self.assertRaisesRegex(Problem, "benchmark_metric"):
             qualify.benchmark_rows(data)
@@ -179,7 +195,6 @@ class Portable(unittest.TestCase):
         qualify.verify_case(manager.current(), request, case)
         self.assertEqual(qualify.observations(manager, request), expected)
 
-        # Replacing even with identical content must fail the local generation guard.
         key = digest(obj["original"])
         changed = migration.mapped_path(folder / "restore", newest[key])
         other = folder / "replacement"
