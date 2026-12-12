@@ -1,0 +1,245 @@
+//! The retrieval plan names the current locator. Only stable, original
+//! coordinates survive in the committed export.
+use crate::{
+    bad, fragments,
+    retrieval::{Packet, Plan, Usage},
+    selection::{Boundary, Member, Selection},
+    source::Store,
+    writer::{self, Format},
+    Digest, Limits,
+};
+use pcap_evidence_core::{hex, json::Json as J, publish::Staged, sha256, Result};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+pub(crate) const MARKER: &str = "manifest.json";
+pub(crate) const SCHEMA: &str = "pcap-evidence.session-export-manifest.v1";
+
+fn plans(selection: &Selection, store: &impl Store, limits: &Limits) -> Result<(Vec<Plan>, Usage)> {
+    let mut used = Usage::default();
+    let mut plans = Vec::new();
+    let mut fragments_left = limits.max_fragment_candidates;
+    for member in selection.members() {
+        fragments_left = fragments_left
+            .checked_sub(member.fragments.len())
+            .ok_or_else(|| pcap_evidence_core::Error::limit("export_fragment_candidates"))?;
+    }
+    for m in &selection.members {
+        let mut ranges = m.range_index(limits)?;
+        let frames: BTreeSet<_> = m.frames.keys().chain(m.fragments.keys()).copied().collect();
+        plans.push(Plan::build(
+            store,
+            m.number,
+            &mut ranges,
+            frames,
+            limits,
+            &mut used,
+        )?);
+    }
+    Ok((plans, used))
+}
+
+pub fn retrieval_plan(selection: &Selection, store: &impl Store, limits: &Limits) -> Result<J> {
+    let (plans, used) = plans(selection, store, limits)?;
+    let doc = J::object([
+        ("schema", "pcap-evidence.packet-retrieval-plan.v1".into()),
+        ("members", J::array(plans.iter().map(Plan::json))),
+        ("packets", J::int(used.packets)),
+        ("ranges", J::int(used.ranges)),
+        ("bytes", J::int(used.bytes)),
+        ("overread_bytes", J::int(used.overread_bytes)),
+    ]);
+    doc.encoded_len_bounded(limits.max_document_bytes)?;
+    Ok(doc)
+}
+
+pub(crate) fn kind(reason: &str) -> &'static str {
+    match reason {
+        "member_boundary" | "sequence_gap" => "informational",
+        "midstream_start" => "pairing-limiting",
+        _ => "reconstruction-limiting",
+    }
+}
+
+fn logical(m: &Member, p: &Packet) -> Result<(u32, u32)> {
+    let physical = (p.interface.section, p.interface.interface);
+    if m.number == 0 {
+        return Ok(physical);
+    }
+    Ok((
+        0,
+        *m.logical
+            .get(&physical)
+            .ok_or_else(|| bad("export_logical_interface"))?,
+    ))
+}
+
+fn origin(plan: &Plan, p: &Packet) -> J {
+    J::object([
+        ("member", p.member.into()),
+        ("object", plan.object.json()),
+        ("source_sha256", hex::encode(&plan.source).into()),
+        ("section", p.interface.section.into()),
+        ("interface", p.interface.interface.into()),
+        ("frame", J::int(p.entry.frame)),
+        ("record_offset", J::int(p.entry.record_offset)),
+        ("data_offset", p.entry.data_offset.into()),
+        ("record_sha256", hex::encode(&p.entry.record_sha256).into()),
+    ])
+}
+
+fn scopes(selection: &Selection) -> Result<BTreeMap<&str, String>> {
+    let mut scopes = BTreeMap::new();
+    for m in &selection.members {
+        for (id, row) in &m.scopes {
+            let hash = sha256::digest(fragments::scope_key(row)?.as_bytes());
+            let key = hex::encode(&hash);
+            if scopes
+                .insert(id.as_str(), key.clone())
+                .is_some_and(|prior| prior != key)
+            {
+                return Err(bad("export_scope_change"));
+            }
+        }
+    }
+    Ok(scopes)
+}
+
+fn boundary(b: &Boundary, scopes: &BTreeMap<&str, String>) -> Result<J> {
+    let k = kind(b.reason);
+    Ok(J::object([
+        ("member", b.member.into()),
+        ("frame", J::int(b.frame)),
+        ("session", b.session.as_str().into()),
+        (
+            "scope_sha256",
+            scopes
+                .get(b.session.as_str())
+                .ok_or_else(|| bad("export_boundary_scope"))?
+                .as_str()
+                .into(),
+        ),
+        ("reason", b.reason.into()),
+        ("kind", k.into()),
+        (
+            "missing_bytes",
+            if k == "reconstruction-limiting" {
+                "unknown".into()
+            } else {
+                J::Null
+            },
+        ),
+    ]))
+}
+
+/// Stage all verified packet bytes first. The manifest is the commit marker.
+/// The directory must already exist and neither output name may exist.
+pub fn export_session(
+    selection: &Selection,
+    store: &impl Store,
+    dest: &Path,
+    format: Format,
+    snapshot: Option<Digest>,
+    limits: &Limits,
+) -> Result<J> {
+    let (plans, _) = plans(selection, store, limits)?;
+    let scopes = scopes(selection)?;
+    let mut boundaries = selection.boundaries.clone();
+    let mut rows = Vec::new();
+    let mut packets = Vec::new();
+    let mut remaining = limits.max_document_bytes;
+    for (m, plan) in selection.members.iter().zip(&plans) {
+        for p in plan.fetch(store)? {
+            let frame = p.entry.frame;
+            let logical = logical(m, &p)?;
+            if let Some(candidates) = m.fragments.get(&frame) {
+                for session in candidates {
+                    let row = m
+                        .scopes
+                        .get(session)
+                        .ok_or_else(|| bad("fragment_session"))?;
+                    if fragments::applies(&p, logical, row)? {
+                        boundaries.push(Boundary {
+                            member: m.number,
+                            frame,
+                            session: session.clone(),
+                            reason: "fragment_unassigned",
+                        });
+                    }
+                }
+            }
+            let Some(choice) = m.frames.get(&frame) else {
+                continue;
+            };
+            let scope = choice
+                .sessions
+                .first()
+                .and_then(|s| scopes.get(s.as_str()))
+                .ok_or_else(|| bad("export_session_scope"))?;
+            if !choice
+                .sessions
+                .iter()
+                .all(|s| scopes.get(s.as_str()) == Some(scope))
+            {
+                return Err(bad("export_mixed_scope"));
+            }
+            let row = J::object([
+                ("origin", origin(plan, &p)),
+                ("logical_section", logical.0.into()),
+                ("logical_interface", logical.1.into()),
+                ("scope_sha256", scope.as_str().into()),
+                (
+                    "sessions",
+                    J::array(choice.sessions.iter().map(|s| s.as_str().into())),
+                ),
+                ("candidate_only", choice.candidate_only.into()),
+            ]);
+            remaining -= row.encoded_len_bounded(remaining)?;
+            rows.push(row);
+            packets.push(p);
+        }
+    }
+    let (bytes, interfaces) = writer::encode(&packets.iter().collect::<Vec<_>>(), format, limits)?;
+    for (row, interface) in rows.iter_mut().zip(interfaces) {
+        if let J::Object(fields) = row {
+            fields.push(("export_interface", interface.into()))
+        }
+    }
+    boundaries.sort();
+    boundaries.dedup();
+    let partial = boundaries.iter().any(|b| b.reason != "member_boundary");
+    let boundaries = boundaries
+        .iter()
+        .map(|b| boundary(b, &scopes))
+        .collect::<Result<Vec<_>>>()?;
+    let doc = J::object([
+        ("schema", SCHEMA.into()),
+        ("verification", "record_verified".into()),
+        ("format", format.name().into()),
+        ("bytes", J::int(bytes.len())),
+        ("sha256", hex::encode(&sha256::digest(&bytes)).into()),
+        (
+            "snapshot_sha256",
+            snapshot.map_or(J::Null, |h| hex::encode(&h).into()),
+        ),
+        ("pins", selection.pins.clone()),
+        (
+            "sessions",
+            J::array(selection.sessions.iter().map(|s| s.as_str().into())),
+        ),
+        (
+            "coverage",
+            if partial { "partial" } else { "selected" }.into(),
+        ),
+        ("boundaries", J::Array(boundaries)),
+        ("packets", J::Array(rows)),
+    ]);
+    let marker = doc.encode_bounded_line(limits.max_document_bytes)?;
+    let mut staged = Staged::new(dest)?;
+    staged.write(format.filename(), &bytes)?;
+    staged.write(MARKER, marker.as_bytes())?;
+    staged.publish()?;
+    Ok(doc)
+}

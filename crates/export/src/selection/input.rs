@@ -1,0 +1,246 @@
+//! A trusted receipt names immutable index artifacts. Reading the original
+//! capture is deliberately outside this step, including on the standalone path.
+use super::*;
+use pcap_evidence_core::{publish, sha256};
+use pcap_evidence_index::{
+    build::{FORMAT_REVISION, RANGE_INDEX, RECEIPT},
+    chain::{cursor::Status, Committed, BINDING, CHECKPOINT},
+    config::IndexEncoder,
+    range::RangeIndex,
+};
+use std::io::Read;
+
+fn digest(path: &Path) -> Result<(u64, [u8; 32])> {
+    let mut file = File::open(path)?;
+    let mut state = sha256::Sha256::new();
+    let mut buffer = [0; 16 << 10];
+    let mut bytes = 0;
+    loop {
+        let n = file.read(&mut buffer)?;
+        if n == 0 {
+            return Ok((bytes, state.finalize()));
+        }
+        state.update(&buffer[..n]);
+        bytes += n as u64;
+    }
+}
+
+fn artifact(name: &'static str, hash: [u8; 32]) -> Json {
+    Json::object([("name", name.into()), ("sha256", hex::encode(&hash).into())])
+}
+
+fn read(path: &Path, limits: &Limits) -> Result<String> {
+    String::from_utf8(publish::read_bounded(
+        path,
+        limits.max_document_bytes.min(1 << 20),
+    )?)
+    .map_err(|_| bad("export_receipt"))
+}
+
+fn receipt(text: &str) -> Result<Receipt<'_>> {
+    Receipt::parse(
+        text.strip_suffix('\n')
+            .ok_or_else(|| bad("export_receipt"))?,
+    )
+}
+
+impl Member {
+    /// Reopen the precise sealed index the committed receipt named. The whole
+    /// source digest alone cannot identify a range index's per-record hashes.
+    pub fn range_index(&self, limits: &Limits) -> Result<RangeIndex> {
+        let path = self.directory.join(RANGE_INDEX);
+        let index = RangeIndex::open(&path, limits.max_metadata_records)?;
+        if index.object() != &self.object
+            || index.source_sha256() != self.source_sha256
+            || digest(&path)?.1 != self.range_sha256
+        {
+            return Err(bad("export_range_index"));
+        }
+        Ok(index)
+    }
+}
+
+pub(super) struct Input {
+    pub member: Member,
+    pub base: u64,
+    pub count: u64,
+    pub boundary: Option<&'static str>,
+    pub pin: Json,
+}
+
+impl Input {
+    pub(super) fn single(dir: &Path, limits: &Limits) -> Result<(Self, String)> {
+        let index = RangeIndex::open(&dir.join(RANGE_INDEX), limits.max_metadata_records)?;
+        let text = read(&dir.join(RECEIPT), limits)?;
+        let r = receipt(&text)?;
+        let run = r.string("run")?;
+        if r.string("schema")? != "pcap-evidence.ingest-receipt.v1"
+            || !hex::is_digest(&run)
+            || dir.file_name().and_then(|s| s.to_str()) != Some(&run)
+            || dir.parent().and_then(Path::file_name) != Some("runs".as_ref())
+        {
+            return Err(bad("export_run"));
+        }
+        let point = if r.raw("capture_point.declared")? == "null" {
+            r.string("capture_point.sha256")?
+        } else {
+            r.string("capture_point.declared")?
+        };
+        let mut artifacts = Vec::new();
+        let mut input = Self::new(0, dir.into(), index.object().clone(), 0);
+        input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, true)?;
+        input.member.source_sha256 = index.source_sha256();
+        input.count = index.packets();
+        input.pin = input.pin_json(
+            sha256::digest(text.as_bytes()),
+            Some(index.source_sha256()),
+            artifacts,
+        );
+        Ok((input, point))
+    }
+
+    pub(super) fn chained(
+        committed: Committed,
+        declared: &pcap_evidence_index::chain::declaration::Member,
+        base: u64,
+        limits: &Limits,
+    ) -> Result<Self> {
+        let Committed { entry, directory } = committed;
+        let text = read(&directory.join(BINDING), limits)?;
+        if sha256::digest(text.as_bytes()) != entry.receipt {
+            return Err(bad("export_receipt"));
+        }
+        let binding = receipt(&text)?;
+        let mut input = Self::new(entry.member, directory, declared.object.clone(), base);
+        let dir = &input.member.directory;
+        let mut artifacts = vec![artifact(CHECKPOINT, entry.checkpoint)];
+        let source = match entry.status {
+            Status::Gap => {
+                input.boundary = Some("chain_gap");
+                artifacts.push(artifact(SESSIONS, digest(&dir.join(SESSIONS))?.1));
+                None
+            }
+            Status::Committed => {
+                let index = RangeIndex::open(&dir.join(RANGE_INDEX), limits.max_metadata_records)?;
+                let ingest = read(&dir.join(RECEIPT), limits)?;
+                let r = receipt(&ingest)?;
+                if r.string("schema")? != "pcap-evidence.member-index.v1"
+                    || index.object() != &declared.object
+                    || binding.string("context.source_sha256")?
+                        != hex::encode(&index.source_sha256())
+                {
+                    return Err(bad("export_source"));
+                }
+                // Chain::resolve already verified every file against the committed receipt.
+                input.member.range_sha256 = verify(dir, &index, &r, &mut artifacts, false)?;
+                artifacts.push(artifact(RECEIPT, sha256::digest(ingest.as_bytes())));
+                input.member.source_sha256 = index.source_sha256();
+                input.count = index.packets();
+                input.member.logical = declared
+                    .mappings
+                    .iter()
+                    .map(|m| ((m.section, m.interface), m.logical))
+                    .collect();
+                if binding.raw("context.boundary")? == "\"time_reversal\"" {
+                    input.boundary = Some("time_reversal");
+                }
+                Some(index.source_sha256())
+            }
+        };
+        if base.checked_add(input.count) != Some(decimal(&binding, "through_frame")?) {
+            return Err(bad("export_frame_base"));
+        }
+        input.pin = input.pin_json(entry.receipt, source, artifacts);
+        Ok(input)
+    }
+
+    fn new(number: u32, directory: PathBuf, object: ObjectIdentity, base: u64) -> Self {
+        Self {
+            member: Member {
+                number,
+                directory,
+                object,
+                source_sha256: [0; 32],
+                range_sha256: [0; 32],
+                frames: BTreeMap::new(),
+                logical: BTreeMap::new(),
+                fragments: BTreeMap::new(),
+                scopes: BTreeMap::new(),
+            },
+            base,
+            count: 0,
+            boundary: None,
+            pin: Json::Null,
+        }
+    }
+
+    fn pin_json(&self, receipt: [u8; 32], source: Option<[u8; 32]>, artifacts: Vec<Json>) -> Json {
+        Json::object([
+            ("member", self.member.number.into()),
+            ("receipt_sha256", hex::encode(&receipt).into()),
+            ("object", self.member.object.json()),
+            (
+                "source_sha256",
+                source.map_or(Json::Null, |s| hex::encode(&s).into()),
+            ),
+            ("artifacts", Json::Array(artifacts)),
+        ])
+    }
+}
+
+fn verify(
+    dir: &Path,
+    index: &RangeIndex,
+    r: &Receipt<'_>,
+    artifacts: &mut Vec<Json>,
+    standalone: bool,
+) -> Result<[u8; 32]> {
+    if r.raw("object")? != index.object().json().encode()
+        || r.raw("format_revision")? != FORMAT_REVISION.to_string()
+        || r.string("source.sha256")? != hex::encode(&index.source_sha256())
+        || decimal(r, "source.bytes")? != index.source_bytes()
+        || decimal(r, "source.records")? != index.records()
+        || decimal(r, "source.packets")? != index.packets()
+        || r.array_len("outputs")? != 4
+    {
+        return Err(bad("export_source"));
+    }
+    let mut encoder = IndexEncoder::default();
+    index.object().encode(&mut encoder)?;
+    let root = dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| bad("export_root"))?;
+    let binding = root
+        .join("versions")
+        .join(hex::encode(&sha256::digest(&encoder.0)));
+    let expected = [
+        index.source_bytes().to_le_bytes().as_slice(),
+        &index.source_sha256(),
+    ]
+    .concat();
+    if publish::read_bounded(&binding, 40)? != expected {
+        return Err(bad("object_version_binding"));
+    }
+    let mut range_hash = None;
+    for (i, name) in [RANGE_INDEX, SESSIONS, SESSION_FRAMES, UNASSIGNED]
+        .into_iter()
+        .enumerate()
+    {
+        let hash = hex::decode_array(&r.string(&format!("outputs.{i}.sha256"))?)
+            .ok_or_else(|| bad("export_artifact"))?;
+        let length = decimal(r, &format!("outputs.{i}.bytes"))?;
+        let path = dir.join(name);
+        if r.string(&format!("outputs.{i}.name"))? != name
+            || !path.symlink_metadata()?.file_type().is_file()
+            || (standalone && digest(&path)? != (length, hash))
+        {
+            return Err(bad("export_artifact"));
+        }
+        if name == RANGE_INDEX {
+            range_hash = Some(hash);
+        }
+        artifacts.push(artifact(name, hash));
+    }
+    range_hash.ok_or_else(|| bad("export_range_index"))
+}

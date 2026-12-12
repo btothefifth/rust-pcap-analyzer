@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Three intentional production-code defects must make their exact tests go red.
+"""Intentional production-code defects must make their exact tests go red.
 Works in owned temporary copies, never edits the user's working tree. Compilation
 failure does NOT count as a killed semantic mutant. Requires installed pinned Rust.
 """
@@ -19,6 +19,7 @@ MUTANTS = [
         "crates/core/src/time.rs",
         "value & 0x80 == 0",
         "value & 0x70 == 0",
+        "pcap-evidence",
         "capture_contract",
         "section_endianness_interface_reset_and_signed_offset",
     ),
@@ -26,6 +27,7 @@ MUTANTS = [
         "crates/core/src/tcp/assembler.rs",
         "if policy == OverlapPolicy::RejectConflict {",
         "if false && policy == OverlapPolicy::RejectConflict {",
+        "pcap-evidence",
         "reconstruction",
         "conflicting_overlap_is_an_explicit_gap_not_fabricated_payload",
     ),
@@ -33,23 +35,274 @@ MUTANTS = [
         "crates/snapshot/src/index.rs",
         "if index.encode()?.as_slice() != sidecar {",
         "if false && index.encode()?.as_slice() != sidecar {",
+        "pcap-evidence",
         "integrity",
         "sidecar_self_hash_cannot_authorize_forged_metadata",
+    ),
+    (
+        "crates/index/src/ledger.rs",
+        "window: SequenceWindow::Frontier,",
+        "window: SequenceWindow::Anchor,",
+        "pcap-evidence-index",
+        "long",
+        "a_connection_moving_more_than_the_default_stream_span_is_one_session",
+    ),
+    (
+        "crates/core/src/tcp/generation.rs",
+        "Some(u64::from(seq.wrapping_sub(start)) <= reach)",
+        "Some(start == start && sequence_delta(seq, f.sequence)"
+        ".is_ok_and(|d| d.abs() <= max_span))",
+        "pcap-evidence-index",
+        "long",
+        "a_delayed_retransmission_after_reuse_is_never_the_later_sessions",
+    ),
+    (
+        "crates/index/src/build.rs",
+        'expect("outputs", Json::array(outputs))?;',
+        "let _ = outputs;",
+        "pcap-evidence-index",
+        "reuse",
+        "a_file_from_another_run_refuses_reuse",
+    ),
+    (
+        "crates/index/src/range.rs",
+        'blocks.push((section, "section_block_sha256"));',
+        "let _ = section;",
+        "pcap-evidence-index",
+        "range",
+        "a_section_header_change_refuses_that_sections_records_only",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "if index.checked_add(1) != Some(e.frame) {",
+        "if false && index.checked_add(1) != Some(e.frame) {",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_whose_entries_contradict_it_is_refused_by_name",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "Ok(0) => return Err(short(field, offset)),",
+        "Ok(0) => return Err(mismatch(field, offset)),",
+        "pcap-evidence-index",
+        "range",
+        "an_unreadable_short_or_changed_source_are_three_outcomes",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "Some(section) if section.section == block.section => {}",
+        "Some(_) => {}",
+        "pcap-evidence-index",
+        "range",
+        "a_sealed_index_naming_another_sections_interface_is_refused",
+    ),
+    (
+        "crates/index/src/range.rs",
+        "if self.entry(ordinal)? != *entry {",
+        "if false {",
+        "pcap-evidence-index",
+        "range",
+        "verification_binds_the_supplied_record_to_its_indexed_frame",
+    ),
+    (
+        "crates/index/src/chain/declaration.rs",
+        "scope.interface = self.mappings[index].logical;",
+        "let _ = index;",
+        "pcap-evidence-index",
+        "chain_scope",
+        "remapped_interface_continues_and_reused_ordinal_stays_separate",
+    ),
+    (
+        "crates/index/src/chain.rs",
+        "self.chain\n            .restore(self.prepared.entry, self.prepared.predecessor, true)?;"
+        "\n        self.view.commit",
+        "self.view.commit",
+        "pcap-evidence-index",
+        "chain",
+        "prepared_artifacts_are_rechecked_at_commit",
+    ),
+    (
+        "crates/index/src/chain/checkpoint.rs",
+        'if b.raw("predecessor")? !=',
+        'if false && b.raw("predecessor")? !=',
+        "pcap-evidence-index",
+        "chain::checkpoint::tests",
+        "a_valid_seal_does_not_override_the_callers_checkpoint_context",
+    ),
+    (
+        "crates/index/src/chain.rs",
+        "declaration: self.prefixes[(n - 1) as usize],",
+        "declaration: self.header,",
+        "pcap-evidence-index",
+        "chain_scope",
+        "earlier_entry_and_header_are_bound_but_a_new_epoch_starts_empty",
+    ),
+    (
+        "crates/index/src/chain/cursor.rs",
+        "if self.pending().is_some_and(|p| p.switch_pending) {",
+        "if false {",
+        "pcap-evidence-index",
+        "chain::cursor::tests",
+        "repair_uses_fixed_target_under_sustained_ingest_then_switches_once",
+    ),
+    (
+        "crates/export/src/retrieval.rs",
+        "if sha256::digest(data) != block.digest {",
+        'if block.field != "record_sha256" && sha256::digest(data) != block.digest {',
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "record_header_payload_and_total_length_contradictions_quarantine_the_version",
+    ),
+    (
+        "crates/export/src/source.rs",
+        "if response.range != range {",
+        "if false {",
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
+    ),
+    (
+        "crates/core/src/pipeline.rs",
+        "let scope = Scope {\n            section,\n            interface,",
+        "let scope = Scope {\n            section: meta.section,"
+        "\n            interface: meta.interface,",
+        "pcap-evidence-export",
+        "chain",
+        "the_split_field_points_back_to_both_original_records_and_their_exact_bytes",
+    ),
+    (
+        "crates/export/src/replay/input.rs",
+        "f.replay.epoch = cuts.get(&f.scope).copied().unwrap_or_default();",
+        "f.replay.epoch = 0;",
+        "pcap-evidence-export",
+        "chain",
+        "linked_packets_survive_a_gap_or_cut_but_reconstruction_stops_at_the_link",
+    ),
+    (
+        "crates/export/src/replay/input.rs",
+        'interface: number(row, "logical_interface")?,',
+        "interface: 0,",
+        "pcap-evidence-export",
+        "chain",
+        "selecting_both_sessions_does_not_stitch_the_same_tuple_across_distinct_taps",
+    ),
+    (
+        "crates/export/src/source.rs",
+        ".map_err(|e| failed(at, e))?;",
+        ".map_err(|e| {let _=store.quarantine(object,&e);failed(at, e)})?;",
+        "pcap-evidence-export",
+        "retrieval::tests",
+        "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
+    ),
+    (
+        "crates/search/src/catalog.rs",
+        "for result in results {\n            result?",
+        "for result in results {\n            let _=result;",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "partial_bulk_and_refresh_delay_never_publish_receipts",
+    ),
+    (
+        "crates/search/src/manifest.rs",
+        "self.digest != content(docs, limits)?",
+        "false",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "compacted_values_are_checked_before_publication",
+    ),
+    (
+        "crates/search/src/catalog/visibility.rs",
+        "if !represented.contains(&entry.receipt) {",
+        "if false {",
+        "pcap-evidence-search",
+        "catalog::tests",
+        "offline_cleanup_keeps_commits_ahead_of_the_marker_and_rebuilds_missing_staging",
+    ),
+    (
+        "crates/search/src/catalog/reader.rs",
+        "if a.manifest != pin.manifest {",
+        "if false {",
+        "pcap-evidence-search",
+        "rotation",
+        "three_rotations_survive_compaction_restart_and_migration",
+    ),
+    (
+        "crates/bundle/src/fields.rs",
+        "inputs.push(id);",
+        "let _=id;",
+        "pcap-evidence-bundle",
+        "capture",
+        "request_writes_have_their_own_address_while_response_words_depend_on_the_pair",
+    ),
+    (
+        "crates/bundle/src/build.rs",
+        "if packet.truncated == 0 {",
+        "if true {",
+        "pcap-evidence-bundle",
+        "capture",
+        "a_snapped_tail_is_neither_a_decoded_response_nor_a_missing_tcp_interval",
+    ),
+    (
+        "crates/bundle/src/verify.rs",
+        "if reader.selected.finalize() != span.bytes_sha256 {",
+        "if false {",
+        "pcap-evidence-bundle",
+        "verify::tests",
+        "selected_hash_is_checked_even_when_record_matches",
+    ),
+    (
+        "crates/bundle/src/source.rs",
+        "frame,\n                member,",
+        "frame:meta.frame,\n                member,",
+        "pcap-evidence-bundle",
+        "replay",
+        "rotated_field_witnesses_are_original_records_and_bases_are_independent",
+    ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "left != base || right != limit",
+        "left != base && right != limit",
+        "pcap-evidence-bundle",
+        "application",
+        "partially_observed_scalars_on_both_edges_leave_the_inner_field_intact",
+    ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "paired.and_then(|g| g.instant(book))",
+        "group.instant(book)",
+        "pcap-evidence-bundle",
+        "application",
+        "split_adus_use_first_contributing_frames_even_when_the_value_arrives_after_expiry",
+    ),
+    (
+        "crates/bundle/src/overlay.rs",
+        "self.group.function == 4",
+        "self.group.function == 3",
+        "pcap-evidence-bundle",
+        "application",
+        "holding_and_input_reads_at_the_same_address_select_distinct_fields",
+    ),
+    (
+        "crates/bundle/src/model.rs",
+        "start <= t && t < end",
+        "start <= t && t <= end",
+        "pcap-evidence-bundle",
+        "application",
+        "exact_response_boundary_distinguishes_a_gap_from_an_adjacent_version",
     ),
 ]
 
 
-def run(root: Path, suite: str, test: str) -> subprocess.CompletedProcess:
+def run(root: Path, package: str, suite: str, test: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [
             "cargo",
             "test",
             "-p",
-            "pcap-evidence",
+            package,
             "--locked",
             "--offline",
-            "--test",
-            "it",
+            *(["--lib"] if suite.endswith("::tests") else ["--test", "it"]),
             f"{suite}::{test}",
             "--",
             "--exact",
@@ -96,8 +349,20 @@ def main() -> int:
                 "*.zip",
             ),
         )
-        for file, old, new, suite, test in MUTANTS:
-            baseline = run(root, suite, test)
+        # Search compiles its template and tests its indexed field coverage
+        # against the three session schemas. Keep those inputs with the code.
+        for file in [
+            "search/session-template.v1.json",
+            *(
+                f"schemas/session-{kind}.v1.schema.json"
+                for kind in ("record", "segment", "closure")
+            ),
+        ]:
+            dest = root / "docs" / file
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "docs" / file, dest)
+        for file, old, new, package, suite, test in MUTANTS:
+            baseline = run(root, package, suite, test)
             assert baseline.returncode == 0 and "1 passed" in baseline.stdout, (
                 baseline.stdout + baseline.stderr
             )
@@ -106,7 +371,7 @@ def main() -> int:
             assert original.count(old) == 1, (file, "mutation anchor must be unique")
             path.write_text(original.replace(old, new))
             try:
-                mutant = run(root, suite, test)
+                mutant = run(root, package, suite, test)
                 killed = (
                     mutant.returncode != 0
                     and f"test {suite}::{test} ... FAILED" in mutant.stdout

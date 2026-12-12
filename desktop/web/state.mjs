@@ -10,6 +10,12 @@ export const S = {
   renderRequest: 0, // incremented by every render of the main view
   statusRequest: null, // the status read in flight, shared by the callers that asked for it
   view: 'Overview',
+  bundleAvailable: false,
+  registerMap: null, // capture point and file digest, supplied only by the launcher
+  applyMap: false, // opt in separately for each selected run
+  transactionMode: null, // 'fields' or 'events' after an explicit choice for this run
+  transactionIndex: 0,
+  omitPayload: false,
   after: '0', // keyset cursor of the event page shown
   history: [], // cursors of the event pages before it
   filters: {}, // event filters of the view shown
