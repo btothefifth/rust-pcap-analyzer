@@ -86,11 +86,23 @@ function wireOffset(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
 }
 
-// Product ranges refer to the reconstructed message. The indexer checks that
+function decodedFields(event) {
+  const data = event?.data;
+  if (['product-framing/2', 'product-framing/3'].includes(data?.decoder_version)) return data;
+  if (event?.kind === 'network.observed' && event.protocol === 'icmpv6') {
+    const nd = data?.metadata?.neighbor_discovery;
+    if (nd?.status === 'framed') {
+      return {fields: nd, field_ranges: nd.field_ranges, consumed: event.evidence?.byte_length};
+    }
+  }
+  return null;
+}
+
+// Field ranges refer to the reconstructed message. The indexer checks that
 // evidence.spans partitions it in message order, which may differ from frame order.
 export function productFields(event, frame, capturedLength) {
-  const data = event?.data;
-  if (!['product-framing/2', 'product-framing/3'].includes(data?.decoder_version)) return null;
+  const data = decodedFields(event);
+  if (!data) return null;
   const {fields, field_ranges: entries} = data;
   const {byte_length, spans} = event.evidence ?? {};
   const length = wireOffset(byte_length);

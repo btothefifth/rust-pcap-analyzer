@@ -62,7 +62,7 @@ expected framing field matches. Capture delivery, standalone depth and
 [reference comparisons](SERVICE_FIELDS.md#compare-decoded-fields) have separate checks.
 
 Use actual case IDs from `crates/product/research/catalog.json`; case lookup rejects guessed
-IDs. The ledger has 74 subjects and 148 records, with independent synthetic bytes,
+IDs. The ledger has 76 subjects and 152 records, with independent synthetic bytes,
 source/rights notes, specification references, assertions, properties, fuzz targets
 and adapter coverage. An audit PASS means maintained references/hashes/selectors,
 not normative review, native execution, complete conformance or security assurance.

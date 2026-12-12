@@ -273,6 +273,7 @@ def examples():
         ("ftp", "Ftp", b"NOOP\r\n"),
         ("pop3", "Pop3", b"+OK ready\r\n"),
         ("imap", "Imap", b"A1 NOOP\r\n"),
+        ("smtp", "Smtp", b"EHLO client.invalid\r\n"),
         ("telnet", "Telnet", bytes([255, 251, 1])),
     ]:
         put(name, variant, "tcp", body)
@@ -530,6 +531,16 @@ def mstp_services():
     ]
 
 
+def socketcan_packets():
+    """Synthetic LINKTYPE_CAN_SOCKETCAN records with opaque data and padding."""
+    return [
+        bytes.fromhex("00000123 08 00 00 0b") + bytes(8),
+        bytes.fromhex("81234567 0c 07 00 00") + bytes(64),
+        bytes.fromhex("40000123 04 00 00 00") + bytes(8),
+        bytes.fromhex("000007ff 08 01 00 00") + bytes(64),
+    ]
+
+
 def ptp_sync():
     return bytes.fromhex(
         "0002 002c 0700 0000 0000000000018000 00000000 "
@@ -560,6 +571,8 @@ def radio_packets():
 
 
 def framing_capture(name, transport, body):
+    if name == "smtp":
+        return conversation([(True, body)], 25)
     if transport == "tcp":
         return tcp_capture(body)
     if name == "ptp":
@@ -582,6 +595,7 @@ def generated():
     files["mms_presentation.pcap"] = pcap(mms_packets())
     files["s7_setup.pcap"] = pcap(s7_setup_packets())
     files["bacnet_mstp_services.pcap"] = pcap(mstp_services(), 165)
+    files["socketcan.pcap"] = pcap(socketcan_packets(), 227)
     files["ptp_timing.pcap"] = pcap(ptp_messages())
     files["ieee802154.pcap"] = pcap(radio_packets(), 195)
     files["ieee802154_nofcs.pcap"] = pcap([f[:-2] for f in radio_packets()], 230)

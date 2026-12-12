@@ -2,7 +2,7 @@
 
 from scripts.compare_industrial import bacnet_fields
 from scripts.demo import require
-from scripts.product_fixtures import mstp_services, radio_packets
+from scripts.product_fixtures import mstp_services, radio_packets, socketcan_packets
 from scripts.wire_comparison import Profile
 
 
@@ -41,8 +41,9 @@ def mac(data):
         "wpan.src_addr_mode": int(d["source_address_mode"]),
         "wpan.version": int(d["frame_version"]),
         "wpan.seq_no": int(d["mac_sequence"]),
-        "wpan.fcs": int(d["fcs"]),
     }
+    if "fcs" in d:
+        fields["wpan.fcs"] = int(d["fcs"])
     if "destination_pan" in d:
         fields.update(
             {
@@ -54,7 +55,33 @@ def mac(data):
     return fields
 
 
+def socketcan(data):
+    d = data["fields"]
+    fields = {
+        "can.id": int(d["can_id"]),
+        "can.flags.xtd": bit(d["extended"]),
+        "can.len": int(d["requested_length"] if "requested_length" in d else d["data_length"]),
+    }
+    if "fd_flags" in d:
+        fields.update(
+            {
+                "canfd.flags.brs": bit(d["bit_rate_switch"]),
+                "canfd.flags.esi": bit(d["error_state_indicator"]),
+                "canfd.flags.fdf": bit(d["fdf"]),
+            }
+        )
+    else:
+        fields["can.flags.rtr"] = bit(d["remote_request"])
+        fields["can.flags.err"] = bit(d["error_frame"])
+        if "len8_dlc" in d:
+            fields["can.len8dlc"] = int(d["len8_dlc"])
+    return fields
+
+
+MAC_NO_FCS = Profile(lambda: [frame[:-2] for frame in radio_packets()], mac, [1, 2], 23, link=230)
+
 CASES = {
+    "socketcan": Profile(socketcan_packets, socketcan, [1, 2, 3, 4], 23, link=227),
     "bacnet_mstp": Profile(mstp_services, mstp, [1, 2, 3], 39, link=165),
     "ieee802154": Profile(radio_packets, mac, [1, 2], 25, link=195),
 }

@@ -1,6 +1,6 @@
 # Protocol matrix
 
-Every protocol the analyzers name, generated from their registries: the stream
+The registry inventory is generated from the stream
 engine's built-in plugins, `pcap_evidence_protocols::ProtocolId`, the product
 registry's `Protocol`, the depth decoders (`depth::decoders()`) and the history
 continuation framers (`depth::continuation::PROTOCOLS`).
@@ -10,7 +10,10 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 - *Decoded by*: `snapshot` and `stream` are the two capture engines (DNP3 and
   Modbus/TCP have semantics and transactions in both); `product` protocols are
   framed by `pcap-product`; `depth` and `history` rows have no capture-engine
-  decoder.
+  decoder. Depth can also try Zigbee automatically on supported IEEE 802.15.4
+  links. The product event there describes the MAC frame.
+- Transport observations such as ICMPv6 Neighbor Discovery do not require
+  a registered application framer and are outside the table.
 - *Transport*: what the stream engine or product framer reads. `link` is a
   link-layer frame; a `framed unit` is a protocol unit the caller supplies to
   `pcap-depth decode`.
@@ -70,6 +73,8 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `lldp` | product | link | no | no | `standard` |
 | `ieee802154` | product | link | `ieee802154` | no | `standard` |
 | `ptp` | product | udp, link | no | no | `standard` |
+| `socketcan` | product | link | no | no | `standard` |
+| `smtp` | product | tcp | no | no | `extensions` |
 | `iso_cotp` | depth, history | tcp | `iso_cotp` | yes | always |
 | `zigbee` | depth | framed unit | `zigbee` | no | always |
 

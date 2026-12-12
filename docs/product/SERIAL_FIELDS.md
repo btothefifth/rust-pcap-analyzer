@@ -1,21 +1,22 @@
-# BACnet MS/TP and IEEE 802.15.4 fields
+# BACnet MS/TP, IEEE 802.15.4 and SocketCAN fields
 
 Start with the [capture link type](https://www.iana.org/assignments/pcap).
 These readers take complete recorded frames. They never open a serial
 device or radio. Use `pcap-product analyze` or `pcap-depth analyze` with
-the default build. Each supplementary `network.observed` message has a
-`product-framing/3` body. Its evidence covers the complete link unit,
-starting at offset zero in the packet.
+the default build. Each supplementary `network.observed` event covers
+the complete link unit from offset zero. MS/TP and IEEE 802.15.4 use
+`product-framing/3`. SocketCAN uses `product-framing/2`.
 
 | Link type | Reader | Trailer |
 | --- | --- | --- |
 | 165 | `bacnet_mstp` | One header CRC and, for nonempty data, a two-octet data CRC |
 | 195 | `ieee802154` | Two-octet frame check sequence (FCS) |
+| 227 | `socketcan` | No recorded trailer |
 | 230 | `ieee802154` | None |
 
 The IP pipeline can independently log an unsupported link on these
 packets. The link decoder runs on the captured bytes. A length discrepancy
-between the captured and original packet prevents either link reader from
+between the captured and original packet prevents these readers from
 treating the prefix as a whole frame. Packet evidence remains available.
 
 ## BACnet MS/TP
@@ -56,6 +57,33 @@ hypothesis on eligible MAC data. Its MAC addresses remain hex in wire order.
 A short network header can leave a partial report with usable MAC fields.
 The Rust `Protocol::Ieee802154.decode` entry point takes bytes without an
 FCS. Use `layer::decode` with the capture link type when it is available.
+
+## SocketCAN
+
+The `socketcan` profile reads complete
+[LINKTYPE_CAN_SOCKETCAN](https://github.com/the-tcpdump-group/tcpdump-htdocs/blob/master/linktypes/LINKTYPE_CAN_SOCKETCAN.html#L47-L170)
+records (link type [227](https://www.iana.org/assignments/pcap)). The
+`product-framing/2` observation covers the entire record, including padding.
+Field ranges are relative to its first byte. A captured prefix cannot
+establish a complete frame.
+
+The shared eight-byte header starts with a big-endian identifier and flag
+word. Classical CAN records span 8–16 bytes. The `can_id` uses 11 or 29
+bits according to `extended`. A remote request has a `requested_length`
+instead of a data length. For a length of eight, the optional `len8_dlc`
+can carry a code from 9 to 15. An error record requires eight data bytes.
+It reports an error class mask as metadata and leaves the details opaque.
+
+CAN FD records span 8–72 bytes. The reader recognizes the FDF flag or
+a complete 72-byte record, including older files with FDF clear. It
+reports the recorded `fdf`, `bit_rate_switch` and `error_state_indicator`
+bits. `data_length` counts bytes, up to 64. Both formats allow omitted
+trailing padding. Invalid flag combinations and short data are rejected.
+
+The CAN XL marker takes precedence over the size test. Only its flags
+are reported after checking the record extent. Data, padding and higher
+layers stay opaque. The capture header cannot establish bus activity,
+sender identity or device state.
 
 ## Reproduce
 

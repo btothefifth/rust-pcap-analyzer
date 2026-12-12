@@ -10,6 +10,8 @@ use crate::{
 };
 use std::net::IpAddr;
 
+mod neighbor_discovery;
+
 fn malformed(field: &'static str, detail: impl Into<String>) -> Error {
     Error::new(ErrorCode::ProtocolFraming, 0, field, detail)
 }
@@ -552,6 +554,13 @@ fn peel_extent(
 }
 /// ICMP and SCTP metadata, not ICMP sessions or SCTP association reassembly.
 pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> {
+    read_transport_metadata(d, true)
+}
+
+pub(crate) fn read_transport_metadata(
+    d: &Datagram,
+    discovery: bool,
+) -> Result<Option<(&'static str, Json)>> {
     let b = d.payload.data();
     match d.protocol {
         1 | 58 => {
@@ -585,14 +594,20 @@ pub fn transport_metadata(d: &Datagram) -> Result<Option<(&'static str, Json)>> 
             } else {
                 Json::Null
             };
+            let mut fields = vec![
+                ("type", b[0].into()),
+                ("code", b[1].into()),
+                ("checksum_valid", valid),
+                ("echo", echo),
+            ];
+            if discovery && d.protocol == 58 && d.ipv6 {
+                if let Some(nd) = neighbor_discovery::observe(d) {
+                    fields.push(("neighbor_discovery", nd));
+                }
+            }
             Ok(Some((
                 if d.protocol == 1 { "icmp" } else { "icmpv6" },
-                Json::object([
-                    ("type", b[0].into()),
-                    ("code", b[1].into()),
-                    ("checksum_valid", valid),
-                    ("echo", echo),
-                ]),
+                Json::Object(fields),
             )))
         }
         132 => {

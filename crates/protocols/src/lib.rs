@@ -39,6 +39,8 @@ pub mod ptp;
 pub mod quic;
 pub mod registry;
 pub mod smb2;
+pub mod smtp;
+pub mod socketcan;
 pub mod stp;
 pub mod tls;
 pub mod transaction;

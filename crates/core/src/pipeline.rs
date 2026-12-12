@@ -269,6 +269,11 @@ pub trait PacketObserver {
     fn tunnel(&mut self, _outer: &Datagram, _hop: &TunnelHop) -> Result<()> {
         Ok(())
     }
+    /// Request ICMPv6 discovery fields. Observers using only transport keys
+    /// avoid walking and materializing the option list.
+    fn neighbor_discovery_fields(&self) -> bool {
+        false
+    }
     fn transport_metadata(&mut self, _metadata: TransportMetadata<'_>) -> Result<()> {
         Ok(())
     }
@@ -881,7 +886,10 @@ impl LayerWalk {
             Ok(None) => {}
         }
         match layered.transports {
-            Transports::MetadataFirst => match layers::transport_metadata(&datagram) {
+            Transports::MetadataFirst => match layers::read_transport_metadata(
+                &datagram,
+                observer.neighbor_discovery_fields(),
+            ) {
                 Ok(Some((protocol, data))) => {
                     let unchecked = datagram.protocol == 58
                         && datagram.checksum_context == ChecksumContext::Unsupported;

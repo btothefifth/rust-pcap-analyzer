@@ -21,6 +21,8 @@
         "netflow9",
         "bgp",
         "snmp",
+        "socketcan",
+        "smtp",
         "ftp",
         "tftp",
         "pop3",

@@ -38,6 +38,7 @@ NETWORK = {
     "lldp",
     "bacnet_mstp",
     "ieee802154",
+    "socketcan",
     "ptp",
     "goose",
     "sampled_values",
@@ -479,6 +480,8 @@ class ProtocolDelivery(unittest.TestCase):
 
     def test_reference_capture_projections(self):
         expected = {
+            "socketcan": (1, "can.id", 0x123),
+            "smtp": (5, "smtp.req.command", "EHLO"),
             "ptp": (1, "ptp.v2.sdr.origintimestamp.seconds", 4294967298),
             "ftp": (4, "ftp.request.command", "SYST"),
             "pop3": (5, "pop.response.indicator", "+OK"),
@@ -533,6 +536,49 @@ class ProtocolDelivery(unittest.TestCase):
                 rows = case.project_events(self.synthetic(case.packets(), case.link), name)
                 frame, key, value = expected[name]
                 self.assertEqual(rows[frame][key], value)
+
+    def test_icmpv6_discovery_observations_reach_both_encodings(self):
+        from scripts.compare_neighbor import DISCOVERY
+
+        frames = DISCOVERY.packets()
+        events = self.synthetic(frames)
+        rows = DISCOVERY.project_events(events, "icmpv6")
+        self.assertEqual(rows[2]["icmpv6.opt.mtu"], 1500)
+        self.assertEqual(rows[4]["icmpv6.nd.na.target_address"], "fe80::1")
+        self.assertEqual(rows[5]["icmpv6.rd.na.destination_address"], "2001:db8::42")
+        for event in events:
+            if event["kind"] != "network.observed" or event["protocol"] != "icmpv6":
+                continue
+            meta = event["data"]["metadata"]
+            self.assertTrue(meta["checksum_valid"])
+            nd = meta["neighbor_discovery"]
+            self.assertEqual(nd["status"], "framed")
+            (span,) = event["evidence"]["spans"]
+            source = frames[int(span["frame"]) - 1]
+            self.assertEqual(int(span["packet_start"]), 54)
+            self.assertEqual(int(span["end"]), len(source) - 54)
+            if nd["kind"] == "router_advertisement":
+                lifetime = next(
+                    item for item in nd["field_ranges"] if item["name"] == "router_lifetime_seconds"
+                )
+                self.assertEqual(
+                    source[54 + int(lifetime["start"]) : 54 + int(lifetime["end"])],
+                    bytes.fromhex("0708"),
+                )
+
+    def test_advertised_clock_peers_and_radio_trailers(self):
+        from scripts.compare_serial import MAC_NO_FCS
+
+        profile = CASES["ptp"]
+        timing = profile.project_events(self.synthetic(profile.packets()), "ptp")
+        self.assertEqual(timing[8]["ptp.v2.dr.requestingsourceportidentity"], 0x020000FFFE000002)
+        self.assertEqual(timing[8]["ptp.v2.clockidentity"], 0x020000FFFE000001)
+        self.assertEqual(timing[8]["ptp.v2.correction.ns"], -2)
+        mac = MAC_NO_FCS.project_events(
+            self.synthetic(MAC_NO_FCS.packets(), MAC_NO_FCS.link), "ieee802154"
+        )
+        self.assertEqual(mac[1]["wpan.dst16"], 0xABCD)
+        self.assertTrue(all("wpan.fcs" not in row for row in mac.values()))
 
     def test_ptp_tlv_hash_and_nested_schema(self):
         packet = bytearray(CASES["ptp"].packets()[1][:-2])

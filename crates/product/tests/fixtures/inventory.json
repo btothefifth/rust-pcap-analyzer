@@ -48,6 +48,12 @@
     "feature": "extensions"
   },
   {
+    "protocol": "smtp",
+    "variant": "Smtp",
+    "transport": "tcp",
+    "feature": "extensions"
+  },
+  {
     "protocol": "telnet",
     "variant": "Telnet",
     "transport": "tcp",

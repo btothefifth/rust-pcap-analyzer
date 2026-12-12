@@ -16,8 +16,10 @@ from scripts import (
     compare_iso,
     compare_links,
     compare_management,
+    compare_neighbor,
     compare_serial,
     compare_services,
+    compare_smtp,
     compare_standard,
     compare_time,
 )
@@ -30,6 +32,7 @@ CASES = (
     | compare_iso.CASES
     | compare_links.CASES
     | compare_serial.CASES
+    | compare_smtp.CASES
     | compare_controllers.CASES
     | compare_management.CASES
     | compare_controls.CASES
@@ -48,6 +51,12 @@ def run(product, tshark, directory):
     results = {"network_services": compare_services.compare(product, tshark, directory)}
     for name, case in CASES.items():
         results[name] = case.compare(product, tshark, directory, name)
+    results["icmpv6_neighbor_discovery"] = compare_neighbor.DISCOVERY.compare(
+        product, tshark, directory, "icmpv6"
+    )
+    results["ieee802154_nofcs"] = compare_serial.MAC_NO_FCS.compare(
+        product, tshark, directory, "ieee802154"
+    )
     require(
         binaries == {"product": sha(product), "tshark": sha(tshark)}, "comparison", "binary changed"
     )
