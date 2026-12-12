@@ -18,6 +18,11 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+The [process timeline](docs/product/PROCESS_TIMELINE.md) consumes verified
+session replays, register interpretations and quality rows. The desktop
+and CLI use the same builder. A case carries the observations and inputs
+needed by the offline reader to check them.
+
 The [topology view](docs/product/TOPOLOGY.md) groups scoped session
 records. A verified replay can refine the direction with the history
 command's [opening report](docs/history/OPENING.md). Operator assertions

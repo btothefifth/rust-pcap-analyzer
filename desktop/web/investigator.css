@@ -250,3 +250,97 @@
 .topology-detail {
   border-left: 3px solid var(--accent);
 }
+#ws-timeline .pt-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+#ws-timeline .pt-series,
+#ws-timeline .pt-selection {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 10px 0;
+  padding: 12px;
+}
+
+#ws-timeline h4 {
+  font-size: 13px;
+  margin: 0 0 4px;
+}
+
+#ws-timeline small,
+#ws-timeline .pt-ref,
+#ws-timeline .pt-axis {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+#ws-timeline .pt-axis {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-chart {
+  display: block;
+  width: 100%;
+  background: var(--panel);
+  border-block: 1px solid var(--line);
+  margin: 4px 0;
+}
+
+.pt-chart circle {
+  cursor: pointer;
+  fill: var(--green);
+  stroke: var(--bg);
+  stroke-width: 1.5;
+}
+
+.pt-series[data-operation="write"] circle {
+  fill: var(--accent);
+}
+
+.pt-chart circle:is(:hover, :focus-visible) {
+  stroke: var(--text);
+  stroke-width: 3;
+}
+
+.pt-gap {
+  fill: var(--amber);
+  fill-opacity: .23;
+}
+
+.pt-note {
+  fill: var(--accent);
+  fill-opacity: .35;
+}
+
+.pt-lane,
+.pt-event {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.pt-row {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  margin: 5px 0;
+  font-size: 12px;
+  text-align: left;
+}
+
+.pt-band {
+  border-left: 3px solid var(--accent);
+  margin: 6px 0;
+  padding-left: 8px;
+}
+
+.pt-band[data-break="true"] {
+  border-color: var(--amber);
+}

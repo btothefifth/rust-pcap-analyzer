@@ -1,0 +1,173 @@
+// Exercise the workspace panel with the actual Python projection sample.
+// This checks DOM and transport behavior without a browser layout engine.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {Element, page, walk} from './dom-harness.test.mjs';
+import {timelinePanel} from './timeline.mjs';
+
+const sample = JSON.parse(readFileSync(new URL(
+  '../../tools/tests/fixtures/schema_samples/process-timeline.v1.json', import.meta.url)));
+const snapshot = sample.snapshot;
+const inputs = sample.inputs.map(item => ({input: item.input, ...item.entry}));
+
+function setup(data, reply) {
+  const {document, roots} = page();
+  document.createElementNS = (_, tag) => new Element(tag);
+  Object.assign(globalThis, {Node: Element, document});
+  const requests = [];
+  const sessions = [];
+  const {root, adopt} = timelinePanel({
+    current() {},
+    request(op, args, guard) {
+      guard();
+      requests.push([op, args]);
+      return reply ? reply(op, args) : data;
+    },
+    openSession(link) { sessions.push(link); }
+  });
+  roots.get('main').append(root);
+  adopt(snapshot, inputs);
+  const nodes = () => walk(root);
+  const find = pred => {
+    const found = nodes().find(pred);
+    assert.ok(found, 'Missing DOM node: ' + pred);
+    return found;
+  };
+  const click = node => node.events.get('click')[0]();
+  const press = name => click(find(n => n.tag === 'button' && n.textContent === name));
+  const control = (id, value) => {
+    const node = find(n => n.attrs.id === 'pt-' + id);
+    node.value = value;
+    node.events.get('change')[0]();
+  };
+  return {adopt, nodes, find, press, click, control, root, sessions, requests};
+}
+
+function withGaps() {
+  const data = structuredClone(sample);
+  const {input, scope, session} = data.rows[0];
+  data.bands = ['informational', 'pairing-limiting', 'reconstruction-limiting'].map((kind, i) => ({
+    id: String(i), input, scope, session, kind, reason: ['member_boundary', 'midstream_start', 'missing_capture_bytes'][i],
+    from_ns: '1700000001000000000', to_ns: '1700000002000000000', breaks_series: !!i
+  }));
+  data.bands.push({...data.bands[2], id: 'different', scope: {...scope, vlans: [20]}});
+  const marker = {...data.rows[0], kind: 'undecoded', raw_words: [], address: null, id: 'marker',
+    reason: 'conflicting_capture_bytes', time: {unix_ns: null, raw: null, basis: 'first_witness_packet'}};
+  data.rows.push(marker);
+  data.unknown_time.push(marker.id);
+  return data;
+}
+
+test('mapped points, exact clocks, scope bands and history keep the exported row identities', async () => {
+  const data = withGaps();
+  const reported = data.rows[0];
+  data.edges = {[reported.session]: {snapshot, edge: 'pinned-edge'}};
+  const ui = setup(data, op => op === 'topology' ? {
+    snapshot, sessions: [{link: {snapshot, input: reported.input, session: reported.session}}]
+  } : data);
+  assert.equal(ui.requests.length, 0);
+  await ui.press('Show timeline');
+  assert.deepEqual(ui.requests, [['timeline', {snapshot, selector: {}, bin_ns: 1000000000}]]);
+  const nodes = ui.nodes();
+  assert.deepEqual(nodes.filter(n => n.attrs['data-series']).map(n => n.attrs['data-operation']), ['read', 'write']);
+  assert.deepEqual(nodes.filter(n => n.tag === 'circle').map(n => n.attrs['data-point']),
+    data.series.flatMap(s => s.points));
+  assert.deepEqual(nodes.filter(n => n.tag === 'rect').map(n => n.attrs.class), ['pt-note', 'pt-gap', 'pt-gap']);
+  assert.equal(nodes.some(n => ['line', 'polyline', 'path'].includes(n.tag)), false);
+  assert.equal(nodes.some(n => n.attrs['data-point'] === 'marker'), false);
+  assert.match(ui.root.textContent, /Unknown time · 1.*conflicting_capture_bytes/);
+  assert.match(ui.root.textContent, /read_back.*7410000000 ns after request/);
+  assert.match(ui.root.textContent, /member_boundary.*midstream_start.*missing_capture_bytes/);
+  await ui.click(ui.find(n => n.attrs['data-point'] === reported.id));
+  const selected = ui.find(n => n.attrs['data-selected'] === reported.id);
+  assert.match(selected.textContent, /20 psi/);
+  assert.match(selected.textContent, /Wire words2000/);
+  assert.match(selected.textContent, /Ticks17000000000040000000Resolution code10Offset seconds0/);
+  assert.match(selected.textContent, /Physical effect verifiedNoGraph edgepinned-edge/);
+  await ui.press('Show graph edge');
+  assert.deepEqual(ui.requests.at(-1), ['topology', {snapshot, edge: data.edges[reported.session], offset: 0}]);
+  assert.match(selected.textContent, /Contributing sessions/);
+  await ui.press('Inspect session');
+  assert.deepEqual(ui.sessions, [{snapshot, input: reported.input, session: reported.session}]);
+  const change = data.rows.find(r => r.kind === 'change_observed');
+  await ui.click(ui.find(n => n.attrs['data-row'] === change.id));
+  assert.match(ui.find(n => n.attrs['data-selected'] === change.id).textContent, /Previous report.*20 psi/);
+});
+
+function evidence(row, model) {
+  const span = {type: 'span', sha256: 'span', frame: '5', member: 0, packet_offset: 1, length: 2};
+  return {snapshot, key: row.analysis_key, inputs: {session: row.session}, bundles: [{
+    bundle_sha256: row.bundle_sha256, snapshot_sha256: row.analysis_key,
+    references: [span, ...[...row.references, model.reference, ...model.field_references].map(sha256 => ({sha256}))],
+    fields: [{reference: model.field_references[0], name: 'register_u16', witnesses: ['span']}],
+    observations: [], packets: [{frame: '5', member: 0, hex: '0007d000'}]
+  }]};
+}
+
+test('a point drills into its pinned job, highlights only the observed word and rejects a different pin', async () => {
+  const row = sample.rows[0];
+  const result = evidence(row, sample.interpretations.find(m => m.row_id === row.id));
+  const ui = setup(sample, op => op === 'timeline' ? sample : result);
+  await ui.press('Show timeline');
+  await ui.click(ui.find(n => n.attrs['data-point'] === row.id));
+  await ui.press('Show cited bytes');
+  assert.deepEqual(ui.requests.at(-1), ['open-job', {snapshot, key: row.analysis_key}]);
+  const marked = () => ui.nodes().filter(n => n.tag === 'mark').map(n => n.textContent);
+  assert.deepEqual(marked(), ['07', 'd0']);
+  result.bundles[0].snapshot_sha256 = snapshot;
+  await ui.press('Show cited bytes');
+  assert.deepEqual(marked(), []);
+  assert.match(ui.root.textContent, /does not match this timeline point/);
+});
+
+test('integer bounds are exact and changes invalidate pending results and retained controls', async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const ui = setup(sample, () => pending);
+  ui.control('unit', '1');
+  ui.control('address', '100');
+  ui.control('space', 'holding_register');
+  ui.control('function', '6');
+  const time_ns = ['1700000000000000001', '1700000000000000002'];
+  ui.control('start', time_ns[0]);
+  ui.control('end', time_ns[1]);
+  const old = ui.press('Show timeline');
+  assert.deepEqual(ui.requests[0][1], {snapshot, selector: {time_ns, address: 100, unit_id: 1, space: 'holding_register'},
+    filters: {functions: [6]}, bin_ns: 1000000000});
+  ui.control('address', '65536');
+  resolve(sample);
+  await old;
+  assert.doesNotMatch(ui.root.textContent, /Time bins/);
+  await ui.press('Show timeline');
+  assert.equal(ui.requests.length, 1);
+  assert.match(ui.root.textContent, /Invalid address/);
+  const control = ui.find(n => n.tag === 'button' && n.textContent === 'Show timeline');
+  ui.adopt(null, []);
+  await ui.click(control);
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.root.textContent, '');
+});
+
+test('large series use bounded chart pages and a bin links to its original observations', async () => {
+  const data = structuredClone(sample);
+  const curve = data.series[0];
+  const model = data.interpretations.find(m => m.row_id === curve.points[0]);
+  data.rows = Array.from({length: 101}, (_, i) => ({...sample.rows[0], id: 'id' + i,
+    time: {...sample.rows[0].time, unix_ns: String(1700000000000000000n + BigInt(i))}}));
+  data.interpretations = data.rows.map(r => ({...model, row_id: r.id}));
+  curve.points = data.rows.map(r => r.id);
+  curve.bins = [{count: 101, start_ns: '1700000000000000000', first: 'id0', min: 'id0',
+    max: 'id0', last: 'id100', rows: curve.points}];
+  data.series = [curve];
+  data.history = [];
+  const ui = setup(data);
+  await ui.press('Show timeline');
+  const marks = () => ui.nodes().filter(n => n.tag === 'circle');
+  assert.equal(marks().length, 96);
+  assert.notEqual(marks()[0].attrs.cx, marks()[1].attrs.cx);
+  await ui.press('Next →');
+  assert.equal(marks().length, 5);
+  await ui.click(ui.find(n => n.attrs['data-link'] === 'id100'));
+  assert.ok(ui.find(n => n.attrs['data-selected'] === 'id100'));
+});

@@ -1,0 +1,218 @@
+"""A receiver verifies a complete timeline after the sender and its sources disappear."""
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.desktop.investigation import (
+    archive,
+    case_reader,
+    casefile,
+    job_key,
+    quality,
+    timeline,
+    timeline_cases,
+)
+from tools.desktop.investigation.common import Problem, canonical, digest
+from tools.desktop.workspace import Workspace
+from tools.schemas import Validator
+from tools.tests import ROOT
+from tools.tests.native import binary
+
+_FIXTURE = "modbus_setpoint_timeline"
+
+
+def _report(ws, pin):
+    snapshot, inputs = ws.repo.open_snapshot(ws.repo.load(), pin)
+    results = []
+    for row in ws.call("query", dict(snapshot=pin))["sessions"]:
+        name = row["input"]
+        state = ws.call("run-job", dict(snapshot=pin, link=row["link"]))
+        if state["state"] != "complete":
+            raise AssertionError(state)
+        job = job_key.envelope(snapshot, inputs[name], row["identity"])
+        results.append((name, ws.replays.read_result(job)))
+    views = {name: quality.build(ws, snapshot, data) for name, data in inputs.items()}
+    return snapshot, inputs, timeline.build(snapshot, inputs, results, views)
+
+
+class TimelineCases(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "capture"
+            source.mkdir()
+            for suffix in (".pcap", ".map.json"):
+                path = ROOT / "fixtures/semantics" / (_FIXTURE + suffix)
+                shutil.copyfile(path, source / path.name)
+            ws = Workspace(root / "sender", source, binary().parent)
+            ws.call("import", dict(path=_FIXTURE + ".pcap"))
+            cls.pin = ws.call("refresh", dict(register_map=_FIXTURE + ".map.json"))["snapshot"]
+            snapshot, inputs, cls.report = _report(ws, cls.pin)
+            receipt = timeline_cases.export(ws, snapshot, inputs, cls.report)
+            cls.raw = (root / "sender" / receipt["file"]).read_bytes()
+            cls.identity = receipt["manifest_sha256"]
+        if root.exists():
+            raise AssertionError("temporary sender still exists")
+
+    def test_receiver_rebuilds_every_transaction(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "timeline.zip").write_bytes(self.raw)
+        receiver = Workspace(root / "receiver", root, binary().parent)
+        with patch("socket.socket.connect", side_effect=AssertionError("external connection")):
+            result = receiver.call(
+                "case-import", dict(path="timeline.zip", expected_manifest_sha256=self.identity)
+            )
+        self.assertEqual(canonical(result["timeline"]), canonical(self.report))
+        self.assertEqual(result["snapshot"], self.pin)
+        self.assertEqual(result["authenticity"], "not_established")
+        _, manifest, files = casefile.unpack(self.raw, self.identity)
+        schema = json.loads((ROOT / "docs/schemas/case-manifest.v1.schema.json").read_bytes())
+        self.assertEqual(Validator(schema).errors(manifest), [])
+        self.assertEqual(len(result["findings"]), len(self.report["jobs"]))
+        refs = {}
+        categories = set()
+        for i, group in enumerate(result["findings"]):
+            claim = manifest["findings"][i]
+            self.assertEqual(claim["link"]["snapshot"], self.pin)
+            key = claim["query"]["timeline"]["analysis_key"]
+            self.assertIn(key, self.report["jobs"])
+            self.assertNotEqual(key, self.pin)
+            for j, transaction in enumerate([group, *group["transactions"]]):
+                self.assertEqual(transaction["records"], "record_verified")
+                self.assertEqual(transaction["derived"], "recomputed")
+                self.assertEqual(transaction["closure"], "reproducible_offline")
+                self.assertEqual(transaction["reproduction"], "reproduced")
+                categories.update(transaction["dependencies"])
+                prefix = f"findings/{i}/" + (f"transactions/{j}/" if j else "")
+                bundle = json.loads(files[prefix + "bundle.json"])
+                self.assertEqual(bundle["snapshot_sha256"], key)
+                refs[key, bundle["bundle_sha256"]] = {r["sha256"] for r in bundle["references"]}
+                for coord in transaction["coordinates"]:
+                    self.assertIn(coord["member_path"], files)
+        self.assertGreater(len(refs), casefile.MAX_FINDINGS)
+        self.assertLessEqual(
+            {
+                "analysis",
+                "map",
+                "cited_records",
+                "session_records",
+                "coverage",
+                "pairing",
+                "conflict",
+            },
+            categories,
+        )
+        for row in result["timeline"]["rows"]:
+            self.assertLessEqual(
+                set(row["references"]), refs[row["analysis_key"], row["bundle_sha256"]]
+            )
+        with patch("subprocess.Popen", side_effect=AssertionError("optional native check")):
+            offline = case_reader.verify(self.raw, self.identity)
+        self.assertEqual(offline["timeline"], self.report)
+        self.assertTrue(
+            all(f["reproduction"] == "reproduction_unavailable" for f in offline["findings"])
+        )
+
+    def test_missing_map_version_or_file_refuses_offline_claim(self):
+        _, manifest, files = casefile.unpack(self.raw)
+        path = "findings/0/model.json"
+        model = json.loads(files[path])
+        self.assertGreater(len(model["maps"]), 1)
+        del model["maps"][0]
+        for reseal in (True, False):
+            for missing in (True, False):
+                with self.subTest(reseal=reseal, missing=missing):
+                    changed = dict(files)
+                    if missing:
+                        del changed[path]
+                    else:
+                        changed[path] = canonical(model)
+                    if reseal:
+                        _, raw = casefile.encode(manifest, changed)
+                    else:
+                        raw = archive.encode({**changed, "manifest.json": canonical(manifest)})
+                    with self.assertRaisesRegex(Problem, "closure_claim_unsupported") as ctx:
+                        case_reader.verify(raw)
+                    self.assertIn("map", ctx.exception.details["categories"])
+
+    def test_resealed_coverage_or_nested_claim_cannot_drop_evidence(self):
+        _, manifest, files = casefile.unpack(self.raw)
+        claim_path = next(
+            p
+            for p in files
+            if p.endswith("/claim.json") and "pairing" in json.loads(files[p])["dependencies"]
+        )
+        for category in ("coverage", "pairing", "analysis"):
+            with self.subTest(category=category):
+                changed = dict(files)
+                if category == "coverage":
+                    del changed[next(p for p in files if p.startswith("coverage/"))]
+                elif category == "analysis":
+                    del changed["findings/0/analysis-manifest.json"]
+                else:
+                    claim = json.loads(files[claim_path])
+                    del claim["dependencies"][category]
+                    changed[claim_path] = canonical(claim)
+                _, raw = casefile.encode(manifest, changed)
+                with self.assertRaisesRegex(Problem, "closure_claim_unsupported") as ctx:
+                    case_reader.verify(raw)
+                self.assertIn(category, ctx.exception.details["categories"])
+
+    def test_resealed_point_is_rebuilt_not_just_digest_checked(self):
+        _, manifest, files = casefile.unpack(self.raw)
+        report = json.loads(files["timeline.json"])
+        report["rows"][0]["physical_effect_verified"] = True
+        files["timeline.json"] = canonical(report)
+
+        def repoint(claim):
+            claim["query"]["timeline"]["sha256"] = digest(report)
+            claim["query_sha256"] = digest(claim["query"])
+            return claim
+
+        for claim in manifest["findings"]:
+            repoint(claim)
+        for path, raw in list(files.items()):
+            if path.endswith("/claim.json"):
+                files[path] = canonical(repoint(json.loads(raw)))
+        _, forged = casefile.encode(manifest, files)
+        with self.assertRaisesRegex(Problem, "case_mismatch") as ctx:
+            case_reader.verify(forged)
+        self.assertEqual(ctx.exception.artifact, "timeline.json")
+        self.assertEqual(ctx.exception.details["layer"], "derived")
+
+    def test_rotated_selection_pins_chain_cursor_and_cross_member_frames(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        capture = ROOT / "fixtures/rotated/modbus"
+        ws = Workspace(root / "sender", capture, binary().parent)
+        name = ws.call("import", dict(path="chain.json"))["input"]
+        pin = ws.call("refresh", {})["snapshot"]
+        snapshot, inputs = ws.repo.open_snapshot(ws.repo.load(), pin)
+        sid = json.loads((capture / "expected.json").read_bytes())["sessions"]["target"]["identity"]
+        link = dict(input=name, snapshot=pin, session=sid)
+        state = ws.call("run-job", dict(snapshot=pin, link=link))
+        self.assertEqual(state["state"], "complete")
+        job = job_key.envelope(snapshot, inputs[name], sid)
+        views = {name: quality.build(ws, snapshot, inputs[name])}
+        report = timeline.build(snapshot, inputs, [(name, ws.replays.read_result(job))], views)
+        receipt = timeline_cases.export(ws, snapshot, inputs, report)
+        raw = (root / "sender" / receipt["file"]).read_bytes()
+        checked = case_reader.verify(raw, receipt["manifest_sha256"], call=ws.native, root=root)
+        self.assertEqual(checked["timeline"], report)
+        (finding,) = checked["findings"]
+        self.assertEqual(finding["reproduction"], "reproduced")
+        self.assertEqual({c["origin"]["member"] for c in finding["coordinates"]}, {1, 2})
+        self.assertTrue(any(b["reason"] == "member_boundary" for b in report["bands"]))
+        _, manifest, files = casefile.unpack(raw)
+        member = "findings/0/manifest.json"
+        export = json.loads(files[member])
+        export["pins"]["cursor_sequence"] = str(int(export["pins"]["cursor_sequence"]) + 1)
+        files[member] = canonical(export)
+        _, forged = casefile.encode(manifest, files)
+        with self.assertRaisesRegex(Problem, "closure_claim_unsupported") as issue:
+            case_reader.verify(forged)
+        self.assertIn("analysis", issue.exception.details["categories"])

@@ -535,6 +535,11 @@
       "path": "modbus_transaction_search.pcap",
       "bytes": 8564,
       "sha256": "39815378c32d4a84760fb3a2f10c2069d9e4bf9ff4088ef4e786e92a3380235e"
+    },
+    {
+      "path": "modbus_setpoint_timeline.pcap",
+      "bytes": 10724,
+      "sha256": "ca6a9b312a8c610ed596074d8b5dc566bd4553c38ce99a229f2d65f1371ebb7d"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",

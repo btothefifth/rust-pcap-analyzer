@@ -9,7 +9,7 @@ from .common import Problem, canonical, digest
 from .repository import file_hash
 
 
-def _reproduce(call, root, files, indexes, identity, point, bundle, replay):
+def _reproduce(call, root, files, indexes, identity, point, bundle, replay, *, all_bundles=None):
     """Stage only generated paths, never an archive path or executable."""
     if call is None:
         return "reproduction_unavailable"
@@ -42,25 +42,29 @@ def _reproduce(call, root, files, indexes, identity, point, bundle, replay):
                 "reproduction_failed", "session.pcapng", "check_package", layer="reproduction"
             ) from error
         require(canonical(fresh) == canonical(replay), "replay.json", "reproduction")
-        require(
-            any(canonical(b) == canonical(bundle) for b in candidates),
-            "bundle.json",
-            "reproduction",
-        )
+        if all_bundles is not None:
+            require(canonical(candidates) == canonical(all_bundles), "bundles.json", "reproduction")
+        else:
+            require(
+                any(canonical(b) == canonical(bundle) for b in candidates),
+                "bundle.json",
+                "reproduction",
+            )
     return "reproduced"
 
 
-def _finding(snapshot, mode, claim, files, call, root, external):
+def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, quality_sha=None):
     manifest = document(files, "manifest.json")
     require(checksum(files["manifest.json"]) == claim["manifest_sha256"], "manifest.json")
     pins = manifest["pins"]
     entry = claim["input_entry"]
     link = claim["link"]
-    pin = digest(snapshot)
+    snapshot_id = digest(snapshot)
+    pin = job["key"] if job else snapshot_id
     require(
         entry in snapshot["inputs"]
         and manifest["snapshot_sha256"] == pin
-        and link["snapshot"] == claim["query"]["snapshot"] == pin
+        and link["snapshot"] == claim["query"]["snapshot"] == snapshot_id
         and manifest["sessions"] == [link["session"]]
         and digest(link) == claim["result_sha256"]
         and digest(claim["query"]) == claim["query_sha256"],
@@ -167,6 +171,10 @@ def _finding(snapshot, mode, claim, files, call, root, external):
             "derived",
         )
     for sha in claim["extensions"].get("coverage", []):
+        if quality_sha is not None and sha == quality_sha:
+            # The timeline verifier already checked this shared full view.
+            attachments.add(sha)
+            continue
         citation = document(files, "attachments/" + sha, "derived")
         require(
             citation["entry"] == entry
@@ -234,7 +242,9 @@ def _finding(snapshot, mode, claim, files, call, root, external):
         mode=mode,
         session=files.get("session.pcapng"),
     )
-    point = pins["capture_point"] if isinstance(pins["capture_point"], str) else "local"
+    # #20 uses the declared capture point, with "local" for a lone object.
+    selected = entry["capture_point"] if job else pins["capture_point"]
+    point = selected if isinstance(selected, str) else "local"
     derivations.verify(
         bundle, included, capture_point=point, map_sha256=map_sha, register_map=model
     )
@@ -260,7 +270,17 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
         require(digest(snapshot) == manifest["snapshot"], "snapshot.json")
         findings = []
         remaining = set(files) - {"snapshot.json", "note.txt"}
-        for i, claim in enumerate(manifest["findings"]):
+        claims = manifest["findings"]
+        extra = {}
+        if "timeline.json" in files:
+            from . import timeline_cases
+
+            findings, extra["timeline"] = timeline_cases.verify(
+                snapshot, manifest, files, call, root
+            )
+            claims = []
+            remaining.clear()
+        for i, claim in enumerate(claims):
             prefix = f"findings/{i}/"
             parts = {
                 name[len(prefix) :]: files[name] for name in remaining if name.startswith(prefix)
@@ -286,8 +306,18 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
             authenticity="not_established",
             findings=findings,
             warning=casefile.WARNING,
+            **extra,
         )
-    except Problem:
+    except Problem as exc:
+        if (
+            exc.code == "case_mismatch"
+            and exc.details.get("layer") == "inventory"
+            and str(exc.artifact).endswith("/model.json")
+        ):
+            from . import archive
+
+            if "timeline.json" in archive.decode(raw):
+                closure._unsupported({"map"})
         raise
     except (ValueError, TypeError, KeyError, IndexError, OverflowError, AttributeError) as error:
         raise Problem("invalid_case", "manifest.json", "check_package", layer="manifest") from error

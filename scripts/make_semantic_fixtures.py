@@ -13,6 +13,7 @@ import struct
 from pathlib import Path
 
 from scripts import fixture_builder as build
+from scripts import timeline_fixture
 from scripts import transaction_search_fixture as search
 from scripts.fixture_builder import ROOT
 from scripts.fixture_builder import modbus_adu as adu
@@ -413,6 +414,7 @@ def generated():
     capture, answers = search.generate()
     values[search.NAME + ".pcap"] = capture
     values[search.NAME + ".expected.json"] = (json.dumps(answers, indent=2) + "\n").encode()
+    values.update(timeline_fixture.files())
     cases_list = cases()
     for case in cases_list:
         values[case["path"]] = bytes.fromhex(case["hex"])

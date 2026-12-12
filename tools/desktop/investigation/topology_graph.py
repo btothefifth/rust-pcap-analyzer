@@ -263,6 +263,7 @@ class Graph:
 
     def render(self, request):
         query = _Request(self.pin, request)
+        self.session_edges = {}
         if self.service:
             binary = self.service.workspace.native.paths["pcap-history"]
             if (
@@ -339,6 +340,7 @@ class Graph:
                 edges[group] = _Edge(self.pin, key, entry, scope, pair, row["transport"], protocol)
             edge = edges[group]
             edge.add(pair[0], row["packets"], basis, services, assets, session, analysis)
+            self.session_edges[session] = edge.row["link"]
             if query.edge == edge.row["id"]:
                 if query.link is None:
                     details.append(

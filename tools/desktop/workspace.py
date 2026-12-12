@@ -158,6 +158,13 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        if op in ("timeline", "timeline-page", "timeline-point", "timeline-case"):
+            from .investigation import timeline_service
+
+            with self.reserve(case_operations.PEAK if op == "timeline-case" else 13 * MAX_BYTES):
+                repo.prepare()
+                return timeline_service.operate(self, op, request)
+
         from .investigation import topology
 
         if op in topology.OPERATIONS:

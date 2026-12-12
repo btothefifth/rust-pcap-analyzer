@@ -71,6 +71,7 @@ member of one Cargo workspace with no external dependencies, so the tools
 build and run offline. Python is used for the local gate
 (`python3 scripts/check.py`) and fixture tooling, not by the Rust applications.
 
+- [Follow process values and readbacks](docs/product/PROCESS_TIMELINE.md)
 - [Trace observed communications](docs/product/TOPOLOGY.md)
 - [Check capture quality and coverage](docs/product/QUALITY.md)
 - [Search decoded register items and inspect coverage](docs/search/TRANSACTIONS.md)

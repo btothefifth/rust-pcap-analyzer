@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added a [process timeline](docs/product/PROCESS_TIMELINE.md) for Modbus
+  observations, register interpretations, readbacks and offline cases.
 - Added [communication topology](docs/product/TOPOLOGY.md) with counts
   by direction, replay evidence and versioned operator annotations.
 - Added [capture quality](docs/product/QUALITY.md) with reconciled frame
