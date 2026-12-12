@@ -1,0 +1,190 @@
+"""Local workspace operations shared by the CLI and the desktop HTTP server."""
+
+import argparse
+import errno
+import os
+import sys
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+from tools.research.contract import decode_json
+
+from .investigation import drilldown, repository, snapshots, views
+from .investigation.common import (
+    MAX_BYTES,
+    MAX_DOC,
+    MIB,
+    Native,
+    Problem,
+    canonical,
+    check_cancel,
+    digest,
+)
+from .investigation.ingest import SEARCH_FLAGS
+from .storage import StorageDenied, WorkspaceBudget, census
+
+PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
+IMPORT_PEAK = 8 * MAX_BYTES
+EXPORT_PEAK = 4 * MAX_DOC
+REQUEST_LIMIT = 8 * MIB
+
+
+def _denied():
+    return Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+
+
+class Workspace:
+    """The caller owns the workspace lock. Cancellation uses a separate control path."""
+
+    def __init__(self, root, capture_root, bin_dir, *, max_bytes=1 << 30, budget=None):
+        root = Path(root).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        self.capture_root = Path(capture_root).resolve(strict=True)
+        self.repo = repository.Repository(root)
+        self.budget = budget or WorkspaceBudget(root, max_bytes)
+        self.limit = max_bytes
+        self.native = Native(bin_dir, threading.Event())
+        self.repo.before_publish = lambda: self.native.check_space()
+        self.control = threading.Lock()
+        self.active = False
+
+    @contextmanager
+    def reserve(self, peak):
+        claim = self.budget.reserve(self.repo.path, peak, entries=2048)
+
+        def check_space():
+            check_cancel(self.native.flag)
+            if self.repo.path.exists():
+                now = census(self.repo.path)
+                if now.bytes > claim.basis + peak - 256:
+                    raise _denied()
+
+        try:
+            if claim.basis + peak > self.limit:
+                raise _denied()
+            self.native.check_space = check_space
+            yield
+        finally:
+            self.native.check_space = lambda: None
+            claim.release()
+
+    def call(self, operation, request):
+        if not isinstance(request, dict) or len(canonical(request)) > REQUEST_LIMIT:
+            raise Problem("invalid_request", "request", "check_request")
+        with self.control:
+            if operation == "cancel":
+                if self.active:
+                    self.native.flag.set()
+                return dict(requested=self.active)
+            if self.active:
+                raise Problem("workspace_busy", "operation", "retry")
+            self.native.flag.clear()
+            self.active = True
+        try:
+            return self._run(operation, request)
+        except Problem:
+            raise
+        except StorageDenied as exc:
+            raise _denied() from exc
+        except OSError as exc:
+            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+                raise _denied() from exc
+            raise Problem("workspace_io", "workspace", "inspect_workspace") from exc
+        except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
+            raise Problem("invalid_request", "request", "check_request") from exc
+        finally:
+            with self.control:
+                self.active = False
+
+    def _run(self, op, request):
+        if op in ("init", "refresh", "status") and request:
+            raise Problem("invalid_request", op, "check_request")
+        repo = self.repo
+        if repo.path.is_symlink():
+            raise Problem("path_outside_root", "workspace", "inspect_workspace")
+        # Reject links and nonregular dependencies before reading any workspace file.
+        census(self.budget.root)
+        manifest = repo.load()
+        if op == "init" and not repo.pointer.exists():
+            with self.reserve(65536):
+                repo.prepare()
+                repo.commit(manifest)
+        if op in ("init", "status"):
+            return dict(
+                initialized=repo.pointer.exists(),
+                profile=manifest["profile"],
+                revision=manifest["revision"],
+                inputs=[
+                    dict(input=key, **repo.dataset(version)["entry"])
+                    for key, version in sorted(manifest["inputs"].items())
+                ],
+                snapshot=manifest["current_snapshot"],
+            )
+        if op == "import":
+            if request.keys() - {"path", "capture_point", "gaps"}:
+                raise Problem("invalid_request", "import", "check_request")
+            with self.reserve(IMPORT_PEAK):
+                repo.prepare()
+                return repository.ingest(repo, manifest, self.capture_root, request, self.native)
+        if op == "refresh":
+            with self.reserve(2 * MAX_DOC):
+                return repo.refresh(manifest, self.native, PROFILE)
+        if op not in ("query", "unassigned", "open", "evidence", "replay"):
+            raise Problem("invalid_operation", "request", "check_request")
+        snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
+        current = snapshots.analysis(
+            snapshots.executable_hashes(self.native.paths), digest(PROFILE)
+        )
+        if current != snapshot["analysis"]:
+            raise Problem(
+                "snapshot_dependency_missing",
+                "analysis",
+                "restore_dependency",
+                missing=[
+                    k
+                    for k, v in current["executables"].items()
+                    if snapshot["analysis"]["executables"].get(k) != v
+                ],
+            )
+        if op in ("query", "unassigned"):
+            return views.query(self.native, snapshot, inputs, request, op == "unassigned")
+        with self.reserve(EXPORT_PEAK):
+            return drilldown.resolve(self.native, snapshot, inputs, op, request, repo.path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("workspace", "capture-root", "bin-dir"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--disk-bytes", type=int, default=1 << 30)
+    parser.add_argument("operation")
+    parser.add_argument("request", nargs="?", default="{}")
+    options = parser.parse_args()
+    try:
+        request = decode_json(options.request.encode(), REQUEST_LIMIT)
+        workspace = Workspace(
+            options.workspace, options.capture_root, options.bin_dir, max_bytes=options.disk_bytes
+        )
+        owner = workspace.budget.root / ".owner.lock"
+        with owner.open("x") as marker:
+            try:
+                marker.write(str(os.getpid()))
+                marker.flush()
+                result = workspace.call(options.operation, request)
+            finally:
+                owner.unlink()
+        sys.stdout.buffer.write(canonical(result) + b"\n")
+        return 0
+    except Problem as error:
+        failure = error
+    except FileExistsError:
+        failure = Problem("workspace_busy", "workspace", "close_owner")
+    except (OSError, ValueError):
+        failure = Problem("invalid_request", "workspace", "check_request")
+    sys.stderr.buffer.write(canonical(failure.as_dict()) + b"\n")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

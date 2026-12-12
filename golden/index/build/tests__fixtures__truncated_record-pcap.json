@@ -1,0 +1,6 @@
+{
+ "exit": 4,
+ "files": {},
+ "stderr": "{\"error\":{\"code\":\"truncated\",\"offset\":\"24\",\"field\":\"record\",\"detail\":\"EOF after 65 bytes; need 66\"}}\n",
+ "stdout": ""
+}

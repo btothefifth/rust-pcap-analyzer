@@ -1,0 +1,337 @@
+//! Inspect only resolved member artifacts. Every transition here goes
+//! through the sealed checkpoint and the committed cursor.
+use crate::chain::{declaration, rows};
+use crate::support::*;
+use pcap_evidence_index::build::RECEIPT;
+use pcap_evidence_index::chain::{Chain, BINDING};
+use pcap_evidence_index::{Built, ErrorCode, IndexConfig, LedgerFull};
+use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::json;
+use pcap_evidence_testkit::packet::{Ipv4, Udp};
+use pcap_evidence_testkit::scratch;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const C: End = (A, 40_000);
+const S: End = (B, 80);
+
+fn chain(root: &Path, count: u32, mut cfg: IndexConfig) -> Chain {
+    cfg.max_source_bytes = 64 << 10;
+    cfg.max_work_bytes = 8 << 20;
+    cfg.sort_memory_bytes = 192 << 10;
+    cfg.max_metadata_records = 16;
+    Chain::open(root, declaration(count), cfg).unwrap()
+}
+
+fn source(root: &Path, n: u32, start: u32, frames: &[Vec<u8>]) -> PathBuf {
+    let path = root.join(format!("{n}.pcap"));
+    let bytes = Pcap::new(1)
+        .packets(frames, |i| (start + i as u32, 0))
+        .bytes();
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn commit(chain: &Chain, root: &Path, n: u32, start: u32, frames: &[Vec<u8>]) -> Indexed {
+    let path = source(root, n, start, frames);
+    let worker = chain.prepare(n, &path).unwrap();
+    let revision = worker.entry().revision;
+    assert!(worker.commit().unwrap());
+    let directory = chain.resolve(revision, n).unwrap().directory;
+    read(Built {
+        receipt: fs::read_to_string(directory.join(RECEIPT)).unwrap(),
+        directory,
+        reused: false,
+    })
+}
+
+#[test]
+fn fin_exchange_preserves_the_final_ack_but_a_repeated_isn_starts_another_connection() {
+    let root = scratch!("rotation-fin");
+    let chain = chain(&root, 2, config("v"));
+    let mut frames = connection(C, S, 100, 1);
+    let ack = frames.pop().unwrap();
+    let first = commit(&chain, &root, 1, 100, &frames);
+    let closed = &first.sessions[0];
+    assert!(closed.bool_at("tcp.closed"));
+    let second = commit(&chain, &root, 2, 110, &[ack, tcp(C, S, 100, 0, SYN, b"")]);
+    assert_eq!(second.partition(), [vec![1], vec![2]]);
+    assert_eq!(
+        second.sessions[0].str_at("identity"),
+        closed.str_at("identity")
+    );
+    let new = &second.sessions[1];
+    assert_ne!(new.str_at("identity"), closed.str_at("identity"));
+    assert_eq!(new.u64_at("birth_member"), 2);
+    assert!(!new.bool_at("tcp.closed"));
+    assert!(!new.bool_at("tcp.midstream"));
+    assert!(new.at("possible_predecessor").is_null());
+}
+
+#[test]
+fn a_forward_gap_after_an_ack_marks_only_the_affected_segment() {
+    let root = scratch!("rotation-frontier");
+    let chain = chain(&root, 3, config("v"));
+    let first = commit(
+        &chain,
+        &root,
+        1,
+        100,
+        &[
+            tcp(C, S, 100, 0, SYN, b""),
+            tcp(C, S, 101, 0, PSH_ACK, b"ab"),
+        ],
+    );
+    let gap = commit(
+        &chain,
+        &root,
+        2,
+        102,
+        &[
+            tcp(C, S, 103, 0, ACK, b""),
+            tcp(C, S, 106, 0, PSH_ACK, b"x"),
+        ],
+    );
+    let next = commit(&chain, &root, 3, 104, &[tcp(C, S, 107, 0, PSH_ACK, b"y")]);
+    assert_eq!(gap.partition(), [vec![1, 2]]);
+    assert_eq!(next.partition(), [vec![1]]);
+    for (member, coverage) in [(&gap, "sequence_gap"), (&next, "observed")] {
+        let s = &member.sessions[0];
+        assert_eq!(s.str_at("identity"), first.sessions[0].str_at("identity"));
+        assert_eq!(s.str_at("coverage"), coverage);
+        assert_eq!(s.str_at("end.reason"), "member_end");
+    }
+    assert_eq!(next.sessions[0].dec_at("payload_bytes.initiator"), 4);
+    assert_eq!(next.sessions[0].dec_at("frame_base"), 4);
+    assert_eq!(next.sessions[0].dec_at("last_frame"), 5);
+}
+
+#[test]
+fn a_clock_reversal_or_gap_closes_the_old_identity_and_links_a_midstream_birth() {
+    for gap in [false, true] {
+        let root = scratch!("rotation-boundary");
+        let chain = chain(&root, if gap { 3 } else { 2 }, config("v"));
+        let first = commit(
+            &chain,
+            &root,
+            1,
+            100,
+            &[
+                tcp(C, S, 100, 0, SYN, b""),
+                tcp(C, S, 101, 0, PSH_ACK, b"x"),
+            ],
+        );
+        let old = first.sessions[0].str_at("identity");
+        let (next, boundary) = if gap {
+            assert!(chain.prepare_gap(2, 10, 10).unwrap().commit().unwrap());
+            (3, "chain_gap")
+        } else {
+            // The first timestamp equals the previous member's first, but
+            // precedes the previous member's last.
+            (2, "time_reversal")
+        };
+        let after = commit(
+            &chain,
+            &root,
+            next,
+            if gap { 102 } else { 100 },
+            &[tcp(C, S, 102, 0, PSH_ACK, b"y")],
+        );
+        let dir = chain
+            .resolve(chain.snapshot().unwrap().revision(), 2)
+            .unwrap()
+            .directory;
+        let receipt = json::document(fs::read(dir.join(BINDING)).unwrap());
+        assert_eq!(receipt.str_at("context.boundary"), boundary);
+        let records = rows(&dir);
+        assert_eq!(records[0].str_at("identity"), old);
+        if gap {
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].str_at("coverage"), "chain_gap");
+        } else {
+            assert_eq!(records[0].str_at("end.reason"), "chain_boundary");
+            assert_eq!(records[0].dec_at("frames.count"), 0);
+        }
+        let new = after.sessions.last().unwrap();
+        assert_ne!(new.str_at("identity"), old);
+        assert_eq!(new.str_at("possible_predecessor"), old);
+        assert!(new.bool_at("tcp.midstream"));
+        assert_eq!(new.dec_at("birth_frame"), 3);
+        assert_eq!(after.frames_of(new), [1]);
+    }
+}
+
+#[test]
+fn fragments_are_accounted_independently_on_each_side_of_a_rotation() {
+    let root = scratch!("rotation-fragments");
+    let chain = chain(&root, 3, config("v"));
+    let datagram = Udp::new(7, 9).datagram_ipv4(A, B, &[1; 40]);
+    let (head, tail) = datagram.split_at(16);
+    let fragments = [
+        ip_frame(&[], &Ipv4::new(A, B, 17).fragment(0, true).packet(head)),
+        ip_frame(&[], &Ipv4::new(A, B, 17).fragment(16, false).packet(tail)),
+    ];
+    for (n, frame) in [(1, &fragments[0]), (2, &fragments[1])] {
+        let single = commit(&chain, &root, n, n, std::slice::from_ref(frame));
+        assert!(single.sessions.is_empty());
+        assert_eq!(
+            single.reasons(),
+            [(1, "fragment_set_open_at_member_end".to_owned())]
+        );
+        assert!(single.unassigned[0]
+            .array_at("candidate_sessions")
+            .is_empty());
+        assert_eq!(single.receipt.dec_at("frames.unassigned"), 1);
+    }
+    let joined = commit(&chain, &root, 3, 3, &fragments);
+    assert_eq!(joined.partition(), [vec![1, 2]]);
+}
+
+fn datagram(port: u16) -> Vec<u8> {
+    udp((A, port), (B, 9), b"x")
+}
+
+#[test]
+fn both_idle_horizons_apply_across_files_despite_local_frame_numbers_restarting() {
+    for reason in ["idle_frames", "idle_time"] {
+        let root = scratch!("rotation-idle");
+        let mut cfg = config("v");
+        if reason == "idle_frames" {
+            cfg.idle_frames = 1;
+        } else {
+            cfg.idle_timeout_ns = 1_000_000_000;
+        }
+        let chain = chain(&root, 3, cfg);
+        let first = commit(&chain, &root, 1, 100, &[datagram(1)]);
+        let at_limit = commit(&chain, &root, 2, 101, &[datagram(2)]);
+        assert_eq!(at_limit.sessions.len(), 1);
+        let past_limit = commit(&chain, &root, 3, 102, &[datagram(1)]);
+        assert_eq!(past_limit.partition(), [vec![], vec![1]]);
+        let old = &past_limit.sessions[0];
+        let new = &past_limit.sessions[1];
+        assert_eq!(old.str_at("end.reason"), reason);
+        assert_eq!(old.str_at("identity"), first.sessions[0].str_at("identity"));
+        assert_ne!(new.str_at("identity"), old.str_at("identity"));
+        assert!(new.at("possible_predecessor").is_null());
+        assert_eq!(new.dec_at("birth_frame"), 3);
+        assert_eq!(new.dec_at("birth_local_frame"), 1);
+    }
+}
+
+#[test]
+fn a_carried_session_counts_against_the_limit_before_preparing_the_next_member() {
+    let root = scratch!("rotation-limit");
+    let mut cfg = config("v");
+    cfg.max_sessions = 1;
+    let chain = chain(&root, 2, cfg);
+    commit(&chain, &root, 1, 10, &[datagram(1)]);
+    let before = chain.snapshot().unwrap();
+    let path = source(&root, 2, 11, &[datagram(2)]);
+    let err = chain.prepare(2, &path).err().unwrap();
+    assert_eq!(
+        (err.code, err.field),
+        (ErrorCode::LimitExceeded, "index_sessions")
+    );
+    let after = chain.snapshot().unwrap();
+    assert_eq!(before.head(), after.head());
+    assert_eq!(after.next_member(), 2);
+    assert_eq!(fs::read_dir(root.join("prepared")).unwrap().count(), 1);
+}
+
+#[test]
+fn a_cut_forgets_the_oldest_link_only_in_the_member_that_overflows_the_fifo() {
+    let root = scratch!("rotation-fifo");
+    let mut cfg = config("v");
+    cfg.max_sessions = 2;
+    cfg.ledger_full = LedgerFull::Cut;
+    let chain = chain(&root, 4, cfg);
+    let first = commit(&chain, &root, 1, 10, &[1, 2].map(datagram));
+    let cuts = commit(&chain, &root, 2, 12, &[3, 4].map(datagram));
+    assert_eq!(cuts.receipt.dec_at("sessions.ledger_cuts"), 2);
+    assert_eq!(
+        cuts.receipt.dec_at("sessions.predecessor_links_forgotten"),
+        0
+    );
+    for (old, cut) in first.sessions.iter().zip(&cuts.sessions) {
+        assert_eq!(cut.str_at("identity"), old.str_at("identity"));
+        assert_eq!(cut.str_at("end.reason"), "ledger_cut");
+        assert_eq!(cut.dec_at("frames.count"), 0);
+    }
+    let overflow = commit(&chain, &root, 3, 14, &[datagram(5)]);
+    assert_eq!(overflow.receipt.dec_at("sessions.ledger_cuts"), 1);
+    assert_eq!(
+        overflow
+            .receipt
+            .dec_at("sessions.predecessor_links_forgotten"),
+        1
+    );
+    let returns = commit(&chain, &root, 4, 15, &[2, 1].map(datagram));
+    let new: Vec<_> = returns
+        .sessions
+        .iter()
+        .filter(|s| s.u64_at("birth_member") == 4)
+        .collect();
+    assert_eq!(new.len(), 2);
+    assert_eq!(
+        new[0].str_at("possible_predecessor"),
+        first.sessions[1].str_at("identity")
+    );
+    assert!(new[1].at("possible_predecessor").is_null());
+    assert_eq!(
+        chain
+            .verify(|m| Ok(root.join(format!("{}.pcap", m.sequence))))
+            .unwrap(),
+        4
+    );
+}
+
+#[test]
+fn a_gap_reports_predecessor_eviction_in_its_own_receipt() {
+    let root = scratch!("rotation-gap-eviction");
+    let mut cfg = config("v");
+    cfg.max_sessions = 1;
+    cfg.ledger_full = LedgerFull::Cut;
+    let chain = chain(&root, 2, cfg);
+    commit(&chain, &root, 1, 10, &[1, 2].map(datagram));
+    assert!(chain.prepare_gap(2, 1, 1).unwrap().commit().unwrap());
+    let receipt = chain.resolve(1, 2).unwrap().directory.join(BINDING);
+    assert_eq!(
+        json::lines(fs::read(receipt).unwrap())[0].dec_at("predecessor_links_forgotten"),
+        1
+    );
+}
+
+#[test]
+fn a_past_ambiguity_does_not_create_segments_in_an_empty_member() {
+    let root = scratch!("rotation-ambiguous");
+    let chain = chain(&root, 2, config("v"));
+    let mut frames = connection(C, S, 1000, 3);
+    frames.extend(connection(C, S, 900_000, 2));
+    let first = commit(&chain, &root, 1, 10, &frames);
+    assert!(first
+        .sessions
+        .iter()
+        .any(|s| s.dec_at("ambiguous_frames") > 0));
+    let empty = commit(&chain, &root, 2, 100, &[]);
+    assert!(empty.sessions.is_empty());
+}
+
+#[test]
+fn a_missing_initial_timestamp_cannot_hide_a_reversal_after_stitching() {
+    let root = scratch!("rotation-untimed");
+    let chain = chain(&root, 2, config("v"));
+    let frame = datagram(1);
+    commit(&chain, &root, 1, 100, std::slice::from_ref(&frame));
+    let path = root.join("untimed");
+    let bytes = pcap_evidence_testkit::capture::PcapNg::new()
+        .interface(1, 0)
+        .simple_packet(frame.len() as u32, &frame)
+        .packet(0, 1, &frame)
+        .bytes();
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        chain.prepare(2, &path).err().unwrap().field,
+        "chain_untimed_start"
+    );
+    assert_eq!(chain.snapshot().unwrap().next_member(), 2);
+}
