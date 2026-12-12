@@ -32,7 +32,7 @@ A failed alias capability leaves visibility under the committed marker.
 Run only on a trusted, single-user machine. Each container publishes one
 random port on 127.0.0.1. The services use anonymous fixture access for the
 duration of the run. Other users on the same host could read or change the
-test data. No host directory is mounted into the containers. The storage
+test data. No host directory is mounted into the containers. In the default run the storage
 directory uses 250 MiB of tmpfs and the search data directory uses 380 MiB.
 One service runs at a time, with a 700 MiB or 1,600 MiB memory cap and a
 420-second lifetime. The command removes the containers on exit. The
@@ -69,11 +69,31 @@ bytes and requests, excluding HTTP headers.
    pins and case, compares all pages and exported packet witnesses with the
    original, then rolls back to the original workspace.
 
-These are local contract exercises. The services operate in sequence and
-the restore uses a locator table held in memory. No durable service cutover,
-authenticated service access, concurrent S3 writer race, service restart,
-power-loss recovery, large-catalog performance or remote endpoint has been
-qualified. The index contains normalized investigation rows. It does not
-implement a replacement for the native session query engine. Production
-use requires separate access controls, durable locator publication and
-operational testing.
+## Exercise replacement and recovery
+
+```sh
+timeout 360 python3 -B -m scripts.qualify_services --restart --external-bytes "$EXTERNAL_BYTES"
+```
+
+This opt-in run creates a private Podman data volume per role in place of
+tmpfs. Each replacement uses its predecessor's volume. The 4 GiB preflight
+allowance includes these volumes. It is a planning allowance, not a volume
+quota. Each container has its own request ceiling. The command removes
+volumes after use, including on ordinary errors. A killed host process can
+leave volumes behind. Keep an inventory before and after the run.
+
+The replacement search service must reopen the rolled-back marker and
+return all expected rows. The storage exercise writes and syncs the
+manifest and immutable version locators, keeps the digest in memory, then
+checks the reloaded document against that digest. A successful bucket
+listing can precede volume availability. Readiness therefore checks the
+largest pinned object, allowing 15 more attempts one second apart on HTTP
+500 or 503. The receipt reports this retry count. An identity or content
+mismatch stops immediately. The subsequent restore checks every version
+once, including the original of the replaced object.
+
+The service containers run in sequence. These fixtures do not qualify
+authenticated service access, concurrent writers, power loss, recovery
+after losing the control process, large deployments or remote endpoints.
+Production operation needs access controls, durable publication of the
+locator digest and independent recovery tests.

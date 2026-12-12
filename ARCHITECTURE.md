@@ -26,6 +26,12 @@ session replays, register interpretations and quality rows. The desktop
 and CLI use the same builder. A case carries the observations and inputs
 needed by the offline reader to check them.
 
+The [question adapter](docs/product/QUESTIONS.md#supply-your-own-question-adapter)
+accepts two byte callbacks from a Python host. The workspace owns tool
+execution, scope checks and verification of typed claims. The CLI and
+desktop ship only the deterministic implementation. Custom drafts remain
+outside the v1 case format.
+
 The [topology view](docs/product/TOPOLOGY.md) groups scoped session
 records. A verified replay can refine the direction with the history
 command's [opening report](docs/history/OPENING.md). Operator assertions

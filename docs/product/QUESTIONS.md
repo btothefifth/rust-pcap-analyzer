@@ -86,3 +86,60 @@ completion, and 60,000 ms checked between operations. A budget stop
 marks the answer partial. Cancellation returns no answer. Replay requests
 are disabled in both public operations. A test host can separately allow
 a bounded number of pinned submissions. No model output changes policy.
+
+## Supply your own question adapter
+
+LLM integration is optional and deferred. A Python host can replace planning,
+completion, or both. The stock CLI and desktop register no extra providers.
+Their JSON requests cannot load code or select a server.
+
+This example runs the deterministic implementation through the same interface
+a host would use for its own callbacks. Start with the pinned request above
+and the prepared workspace. The embedding must hold exclusive workspace
+ownership, just as it does for other calls.
+
+```python
+from tools.desktop.investigation.question import Fake
+from tools.desktop.investigation.question_provider import QuestionProvider
+from tools.desktop.workspace import Workspace
+
+adapter = QuestionProvider("example", plan=Fake.plan, complete=Fake.complete)
+ws = Workspace(work_dir, capture_dir, bin_dir, question_provider=adapter)
+selected = dict(request, provider="example")
+preview = ws.call("question-preview", selected)
+draft = ws.call("question", selected)
+```
+
+Registration alone does not select a provider. The name must match
+`[a-z][a-z0-9_.-]{0,63}`. The names `fake` and `none` are reserved.
+Both callbacks receive UTF-8 JSON bytes and must return UTF-8 JSON bytes.
+
+1. `plan` receives only `question`, `snapshot`, `shutdown_ns`, `unit_id` and
+   `rows`. Return an ordered array of objects with `tool` and `arguments`.
+   Include the pinned `snapshot` in every argument object. The write workflow
+   calls `resolve_device` with `name`, then `query_transactions` with
+   `operation="write"`, `before_ns=shutdown_ns` and a positive `rows` within
+   budget, then `get_evidence` and `quality_context`. The host validates
+   scope and executes these tools. It passes no workspace handle to callbacks.
+2. Preview runs the planner and stops before completion. Inspect `context`
+   and its SHA-256. A later call plans and queries again. If approval depends
+   on the exact bytes, have the completion callback check their SHA-256 against
+   the approved digest before forwarding anything.
+3. `complete` receives the prompt fields plus mode, warning, query, coverage,
+   result digest, evidence and quality. Return an object with a `claims` array.
+   Use `Fake.complete` for the exact write and count templates. The host
+   checks assertions against the pinned results and citations. Raw prose cannot
+   substitute for a claim. An adapter can raise `ProviderUnavailable` from
+   the registration module to return a partial draft without exception text.
+
+Adapters run as trusted Python code in the host. Enforce deadlines, response
+size limits and data handling policy inside the adapter. The host checks time
+and cancellation between calls and cannot interrupt a blocking callback.
+Even the planning prompt can contain sensitive information. Decide on consent,
+retention and any external data transfer before enabling a different host.
+
+Custom results carry the registered provider name and omit `schema`. They are
+in-memory drafts. Only the built-in provider produces v1 case notes. A host
+that needs permanent model output should version its own record, include
+provider and model revisions, and define verification and migration before
+adding a case reader. See the [adapter tests](../../tools/tests/test_question_provider.py).

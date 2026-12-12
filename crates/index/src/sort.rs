@@ -120,10 +120,10 @@ impl Charged {
 }
 
 /// Bytes an item is charged against the memory budget beyond its payload:
-/// its slot in the buffer or the merge heap (the key, the payload's vector
-/// header, and the run index or padding).
+/// the larger merge slot covers the key, payload vector and run index.
+/// A boxed payload shrinks a buffered slot without changing when it spills.
 const ITEM_OVERHEAD: usize = 16 + 24 + 8;
-const _: () = assert!(std::mem::size_of::<(u128, Vec<u8>)>() <= ITEM_OVERHEAD);
+const _: () = assert!(std::mem::size_of::<(u128, Box<[u8]>)>() <= ITEM_OVERHEAD);
 const _: () = assert!(std::mem::size_of::<Reverse<(u128, Vec<u8>, usize)>>() <= ITEM_OVERHEAD);
 /// Bytes a merge is charged for each run it reads, beyond the run's read
 /// buffer and the one item it holds: the heap slot, the reader and the run's
@@ -135,6 +135,8 @@ const MAX_FAN_IN: usize = 64;
 /// The smallest and largest read buffer a merge gives one run.
 const MIN_READ_BUFFER: usize = 512;
 const MAX_READ_BUFFER: usize = 8 << 10;
+// Keep the read cache per merge bounded even as the number of runs grows.
+const MERGE_CACHE: usize = 64 << 10;
 
 /// A sort run on disk, named by its number. Runs of one level are merged into
 /// one run of the next once there are as many as one merge takes, so the runs
@@ -167,7 +169,7 @@ pub struct ExternalSort {
     label: &'static str,
     memory: usize,
     budget: DiskBudget,
-    buffer: Vec<(u128, Vec<u8>)>,
+    buffer: Vec<(u128, Box<[u8]>)>,
     buffered: usize,
     runs: Vec<Run>,
     next_run: usize,
@@ -197,9 +199,9 @@ impl ExternalSort {
         }
     }
 
-    pub fn push(&mut self, key: u128, mut payload: Vec<u8>) -> Result<()> {
+    pub fn push(&mut self, key: u128, payload: Vec<u8>) -> Result<()> {
         // A payload is charged its length, so it holds no more.
-        payload.shrink_to_fit();
+        let payload = payload.into_boxed_slice();
         self.max_cost = self.max_cost.max(payload.len() + ITEM_OVERHEAD);
         // What the buffer would hold with this item, a slot for it if the
         // buffer is full, and room for the next item.
@@ -265,7 +267,7 @@ impl ExternalSort {
         self.write_run(buffer.into_iter())
     }
 
-    fn write_run(&mut self, items: impl Iterator<Item = (u128, Vec<u8>)>) -> Result<()> {
+    fn write_run(&mut self, items: impl Iterator<Item = (u128, Box<[u8]>)>) -> Result<()> {
         let (number, mut out) = self.new_run()?;
         for (key, payload) in items {
             write_item(&mut out, key, &payload)?;
@@ -322,7 +324,8 @@ impl ExternalSort {
         let per_run = self.merge_memory() / runs.len().max(1);
         let read_buffer = per_run
             .saturating_sub(self.max_cost + MERGE_SLOT)
-            .min(MAX_READ_BUFFER);
+            .min(MAX_READ_BUFFER)
+            .min(MERGE_CACHE / runs.len().max(1));
         debug_assert!(read_buffer >= MIN_READ_BUFFER);
         let reserved = runs.len() * (read_buffer + self.max_cost + MERGE_SLOT) + 2 * self.max_cost;
         self.peak_memory = self.peak_memory.max(reserved);
@@ -430,7 +433,7 @@ impl KeySort {
         self.keys.sort_unstable();
         let keys = std::mem::take(&mut self.keys);
         self.inner
-            .write_run(keys.into_iter().map(|key| (key, Vec::new())))
+            .write_run(keys.into_iter().map(|key| (key, Box::default())))
     }
 
     pub(crate) fn finish(mut self) -> Result<Sorted> {
@@ -518,7 +521,7 @@ fn read_item(input: &mut impl Read, max_payload: usize) -> Result<Option<(u128, 
 
 enum Items {
     Keys(std::vec::IntoIter<u128>),
-    Memory(std::vec::IntoIter<(u128, Vec<u8>)>),
+    Memory(std::vec::IntoIter<(u128, Box<[u8]>)>),
     Runs(Merge),
 }
 
@@ -533,7 +536,7 @@ impl Sorted {
     pub fn next_item(&mut self) -> Result<Option<(u128, Vec<u8>)>> {
         match &mut self.items {
             Items::Keys(keys) => Ok(keys.next().map(|key| (key, Vec::new()))),
-            Items::Memory(items) => Ok(items.next()),
+            Items::Memory(items) => Ok(items.next().map(|(key, bytes)| (key, bytes.into_vec()))),
             Items::Runs(merge) => merge.next_item(),
         }
     }
@@ -668,6 +671,29 @@ mod tests {
     }
 
     #[test]
+    fn many_runs_share_the_read_cache_and_sort_equal_keys_by_payload() {
+        let dir = scratch("read-cache");
+        let budget = DiskBudget::new(1 << 20);
+        let mut sort = ExternalSort::new(&dir, "runs", 1 << 20, &budget);
+        for n in (1..64u8).rev() {
+            let mut bytes = Vec::with_capacity(4096);
+            bytes.push(n);
+            sort.push(0, bytes).unwrap();
+            sort.spill().unwrap();
+        }
+        let sorted = sort.finish().unwrap();
+        let Items::Runs(merge) = &sorted.items else {
+            panic!("expected spilled runs");
+        };
+        assert_eq!(merge.readers.len(), 63);
+        assert!(merge.readers.iter().map(BufReader::capacity).sum::<usize>() <= 64 << 10);
+        let expected: Vec<_> = (1..64u8).map(|n| (0, vec![n])).collect();
+        assert_eq!(drain(sorted), expected);
+        assert_eq!(budget.used(), 0);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn spills_merge_in_key_order_within_memory_and_remove_their_runs() {
         let dir = scratch("order");
         let budget = DiskBudget::new(1 << 22);
@@ -712,7 +738,7 @@ mod tests {
         let mut spare = Vec::with_capacity(4_096);
         spare.extend_from_slice(&[0; 8]);
         sort.push(2, spare).unwrap();
-        assert_eq!(sort.buffer[1].1.capacity(), 8);
+        assert_eq!(sort.buffer[1].1.len(), 8);
         assert_eq!(sort.buffered, 16 * ITEM_OVERHEAD + 16);
         // The slots never outgrow the budget, and a spill releases them: the
         // item that caused it is alone in a new buffer of 16 slots.

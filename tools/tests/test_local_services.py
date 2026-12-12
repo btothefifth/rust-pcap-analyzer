@@ -28,6 +28,67 @@ class LocalServices(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], "rm")
         self.assertEqual(run.call_args.args[-1], container)
 
+    def test_restart_volume_is_owned_and_released_on_error(self):
+        volume = "c" * 64
+        container = "a" * 64
+        image = services.SEAWEED.split("@")[1]
+        with patch.object(
+            services, "podman", side_effect=[volume, image, container, "0.0.0.0:9999", "", ""]
+        ) as run:
+            with (
+                self.assertRaisesRegex(Problem, "loopback_required"),
+                services.data_volume(True) as data,
+                services.service("storage", data),
+            ):
+                self.fail("invalid binding accepted")
+        calls = [item.args for item in run.call_args_list]
+        self.assertEqual(calls[0], ("volume", "create"))
+        self.assertIn(f"--volume={volume}:/data:U", calls[2])
+        self.assertFalse(any(arg.startswith("--tmpfs=") for arg in calls[2]))
+        self.assertEqual(calls[-2][-1], container)
+        self.assertEqual(calls[-1], ("volume", "rm", volume))
+
+    def test_reopened_search_requires_the_rolled_back_marker_even_for_equal_rows(self):
+        client = Mock()
+        rows = [dict(ordinal=1)]
+        client.json.return_value = (200, dict(timed_out=False))
+        with patch.object(services.Projection, "read") as check:
+            check.return_value = ({"_source": {"indices": [rehearsal.FIRST, rehearsal.REST]}}, rows)
+            rehearsal.check_reopened_search(client, rows)
+            check.return_value = ({"_source": {"indices": [rehearsal.COMPACT]}}, rows)
+            with self.assertRaisesRegex(Problem, "recovery_mismatch"):
+                rehearsal.check_reopened_search(client, rows)
+
+    def test_stale_recovery_locator_inventory_fails_before_restore(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "recovery.json"
+            original = dict(manifest={"items": []}, versions={"one": {"version": "a"}})
+            rehearsal.seal(path, original)
+            self.assertEqual(
+                rehearsal.load_backup(path, digest(original)),
+                (original["manifest"], original["versions"]),
+            )
+            path.write_bytes(path.read_bytes().replace(b'"a"', b'"b"'))
+            with self.assertRaisesRegex(Problem, "backup_mismatch"):
+                rehearsal.load_backup(path, digest(original))
+
+    @patch.object(rehearsal.time, "sleep")
+    def test_volume_readiness_is_bounded_and_never_retries_bad_evidence(self, sleep):
+        store = Mock()
+        pending = Problem("service_http_500", "GET", "wait")
+        store.get.side_effect = [pending, b"verified"]
+        self.assertEqual(rehearsal.storage_ready(store, {}), 1)
+        sleep.assert_called_once_with(1)
+        store.get.side_effect = Problem("source_quarantine", "object", "stop")
+        with self.assertRaisesRegex(Problem, "source_quarantine"):
+            rehearsal.storage_ready(store, {})
+        self.assertEqual(store.get.call_count, 3)
+        store.get.reset_mock()
+        store.get.side_effect = pending
+        with self.assertRaisesRegex(Problem, "service_http_500"):
+            rehearsal.storage_ready(store, {})
+        self.assertEqual(store.get.call_count, 16)
+
     def test_refuse_unpinned_image_before_launch(self):
         with patch.object(services, "podman", return_value="other") as run:
             with self.assertRaisesRegex(Problem, "image_digest"), services.service("storage"):

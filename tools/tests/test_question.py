@@ -346,23 +346,24 @@ class Questions(unittest.TestCase):
         session = question.Session(ws, req)
         link = ws.call("query", dict(snapshot=pin))["sessions"][0]["link"]
 
+        original = question.Fake.plan
+
         def plan(raw):
             return canonical(
                 [
                     dict(tool="write-secret", arguments={}),
                     dict(tool="get_evidence", arguments=dict(snapshot=pin, path="open-secret")),
                     dict(tool="get_evidence", arguments=dict(snapshot=OTHER)),
-                    *json.loads(question.Fake.plan(raw)),
+                    *json.loads(original(raw)),
                 ]
             )
 
-        class Bad(question.Fake):
-            pass
-
-        Bad.plan = staticmethod(plan)
         before = files(ws)
-        with patch("socket.socket.connect", side_effect=AssertionError):
-            result = session.run(provider=Bad)
+        with (
+            patch("socket.socket.connect", side_effect=AssertionError),
+            patch.object(question.Fake, "plan", side_effect=plan),
+        ):
+            result = session.run()
         self.assertEqual(
             result["reasons"][:3], ["unknown_tool", "unknown_argument", "argument_out_of_scope"]
         )

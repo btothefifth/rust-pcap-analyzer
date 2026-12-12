@@ -498,23 +498,62 @@ impl RangeIndex {
     /// naming what is wrong; a broken seal is reported before anything the
     /// sealed bytes say.
     pub fn open(path: &Path, max_metadata: usize) -> Result<Self> {
-        Self::read_sealed(path, max_metadata, |_| {})
+        Self::read_sealed(File::open(path)?, max_metadata, |_| Ok(()))
     }
 
     /// Validate the seal and also return the receipt's whole-file digest,
     /// including the terminal seal, from the very same sequential read.
     pub fn open_hashed(path: &Path, max_metadata: usize) -> Result<(Self, [u8; 32])> {
-        let mut digest = Sha256::new();
-        let index = Self::read_sealed(path, max_metadata, |bytes| digest.update(bytes))?;
-        Ok((index, digest.finalize()))
+        let file = File::open(path)?;
+        let serial = |file| {
+            let mut digest = Sha256::new();
+            let index = Self::read_sealed(file, max_metadata, |bytes| {
+                digest.update(bytes);
+                Ok(())
+            })?;
+            Ok((index, digest.finalize()))
+        };
+        if file.metadata()?.len() < 1 << 20 {
+            return serial(file);
+        }
+        // Feed the two digests from identical bytes, even if the path changes.
+        // One queued chunk bounds read-ahead. No worker is required for correctness.
+        std::thread::scope(|scope| {
+            let (send, receive) = std::sync::mpsc::sync_channel::<Box<[u8]>>(1);
+            let worker = std::thread::Builder::new()
+                .stack_size(512 << 10)
+                .spawn_scoped(scope, move || {
+                    let mut digest = Sha256::new();
+                    for bytes in receive {
+                        digest.update(&bytes);
+                    }
+                    digest.finalize()
+                });
+            let Ok(worker) = worker else {
+                return serial(file);
+            };
+            let failed = || {
+                Error::new(
+                    ErrorCode::Io,
+                    0,
+                    "range_index_digest",
+                    "digest worker stopped",
+                )
+            };
+            let index = Self::read_sealed(file, max_metadata, |bytes| {
+                send.send(bytes.into()).map_err(|_| failed())
+            });
+            drop(send);
+            let hash = worker.join().map_err(|_| failed())?;
+            Ok((index?, hash))
+        })
     }
 
     fn read_sealed(
-        path: &Path,
+        mut file: File,
         max_metadata: usize,
-        mut observe: impl FnMut(&[u8]),
+        mut observe: impl FnMut(&[u8]) -> Result<()>,
     ) -> Result<Self> {
-        let mut file = File::open(path)?;
         let length = file.metadata()?.len();
         if length < HEADER_BYTES + FOOTER_BYTES {
             return Err(malformed("range_index_length"));
@@ -533,7 +572,7 @@ impl RangeIndex {
         let mut seal = Sha256::new();
         seal.update(DOMAIN);
         seal.update(&header);
-        observe(&header);
+        observe(&header)?;
         file.seek(SeekFrom::Start(HEADER_BYTES))?;
         let entries_end = trailer.as_ref().map_or(HEADER_BYTES, |t| t.trailer_offset);
         // Whole entries per read while in the entries.
@@ -550,8 +589,8 @@ impl RangeIndex {
             };
             let n = buffer.len().min((end - position) as usize);
             file.read_exact(&mut buffer[..n])?;
+            observe(&buffer[..n])?;
             seal.update(&buffer[..n]);
-            observe(&buffer[..n]);
             if let (Ok(t), true) = (&trailer, position < entries_end && invalid.is_none()) {
                 let context = Context {
                     format: t.format,
@@ -582,7 +621,7 @@ impl RangeIndex {
         }
         let mut terminal = [0u8; 32];
         file.read_exact(&mut terminal)?;
-        observe(&terminal);
+        observe(&terminal)?;
         if seal.finalize() != terminal || file.metadata()?.len() != length {
             return Err(Error::new(
                 ErrorCode::InvalidIndex,

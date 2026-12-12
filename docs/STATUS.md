@@ -77,7 +77,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   migrations and keeps historical packet exports available after compaction.
   The [loopback service rehearsal](product/SERVICES.md) verified 45 search
   documents and restored 147 objects with OpenSearch 2.19.3 and SeaweedFS
-  4.57. Operator deployment and authentication remain open.
+  4.57, including recovery in replacement containers. Operator deployment
+  and authentication remain open.
 - **Session export and replay** ([`pcap-session`](export/CONTRACT.md)).
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.
@@ -85,8 +86,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
   compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md),
   or [ask a question](product/QUESTIONS.md) with a deterministic stub.
+  Python hosts can [supply callbacks](product/QUESTIONS.md#supply-your-own-question-adapter).
+  An LLM integration is deferred.
   The [offline demo and migration rehearsal](product/DEPLOYMENT.md) use
-  synthetic workspaces.
+  synthetic workspaces. A [movable Linux desktop](product/DEPLOYMENT.md#stage-a-movable-linux-desktop)
+  reproduced a replay from a fresh home directory. The [pilot kit](product/PILOT.md)
+  prepares four inputs for a separate human trial.
 - **C ABI** (`pcap-evidence-ffi`) over snapshot analysis, with a linked C test.
 
 ## Open work
@@ -220,13 +225,22 @@ python3 -m scripts.bench index-scale --bin target/release --scratch out/index-sc
 ```
 
 With a 256-session ledger, explicit ledger cuts and 2 MiB sort budget,
-all three sorts spilled at 16, 32 and 64 MiB. Seven runs per size gave
-peak RSS ranges of 4800–5620, 5288–5812 and 5332–6080 KiB with compact
-frame keys. At 64 MiB the prior build peaked at 7668 KiB. The spread
-between the new maxima is 7.6% of the highest, above the 5% plateau target.
-A separate one-session check preserved every frame in order at 1, 2, 4
-and 8 MiB (13,797 to 110,377 packets) with zero cuts and peaks at or below
-3572 KiB. The [memory bounds](index/CONTRACT.md#memory) include counts
+all three sorts spilled at 16, 32 and 64 MiB. With compact payload slots
+and a shared merge read budget, three series of seven trials per size gave
+the following maximum RSS in KiB. Spread is the difference between the
+highest and lowest maxima divided by the highest.
+
+| Series | 16 MiB | 32 MiB | 64 MiB | Spread |
+|---|---:|---:|---:|---:|
+| 1 | 5596 | 5532 | 5536 | 1.1% |
+| 2 | 5508 | 5984 | 5804 | 8.0% |
+| 3 | 5880 | 6068 | 6300 | 6.7% |
+
+The 5% plateau target remains open. All size-matched trials preserved
+packet counts, ledger cuts, published byte counts, spill bytes and peak
+work bytes. The separate one-session check preserved all frames in order
+at 1, 2, 4 and 8 MiB with zero cuts and peaks at or below 3576 KiB.
+The [memory bounds](index/CONTRACT.md#memory) include counts
 whose byte sizes depend on scope. A full process ceiling remains open.
 
 **Pinned search and replay at scale.** Three fresh Linux release runs
@@ -237,13 +251,16 @@ new catalog. All trials and repeat reads produced matching output hashes.
 
 | Packets | Ingest | Search | Export nine frames | Replay | Peak child RSS (KiB) |
 |---|---|---|---|---|---|
-| 1 million | 3.62 s | 32 ms | 665 ms | 8.3 ms | 8116 |
-| 10 million | 35.08 s | 64 ms | 6.10 s | 8.3 ms | 20264 |
+| 1 million | 3.67 s | 32 ms | 415 ms | 8.3 ms | 8240 |
+| 10 million | 37.20 s | 114 ms | 3.42 s | 8.2 ms | 19812 |
 
-At ten million packets, hashing the range index during verification saved
-about 640 MB of logical reads per export. The median fell from 6.18 to
-6.10 seconds. Full source and index verification still dominate this
-small selection. These samples do not establish a latency guarantee.
+At ten million packets, checking the range index seal and receipt digest
+together eliminated another 640 MB of logical reads per export. The
+median for nine frames fell from 6.10 to 3.42 seconds. The same comparison
+showed longer ingest (35.08 to 37.20 seconds) and first search (64 to
+114 ms). Repeat search took 64 ms. These wall times include process
+startup and waiting for completion. Host load and timing variation are
+uncontrolled. Full source and index verification still dominate export.
 The reported nearest-rank p95 is the largest of three trials.
 
 Build the workspace binaries in release mode. Use Linux with procfs, GNU

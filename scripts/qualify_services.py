@@ -6,12 +6,20 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
 from scripts import demo, qualify
 from scripts.demo import require
-from scripts.local_services import IMAGES, Projection, VersionedObjects, podman, service
+from scripts.local_services import (
+    IMAGES,
+    Projection,
+    VersionedObjects,
+    data_volume,
+    podman,
+    service,
+)
 from scripts.portable_migration import (
     COPY_LIMIT,
     Rehearsal,
@@ -19,7 +27,7 @@ from scripts.portable_migration import (
     inventory,
     verify,
 )
-from tools.desktop.investigation.common import Problem, canonical, confined, digest, seal
+from tools.desktop.investigation.common import Problem, canonical, confined, digest, read, seal
 
 FIRST = "fixture-data-initial"
 REST = "fixture-data-subsequent"
@@ -227,30 +235,84 @@ def restore(store, manager, manifest, versions):
     manager.activate("backup")
 
 
-def run(root, binary, report):
+def load_backup(path, expected):
+    backup = read(path)
+    require(digest(backup) == expected, "backup_mismatch", "locators")
+    return backup["manifest"], backup["versions"]
+
+
+def check_reopened_search(client, rows):
+    _, health = client.json("GET", "/_cluster/health?wait_for_status=yellow&timeout=20s")
+    require(health["timed_out"] is False, "recovery_timeout", "search")
+    marker, actual = Projection(client).read()
+    require(
+        marker["_source"]["indices"] == [FIRST, REST] and actual == rows,
+        "recovery_mismatch",
+        "marker",
+    )
+
+
+def storage_ready(store, locator):
+    """The bucket listing can come up before the volume containing a pinned object."""
+    for attempt in range(16):
+        try:
+            store.get(locator)
+            return attempt
+        except Problem as error:
+            if error.code not in ("service_http_500", "service_http_503") or attempt == 15:
+                raise
+            time.sleep(1)
+
+
+def run(root, binary, report, *, restart=False):
     ws, request, case, report["demo"] = demo.demonstrate(root, binary, qualify.extend)
     manager = Rehearsal(root, binary)
     manifest = inventory(ws)
     expected = qualify.observations(manager, request)
     rows = snapshot_documents(ws)
     report["step"] = "search_start"
-    with service("search") as search:
-        _, info = search.json("GET", "/")
-        report["search_version"] = info["version"]["number"]
-        report["step"] = "search_stage"
-        project(search, rows, request, report)
-        report["search_http"] = search.metrics()
+    with data_volume(restart) as volume:
+        with service("search", volume) as search:
+            _, info = search.json("GET", "/")
+            report["search_version"] = info["version"]["number"]
+            report["step"] = "search_stage"
+            project(search, rows, request, report)
+            report["search_http"] = search.metrics()
+        if restart:
+            report["step"] = "search_restart"
+            with service("search", volume) as search:
+                check_reopened_search(search, rows)
+                report["reopened_search_http"] = search.metrics()
+
     report["step"] = "storage_start"
-    with service("storage") as client:
-        store = VersionedObjects(client)
-        store.initialize()
-        report["step"] = "upload"
-        versions = upload(store, ws, manifest)
-        report["step"] = "conditional_reads"
-        check_versioning(store, manifest, versions)
-        report["step"] = "restore"
-        restore(store, manager, manifest, versions)
-        report["storage_http"] = client.metrics()
+    with data_volume(restart) as volume:
+        with service("storage", volume) as client:
+            store = VersionedObjects(client)
+            store.initialize()
+            report["step"] = "upload"
+            versions = upload(store, ws, manifest)
+            report["step"] = "conditional_reads"
+            check_versioning(store, manifest, versions)
+            if restart:
+                path = root / "recovery.json"
+                backup = dict(manifest=manifest, versions=versions)
+                receipt = digest(backup)
+                seal(path, backup)
+                report["recovery_sha256"] = receipt
+            else:
+                report["step"] = "restore"
+                restore(store, manager, manifest, versions)
+            report["storage_http"] = client.metrics()
+        if restart:
+            report["step"] = "storage_restart"
+            manifest, versions = load_backup(path, receipt)
+            with service("storage", volume) as client:
+                store = VersionedObjects(client)
+                largest = max(manifest["items"], key=lambda item: item["bytes"])
+                report["retries"] = storage_ready(store, versions[largest["path"]])
+                report["step"] = "restore_reopened_storage"
+                restore(store, manager, manifest, versions)
+                report["reopened_storage_http"] = client.metrics()
     report["step"] = "offline_verification"
     restored = manager.current()
     verify(manifest, inventory(restored))
@@ -278,9 +340,14 @@ def run(root, binary, report):
 
 
 def main():
-    args = demo.options(__doc__)
+    parser = demo.common_parser(__doc__)
+    parser.add_argument(
+        "--restart", action="store_true", help="replace both containers and recover their data"
+    )
+    args = parser.parse_args()
     report = dict(
         profile="loopback",
+        restart=args.restart,
         step="preflight",
         images=IMAGES,
         retries=0,
@@ -300,7 +367,7 @@ def main():
                 args.bin, root, args.external_bytes + (4 << 30)
             )
             report["step"] = "native_demo"
-            run(root, args.bin, report)
+            run(root, args.bin, report, restart=args.restart)
             report["step"] = "complete"
     except Problem as exc:
         report["error"] = exc.code

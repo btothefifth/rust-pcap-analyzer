@@ -452,3 +452,37 @@ fn active_history_pins_the_page_seal_and_ordered_gap_tail_across_repair() {
     fs::write(page, bytes).unwrap();
     assert!(pinned.active_history(66).is_err());
 }
+
+#[test]
+fn range_resolution_checks_both_the_index_and_companion_artifacts() {
+    let root = scratch!("resolve-index");
+    split(&root, &[4, 7]);
+    let chain = Chain::open(&root, declaration(2), config("v")).unwrap();
+    assert!(chain
+        .prepare(1, &source(&root, 1))
+        .unwrap()
+        .commit()
+        .unwrap());
+    assert!(chain.prepare_gap(2, 5, 5).unwrap().commit().unwrap());
+    let pin = chain.pin(1, None).unwrap();
+    let (member, index) = pin.resolve_with_ranges(1, 16).unwrap();
+    assert_eq!(index.unwrap().packets(), 4);
+    assert!(pin.resolve_with_ranges(1, 0).is_err());
+    let (gap, index) = pin.resolve_with_ranges(2, 0).unwrap();
+    assert!(index.is_none());
+    for (n, dir, file) in [
+        (1, &member.directory, RANGE_INDEX),
+        (1, &member.directory, SESSION_FRAMES),
+        (2, &gap.directory, SESSIONS),
+    ] {
+        let path = dir.join(file);
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, [bytes.as_slice(), &[0]].concat()).unwrap();
+        assert_eq!(
+            pin.resolve_with_ranges(n, 16).err().unwrap().field,
+            "chain_artifacts"
+        );
+        fs::write(&path, bytes).unwrap();
+        pin.resolve_with_ranges(n, 16).unwrap();
+    }
+}
