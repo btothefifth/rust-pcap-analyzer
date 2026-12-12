@@ -45,7 +45,7 @@ use pcap_evidence_core::wire::{ChecksumPolicy, Datagram, Endpoint, TcpSegment, U
 use pcap_evidence_core::{hex, publish, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1084,8 +1084,7 @@ fn transport_name(protocol: u8) -> &'static str {
     }
 }
 
-/// A session's record fields that are known when it ends, without the outer
-/// braces: everything but the identity and the frame slice.
+/// A session's record fields known when it ends, before the identity and frame slice.
 fn session_body(s: &Session, end: End) -> String {
     let (initiator, responder) = if s.initiator == 0 {
         (&s.key.a, &s.key.b)
@@ -1116,7 +1115,7 @@ fn session_body(s: &Session, end: End) -> String {
             ),
         ])
     });
-    let body = Json::object([
+    Json::object([
         ("birth_frame", Json::int(s.birth_frame)),
         ("transport", transport_name(s.protocol).into()),
         ("protocol", s.protocol.into()),
@@ -1173,8 +1172,7 @@ fn session_body(s: &Session, end: End) -> String {
         ),
         ("tcp", tcp),
     ])
-    .encode();
-    body[1..body.len() - 1].to_owned()
+    .encode()
 }
 
 /// Merge the sessions with their frame rows: `sessions.ndjson` and
@@ -1191,6 +1189,7 @@ fn write_sessions(
     let mut lines = Charged::create(&out.join(SESSIONS), budget)?;
     let mut frames = Charged::create(&out.join(SESSION_FRAMES), budget)?;
     let mut next = rows.next_item()?;
+    let mut line = Vec::new();
     let (mut written, mut count) = (0u64, 0u64);
     while let Some((birth, payload)) = sessions.next_item()? {
         let birth = birth as u64;
@@ -1245,7 +1244,8 @@ fn write_sessions(
             ]),
         )])
         .encode();
-        let line = if let Some(chain) = &identity.chain {
+        line.clear();
+        if let Some(chain) = &identity.chain {
             let origin = chain.birth(birth, identity.source)?;
             let segment = Json::object([
                 ("member", chain.member.into()),
@@ -1256,16 +1256,17 @@ fn write_sessions(
                 ("birth_local_frame", Json::int(origin.frame)),
             ])
             .encode();
-            format!(
-                "{},{},{body},{}\n",
+            writeln!(
+                line,
+                "{},{},{body},{}",
                 &head[..head.len() - 1],
                 &segment[1..segment.len() - 1],
                 &tail[1..]
-            )
+            )?;
         } else {
-            format!("{},{body},{}\n", &head[..head.len() - 1], &tail[1..])
-        };
-        lines.write_all(line.as_bytes())?;
+            writeln!(line, "{},{body},{}", &head[..head.len() - 1], &tail[1..])?;
+        }
+        lines.write_all(&line)?;
         count += 1;
     }
     if next.is_some() {
@@ -1404,6 +1405,14 @@ impl Pass {
     /// Take the unsettled packets among `packets` out of the group and the
     /// pending sets, with their exact times.
     fn take(&mut self, packets: &[PacketId]) -> Vec<(u64, Option<i128>)> {
+        if self
+            .group
+            .iter()
+            .map(|(frame, _)| *frame)
+            .eq(packets.iter().map(|p| p.frame))
+        {
+            return std::mem::take(&mut self.group);
+        }
         let mut taken = Vec::new();
         for p in packets {
             if let Some(at) = self.group.iter().position(|(f, _)| *f == p.frame) {
@@ -1554,7 +1563,8 @@ impl Pass {
             };
             e.0.extend_from_slice(format!("\"coverage\":\"{coverage}\",").as_bytes());
         }
-        e.0.extend_from_slice(session_body(session, end.unwrap_or(session.end)).as_bytes());
+        let body = session_body(session, end.unwrap_or(session.end));
+        e.0.extend_from_slice(&body.as_bytes()[1..body.len() - 1]);
         sort.push(u128::from(session.birth_frame), e.0)
     }
 }

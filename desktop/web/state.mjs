@@ -10,6 +10,8 @@ export const S = {
   renderRequest: 0, // incremented by every render of the main view
   statusRequest: null, // the status read in flight, shared by the callers that asked for it
   view: 'Overview',
+  captures: {files: []},
+  captureRoot: '',
   bundleAvailable: false,
   registerMap: null, // capture point and file digest, supplied only by the launcher
   applyMap: false, // opt in separately for each selected run

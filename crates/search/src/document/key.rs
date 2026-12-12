@@ -60,20 +60,20 @@ pub struct SessionKey {
 }
 
 impl SessionKey {
-    pub(super) fn parse(r: &Receipt<'_>) -> Result<Self> {
+    pub(super) fn parse(r: Receipt<'_>) -> Result<Self> {
         let endpoint = |role: &str| -> Result<SocketAddr> {
             let ip = r
                 .string(&format!("{role}.address"))?
                 .parse()
                 .map_err(|_| bad("projection_endpoint"))?;
-            Ok(SocketAddr::new(ip, unsigned(r, &format!("{role}.port"))?))
+            Ok(SocketAddr::new(ip, unsigned(&r, &format!("{role}.port"))?))
         };
         let mut endpoints = [endpoint("initiator")?, endpoint("responder")?];
         endpoints.sort_unstable();
         Ok(Self {
-            scope: SessionScope::read(&Receipt::parse(r.raw("scope")?)?)?,
             endpoints,
             transport: r.string("transport")?,
+            scope: SessionScope::read(&r.into_object("scope")?)?,
         })
     }
 }

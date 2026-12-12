@@ -1,4 +1,5 @@
 use super::*;
+use crate::document::SessionFilter;
 use pcap_evidence_export::selection::{Options, Selection};
 
 /// A pin refers to a successful visibility swap. Possession of a staging
@@ -68,21 +69,43 @@ impl Catalog<'_> {
         self.visible(&a)
     }
     pub(super) fn collect(&self, parts: &[Part]) -> Result<Documents> {
+        self.collect_with(parts, |id| self.db.documents(id))
+    }
+    fn collect_with(
+        &self,
+        parts: &[Part],
+        load: impl Fn(Digest) -> Result<Documents>,
+    ) -> Result<Documents> {
         let mut all = Collection::new(self.limits());
         for part in parts {
-            let docs = self.db.documents(part.id)?;
+            let docs = load(part.id)?;
             part.check(&docs, self.limits())?;
+            // One checked part already covers the complete byte and document limits.
+            if parts.len() == 1 {
+                return Ok(docs);
+            }
             all.add(docs)?;
         }
         Ok(all.docs)
     }
-    fn view(&self, pin: Pin, manifest: Manifest) -> Result<View> {
-        let docs = self.collect(&manifest.parts)?;
-        Ok(View {
+    /// Select complete sessions while checking the same counts, digests,
+    /// document shapes and histories as an unfiltered query.
+    pub fn query_matching(&self, pin: Option<Pin>, filter: &SessionFilter) -> Result<Option<View>> {
+        let (pin, manifest) = match pin {
+            Some(p) => (p, self.projection(p)?),
+            None => {
+                let Some(a) = self.db.read_alias()? else {
+                    return Ok(None);
+                };
+                (Pin::from(&a), self.visible(&a)?)
+            }
+        };
+        let docs = self.collect_with(&manifest.parts, |id| self.db.sealed_batch(id))?;
+        Ok(Some(View {
             pin,
             manifest,
-            sessions: document::summarize(&docs, self.limits())?,
-        })
+            sessions: document::summarize_matching(&docs, self.limits(), filter)?,
+        }))
     }
     pub fn current(&self) -> Result<Option<Pin>> {
         self.db
@@ -91,13 +114,11 @@ impl Catalog<'_> {
             .transpose()
     }
     pub fn query(&self) -> Result<Option<View>> {
-        self.db
-            .read_alias()?
-            .map(|a| self.view(Pin::from(&a), self.visible(&a)?))
-            .transpose()
+        self.query_matching(None, &SessionFilter::default())
     }
     pub fn query_at(&self, pin: Pin) -> Result<View> {
-        self.view(pin, self.projection(pin)?)
+        self.query_matching(Some(pin), &SessionFilter::default())?
+            .ok_or_else(|| bad("projection_pin"))
     }
     pub fn documents(&self, pin: Pin) -> Result<Documents> {
         self.collect(&self.projection(pin)?.parts)

@@ -1,6 +1,6 @@
 # Local investigation workbench
 
-## Implementation, not a screenshot-only prototype
+## Start the desktop
 
 `tools.desktop.server` owns selected capture/workspace roots and a small loopback
 API. `tools.desktop.worker` runs analysis in a child process and incrementally
@@ -8,18 +8,81 @@ projects checked NDJSON events into SQLite. `desktop/web/` uses dependency-free
 browser modules, bounded pagination and row virtualization. No npm installation
 or build-time network request is needed to run this implementation.
 
-Start it from the repository root after `cargo build --release -p pcap-evidence-product -p pcap-evidence-bundle`:
+Build all companion programs from the repository root. Choose separate directories for captures and workspace data.
 
 ```sh
-python -m tools.desktop.server --capture-root /captures --workspace /separate/workspace --engine target/release/pcap-product
+cargo build --release --locked --workspace --bins
+python3 -EBS -m tools.desktop.server --capture-root /captures --workspace /separate/workspace --engine target/release/pcap-product
 ```
+
+On Windows use `py -3.11` or newer, Windows paths and `pcap-product.exe`.
+Open the full private URL printed by the launcher. The [quick start](../../desktop/README.md)
+includes a checked-in capture. The [deployment guide](DEPLOYMENT.md#stage-a-movable-desktop)
+covers staging. A current browser supplies the window, font rendering,
+clipboard and display integration on Windows, macOS, GNOME and Plasma.
 
 Omit `--engine` to make only explicitly labeled Python container inspection
 available. That mode supplies record/packet/clock inspection, not Rust protocol
 analysis. Native failure never silently falls back. Add `--tshark /trusted/tshark`
 only to authorize that local executable as a separately attributed comparison tool.
 
-## Views and behavior
+## Inspect packets
+
+The capture library shows up to 200 filenames per page. The filename filter
+searches the listed page. For a subfolder, enter the relative path. Choose a
+protocol profile and **Analyze**, or select a previous run from **Saved runs**.
+During processing use **Packets & events** to browse committed observations.
+A completed run opens the packet list, field tree and hex/ASCII panes.
+Check the engine label beside the file name. Container-only runs have no
+network or protocol analysis. For a DNP3 frame with several messages,
+select its application message to inspect object fields.
+
+- Choose a traffic bar to limit the display to that time bin. Untimed frames
+  remain available after **Clear time**. The time column shows seconds
+  relative to the earliest known packet timestamp in the index.
+- Apply one protocol such as `tcp` or `modbus` and optional terms separated
+  by spaces. For example, `modbus ip:192.0.2.2 port:502` requires that address
+  and port on the same endpoint. Use `src:` and `dst:` for directional IPs,
+  `session:` for a session number or `frame:` for an exact ordinal.
+  Terms refer to the same network observation and its linked messages.
+- Each page returns up to 150 frames and examines up to 1,024. If no
+  packet matches in this block, **Next packet page** continues the scan.
+  The timeline covers the first 10,000 frames. Time filtering applies
+  across packet pages.
+- Use Up, Down, Home and End in the packet list. Select a decoded field to
+  highlight its source bytes in this frame, or select a byte to find its
+  field. Split values highlight only their local contribution. **Copy hex**
+  copies the displayed page of up to 256 bytes. Treat that data as sensitive.
+- **Follow session** replaces the filter with the session number.
+  **Events** opens all related observations for the frame. The preview
+  selects one network observation, up to eight messages and 128 fields per
+  message. A frame with more than 256 network or message observations
+  exceeds the page budget. Use **Packets & events** in that case.
+
+## Desktop indexing and failures
+
+The worker groups up to 64 events or 256 KiB of encoded log lines in a
+SQLite transaction. A single larger event runs alone under the existing
+event and disk limits. A progress update can close a batch earlier. Each
+commit flushes the event log to the OS and checkpoints SQLite before
+the next batch. The worker syncs the completed log and verifies the
+source digest and packet count before reporting completion.
+
+If indexing stops during a batch, the database exposes the last committed
+prefix. Failure status reports the corresponding packet and event counts.
+The log can extend beyond that point. Treat the entire run as provisional.
+
+A Linux desktop trial used the [search workload](../search/CONTRACT.md#selective-query-cost)
+with 245 UDP sources, 2,451 packets and 8,092 events. The input SHA-256 was
+`d3d241f8ade3ec30c5e87dbaf4afe6155b15b8a45a359fee05d6bbdbb3f88ea2`.
+With a 512 MiB worker budget and the release engine, one instrumented
+comparison went from 8,237 explicit checkpoint calls to 133, and from
+69.9 s to 2.55 s for the full job. The event log and ordered contents
+of all nine SQLite tables matched. Filesystem latency and concurrent
+builds affect these timings. The event and byte limits govern the
+transaction size regardless of clock speed.
+
+## Other views
 
 Overview shows source/run identity, counts, binding status and scope. Packets/events
 use 200-row maximum pages with a small virtualized DOM viewport. Flow, protocol,
@@ -80,7 +143,10 @@ processes, SQLite, source-byte inspection and bundle exports.
 virtual-range arithmetic. `desktop/web/app.test.mjs` drives the controller with
 small DOM and transport doubles for two-job request races and two-page receipt
 navigation. The optional [investigation test](INVESTIGATOR.md) drives
-headless Chrome against the local server and checks narrow-screen layout.
+Chrome against the local server. It checks narrow-screen layout, filters,
+keyboard selection, split Modbus fields and both sides of the session pivot.
+Set `PCAP_HEADED=1` for a visible test window. The headed run passed on
+Linux KDE Plasma with Wayland. Windows, macOS and GNOME need native testing.
 
 No Tauri wrapper, signed installer, native file association, full platform keyboard/
 accessibility certification, or shipped Windows/Linux desktop package is claimed.

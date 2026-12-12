@@ -128,6 +128,60 @@ The sample exercises real storage and retrieval. It is too small for a
 cost or latency decision. The Viewer and CLI performed different work
 and the validation suite shared the host.
 
+## Larger local comparison
+
+The larger run used the same observer builds and a fresh loopback
+OpenSearch instance. Generate the mixed file with `--mib 16`. Its
+16,778,484 bytes have SHA-256
+`7247a8d8b020edf5fdf00626fbc4d2e387c80aeaec198a6bf075c94883182d0e`.
+Use a 17 MiB input limit, 210,000 packet limit and 128 MiB of index
+work space. We checked this file with the buffered reader before the
+subsequent allocation and filtered-query changes. With the revised reader
+the index receipt and all six stored files matched the earlier run byte
+for byte. The original and revised search programs also produced identical
+pinned results across all sessions and each TCP and UDP selection.
+
+All three observers counted **200,266 packets**. Grouping the packet
+counts by Community ID gave identical totals for each of 961 groups.
+Arkime stored 1,019 documents. We retrieved every document and joined
+the 59 DNS parts by root ID in time order. We compared all 961 native
+exports with those groups. The ordered lists of packet digests, original
+lengths and exact timestamps matched, as did their union with the source.
+A separate origin-manifest check covered 17 selected sessions including
+DNS, totaling 14,758 packets, in batches of five or fewer.
+
+On the 240 Modbus sessions, all 30,238 message keys agreed with Zeek.
+Native replay produced 15,119 read mappings. For DNP3 both sides counted
+30,238 messages with matching endpoint, request or response, function
+and response indication values. Native kept 3,840 ambiguous groups.
+These comparisons use the same fields and checksum policy as above.
+
+| Local operation | Median | Nearest-rank p95 | Trials |
+|---|---:|---:|---:|
+| Build native single-file index | 483 ms | — | 3 |
+| Write Zeek JSON logs | 554 ms | — | 3 |
+| Read all pinned native sessions in a fresh process | 33 ms | 39 ms | 25 |
+| Query all Arkime documents on the running Viewer | 54 ms | 84 ms | 25 |
+| Native record-verified PCAPNG export per session | 91 ms | 110 ms | 961 |
+| Viewer PCAP retrieval per document | 12 ms | 19 ms | 1,019 |
+
+The single-file index occupied 15,508,614 bytes and the median Zeek
+log set occupied 13,224,296 bytes. Maximum process RSS was 8,016 KiB
+and 134,084 KiB respectively. The separate native chain ingest returned
+a visible result in 1.01 s. Arkime Capture copy mode took 1.22 s and
+the first complete Viewer response arrived at 1.33 s, including polling.
+Both were single trials. The Viewer query selected the twenty seconds
+from Unix time 1700000000 with a 2,000-document limit. The native
+query used a single-member chain, its visibility pin and no filter.
+
+The operations differ. Native export starts a process and checks the
+source and records on each selection. Viewer is a persistent service
+retrieving a stored document, and a document can cover part of a session.
+Investigate amortizing repeated source checks for a batch of selections
+against one immutable source. Preserve per-record verification. These
+figures include neither a real recorder nor the cost of an operator's
+database, replicas, retention or log policy.
+
 ## Repeating the comparison
 
 Use the 16 capture files under `fixtures/semantics`, the topology fixture,

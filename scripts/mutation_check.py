@@ -323,7 +323,7 @@ MUTANTS = [
         "contiguous_bytes_decode_without_a_break_but_neither_reconstruct_nor_pair_across_a_link",
     ),
     (
-        "crates/search/src/main.rs",
+        "crates/search/src/document.rs",
         ".is_none_or(|scope| *scope == s.key.scope)",
         ".is_none_or(|_| true)",
         "pcap-evidence-search",

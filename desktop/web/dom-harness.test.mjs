@@ -12,6 +12,8 @@ class Element {
   addEventListener(k,fn){const handlers=this.events.get(k)??[];handlers.push(fn);this.events.set(k,handlers);}
   get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}
   set textContent(v){this.children=[];this._text=String(v);}
+  get firstElementChild(){return this.children[0];}
+  querySelectorAll(selector){return walk(this).filter(n=>n.tag===selector);}
   get options(){return this.children.filter(n=>n.tag==='option');}
   get value(){return this._value||(this.tag==='select'?this.options[0]?.value??'':'');}
   set value(v){this._value=String(v);}
@@ -21,8 +23,8 @@ class Element {
 }
 function walk(n){return [n,...n.children.flatMap(walk)];}
 function page(){
-  const roots=new Map();for(const id of ['nav','notice','inspector','stats','footer-source','binding','run-label','cancel','jobs','start','capture','mode','profile','main','title'])roots.set(id,new Element());
-  const document={createElement:t=>new Element(t),createTextNode:t=>new Element('#text',String(t)),querySelector(selector){const id=selector.slice(1);return [...roots.values()].flatMap(walk).find(n=>n.attrs.id===id)??roots.get(id)??null;},querySelectorAll(){return [];}};
+  const roots=new Map();for(const id of ['nav','notice','inspector','stats','footer-source','binding','run-label','cancel','jobs','start','open-library','capture','mode','profile','main','title'])roots.set(id,new Element());
+  const document={createElementNS:(_,t)=>new Element(t),createElement:t=>new Element(t),createTextNode:t=>new Element('#text',String(t)),querySelector(selector){const id=selector.slice(1);return [...roots.values()].flatMap(walk).find(n=>n.attrs.id===id)??roots.get(id)??null;},querySelectorAll(){return [];}};
   return {roots,document};
 }
 

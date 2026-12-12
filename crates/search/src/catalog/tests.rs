@@ -480,3 +480,28 @@ fn processes_race_the_cursor_and_recover_after_abrupt_stop() {
         visible(&db, 2);
     }
 }
+
+#[test]
+fn one_matching_session_does_not_discount_other_members_or_documents() {
+    let root = Scratch::new("search-filter-budget");
+    let chain = input(&root);
+    let db = setup(&root, &chain, 2);
+    let view = db.query().unwrap().unwrap();
+    let filter = document::SessionFilter {
+        session: Some(view.sessions[1].identity.clone()),
+        ..Default::default()
+    };
+    let limits = |max_documents| Limits {
+        max_documents,
+        ..db.limits().clone()
+    };
+    let open = |n| Catalog::open(db.db.root(), &chain, limits(n)).unwrap();
+    let compacted = db.compact(0).unwrap();
+    assert_ne!(compacted, view.pin);
+    for pin in [None, Some(view.pin), Some(compacted)] {
+        let one = open(4).query_matching(pin, &filter).unwrap().unwrap();
+        assert_eq!(one.sessions, view.sessions[1..]);
+        let error = open(3).query_matching(pin, &filter).unwrap_err();
+        assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
+    }
+}

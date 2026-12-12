@@ -110,7 +110,10 @@ impl EvidenceBytes {
         {
             return Err(invalid("span cursor does not cover requested range"));
         }
-        let mut spans = Vec::new();
+        // Packet-local slices need one slot. Avoid both geometric growth
+        // for that case and a second walk to size multi-packet slices.
+        let local = !range.is_empty() && self.spans[first].end >= range.end;
+        let mut spans = Vec::with_capacity(usize::from(local));
         for s in self.spans[first..]
             .iter()
             .take_while(|s| s.start < range.end)
@@ -349,6 +352,29 @@ mod tests {
             frame,
             record_offset: frame * 100,
         }
+    }
+
+    #[test]
+    fn sequential_slices_reserve_one_span_only_when_it_covers_the_slice() {
+        let mut bytes = EvidenceBytes::from_packet(b"abc", id(1), 10);
+        bytes
+            .append(&EvidenceBytes::from_packet(b"de", id(2), 4), 5)
+            .unwrap();
+        let mut cursor = 0;
+        let one = bytes.slice_sequential(0..2, &mut cursor).unwrap();
+        assert_eq!(one.spans.capacity(), 1);
+        assert_eq!(one, EvidenceBytes::from_packet(b"ab", id(1), 10));
+        let both = bytes.slice_sequential(2..4, &mut cursor).unwrap();
+        assert_eq!(both.data(), b"cd");
+        assert_eq!(both.spans.len(), 2);
+        assert_eq!(both.spans[0].packet_start, 12);
+        assert_eq!(both.spans[1].packet_start, 4);
+        assert_eq!(cursor, 1);
+        let tail = bytes.slice_sequential(4..5, &mut cursor).unwrap();
+        assert_eq!(tail, EvidenceBytes::from_packet(b"e", id(2), 5));
+        assert_eq!(cursor, 2);
+        let empty = bytes.slice_sequential(5..5, &mut cursor).unwrap();
+        assert_eq!(empty.spans.capacity(), 0);
     }
 
     #[test]

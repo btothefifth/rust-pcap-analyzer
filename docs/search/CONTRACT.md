@@ -142,6 +142,50 @@ records, ranges and metadata. Querying reads the bounded projection in memory.
 The byte budgets constrain encoded data. Allocations, file metadata, transient
 copies and earlier immutable generations require additional space.
 
+## Selective query cost
+
+`Catalog::query_matching` and the CLI use the same whole-session filter.
+The reader checks every generation seal and manifest content digest,
+including documents that cannot match. It borrows JSON keys, parses each
+document once, then uses the spans of its embedded session and scope.
+The fold checks canonical fields and the history of every group. Only
+matching summaries enter the result vector. A selective query still reads
+the complete bounded projection, so plan for work proportional to the
+visible data.
+
+To measure this cost on Linux, build the release binary and select an
+empty scratch directory. Set `EXTERNAL_BYTES` to the measured project
+storage outside the checkout and target tree, including any external
+baseline. Omit `--baseline` for a single build.
+
+```sh
+python3 -B -m scripts.bench_search --bin target/release --scratch "$SCRATCH" \
+  --external-bytes "$EXTERNAL_BYTES" --baseline "$OLD_SEARCH"
+```
+
+Each shape holds the source at 2,451 packets and 186,287 bytes with one
+nine-frame TCP result. The UDP distribution gives 2, 25, 246 or 2,443
+visible sessions. Each of eight trials creates a fresh catalog, using
+the baseline writer if supplied. The two query processes alternate order
+across trials and use the same pin. Any difference in result bytes fails
+the run.
+
+On the 2,443-session case we ran two series on a shared Linux x86-64
+host. The first overlapped other CPU and disk work. Medians include
+startup, pin checks and output. Both versions read about 4.62 MB per
+query. The other shapes showed variable startup and storage latency.
+
+| Series | Previous wall ms | Current wall ms | Previous user CPU ms | Current user CPU ms |
+|---|---:|---:|---:|---:|
+| 1 | 209.0 | 143.4 | 94.3 | 69.3 |
+| 2 | 73.6 | 64.5 | 61.8 | 47.6 |
+
+All 64 paired results agreed. A separate glibc allocation trace of
+the 2,443-session query measured 79.4 MB of cumulative heap requests
+before and 36.0 MB after. Peak requested heap stayed near 8.54 MB.
+This reduces allocation churn. Large catalogs still need room for their
+encoded documents and parsed rows.
+
 ## Qualification
 
 The local gate covers native filesystem behavior on the test host. It includes

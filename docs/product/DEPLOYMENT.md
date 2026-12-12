@@ -1,8 +1,7 @@
 # Run an offline investigation and rehearse a migration
 
-Use Linux x86-64. Windows and macOS are untested. The gate uses POSIX
-locking. The demo and rehearsal also need GNU `du` and a private temporary
-directory. Neither contacts a service, uses an account or needs a secret.
+The full qualification gate and migration rehearsals target Linux x86-64
+with POSIX locking, GNU `du` and a private temporary directory. Neither contacts a service, uses an account or needs a secret.
 
 ## Prepare a machine
 
@@ -26,7 +25,15 @@ the checkout, ignored files, external build trees and other project storage
 and budget for the build under the [disk ceiling](../../AGENTS.md).
 Build from the checkout root with `cargo build --locked --offline --workspace --bins`.
 
-## Stage a movable Linux desktop
+## Stage a movable desktop
+
+Build separately on each target OS and architecture. The browser UI is
+shared. The stage contains host-native Cargo executables, Python modules
+and static assets. It needs Python 3.11 or newer and a recent browser.
+The Linux package has a relocation test. Windows and macOS staging and
+launch still need verification on those operating systems. Use the
+platform Rust linker toolchain, Git and Python. Node and GNU time are
+only needed for development checks.
 
 From a trusted checkout, build the default executables with
 `cargo build --locked --offline --workspace --bins --release`. Choose a
@@ -43,11 +50,19 @@ python3 -B -m scripts.stage_desktop /private/desktop --bin target/release --exte
 python3 -B -m scripts.stage_desktop /private/desktop --verify "$MANIFEST_SHA256"
 ```
 
+On Windows run the same commands using `py -3.11` or newer and a private
+path such as `C:\PCAP\desktop`. Supply byte counts and digest values
+directly or use PowerShell variables. Windows stages use `.exe` names and
+check file writability. POSIX stages check exact permission bits. On
+Windows and macOS the preflight walks local files without GNU `du`.
+It counts logical bytes and any larger reported allocation. Keep extra
+space for filesystem overhead. Reject a stage with symlinks or junctions.
+
 Keep the printed `manifest_sha256` independently. After copying with file
 modes preserved, use a trusted verifier and that digest before running the
 copy. Verification checks the payload inventory, hashes, modes, OS and
 machine type. It cannot authenticate the sender or check system library
-compatibility. On a compatible Linux host with Python 3.11 or newer, run
+compatibility. On a compatible host with Python 3.11 or newer, run
 from the installed directory. Keep the workspace and sources outside it.
 
 ```sh
@@ -55,6 +70,9 @@ cd /private/desktop
 python3 -EBS -m tools.desktop.workspace --workspace /private/investigation --capture-root /private/captures --bin-dir bin init
 python3 -EBS -m tools.desktop.server --workspace /private/investigation --capture-root /private/captures --engine bin/pcap-product --disk-budget 1073741824
 ```
+
+On Windows pass `--engine bin/pcap-product.exe`. On any platform, open
+the complete printed URL in your own browser. See the [packet inspector](GUI.md).
 
 The CLI and desktop take turns owning the workspace. The installed backup
 command takes `--bin bin`. The [pilot](PILOT.md) uses the source checkout

@@ -16,6 +16,9 @@ from tools.tests.test_baseline import capture
 def run(binary, root):
     sources = root / "captures"
     sources.mkdir()
+    split = Path(__file__).resolve().parents[1] / "fixtures/semantics/modbus_fc23_split.pcap"
+    for capture_file in (split, split.with_name("dnp3_split_valid.pcap")):
+        (sources / capture_file.name).write_bytes(capture_file.read_bytes())
     (sources / "sample.pcapng").write_bytes(capture())
     (sources / "map.json").write_text(json.dumps(model()), encoding="utf-8")
     (sources / "saved.ndjson").write_text(
@@ -61,4 +64,5 @@ if __name__ == "__main__":
         "--bin", type=Path, default=Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug"
     )
     with tempfile.TemporaryDirectory(prefix="investigator-browser-") as scratch:
-        run(parser.parse_args().bin / "pcap-product", Path(scratch))
+        engine = "pcap-product.exe" if os.name == "nt" else "pcap-product"
+        run(parser.parse_args().bin / engine, Path(scratch))

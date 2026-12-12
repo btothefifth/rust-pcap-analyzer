@@ -32,7 +32,7 @@ from tools.research.contract import (
     safe_file,
 )
 
-from . import store, transactions
+from . import frames, store, transactions
 from .investigation.common import Problem
 from .investigation.http import HTTP_BYTES, Endpoint
 from .investigation.http import PREFIX as WORKSPACE_PREFIX
@@ -52,6 +52,11 @@ WEB = ROOT / "desktop/web"
 # no build step. Every file a browser may fetch is named here; nothing else is served.
 PAGE_FILES = (
     "style.css",
+    "workbench.css",
+    "packets.mjs",
+    "bytes.mjs",
+    "library.mjs",
+    "icons.mjs",
     "transactions.css",
     "investigator.css",
     "investigator.mjs",
@@ -759,6 +764,8 @@ class Handler(BaseHTTPRequestHandler):
             if not path.startswith("/api/"):
                 if post:
                     raise ValueError("static endpoint is read-only")
+                if path == "/favicon.ico":
+                    return self.output(b"", 204, "image/x-icon")
                 if path not in STATIC:
                     raise ValueError("not found")
                 name = STATIC[path]
@@ -866,6 +873,8 @@ class Handler(BaseHTTPRequestHandler):
             return m.cancel(job)
         if path == "/api/overview" and not post:
             return store.overview(folder / "events.sqlite")
+        if path == "/api/frames" and not post:
+            return frames.page(folder / "events.sqlite", {k: v for k, v in d.items() if k != "job"})
         if path == "/api/query" and not post:
             return store.query(folder / "events.sqlite", {k: v for k, v in d.items() if k != "job"})
         if path == "/api/event" and not post:

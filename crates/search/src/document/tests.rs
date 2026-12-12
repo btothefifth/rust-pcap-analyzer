@@ -70,6 +70,20 @@ fn standalone_keeps_the_exact_row_and_verifies_the_receipt_and_limits() {
     assert_eq!(summary[0].members, vec![0]);
     assert_eq!(summary[0].frame_count, 2);
     assert_eq!(summary[0].payload_bytes, 6);
+    for (window, expected) in [
+        ((1_000_000_010, 1_000_000_010), 0),
+        ((1_000_000_011, 1_000_000_010), 0),
+        ((1_000_000_010, 1_000_000_011), 1),
+    ] {
+        let filter = SessionFilter {
+            time: Some(window),
+            ..Default::default()
+        };
+        assert_eq!(
+            summarize_matching(&docs, &limits, &filter).unwrap().len(),
+            expected
+        );
+    }
     assert!(!summary[0].open);
     let json = json::document(summary[0].json().encode());
     assert_eq!(json.str_at("end_reason"), "capture_end");

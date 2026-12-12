@@ -25,6 +25,62 @@ async function exercise(browser, {origin, token}) {
   };
   try {
     await page.goto(origin + '/#token=' + token);
+    await page.getByTitle('Analyze modbus_fc23_split.pcap', {exact: true}).click();
+    await page.locator('tr[data-frame="1"]').waitFor();
+    assert.match(await page.locator('#jobs option:checked').textContent(), /complete$/);
+    const filter = page.getByLabel('Display filter', {exact: true});
+    await filter.fill('modbus port:502');
+    await filter.press('Enter');
+    await contains(page, '4 shown');
+    const address = page.locator('.wire-field').filter({hasText: '43981'});
+    for (const [frame, byte] of [[4, 'ab'], [5, 'cd']]) {
+      const row = page.locator('tr[data-frame="' + frame + '"]');
+      if (frame === 4) await row.click();
+      else await page.locator('tr[data-frame="4"]').press('ArrowDown');
+      await contains(page.locator('.wire-tree'), 'Frame ' + frame);
+      assert.equal(await row.getAttribute('aria-selected'), 'true');
+      await address.click();
+      assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), [byte]);
+    }
+    await click(page, 'Follow session');
+    await contains(page, '7 shown');
+    assert.match(await filter.inputValue(), /^session:\d+$/);
+    await click(page, 'Clear filters');
+    await page.waitForFunction(() => document.querySelector('.display-filter input').value === '');
+    await page.locator('.activity-bars button:enabled').first().click();
+    await click(page, 'Clear time');
+    await contains(page, '7 shown');
+    await page.setViewportSize({width: 390, height: 845});
+    await page.locator('tr[data-frame="6"]').click();
+    await contains(page.locator('.wire-tree'), 'Frame 6');
+    await click(page, 'Events');
+    await contains(page.locator('#title'), 'Packets & events');
+    await page.setViewportSize({width: 1440, height: 940});
+    await click(page, 'Open capture');
+    await page.locator('#library .file-line').first().waitFor();
+
+    await page.getByTitle('Analyze dnp3_split_valid.pcap', {exact: true}).click();
+    await page.locator('tr[data-frame="4"]').click();
+    const messages = page.getByLabel('Message in frame');
+    await messages.selectOption({index: 1});
+    const group = page.locator('.wire-field').filter({hasText: /^group1$/});
+    await group.click();
+    assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), ['01']);
+    await click(page, 'Events');
+    await page.locator('#main [data-seq]').first().click();
+    await contains(page.locator('#inspector'), 'EVENT');
+    await page.locator('#nav button[data-view="Packet inspector"]').click();
+    await page.locator('tr[data-frame="5"]').click();
+    await contains(page.locator('.wire-tree'), 'Frame 5');
+    await click(page, 'Events');
+    await contains(page.locator('#title'), 'Packets & events');
+    assert.equal(await page.locator('#inspector').textContent(), '');
+    await click(page, 'Open capture');
+    await page.locator('#mode').selectOption('container');
+    await page.getByTitle('Analyze sample.pcapng', {exact: true}).click();
+    await page.locator('tr[data-frame="1"]').waitFor();
+    await contains(page.locator('.capture-strip'), 'Container only');
+
     await page.locator('#nav button[data-view=Investigator]').click();
     for (const point of ['local', 'relay']) {
       await page.locator('#ws-path').fill('sample.pcapng');
@@ -117,8 +173,10 @@ async function exercise(browser, {origin, token}) {
 
 (async () => {
   const source = JSON.parse(readFileSync(0, 'utf8'));
-  const browser = await chromium.launch({executablePath: process.env.CHROME_BIN,
-    args: ['--disable-background-networking', '--disable-extensions']});
+  const browser = await chromium.launch({headless: process.env.PCAP_HEADED !== '1',
+    executablePath: process.env.CHROME_BIN,
+    args: ['--disable-background-networking', '--disable-extensions',
+      ...(process.env.PCAP_HEADED === '1' && process.env.WAYLAND_DISPLAY ? ['--ozone-platform=wayland'] : [])]});
   try {
     await exercise(browser, source);
     console.log('Passed investigator loopback test in Chrome', browser.version());

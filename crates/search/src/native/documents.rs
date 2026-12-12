@@ -31,7 +31,6 @@ impl Index {
             .and_then(|n| n.checked_add(body.len()))
             .filter(|n| *n <= limits.max_projection_bytes)
             .ok_or_else(|| Error::limit("projection_bytes"))?;
-        Receipt::parse(body)?;
         Ok(size)
     }
 
@@ -54,6 +53,7 @@ impl Index {
             return Err(bad("index_refreshed"));
         }
         let size = self.check(limits, body)?;
+        Receipt::parse(body)?;
         u32::try_from(body.len()).map_err(|_| Error::limit("document_bytes"))?;
         batch.hash(&id);
         batch.text(body)?;
@@ -63,6 +63,21 @@ impl Index {
     }
 
     fn load(log: &Log, limits: &Limits) -> Result<Self> {
+        let index = Self::read(log, limits)?;
+        for body in index.docs.values() {
+            Receipt::parse(body)?;
+        }
+        Ok(index)
+    }
+
+    fn into_documents(self) -> Result<Documents> {
+        if !self.refreshed {
+            return Err(bad("index_not_refreshed"));
+        }
+        Ok(self.docs)
+    }
+
+    fn read(log: &Log, limits: &Limits) -> Result<Self> {
         if !log.dir.try_exists()? {
             return Err(bad("projection_unavailable"));
         }
@@ -98,6 +113,12 @@ impl Index {
 }
 
 impl Native {
+    /// Verify every batch and its refresh barrier. The query fold checks the
+    /// JSON of every row after validating the complete projection digest.
+    pub(crate) fn sealed_batch(&self, id: Digest) -> Result<Documents> {
+        Index::read(&self.index(id), &self.limits)?.into_documents()
+    }
+
     /// Missing or interrupted staging can be rebuilt. An unreadable or
     /// inconsistent generation must propagate its error to the caller.
     pub(crate) fn refreshed(&self, id: Digest) -> Result<Option<Documents>> {
@@ -218,11 +239,7 @@ impl DocumentSink for Native {
     }
 
     fn documents(&self, id: Digest) -> Result<Documents> {
-        let index = Index::load(&self.index(id), &self.limits)?;
-        if !index.refreshed {
-            return Err(bad("index_not_refreshed"));
-        }
-        Ok(index.docs)
+        Index::load(&self.index(id), &self.limits)?.into_documents()
     }
 
     fn read_alias(&self) -> Result<Option<Alias>> {

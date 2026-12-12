@@ -1,11 +1,55 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>PCAP Evidence · Investigation Workspace</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/transactions.css"><link rel="stylesheet" href="/investigator.css"></head>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PCAP Evidence · Inspection workspace</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/transactions.css">
+  <link rel="stylesheet" href="/investigator.css">
+  <link rel="stylesheet" href="/workbench.css">
+</head>
 <body>
-<aside class="rail"><div class="brand"><span class="brand-mark">◈</span><div>PCAP EVIDENCE<small>INDEPENDENT INVESTIGATION</small></div></div><nav id="nav" aria-label="Workspace views"></nav><div class="rail-foot"><span class="dot"></span> Local workspace<br><small>Source bytes are canonical.<br>Agreement is not proof.</small></div></aside>
-<div class="shell"><header><div><p class="eyebrow">CAPTURE → RECONSTRUCTION → EVIDENCE</p><h1 id="title">Overview</h1></div><div class="identity"><span id="binding" class="badge incomplete">No capture selected</span><small id="run-label">No data leaves this computer.</small></div></header>
-<section class="toolbar" aria-label="Open a capture"><label>Capture <input id="capture" list="captures" placeholder="relative/path/capture.pcap" autocomplete="off"><datalist id="captures"></datalist></label><label>Analysis mode <select id="mode"><option value="rust">Independent Rust engine</option><option value="container">Container inspection only</option></select></label><label>Profile <select id="profile"><option>ics-full</option><option>ics-core</option><option>it-full</option><option>it-light</option></select></label><button id="start" class="primary">Open & analyze</button><button id="cancel" disabled>Cancel</button><label class="existing">Recent runs <select id="jobs"><option value="">Choose workspace</option></select></label></section>
-<div id="notice" role="status" aria-live="polite" class="notice">Choose a capture from the authorized local directory. Unknown and incomplete evidence remain visible.</div>
-<section id="stats" class="stats" aria-label="Capture summary"></section>
-<div class="workbench"><main id="main" tabindex="-1"></main><aside id="inspector" class="inspector" aria-label="Evidence inspector"><div class="panel-heading"><h2>Evidence inspector</h2><span>RAW → DERIVED</span></div><p class="empty">Select an observation to inspect its source spans, relationships, and original packet bytes.</p></aside></div>
-<footer><span id="footer-source">No capture open</span><span>Evidence states ≠ confidence scores</span></footer></div>
-<script type="module" src="/app.js"></script></body></html>
+<aside class="rail">
+  <div class="brand">
+    <svg viewBox="0 0 36 36" width="33" height="33" aria-hidden="true">
+      <path fill="#6689ff" d="M1 10 18 1l17 9-17 9z"/>
+      <path fill="#94ceff" d="M1 18l5-3 12 6.5L30 15l5 3-17 9z"/>
+      <path fill="#4b69dd" d="M1 26l5-3 12 6.5L30 23l5 3-17 9z"/>
+    </svg>
+    <div>PCAP <b>Evidence</b></div>
+  </div>
+  <nav id="nav" aria-label="Workspace views"></nav>
+  <div class="rail-foot"><span class="dot"></span>Local workspace<small>Offline analysis</small></div>
+</aside>
+<div class="shell">
+  <header>
+    <h1 id="title">Capture library</h1>
+    <div class="identity">
+      <span id="binding" class="badge incomplete">No capture selected</span>
+      <small id="run-label">Local files only</small>
+    </div>
+    <label class="existing"><span class="sr-only">Saved runs</span><select id="jobs"><option value="">Saved runs</option></select></label>
+    <button id="cancel" disabled>Cancel analysis</button>
+    <button id="open-library" class="primary">Open capture</button>
+  </header>
+  <div id="notice" role="status" aria-live="polite" class="notice">Select a file from your local capture directory.</div>
+  <section class="toolbar" aria-label="Open a capture">
+    <label>Capture path<input id="capture" list="captures" placeholder="folder/capture.pcap" autocomplete="off"><datalist id="captures"></datalist></label>
+    <label>Analysis mode<select id="mode"><option value="rust">Rust engine</option><option value="container">Container inspection only</option></select></label>
+    <label>Protocol profile<select id="profile"><option>ics-full</option><option>ics-core</option><option>it-full</option><option>it-light</option></select></label>
+    <button id="start" class="primary">Open &amp; analyze</button>
+  </section>
+  <section id="stats" class="stats" aria-label="Capture summary"></section>
+  <div class="workbench">
+    <main id="main" tabindex="-1"></main>
+    <aside id="inspector" class="inspector" aria-label="Evidence inspector">
+      <div class="panel-heading"><h2>Evidence inspector</h2></div>
+      <p class="empty">Select an observation to inspect its source spans, relationships and original packet bytes.</p>
+    </aside>
+  </div>
+  <footer><span id="footer-source">No capture open</span><span>Read-only sources</span></footer>
+</div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
