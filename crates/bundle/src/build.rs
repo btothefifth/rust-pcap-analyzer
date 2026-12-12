@@ -8,7 +8,7 @@ use crate::{
 };
 use pcap_evidence::{
     correlate::Transaction,
-    engine::{self, Analysis, Config},
+    engine::{self, Analysis, ApplicationData, Config},
 };
 use pcap_evidence_core::{sealed, tcp::FlowResult, wire};
 use pcap_evidence_export::replay_input;
@@ -71,6 +71,13 @@ fn replay_with(
     };
     let input = replay_input::read(dir, snapshot, &limits)?;
     build(&input.bytes, Some(&input), ranges, snapshot, omit, model)
+}
+
+#[derive(Default)]
+struct Edges {
+    reasons: Vec<String>,
+    // Start of an unframed tail and its limiting boundary in each direction.
+    tails: [Option<(i64, &'static str)>; 2],
 }
 
 struct Context<'a> {
@@ -164,9 +171,17 @@ fn build(
             continue;
         }
         let observed = book.refs.clone();
+        let edges = ctx.boundaries(flow);
         for ordinal in 0..group.map_or(1, Vec::len) {
             let candidate = group.map(|g| g[ordinal]);
-            let bundle = ctx.bundle(&mut book, &layer, flow, protocol, ordinal, candidate)?;
+            let bundle = ctx.bundle(
+                &mut book,
+                &layer,
+                flow,
+                protocol,
+                &edges,
+                (ordinal, candidate),
+            )?;
             let size = bundle
                 .document
                 .encode_bounded(remaining)
@@ -221,28 +236,88 @@ impl Context<'_> {
         Ok(())
     }
 
-    fn boundaries(&self, book: &Book<'_>) -> Vec<String> {
+    fn boundaries(&self, flow: &FlowResult) -> Edges {
+        let mut edges = Edges::default();
         let Some(input) = self.replay else {
-            return vec![];
+            return edges;
         };
-        let Some(&first) = book.used.first() else {
-            return vec![];
+        if input.boundaries.is_empty() {
+            return edges;
+        }
+        let (Some(first), Some(last)) = (flow.packets.first(), flow.packets.last()) else {
+            return edges;
         };
-        let f = &input.frames[first as usize - 1];
-        let previous = input
-            .boundaries
+        let start = first.frame as usize - 1;
+        let end = last.frame as usize;
+        let first = &input.frames[start];
+        let last = &input.frames[end - 1];
+        // Several markers can fall between successive packets of this scope.
+        // A session link or midstream birth must not hide the cut that led to it.
+        let prior = input.frames[..start]
             .iter()
             .rev()
-            .find(|b| b.scope == f.scope && b.at <= f.at);
-        let next = input
-            .boundaries
+            .find(|f| f.scope == first.scope);
+        let next = input.frames[end..].iter().find(|f| f.scope == first.scope);
+        let mut before = None;
+        let mut after = None;
+        for b in &input.boundaries {
+            if b.scope != first.scope
+                || matches!(b.reason.as_str(), "member_boundary" | "sequence_gap")
+                || prior.is_some_and(|p| b.at <= p.at)
+                || next.is_some_and(|n| b.at > n.at)
+            {
+                continue;
+            }
+            if !edges.reasons.contains(&b.reason) {
+                edges.reasons.push(b.reason.clone());
+            }
+            let cause = match b.reason.as_str() {
+                "chain_gap" => "chain_gap",
+                "cut_by_budget" => "cut_by_budget",
+                _ => continue,
+            };
+            if b.at <= first.at {
+                before = Some(cause);
+            } else if b.at > last.at && after.is_none() {
+                after = Some(cause);
+            }
+        }
+        if before.is_none() && after.is_none() {
+            return edges;
+        }
+        // A complete response may coexist with a request suffix whose header
+        // was never observed. Only annotate the bytes the decoder left outside
+        // frames. Never infer the number of bytes beyond either edge.
+        for app in self
+            .analysis
+            .applications()
             .iter()
-            .find(|b| b.scope == f.scope && b.at > f.at);
-        previous
-            .into_iter()
-            .chain(next)
-            .map(|b| b.reason.clone())
-            .collect()
+            .filter(|a| a.flow == flow.id)
+        {
+            let ApplicationData::Modbus(m) = &app.data else {
+                continue;
+            };
+            let Some(stream) = &flow.streams[app.direction] else {
+                continue;
+            };
+            let [chunk] = stream.chunks.as_slice() else {
+                continue;
+            };
+            for issue in &m.issues {
+                let offset = issue.stream_offset;
+                let cause = match issue.code {
+                    "modbus_framing_lost" if !stream.anchored_by_syn && offset == chunk.offset => {
+                        before
+                    }
+                    "truncated_modbus_adu" | "truncated_modbus_mbap" => after,
+                    _ => None,
+                };
+                if let Some(reason) = cause {
+                    edges.tails[app.direction] = Some((offset, reason));
+                }
+            }
+        }
+        edges
     }
     fn bundle(
         &self,
@@ -250,8 +325,8 @@ impl Context<'_> {
         layer: &Layer,
         flow: &FlowResult,
         protocol: &str,
-        ordinal: usize,
-        t: Option<&Transaction>,
+        edges: &Edges,
+        (ordinal, t): (usize, Option<&Transaction>),
     ) -> Result<Bundle> {
         let mut groups = vec![];
         let mut fields = if let Some(t) = t {
@@ -266,9 +341,9 @@ impl Context<'_> {
             _ => "unpaired",
         };
         let boundaries = if status == "paired" {
-            vec![]
+            &[][..]
         } else {
-            self.boundaries(book)
+            edges.reasons.as_slice()
         };
         let reason = verdict.map_or("no_framed_message", Verdict::reason);
         let mut undecoded = vec![];
@@ -279,15 +354,23 @@ impl Context<'_> {
                 "missing" => "missing_capture_bytes",
                 "conflicting" => "conflicting_capture_bytes",
                 "truncated" => "truncated_capture_record",
-                _ if t.is_none() => "no_framed_message",
-                _ => continue,
+                _ => match edges.tails[r.direction] {
+                    Some((start, cause)) if r.offset >= start => cause,
+                    _ if t.is_none() => "no_framed_message",
+                    _ => continue,
+                },
             };
-            let params = BTreeMap::from([
+            let mut params = BTreeMap::from([
                 ("direction".into(), r.direction.to_string()),
                 ("offset".into(), r.offset.to_string()),
                 ("length".into(), r.length.to_string()),
                 ("reason".into(), why.to_string()),
             ]);
+            if matches!(why, "chain_gap" | "cut_by_budget") {
+                if let Some(input) = self.replay {
+                    params.insert("manifest".into(), input.manifest.clone());
+                }
+            }
             // No byte witnesses exist inside a gap. Its extent follows
             // from the observed sequence positions bounding it.
             let evidence = if r.status == "missing" {

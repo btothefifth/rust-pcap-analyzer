@@ -1,4 +1,4 @@
-use super::Session;
+use super::{Session, SessionKey};
 use crate::{bad, name};
 use pcap_evidence_core::{hex, json::Json, sealed, Result};
 use pcap_evidence_index::receipt::Receipt;
@@ -8,12 +8,14 @@ type Times = (Option<i128>, Option<i128>);
 pub(super) struct Row {
     pub(super) identity: String,
     pub(super) member: u32,
+    key: Option<SessionKey>,
     birth: u32,
     end: String,
     frames: u64,
     packets: u64,
     payload: u64,
     times: Times,
+    midstream: bool,
     tcp_closed: Option<bool>,
 }
 
@@ -64,12 +66,14 @@ impl Row {
                 return Ok(Self {
                     identity,
                     member: member(&r, "member")?,
+                    key: None,
                     birth: 0,
                     end: "chain_gap".into(),
                     frames: 0,
                     packets: 0,
                     payload: 0,
                     times: (None, None),
+                    midstream: false,
                     tcp_closed: None,
                 });
             }
@@ -109,12 +113,14 @@ impl Row {
         Ok(Self {
             identity,
             member,
+            key: Some(SessionKey::parse(&r)?),
             birth,
             end,
             frames,
             packets,
             payload: counter(&r, "payload_bytes")?,
             times,
+            midstream: tcp_closed.is_some() && r.raw("tcp.midstream")? == "true",
             tcp_closed,
         })
     }
@@ -187,6 +193,7 @@ pub(super) fn summarize_group(rows: &[Row]) -> Result<Session> {
     let first = &rows[0];
     let mut summary = Session {
         identity: first.identity.clone(),
+        key: first.key.clone().ok_or_else(|| bad("projection_closure"))?,
         members: Vec::new(),
         open: true,
         frame_count: 0,
@@ -194,10 +201,11 @@ pub(super) fn summarize_group(rows: &[Row]) -> Result<Session> {
         first_timestamp_ns: None,
         last_timestamp_ns: None,
         end_reason: String::new(),
+        midstream: first.midstream,
         tcp_closed: first.tcp_closed,
     };
     for row in rows {
-        if !summary.open || first.gap() {
+        if !summary.open {
             return Err(bad("projection_closure"));
         }
         summary.open = row.end == "member_end";
@@ -207,7 +215,8 @@ pub(super) fn summarize_group(rows: &[Row]) -> Result<Session> {
         }
         // Only frames.count is local. The latest counters and times already
         // include all prior members, even on a zero-frame terminal segment.
-        if row.birth != first.member
+        if row.key != first.key
+            || row.birth != first.member
             || summary.frame_count.checked_add(row.frames) != Some(row.packets)
             || summary.payload_bytes > row.payload
         {

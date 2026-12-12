@@ -358,3 +358,25 @@ fn consecutive_gaps_are_visible_even_without_a_second_closure_or_session_link() 
         [(2, 0, "chain_gap"), (3, 0, "chain_gap")]
     );
 }
+
+#[test]
+fn consecutive_leading_gaps_explain_a_midstream_birth_without_predecessor() {
+    let dir = Scratch::new("selection-leading-gap");
+    let chain = chain(&dir);
+    let c = source(&dir, 3, 3, &data(108));
+    for n in [1, 2] {
+        assert!(chain.prepare_gap(n, 1, 1).unwrap().commit().unwrap());
+    }
+    assert!(chain.prepare(3, &c).unwrap().commit().unwrap());
+    let session = id(&chain.resolve(1, 3).unwrap().directory, 0);
+    let selected =
+        Selection::chain(&chain, 1, None, &options(session), &Limits::default()).unwrap();
+    assert_eq!(
+        markers(&selected),
+        [
+            (1, 0, "chain_gap"),
+            (2, 0, "chain_gap"),
+            (3, 1, "midstream_start")
+        ]
+    );
+}
