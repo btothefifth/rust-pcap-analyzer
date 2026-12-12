@@ -97,11 +97,13 @@ class Repository:
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         return snapshot, datasets
 
-    def refresh(self, manifest, native, profile):
+    def refresh(self, manifest, native, profile, maps=()):
         data = [self.dataset(v) for v in manifest["inputs"].values()]
         if not data:
             raise Problem("no_inputs", "workspace", "import_capture")
-        analysis = snapshots.analysis(snapshots.executable_hashes(native.paths), digest(profile))
+        analysis = snapshots.analysis(
+            snapshots.executable_hashes(native.paths), digest(profile), maps
+        )
         projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
         if any(p != projections[0] for p in projections):
             raise Problem("projection_mismatch", "session_search", "rebuild")

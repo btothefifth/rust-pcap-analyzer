@@ -11,7 +11,7 @@ from .ingest import INDEX_FLAGS
 LIMITS = ("--max-packets", "16384", "--max-bytes", str(MAX_BYTES), "--document-bytes", str(MAX_DOC))
 
 
-def export(call, data, session, pin, out):
+def export(call, data, session, pin, out, *, options=()):
     folder = data["directory"]
     source = folder / "sources"
     if data["projection"] is None:
@@ -41,6 +41,7 @@ def export(call, data, session, pin, out):
         "--max-ranges",
         "16384",
         *LIMITS,
+        *options,
         *flags,
     )
     if manifest["verification"] != "record_verified" or manifest["snapshot_sha256"] != pin:
@@ -48,7 +49,7 @@ def export(call, data, session, pin, out):
     return manifest
 
 
-def resolve(call, snapshot, inputs, operation, request, scratch):
+def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
     pin = digest(snapshot)
     link = request["link"]
     if not isinstance(link, dict) or link.keys() != {"input", "session", "snapshot"}:
@@ -73,6 +74,18 @@ def resolve(call, snapshot, inputs, operation, request, scratch):
             result = call("pcap-session", "replay-session", out, "--snapshot", pin, *LIMITS)
         else:
             flags = []
+            if model:
+                flags.extend(
+                    (
+                        "--register-map",
+                        model,
+                        "--register-map-sha256",
+                        snapshot["analysis"]["maps"][0]["sha256"],
+                    )
+                )
+                point = data["entry"]["capture_point"]
+                if isinstance(point, str):
+                    flags.extend(("--capture-point", point))
             for receipt in manifest["pins"]["receipts"]:
                 member = str(receipt["member"])
                 folder = data["directory"]

@@ -224,6 +224,19 @@ def pin(root, snapshot, dependencies, *, case_revision=None):
     return journal.commit(event)
 
 
+def held_results(root, identity):
+    """Carry analysis dependencies to a new revision of the same finding."""
+    journal = _Journal(root)
+    pin_id = journal.active.get(("case_revision", checked(identity)))
+    if pin_id is None:
+        return []
+    return [
+        r
+        for r in journal.original(pin_id)["dependencies"]
+        if r["kind"] == "replay_result" and r["key"] != r["sha256"]
+    ]
+
+
 def record(root, pin_id):
     """Return the original pin even after it is released."""
     return _Journal(root).original(pin_id)

@@ -51,6 +51,9 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.analysis-manifest.v1": "analysis-manifest.v1.schema.json",
+    "pcap-evidence.replay-job.v1": "replay-job.v1.schema.json",
+    "pcap-evidence.analysis-diff.v1": "analysis-diff.v1.schema.json",
     "pcap-evidence.retention-release.v1": "retention-release.v1.schema.json",
     "pcap-evidence.retention-pin.v1": "retention-pin.v1.schema.json",
     "pcap-evidence.case-manifest.v1": "case-manifest.v1.schema.json",
@@ -165,6 +168,9 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "analysis-manifest.v1.schema.json": "tools/tests/test_replay_jobs.py",
+    "replay-job.v1.schema.json": "tools/tests/test_job_key.py",
+    "analysis-diff.v1.schema.json": "tools/tests/test_replay_diff.py",
     "retention-release.v1.schema.json": "tools/tests/test_retention.py",
     "retention-pin.v1.schema.json": "tools/tests/test_retention.py",
     "case-manifest.v1.schema.json": "tools/tests/test_portable_cases.py",

@@ -54,10 +54,11 @@ EXTENSION_KINDS = {
 }
 
 
-def _pin(repo, snapshot, identity=None, files=None, findings=()):
+def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
     deps = [
         dict(kind=kind, key=key, sha256=sha) for kind, key, sha, _ in dependencies(repo, snapshot)
     ]
+    deps.extend(results)
     for finding in findings:
         for category, ids in finding["extensions"].items():
             for sha in ids:
@@ -112,6 +113,20 @@ def _impact(repo, pin_id, identity, snapshot, files):
     included = {casefile.checksum(raw) for raw in files.values()}
 
     def lookup(kind, key):
+        if kind == "replay_result" and key not in included:
+            path = repo.path / "results" / checked(key) / "analysis-manifest.json"
+            if not path.is_file():
+                return None
+            doc = casefile.document(
+                {"analysis-manifest.json": path.read_bytes()}, "analysis-manifest.json"
+            )
+            for item in doc["files"]:
+                member = confined(path.parent, item["path"])
+                if not member.is_file():
+                    return None
+                if file_hash(member) != item["sha256"]:
+                    return "invalid"
+            return file_hash(path)
         if (
             kind
             in (
@@ -130,7 +145,7 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup)
 
 
-def _store(workspace, raw, identity, local):
+def _store(workspace, raw, identity, local, results=()):
     repo = workspace.repo
     directory = repo.path / "cases"
     directory.mkdir(exist_ok=True)
@@ -141,7 +156,7 @@ def _store(workspace, raw, identity, local):
     pin_id = None
     if local:
         _, manifest, files = casefile.unpack(raw, identity)
-        pin_id = _pin(repo, manifest["snapshot"], identity, files, manifest["findings"])
+        pin_id = _pin(repo, manifest["snapshot"], identity, files, manifest["findings"], results)
     if not path.exists():
         try:
             check_cancel(workspace.native.flag)
@@ -181,9 +196,34 @@ def operate(workspace, op, request, current=None):
     if op == "pin":
         return dict(pin=_pin(repo, request["snapshot"]))
     if op == "case-export":
-        identity, raw = case_writer.create(workspace, *current, request)
+        # Keep the optional local replay cache pin outside the portable format.
+        from . import replay
+
+        selections = []
+        results = []
+        for original in request["selections"]:
+            item = dict(original)
+            if "analysis_key" in item:
+                key = checked(item.pop("analysis_key"))
+                engine = replay.Replay(workspace)
+                job = engine.jobs.envelope(key, request["snapshot"])
+                _, data = engine.selection(job)
+                link = item["link"]
+                if (
+                    data != current[1].get(link["input"])
+                    or job["inputs"]["session"] != link["session"]
+                    or job["inputs"]["with_predecessors"]
+                    or job["inputs"]["include_ambiguous"]
+                ):
+                    raise Problem("snapshot_mismatch", "analysis_key", "check_request")
+                manifest = engine.jobs.load(job)
+                results.append(dict(kind="replay_result", key=key, sha256=digest(manifest)))
+            selections.append(item)
+        identity, raw = case_writer.create(
+            workspace, *current, dict(request, selections=selections)
+        )
         case_reader.verify(raw, identity)
-        return _store(workspace, raw, identity, True)
+        return _store(workspace, raw, identity, True, results)
     if op == "case-import":
         path = confined(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")
@@ -204,7 +244,13 @@ def operate(workspace, op, request, current=None):
         return dict(result, stored=_store(workspace, raw, result["manifest_sha256"], False))
     if op == "case-revise":
         updated, raw = casefile.revise(raw, identity, request["note"])
-        return _store(workspace, raw, updated, result["snapshot"] in repo.load()["snapshots"])
+        return _store(
+            workspace,
+            raw,
+            updated,
+            result["snapshot"] in repo.load()["snapshots"],
+            retention.held_results(repo.path, identity),
+        )
     if "pin" in request:
         _, _, files = casefile.unpack(raw, identity)
         pin_id = request["pin"]

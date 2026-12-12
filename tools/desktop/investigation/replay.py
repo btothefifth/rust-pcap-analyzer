@@ -1,0 +1,252 @@
+"""Replay only inputs fixed by an existing workspace snapshot and verified job envelope."""
+
+import shutil
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from . import case_writer, derivations, diff, drilldown, job_key, jobs, records, snapshots
+from .common import MAX_BYTES, Problem, checked, confined, digest, read, seal, sync
+from .repository import file_hash
+
+OPERATIONS = {
+    "run-job",
+    "submit-job",
+    "open-job",
+    "verify-job",
+    "job-status",
+    "cancel-job",
+    "evict-job",
+    "recover-jobs",
+    "diff-jobs",
+}
+
+
+def select_maps(workspace, request):
+    """Copy validated, immutable map bytes into the workspace before snapshot publication."""
+    if not request:
+        return []
+    if request.keys() != {"register_map"}:
+        raise Problem("invalid_request", "register_map", "check_request")
+    path = confined(workspace.capture_root, request["register_map"])
+    maps = workspace.repo.path / "maps"
+    maps.mkdir(exist_ok=True)
+    raw = case_writer._file(path, 1 << 20)
+    from .casefile import checksum
+
+    sha = checksum(raw)
+    target = maps / sha
+    with TemporaryDirectory(dir=maps) as temp:
+        staged = Path(temp) / "candidate"
+        staged.write_bytes(raw)
+        workspace.native("pcap-bundle", "validate-map", staged)
+        doc = read(staged)
+        if target.exists():
+            if file_hash(target) != sha:
+                raise Problem("identity_mismatch", "register_map", "restore_dependency")
+        else:
+            import os
+
+            with staged.open("rb") as file:
+                os.fsync(file.fileno())
+            os.link(staged, target)
+            sync(maps)
+    return [dict(id=m["identifier"], version=m["version"], sha256=sha) for m in doc["maps"]]
+
+
+def model(repo, snapshot):
+    maps = snapshot["analysis"]["maps"]
+    if not maps:
+        return None
+    sha = checked(maps[0]["sha256"])
+    path = repo.path / "maps" / sha
+    if not path.is_file() or file_hash(path) != sha or any(m["sha256"] != sha for m in maps):
+        raise Problem(
+            "snapshot_dependency_missing", "register_map", "restore_dependency", missing=[sha]
+        )
+    return path
+
+
+def _options(inputs):
+    flags = []
+    if inputs["with_predecessors"]:
+        flags.append("--with-predecessors")
+    if inputs["include_ambiguous"]:
+        flags.append("--include-ambiguous")
+    return flags
+
+
+def _request(snapshot, datasets, request):
+    link = request["link"]
+    snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
+    data = datasets.get(checked(link["input"]))
+    if not data or link.keys() != {"snapshot", "session", "input"}:
+        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+    options = {k: v for k, v in request.items() if k not in ("link", "snapshot")}
+    if options.keys() - set(job_key.FLAGS) - {"limits"}:
+        raise Problem("invalid_request", "options", "check_request")
+    job = job_key.envelope(snapshot, data, link["session"], **options)
+    limits = job["limits"]
+    if limits["max_bytes"] > 4 * MAX_BYTES or limits["timeout_ms"] > 120000:
+        raise Problem("invalid_request", "limits", "reduce_input")
+    return job
+
+
+class Replay:
+    def __init__(self, workspace):
+        self.workspace = workspace
+        self.repo = workspace.repo
+        self.jobs = jobs.Jobs(self.repo.path, self._worker)
+
+    def selection(self, job):
+        job_key.validate(job)
+        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
+        options = job["inputs"]
+        for data in inputs.values():
+            if data["entry"]["header_sha256"] != options["header_sha256"]:
+                continue
+            current = job_key.envelope(
+                snapshot,
+                data,
+                options["session"],
+                limits=job["limits"],
+                **{flag: options[flag] for flag in job_key.FLAGS},
+            )
+            if current == job:
+                return snapshot, data
+        raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+
+    def _worker(self, job, stage, checkpoint):
+        native = self.workspace.native
+        options = job["inputs"]
+        for role, sha in options["executables"].items():
+            path = native.paths[role]
+            if not path.is_file():
+                raise Problem("pinned_executable_missing", role, "register_executable")
+            if file_hash(path) != sha:
+                raise Problem("pinned_executable_mismatch", role, "register_executable")
+        snapshot, data = self.selection(job)
+        path = model(self.repo, snapshot)
+        point = data["entry"]["capture_point"]
+        if path:
+            shutil.copyfile(path, stage / "map.json")
+        out = stage / "export"
+        out.mkdir()
+        before = native.check_space
+
+        def poll():
+            before()
+            checkpoint()
+
+        native.check_space = poll
+        try:
+            # The shared result carries a stable key. Each envelope separately
+            # binds that result to the investigation which requested it.
+            key = job["key"]
+            export = drilldown.export(
+                native, data, options["session"], key, out, options=_options(options)
+            )
+            checkpoint("export")
+            result = case_writer.replay(native, out, key)
+            seal(stage / "replay.json", result)
+            indexes = {
+                r["member"]: data["directory"] / data["runs"][str(r["member"])] / "range-index.bin"
+                for r in export["pins"]["receipts"]
+                if r["source_sha256"]
+            }
+            bundles = case_writer.build(
+                native,
+                out,
+                key,
+                indexes,
+                path,
+                options["payload_bytes_omitted"],
+                point if isinstance(point, str) else "local",
+            )
+            seal(stage / "bundles.json", bundles)
+            checkpoint("output")
+            return dict(
+                boundaries=result["applied_boundaries"],
+                export_manifest_sha256=file_hash(out / "manifest.json"),
+            )
+        finally:
+            native.check_space = before
+
+    def read_result(self, job):
+        self.jobs.load(job)
+        snapshot, data = self.selection(job)
+        path = self.jobs.results / job["key"]
+        export = read(path / "export/manifest.json")
+        origins = records.collect(data, export)
+        indexes = {}
+        receipts = {}
+        for row in export["pins"]["receipts"]:
+            n = row["member"]
+            run = data["directory"] / data["runs"][str(n)]
+            receipts[n] = read(run / ("member.json" if n else "receipt.json"))
+            if row["source_sha256"]:
+                indexes[n] = (run / "range-index.bin").read_bytes()
+        verification = records.verify(
+            export,
+            origins,
+            indexes,
+            receipts,
+            {},
+            mode="self_contained",
+            session=(path / "export/session.pcapng").read_bytes(),
+        )
+        bundles = read(path / "bundles.json")
+        point = data["entry"]["capture_point"]
+        mapped = model(self.repo, snapshot)
+        sha = file_hash(mapped) if mapped else None
+        declared = read(mapped) if mapped else None
+        for bundle in bundles:
+            derivations.verify(
+                bundle,
+                origins,
+                capture_point=point if isinstance(point, str) else "local",
+                map_sha256=sha,
+                register_map=declared,
+            )
+        return dict(
+            snapshot=job["snapshot"],
+            key=job["key"],
+            inputs=job["inputs"],
+            export=export,
+            replay=read(path / "replay.json"),
+            bundles=bundles,
+            records=verification["records"],
+            digests="digests_consistent",
+        )
+
+    def envelope(self, request):
+        return self.jobs.envelope(checked(request["key"]), checked(request["snapshot"]))
+
+    def operate(self, op, request):
+        if op == "job-status":
+            return self.jobs.state(checked(request["key"]))
+        if op == "evict-job":
+            return self.jobs.evict(checked(request["key"]))
+        if op == "cancel-job":
+            return self.jobs.cancel(checked(request["key"]))
+        if op == "recover-jobs":
+            return dict(recovered=self.jobs.recover(retry=self.jobs.run))
+        if op == "diff-jobs":
+            return diff.compare(
+                *(self.read_result(self.envelope(request[k])) for k in ("old", "new"))
+            )
+        if op in ("run-job", "submit-job"):
+            current = self.repo.open_snapshot(self.repo.load(), request["snapshot"])
+            job = _request(*current, request)
+            result = self.jobs.run(job) if op == "run-job" else self.jobs.submit(job)
+            return dict(result, snapshot=job["snapshot"])
+        job = self.envelope(request)
+        if op == "open-job":
+            result = self.jobs.run(job)
+            if result["state"] == "complete":
+                result.update(self.read_result(job))
+            return result
+        result = self.jobs.verify(job)
+        if result["state"] == "complete":
+            checked_result = self.read_result(job)
+            result.update(records=checked_result["records"], digests=checked_result["digests"])
+        return dict(result, snapshot=job["snapshot"])
