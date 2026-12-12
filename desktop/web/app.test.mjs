@@ -1008,23 +1008,43 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
 });
 
-test('dense quality rows load the next packet witnesses under the same view', async () => {
+test('dense quality rows page once per click and recover from a failed read', async () => {
   const data = workspaceSample('modbus');
+  let wait;
   const ui = await qualityUI(data, args => {
+    if (wait) return wait.wait();
     const page = qualitySample(data, args);
     const assigned = page.rows[2];
     const start = args.link_page?.offset ?? 0;
-    page.rows = [{...assigned, links: assigned.links.slice(start, start + 4),
-      link_offset: start, link_row: 2, link_count: 6}];
+    const links = Array.from({length: 56}, (_, i) => ({member: 1, frame: String(i + 1)}));
+    page.rows = [{...assigned, count: links.length, links: links.slice(start, start + (args.limits?.links ?? 4)),
+      link_offset: start, link_row: 2, link_count: links.length}];
     return page;
   });
   await ui.action('Show quality');
-  assert.doesNotMatch(ui.quality(), /Frame 6/);
+  assert.doesNotMatch(ui.quality(), /Frame 5/);
   await ui.action('More links');
   assert.deepEqual(ui.calls.at(-1)[1].link_page, {view_sha256: 'f'.repeat(64), row: 2, offset: 4});
-  assert.match(ui.quality(), /Frame 6/);
+  assert.match(ui.quality(), /Frame 5/);
+  wait = barrier();
+  const pending = ui.action('More links');
+  await wait.entered;
+  for (const label of ['More links', 'Previous links']) assert.equal(ui.button('main', label).disabled, true);
+  wait.reject(Error('Read interrupted'));
+  await pending;
+  assert.match(ui.quality(), /Read interrupted/);
+  for (const label of ['More links', 'Previous links']) assert.equal(ui.button('main', label).disabled, false);
+  wait = null;
+  await ui.action('More links');
+  assert.match(ui.quality(), /Frame 56/);
+  assert.doesNotMatch(ui.quality(), /Read interrupted/);
   await ui.action('Previous links');
+  assert.match(ui.quality(), /Frame 5/);
+  const before = ui.calls.length;
+  await ui.action('Previous links');
+  assert.equal(ui.calls.length, before);
   assert.match(ui.quality(), /Frame 1/);
+  assert.doesNotMatch(ui.quality(), /Frame 5/);
 });
 
 test('quality rejects changed pages or input and drops stale responses and errors', async () => {

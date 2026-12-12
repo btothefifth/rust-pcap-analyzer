@@ -64,17 +64,20 @@ class ReplayEndToEnd(unittest.TestCase):
         timeline = self.call("timeline", dict(snapshot=pin))
         view = self.call("quality", dict(snapshot=pin))
         ends = [r for r in view["rows"] if r["reason"] == "unclosed_end" and r["session"]]
-        self.assertTrue(ends)
-        for item in ends:
-            if item["metric"] == "extent":
-                self.assertIn(
-                    (item["session"], item["links"][0]["frame"]),
-                    [
-                        (r["session"], r["links"][0]["frame"])
-                        for r in ends
-                        if r["metric"] == "boundary"
-                    ],
-                )
+        sessions = json.loads((self.src / "modbus/expected.json").read_bytes())["sessions"]
+        expected = {
+            (sessions[name]["identity"], 2, frame)
+            for name, frame in (("vlan", "4"), ("unrelated", "7"), ("reused", "14"))
+        }
+        for metric in ("boundary", "extent"):
+            self.assertCountEqual(
+                [
+                    (r["session"], r["links"][0]["member"], r["links"][0]["frame"])
+                    for r in ends
+                    if r["metric"] == metric
+                ],
+                expected,
+            )
         self.assertNotIn("not_replayed", {r["reason"] for r in timeline["bands"]})
 
     def test_cold_warm_hit_and_snapshot_independence(self):

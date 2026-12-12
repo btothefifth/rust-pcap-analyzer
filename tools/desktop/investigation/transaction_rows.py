@@ -193,7 +193,7 @@ def _items(bundle, candidate, analysis, packets, base):
             )
 
 
-def _build(result, entry):
+def _build(result, entry, services_only):
     analysis = result["replay"]["analysis"]
     candidates = defaultdict(list)
     for candidate in analysis["transaction_candidates"]:
@@ -209,7 +209,7 @@ def _build(result, entry):
         analysis_key=result["key"],
     )
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
-    rows, maps, regions = [], [], {}
+    rows, maps, regions, units = [], [], {}, {}
     remaining = MAX_DOC
     for bundle in result["bundles"]:
         if bundle["protocol"] != "modbus":
@@ -227,7 +227,11 @@ def _build(result, entry):
             remaining -= len(canonical(row)) + 1
             if remaining < 0:
                 raise Problem("view_limit", "transaction_rows", "reduce_input")
-            rows.append(row)
+            if services_only:
+                server, unit = row["server"], row["unit_id"]
+                units[digest(server), unit] = dict(server=server, unit_id=unit)
+            else:
+                rows.append(row)
             ids[row["value_reference"]] = row["id"]
         # Multi-word interpretations apply at their starting address once.
         for model in bundle["interpretations"]:
@@ -237,14 +241,26 @@ def _build(result, entry):
                 remaining -= len(canonical(projected)) + 1
                 if remaining < 0:
                     raise Problem("view_limit", "transaction_maps", "reduce_input")
-                maps.append(projected)
+                if not services_only:
+                    maps.append(projected)
+    if services_only:
+        return list(units.values())
     return dict(rows=sorted(rows, key=order), maps=maps, undecoded=list(regions.values()))
 
 
 def build(result, data):
     """Read only a verified Replay.read_result and its pinned workspace dataset."""
+    return _validated(result, data, services_only=False)
+
+
+def service_units(result, data):
+    """Charge and validate the same rows as build, retaining only distinct server/unit pairs."""
+    return _validated(result, data, services_only=True)
+
+
+def _validated(result, data, *, services_only):
     try:
-        return _build(result, data["entry"])
+        return _build(result, data["entry"], services_only)
     except Problem:
         raise
     except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:

@@ -15,7 +15,10 @@ receipts and gap records, the declaration header and cursor where applicable,
 the export and analysis options, the profile, each engine role's executable
 digest, and the maps. The key uses the binary encoding in
 `tools/desktop/investigation/job_key.py`. Reopening by key and snapshot
-checks that an envelope for that snapshot was submitted.
+checks that an envelope for that snapshot was submitted. The service uses
+the current job's envelope when it belongs to that snapshot. For another
+snapshot it selects the submitted envelope with the largest byte allowance.
+This keeps a rejected small request from blocking access to an earlier result.
 
 The service owns these directories under the investigation root.
 

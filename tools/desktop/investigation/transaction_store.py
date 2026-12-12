@@ -127,12 +127,7 @@ class Store:
                 pages = db.execute(f"PRAGMA max_page_count={MAX_BYTES // page_size}").fetchone()[0]
                 _bound(pages * page_size, MAX_BYTES)
                 db.executescript(_BEGIN)
-                tx = _Batch(db, self)
-                used = (
-                    db.execute("PRAGMA page_count").fetchone()[0]
-                    - db.execute("PRAGMA freelist_count").fetchone()[0]
-                )
-                self._prune(db, 0 if used * 2 >= pages else MAX_VIEWS - 1)
+                tx = _Batch(db, self, pages)
                 yield tx
                 if tx.dirty:
                     db.execute(
@@ -160,7 +155,8 @@ class Store:
 
 
 class _Batch:
-    def __init__(self, db, store):
+    def __init__(self, db, store, pages):
+        self.pages = pages
         self.db = db
         self.store = store
         self.view = store.view
@@ -293,6 +289,12 @@ class _Batch:
         if previous is not None:
             _require(canonical(previous) == canonical(projection))
             return
+        if not self.dirty:
+            used = (
+                self.db.execute("PRAGMA page_count").fetchone()[0]
+                - self.db.execute("PRAGMA freelist_count").fetchone()[0]
+            )
+            store._prune(self.db, 0 if used * 2 >= self.pages else MAX_VIEWS - 1)
         raw = canonical(neutral)
         total = len(raw)
         _bound(total)

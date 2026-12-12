@@ -2,7 +2,7 @@
 
 import time
 
-from . import job_key, predicate, replay, transaction_rows, transaction_store, views
+from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 
 DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=64 << 20, time_ms=60000)
@@ -141,7 +141,7 @@ def project(service, tx, job, data, budget, complete):
                 reason = "replay_failed"
             return "unavailable", None, reason
         manifest = service.jobs.load(job)
-        size = len(canonical(manifest)) + sum(x["bytes"] for x in manifest["files"])
+        size = job_store.manifest_size(manifest)
         if not budget.charge("replay_bytes", size):
             return "pending", None, None
     projection = transaction_rows.build(service.read_result(job), data)
@@ -267,12 +267,12 @@ def search(workspace, request):
                 raise Problem("view_limit", "coverage", "reduce_input")
         budget.within_time()
         manifest = digest(tx.manifest())
-        # Eviction can change which sessions are searchable without changing SQLite.
+        exhausted = sorted(budget.exhausted)
         page_manifest = digest(
             [
                 manifest,
                 [(r["analysis_key"], r["status"], r["reason"]) for r in details],
-                sorted(budget.exhausted),
+                exhausted,
             ]
         )
         result = dict(
@@ -283,8 +283,8 @@ def search(workspace, request):
             mode=mode,
             narrowed_by_port_rule="port" in selector,
             sessions=details,
-            exhausted=sorted(budget.exhausted),
-            **predicate.summary(details, exhausted=bool(budget.exhausted)),
+            exhausted=exhausted,
+            **predicate.summary(details, exhausted=bool(exhausted)),
             **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality

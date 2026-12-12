@@ -221,6 +221,33 @@ class TransactionStore(unittest.TestCase):
                 tx.put(*original)
                 self.assertEqual(tx.get(original[0]["key"]), original[2])
 
+    def test_reading_an_empty_view_does_not_evict_an_index_at_capacity(self):
+        with patch.object(transaction_store, "MAX_VIEWS", 1):
+            with self.store.batch() as tx:
+                tx.put(*self.first)
+            view = snapshot(self.data, profile="other")
+            with Store(self.root, view, OPTIONS).batch() as tx:
+                self.assertIsNone(tx.get(items(view, self.data)[0]["key"]))
+            with self.store.batch() as tx:
+                self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
+
+    def test_full_index_reclaims_superseded_views_and_preserves_the_current_one(self):
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+        other = snapshot(self.data, profile="other")
+        with Store(self.root, other, OPTIONS).batch() as tx:
+            tx.put(*items(other, self.data))
+        self.second[2]["rows"][0]["extra"] = "x" * (256 << 10)
+        with patch.object(transaction_store, "MAX_BYTES", 192 << 10):
+            for action in ("retry", "reduce_input"):
+                with self.assertRaises(Problem) as failure, self.store.batch() as tx:
+                    tx.put(*self.second)
+                self.assertEqual(failure.exception.code, "view_limit")
+                self.assertEqual(failure.exception.action, action)
+                with self.store.batch() as tx:
+                    self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
+                    self.assertIsNone(tx.get(self.second[0]["key"]))
+
     def test_wrong_job_or_coverage_does_not_bind_to_the_view(self):
         options = dict(OPTIONS, include_ambiguous=True)
         with Store(self.root, self.view, options).batch() as tx:

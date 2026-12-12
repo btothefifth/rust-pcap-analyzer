@@ -149,11 +149,12 @@ def graph(workspace, snapshot, inputs, request):
     link = request.get("link")
     selected = link.get("session") if isinstance(link, dict) else None
 
-    def remember(result, data):
-        graph.remember(result, data, selected)
+    def cache_projection(result, data):
+        graph.cache_projection(result, data, selected)
 
     graph.quality = {
-        k: quality.build(workspace, snapshot, d, on_replay=remember) for k, d in inputs.items()
+        k: quality.build(workspace, snapshot, d, on_replay=cache_projection)
+        for k, d in inputs.items()
     }
     report = graph.render(request)
     report.update(

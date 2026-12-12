@@ -1,6 +1,7 @@
 """Native receipts plus a header-only read of miniature private captures."""
 
 import hashlib
+import json
 import os
 import shutil
 import struct
@@ -116,7 +117,29 @@ class QualityFramesTests(unittest.TestCase):
         self.assertEqual(len(rows.rows), 8)
         for row in rows.rows.values():
             self.assertEqual(row["count"], 25000)
-            self.assertEqual(len(row["links"]), quality_frames.PREVIEW)
+            self.assertEqual(len(row["links"]), 4)
+
+    def test_empty_segment_keeps_the_previous_member_and_frame(self):
+        identity = "f" * 64
+        segment = dict(
+            schema="pcap-evidence.session-segment.v1",
+            identity=identity,
+            member=3,
+            scope={},
+            frames=dict(offset="0", count="0"),
+        )
+        files = {
+            "session-frames.bin": b"",
+            "unassigned-frames.ndjson": b"",
+            "sessions.ndjson": json.dumps(segment).encode() + b"\n",
+        }
+        member = dict(
+            source=dict(packets=0), sessions=dict(records=1), frames=dict(assigned=0, unassigned=0)
+        )
+        link = dict(member=2, session=identity, frame="7")
+        latest = {identity: (dict(scope={}), link)}
+        quality_frames._partition(files, 3, member, latest, None)
+        self.assertEqual(latest[identity], (segment, link))
 
     def test_clock_reversals_and_exact_header_and_view_budgets(self):
         raw = build.pcap(handshake(502), lambda i: (3 - i, 0), endian=">", nanos=True)

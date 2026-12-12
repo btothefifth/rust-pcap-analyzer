@@ -77,23 +77,27 @@ through 256. This runs the pinned streaming producer on verified exported
 sessions. Its physical interfaces can differ from the logical interfaces
 used in session replay. Its resource boundaries describe that run.
 
-A page returns up to 200 rows. The optional `limits` object accepts
-`source_bytes` (default 16777216), `bins`, `scopes` and `links` (each default
-4096). Automatic bins start at one second. If the frame pass reaches its
-bin or document budget, it retries with one minute and then one hour.
-All attempts share the source byte limit. Check `receipt.bin_ns` for the actual width. Setting `bin_ns` or `limits.bins`
-disables this adjustment. The view, page and revision comparison each
-have a 16 MiB limit. A refusal identifies the field.
+A page returns up to 200 rows. By default, the frame pass starts with
+one-second bins. If it reaches the bin or document limit, it tries one-minute
+bins, then one-hour bins. Check `receipt.bin_ns` for the width used. Set
+`bin_ns` or `limits.bins` to disable retries.
 
-Counts cover the entire row. Dense time and disposition rows show the
-first four links and bind all their ordered links in `links_sha256`.
-The page link limit can also shorten a page or its first row. When
-`link_count` exceeds the displayed length, use **More links** or repeat
-the request without `cursor`, adding `link_page` with the view's
-`view_sha256`, `row` set to `link_row` and zero-based `offset` set to the
-number of links already read. Advance by the number returned until
-`link_count` is reached. This reads the sealed source again. A changed
-view requires a restart.
+The optional `limits` object defaults to 16 MiB for `source_bytes` across
+all attempts and 4,096 each for `bins`, `scopes` and `links`. The view,
+page and revision comparison each have a 16 MiB limit. A refusal names
+the field that reached its limit.
+
+Counts cover the entire row. Dense time and disposition rows preview the
+first four links. To verify `links_sha256`, hash the canonical JSON of
+each link in order with SHA-256, without separators. The page link limit
+can shorten the page or the first row.
+
+When `link_count` exceeds the displayed length, choose **More links**.
+API clients can repeat the request without `cursor` and add a `link_page`
+object with the view's `view_sha256`, the row's `link_row` as `row`, and
+the number of links already read as `offset`. Each request reads the sealed
+source again. Advance by the number returned until you reach `link_count`.
+Restart if the view changes.
 
 To cite a diagnosis in a self-contained [case](../cases/PACKAGES.md), add
 `quality` to the session selection. Give it the default view's

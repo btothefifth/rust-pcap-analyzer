@@ -64,7 +64,6 @@ def row(
     )
 
 
-# Keep the canonical view small. Fetch further witnesses from the sealed input.
 PREVIEW = 4
 
 
@@ -85,7 +84,7 @@ class _Rows:
         self.max_bins = max_bins
         self.max_scopes = max_scopes
         self.rows = {}
-        self.bins = set()
+        self.bins = {}
         self.scopes = set()
         self.scope_ids = {}
         self.link_hashes = {}
@@ -94,11 +93,27 @@ class _Rows:
     def time(self, at):
         if at is None or at.denominator != 1:
             return "unknown_time"
-        start = str(at.numerator // self.bin_ns * self.bin_ns)
-        self.bins.add(start)
-        if len(self.bins) > self.max_bins:
-            limit("bins", self.max_bins)
-        return start
+        start = at.numerator // self.bin_ns * self.bin_ns
+        if start not in self.bins:
+            if len(self.bins) >= self.max_bins:
+                limit("bins", self.max_bins)
+            self.bins[start] = str(start)
+        return self.bins[start]
+
+    def _preview(self, key, current, link, encoded):
+        index = current["count"]
+        page = self.page
+        if page and page.target is current and page.offset <= index < page.offset + page.size:
+            page.links.append(link)
+        if index < PREVIEW:
+            return True
+        if key not in self.link_hashes:
+            hasher = self.link_hashes[key] = hashlib.sha256()
+            for previous in current["links"]:
+                hasher.update(canonical(previous))
+            self.remaining -= 128
+        self.link_hashes[key].update(encoded)
+        return False
 
     def add(
         self,
@@ -152,27 +167,12 @@ class _Rows:
                 self.rows[key] = current
                 self.remaining -= len(canonical(current)) + 48
             current = self.rows[key]
-            if metric in ("time", "disposition"):
-                if self.page and self.page.target is current:
-                    if self.page.offset <= current["count"] < self.page.offset + self.page.size:
-                        self.page.links.append(link)
-                if current["count"] >= PREVIEW:
-                    if key not in self.link_hashes:
-                        hasher = self.link_hashes[key] = hashlib.sha256()
-                        for previous in current["links"]:
-                            hasher.update(canonical(previous))
-                        self.remaining -= 128
-                        if self.remaining < 0:
-                            limit("quality_bytes", MAX_DOC)
-                    self.link_hashes[key].update(encoded)
-                    current["count"] += count
-                    current["link_count"] = current["count"]
-                    continue
-            self.remaining -= cost
+            if metric not in ("time", "disposition") or self._preview(key, current, link, encoded):
+                self.remaining -= cost
+                current["links"].append(link)
             if self.remaining < 0:
                 limit("quality_bytes", MAX_DOC)
             current["count"] += count
-            current["links"].append(link)
 
 
 def _bytes(data, run, name, expected=None):
@@ -267,7 +267,6 @@ def _partition(files, n, member, latest, rows):
                 kind="pairing-limiting",
                 quantity="extent_unknown",
             )
-        # An end belongs to the last assigned packet, even across member boundaries.
         end_link = dict(link, frame=str(last)) if last else latest.get(identity, (None, link))[1]
         latest[identity] = (s, end_link)
     require(records == member["sessions"]["records"] and count * 8 == len(data))
@@ -437,7 +436,8 @@ def _build(data, scan, rows):
         totals["packet_record_bytes"] + totals["non_packet_record_bytes"] == totals["source_bytes"]
     )
     for key, hasher in rows.link_hashes.items():
-        rows.rows[key]["links_sha256"] = hasher.hexdigest()
+        current = rows.rows[key]
+        current.update(link_count=current["count"], links_sha256=hasher.hexdigest())
     return dict(
         members=members,
         totals=dict(totals),

@@ -248,35 +248,34 @@ class Graph:
             for node in asset["endpoints"]:
                 self.joins[node].append(asset)
 
-    def remember(self, result, data, selected=None):
-        """Reuse the quality pass. Keep full wire rows only for a requested drill-down."""
-        items = transaction_rows.build(result, data)["rows"]
+    def cache_projection(self, result, data, selected=None):
+        detail = result["inputs"]["session"] == selected
+        items = (
+            transaction_rows.build(result, data)["rows"]
+            if detail
+            else transaction_rows.service_units(result, data)
+        )
         decoded = any(
             b["protocol"] == "modbus"
             and any(f["name"] == "function" and f["status"] == "observed" for f in b["fields"])
             for b in result["bundles"]
         )
-        if result["inputs"]["session"] != selected:
-            units = {
-                (digest(i["server"]), i["unit_id"]): dict(server=i["server"], unit_id=i["unit_id"])
-                for i in items
-            }
-            items = list(units.values())
-        self.projections[result["key"]] = (
+        self.projections[result["key"], detail] = (
             result["export"]["sha256"],
             items,
             "modbus" if decoded else "undecided",
         )
 
-    def _projection(self, data, session, row):
+    def _projection(self, data, session, row, selected):
         if self.service and row["transport"] == "tcp":
             check_cancel(self.service.workspace.native.flag)
             job = job_key.envelope(self.snapshot, data, session)
             path = self.service.jobs.results / job["key"]
-            if job["key"] not in self.projections and (path.exists() or path.is_symlink()):
-                self.remember(self.service.read_result(job), data, session)
-            if job["key"] in self.projections:
-                source, items, protocol = self.projections[job["key"]]
+            key = (job["key"], session == selected)
+            if key not in self.projections and (path.exists() or path.is_symlink()):
+                self.cache_projection(self.service.read_result(job), data, selected)
+            if key in self.projections:
+                source, items, protocol = self.projections[key]
                 opening = _opening(
                     self.service,
                     job,
@@ -317,6 +316,7 @@ class Graph:
         nodes = {}
         observed, absent = set(), set()
         selected = None
+        requested_session = query.link["session"] if query.link else None
         details = []
         unknown_count = 0
         for key, data, session, row in _sessions(self.inputs):
@@ -333,7 +333,9 @@ class Graph:
             )
             if outside and not (None in gaps.get(key, ()) or digest(scope) in gaps.get(key, ())):
                 continue
-            analysis, items, basis, protocol = self._projection(data, session, row)
+            analysis, items, basis, protocol = self._projection(
+                data, session, row, requested_session
+            )
             if query.filters.get("protocol") not in (None, protocol, row["transport"]):
                 continue
             addresses = (row["initiator"]["address"], row["responder"]["address"])

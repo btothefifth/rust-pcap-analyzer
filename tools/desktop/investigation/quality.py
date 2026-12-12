@@ -86,9 +86,7 @@ def build(
         rows=rows,
         provider_counters="unavailable",
     )
-    if len(canonical(result)) > MAX_DOC:
-        quality_headers.limit("document_bytes", MAX_DOC)
-    return result
+    return _bounded(result)
 
 
 def _selection(workspace, pin, name):
@@ -100,10 +98,8 @@ def _selection(workspace, pin, name):
     return snapshot, inputs[name], name
 
 
-def _witness_row(rows, link_page):
+def _witness_row(row, link_page):
     allowed = link_page.size
-    row = dict(rows).get(link_page.row)
-    _require(row is not None, "link_page")
     start = link_page.offset
     total = row.get("link_count", len(row["links"]))
     _require(start < total, "link_page")
@@ -167,15 +163,17 @@ def page(workspace, request):
     limit = request.get("page_size", 200)
     _require(type(limit) is int and 1 <= limit <= 200, "page_size")
     selector = {k: request[k] for k in ("scope", "session") if k in request}
-    rows = [
-        (i, row)
-        for i, row in enumerate(view["rows"])
-        if all(row["packet_scope" if k == "scope" else k] == v for k, v in selector.items())
-    ]
+
+    def matches(row):
+        return all(row["packet_scope" if k == "scope" else k] == v for k, v in selector.items())
+
     if link_page:
         if spec["view_sha256"] != key:
             raise Problem("quality_view_changed", "link_page", "restart_query")
-        witness = _witness_row(rows, link_page)
+        _require(link_page.row < len(view["rows"]), "link_page")
+        row = view["rows"][link_page.row]
+        _require(matches(row), "link_page")
+        witness = _witness_row(row, link_page)
         return _bounded(
             dict(
                 view,
@@ -187,6 +185,7 @@ def page(workspace, request):
                 next_cursor=None,
             )
         )
+    rows = [(i, row) for i, row in enumerate(view["rows"]) if matches(row)]
     token = digest([pin, name, key, selector])
     start = 0
     if "cursor" in request:
@@ -202,7 +201,6 @@ def page(workspace, request):
                 break
             if not allowed:
                 quality_headers.limit("links", allowed)
-        if len(row["links"]) > allowed:
             row = dict(
                 row,
                 link_count=row.get("link_count", len(row["links"])),
@@ -244,7 +242,6 @@ def compare(workspace, request):
         raise Problem("snapshot_mismatch", "epoch", "select_same_chain")
 
     def content(row):
-        # A witness page location can move when a different observation was added.
         return digest({k: v for k, v in row.items() if k != "link_row"})
 
     def difference(x, y):

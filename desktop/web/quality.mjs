@@ -43,24 +43,36 @@ function qualityWitness(link, inspectLinked, members) {
     link.session ? button('Inspect session', () => inspectLinked(link.session)) : null);
 }
 
+const LINK_PAGE_SIZE = 50;
+
 function qualityDiagnosis(item, inspectLinked, members, fetchLinks) {
   const total = item.link_count ?? item.links.length;
   const evidence = el('div');
   function show(links, offset) {
     const at = offset + links.length;
     const controls = el('div', {class: 'ws-actions'});
+    const buttons = [];
+    const errorMessage = el('span', {role: 'alert'});
     function navigate(label, start) {
-      controls.append(button(label, async () => {
+      const control = button(label, async () => {
+        if (control.disabled) return;
+        if (!start) return show(item.links, 0);
+        for (const b of buttons) b.disabled = true;
+        errorMessage.textContent = '';
         try {
           const page = await fetchLinks(item, start);
           show(page.links, start);
         } catch (error) {
-          if (!(error instanceof StaleResponse)) controls.append(el('span', {role: 'alert'}, error.message));
+          if (!(error instanceof StaleResponse)) errorMessage.textContent = error.message;
+          for (const b of buttons) b.disabled = false;
         }
-      }));
+      });
+      buttons.push(control);
+      controls.append(control);
     }
-    if (offset) navigate('Previous links', Math.max(0, offset - 50));
+    if (offset) navigate('Previous links', offset === item.links.length ? 0 : offset - LINK_PAGE_SIZE);
     if (at < total) navigate('More links', at);
+    controls.append(errorMessage);
     evidence.replaceChildren(transactionPages(links, link => qualityWitness(link, inspectLinked, members), 5), controls);
   }
   show(item.links, 0);
@@ -189,7 +201,7 @@ export function qualityPanel({current, request, openSession}) {
         };
         async function fetchLinks(item, offset) {
           guard();
-          const query = {...args, limits: {links: 50},
+          const query = {...args, limits: {links: LINK_PAGE_SIZE},
             link_page: {view_sha256: data.view_sha256, row: item.link_row, offset}};
           delete query.cursor;
           const part = await request('quality', query, guard);
