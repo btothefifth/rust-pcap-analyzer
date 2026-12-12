@@ -105,3 +105,57 @@ arrival trace, an outage allowance and measured catch-up rates. These
 small, short runs intentionally exercise process and publication
 overhead. They cannot size a production recorder or establish a sustained
 ingest rate.
+
+## Follow a growing directory
+
+Run one worker per ledger with the same index profile on every start.
+Supply a valid nonempty declaration and replace it atomically as the chain
+grows. A recorder seals each complete file by renaming it to `N.pcap`
+on the same filesystem. Leave the files in place for evidence replay.
+The consumer never opens a capture device or deletes a source.
+
+```sh
+pcap-search follow chain.json ledger catalog recordings --through 128 \
+  --members 128 --queue-members 8 --batch-members 4 --poll-ms 250 --polls 600 \
+  --source-bytes 262144 --work-bytes 4194304 --sort-memory 131072 \
+  --metadata-records 1024 --max-sessions 4096 --documents 4096 --projection-bytes 8388608
+```
+
+Read each flushed line of `pcap-evidence.recorder-progress.v1`. `committed`
+tracks the ledger. `published` tracks searchable members. Use the visibility
+sequence and manifest digest together for pinned queries. After the initial
+delivery, stop sealing new files above `admit_through`, the lesser of the
+target and the publication watermark plus the queue size. A producer that
+ignores this credit can still fill the disk. Provision its own finite
+retention and pause policy. A slower reader of progress can stall the worker.
+
+`window_sealed` counts files present within the declared credit window.
+`window_ready` counts only the consecutive prefix. Missing files never imply
+a gap. The oldest pending age uses filesystem modification times and may be
+unknown. It cannot establish the time of sealing. The worker waits during a
+repair switch and rejects a changed declaration prefix. Poll exhaustion
+returns a limit error. The projection byte limit also bounds cumulative
+progress output. Restart with the same paths and settings after resolving
+an error. A ledger commit missing its source registration is recovered from
+the spool only after checking the committed digest. Already published
+members retain their existing visibility pins.
+
+### Interrupted worker rehearsal
+
+```sh
+python3 -B -m scripts.bench_follow --bin target/release --scratch "$scratch" \
+  --external-bytes "$EXTERNAL_BYTES" --members 128
+```
+
+The rehearsal reserves 2 GiB and allows 150 seconds per worker. It stops
+between ledger and search publication, delivers file five before four,
+checks published snapshots with another reader, kills and restarts the
+worker, then verifies the ledger and replays the early pinned session.
+
+A local release run used 64,534 packets in 128 files totaling 6,719,960
+bytes. Both schedules reached the same session digest and peaked at eight
+pending files. With 80 ms between deliveries the observed p95 time from
+delivery to verified visibility was 898 ms. With no pacing it was 926 ms,
+including the reader checks. The burst writer waited for credit 30 times.
+This short synthetic run measures recovery and pressure under the tested
+limits. It does not establish a sustainable production recording rate.

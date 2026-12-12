@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod follow;
 use pcap_evidence_core::{
     cli::{self, usage, ArgCursor},
     hex,
@@ -18,6 +19,7 @@ use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
 
 const HELP: &str = r#"pcap-search COMMAND DECLARATION CHAIN CATALOG [ARGUMENTS] [OPTIONS]
 
+follow          SOURCES              Follow an append-only declaration until --through N
 ingest          SOURCES              Register N.pcap files and ingest in cursor order
 sync            SOURCES              Register available files and reconcile committed history
 query                                List sessions in the visible view
@@ -28,6 +30,8 @@ migrate         MEMBER STORE KEY VERSION COPY
                                      Verify the copy and switch the locator
 export-session  SESSION DIRECTORY    Export verified packets as PCAPNG
 
+follow: --through N [--batch-members 4] [--queue-members 16] [--poll-ms 250] [--polls 600]
+       Outputs recorder-progress.v1 lines with the absolute producer credit and visible pin.
 ingest: --batch-members N  Only read the next N consecutive sealed files (stop at a hole)
 query: --session SHA256, --member N, --open, --scope JSON, --time-ns START END
        --tuple IP:PORT IP:PORT, --transport tcp|udp|sctp|icmp|icmpv6
@@ -40,6 +44,7 @@ Pass the same pcap-index profile flags used to create CHAIN. A source directory
 contains uncompressed captures named 1.pcap, 2.pcap, ... Keep them immutable.
 "#;
 enum Command {
+    Follow(PathBuf),
     Ingest(PathBuf),
     Sync(PathBuf),
     Query,
@@ -81,10 +86,12 @@ fn run() -> Result<()> {
     }
     let mut args = ArgCursor::new(args);
     let op = args.text("command")?;
-    let decl = Declaration::read(&args.path("declaration")?)?;
+    let declaration = args.path("declaration")?;
+    let decl = Declaration::read(&declaration)?;
     let root = args.path("chain")?;
     let catalog = args.path("catalog")?;
     let cmd = match op.as_str() {
+        "follow" => Command::Follow(args.path("sources")?),
         "ingest" => Command::Ingest(args.path("sources")?),
         "sync" => Command::Sync(args.path("sources")?),
         "query" => Command::Query,
@@ -113,6 +120,15 @@ fn run() -> Result<()> {
     let mut limits = Limits::default();
     let mut pin = None;
     let mut filter = SessionFilter::default();
+    let mut follow = follow::Options {
+        declaration,
+        ledger: root.clone(),
+        catalog: catalog.clone(),
+        through: 0,
+        queue: 16,
+        polls: 600,
+        interval_ms: 250,
+    };
     let mut batch_members = None;
     let mut batch = Vec::new();
     let mut selectors = BTreeSet::new();
@@ -183,7 +199,17 @@ fn run() -> Result<()> {
                 }
                 filter.transport = Some(transport);
             }
-            "--batch-members" if matches!(cmd, Command::Ingest(_)) => {
+            "--through" if matches!(cmd, Command::Follow(_)) => {
+                follow.through = args.parse("through")?
+            }
+            "--queue-members" if matches!(cmd, Command::Follow(_)) => {
+                follow.queue = args.parse("queue members")?
+            }
+            "--polls" if matches!(cmd, Command::Follow(_)) => follow.polls = args.parse("polls")?,
+            "--poll-ms" if matches!(cmd, Command::Follow(_)) => {
+                follow.interval_ms = args.parse("poll interval")?
+            }
+            "--batch-members" if matches!(cmd, Command::Ingest(_) | Command::Follow(_)) => {
                 batch_members = Some(args.parse::<std::num::NonZeroU32>("batch members")?)
             }
             "--grace-seconds" if matches!(cmd, Command::Cleanup) => {
@@ -198,6 +224,15 @@ fn run() -> Result<()> {
         }
     }
     limits.max_source_bytes = cfg.max_source_bytes;
+    if let Command::Follow(spool) = cmd {
+        return follow.run(
+            &spool,
+            decl,
+            cfg,
+            limits,
+            batch_members.unwrap_or(std::num::NonZeroU32::new(4).unwrap()),
+        );
+    }
     let bound = limits.max_projection_bytes;
     let chain = Chain::open(&root, decl, cfg)?;
     let db = Catalog::open(&catalog, &chain, limits)?;

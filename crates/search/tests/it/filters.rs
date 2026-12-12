@@ -47,7 +47,7 @@ impl Case {
             ledger.to_str().unwrap(),
             catalog.to_str().unwrap(),
         ];
-        if cmd == "ingest" {
+        if matches!(cmd, "ingest" | "follow") {
             args.push(if spool.is_dir() {
                 spool.to_str().unwrap()
             } else {
@@ -342,5 +342,128 @@ fn spool_waits_at_holes_resumes_from_cursor_and_keeps_prior_pins() {
             json::document(full.stdout).at("sessions"),
             json::document(separate.stdout).at("sessions")
         );
+    }
+}
+
+#[test]
+fn recorder_waits_for_the_head_and_resumes_without_duplicate_publications() {
+    let case = Case::new("modbus");
+    let spool = case.root.join("spool");
+    fs::create_dir(&spool).unwrap();
+    fs::copy(case.sources.join("2.pcap"), spool.join("2.pcap")).unwrap();
+    fs::write(spool.join("1.partial"), b"in progress").unwrap();
+    let once = [
+        "--through",
+        "2",
+        "--polls",
+        "1",
+        "--batch-members",
+        "1",
+        "--queue-members",
+        "2",
+    ];
+    let waiting = case.run("follow", &once);
+    waiting.expect_error(4, "limit_exceeded");
+    let line = json::document(waiting.stdout);
+    assert_eq!(line.str_at("state"), "waiting_for_file");
+    assert_eq!(line.u64_at("admit_through"), 2);
+    assert_eq!(line.u64_at("window_sealed"), 1);
+    assert_eq!(line.u64_at("window_ready"), 0);
+    assert!(line.at("projection_manifest_sha256").is_null());
+    fs::copy(case.sources.join("1.pcap"), spool.join("1.pcap")).unwrap();
+    let partial = case.run("follow", &once);
+    partial.expect_error(4, "limit_exceeded");
+    let partial = json::document(partial.stdout);
+    assert_eq!(partial.str_at("state"), "draining");
+    assert_eq!(partial.u64_at("committed"), 1);
+    assert_eq!(partial.u64_at("published"), 1);
+    let final_run = case.run("follow", &once);
+    final_run.expect_success();
+    let last = json::document(final_run.stdout);
+    assert_eq!(last.str_at("state"), "complete");
+    assert_eq!(last.u64_at("published"), 2);
+    assert_eq!(last.u64_at("window_sealed"), 0);
+    let repeated = case.run("follow", &once);
+    repeated.expect_success();
+    let repeated = json::document(repeated.stdout);
+    assert_eq!(repeated.u64_at("ingested"), 0);
+    assert_eq!(
+        last.at("visibility_sequence"),
+        repeated.at("visibility_sequence")
+    );
+    let old = case.run(
+        "query",
+        &[
+            "--pin",
+            partial.str_at("visibility_sequence"),
+            partial.str_at("projection_manifest_sha256"),
+        ],
+    );
+    old.expect_success();
+    assert_eq!(json::document(old.stdout).str_at("cursor_sequence"), "1");
+}
+
+#[test]
+fn recorder_clamps_work_to_producer_credit_and_stops_at_the_requested_member() {
+    let case = Case::new("dnp3");
+    for bad in [
+        &[][..],
+        &["--through", "0"],
+        &["--through", "3"],
+        &["--through", "1", "--polls", "0"],
+        &["--through", "1", "--queue-members", "0"],
+    ] {
+        case.run("follow", bad).expect_error(2, "usage");
+    }
+    let first = case.run("follow", &["--through", "1"]);
+    first.expect_success();
+    assert_eq!(json::document(first.stdout).u64_at("published"), 1);
+    let case = Case::new("dnp3");
+    let result = case.run(
+        "follow",
+        &["--through", "2", "--queue-members", "1", "--polls", "2"],
+    );
+    result.expect_success();
+    let progress = json::lines(result.stdout);
+    assert_eq!(progress.len(), 2);
+    for (i, line) in progress.iter().enumerate() {
+        assert_eq!(line.u64_at("published"), i as u64 + 1);
+        assert_eq!(line.u64_at("ingested"), 1);
+    }
+}
+
+#[test]
+fn recorder_validates_unbound_files_before_registration_even_after_a_ledger_commit() {
+    use pcap_evidence_index::{
+        chain::{declaration::Declaration, Chain},
+        IndexConfig,
+    };
+    for committed in [false, true] {
+        let case = Case::new("modbus");
+        let file = case.sources.join("1.pcap");
+        if committed {
+            let d = Declaration::read(&case.sources.join("chain.json")).unwrap();
+            let mut cfg = IndexConfig::new(d.members[0].object.clone());
+            cfg.max_source_bytes = 4096;
+            cfg.max_work_bytes = 2097152;
+            cfg.sort_memory_bytes = 131072;
+            cfg.max_metadata_records = 32;
+            cfg.max_sessions = 16;
+            let chain = Chain::open(&case.root.join("chain"), d, cfg).unwrap();
+            assert!(chain.prepare(1, &file).unwrap().commit().unwrap());
+        }
+        let spool = case.root.join("spool");
+        fs::create_dir(&spool).unwrap();
+        let mut wrong = fs::read(&file).unwrap();
+        *wrong.last_mut().unwrap() ^= 1;
+        fs::write(spool.join("1.pcap"), wrong).unwrap();
+        let args = ["--through", "1", "--polls", "1"];
+        case.run("follow", &args).expect_error(4, "source_mismatch");
+        fs::copy(file, spool.join("1.pcap")).unwrap();
+        let result = case.run("follow", &args);
+        result.expect_success();
+        let status = json::document(result.stdout);
+        assert_eq!(status.u64_at("published"), 1);
+        assert_eq!(status.u64_at("ingested"), u64::from(!committed));
     }
 }
