@@ -18,6 +18,9 @@ from .resources import ResourceGuard, WorkerStopped, publish_state
 from .storage import MIN_JOB_BUDGET
 from .store import initialize
 
+BATCH_EVENTS = 64
+BATCH_BYTES = 256 * 1024
+
 
 def state(path, value):
     publish_state(path, value)
@@ -264,49 +267,51 @@ def run(
             chain = ChainReader(input_stream)
             log = (directory / "events.ndjson").open("xb")
             written = 0
+            committed_bytes = 0
             last = 0
+
+            def commit_batch():
+                nonlocal committed_count, committed_events, committed_bytes
+                if not db.in_transaction:
+                    return
+                log.flush()
+                db.commit()
+                committed_count, committed_events, committed_bytes = count, events, written
+                _checkpoint(db)
+
             with source.open("rb") as capture:
                 for wrapper, event in chain:
                     guard.check()
                     line = canonical(wrapper) + b"\n"
                     if written + len(line) > data_budget:
                         raise WorkerStopped("event_spool_disk_budget")
+                    if written - committed_bytes + len(line) > BATCH_BYTES:
+                        commit_batch()
                     if not db.in_transaction:
                         db.execute("BEGIN")
-                    db.execute("SAVEPOINT current_event")
-                    try:
-                        new_count, _ = _project(
-                            db, wrapper, event, capture, source.stat().st_size, count
-                        )
-                        db.execute("RELEASE current_event")
-                    except BaseException:
-                        db.execute("ROLLBACK TO current_event")
-                        db.execute("RELEASE current_event")
-                        raise
+                    new_count, _ = _project(
+                        db, wrapper, event, capture, source.stat().st_size, count
+                    )
                     log.write(line)
                     written += len(line)
                     count = new_count
                     events += 1
                     if event["kind"] == "capture.complete":
                         terminal = event["data"]
-                    # Each transaction contains one bounded event; checkpoint
-                    # before admitting the next so WAL history cannot grow.
-                    db.commit()
-                    committed_count, committed_events = count, events
-                    _checkpoint(db)
-                    if events % 1000 == 0 or time.monotonic() - last > 0.5:
-                        db.commit()
-                        committed_count, committed_events = count, events
-                        log.flush()
-                        _checkpoint(db)
+                    report = events % 1000 == 0 or time.monotonic() - last > 0.5
+                    if (
+                        report
+                        or events - committed_events >= BATCH_EVENTS
+                        or written - committed_bytes >= BATCH_BYTES
+                    ):
+                        commit_batch()
+                    if report:
                         last = time.monotonic()
                         guard.sample()
                         guard.check()
                         current.update(packets=str(count), events=str(events))
                         state(status_path, current)
-                db.commit()
-                committed_count, committed_events = count, events
-                log.flush()
+                commit_batch()
                 os.fsync(log.fileno())
             guard.check()
             if proc is not None and proc.wait(timeout=5):

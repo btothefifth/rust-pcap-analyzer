@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
@@ -103,6 +104,91 @@ class Lifecycle(unittest.TestCase):
         self.assertFalse(result["semantic_replay_verified"])
         self.assertEqual(store.overview(directory / "events.sqlite")["kinds"]["packet.observed"], 1)
         os.replace(directory / "events.sqlite", directory / "closed.sqlite")
+
+    def test_workers_commit_bounded_groups_and_the_same_log(self):
+        source = self.root / "capture.pcap"
+        source.write_bytes(capture([frame(100, 2)] * 149))
+        directory = self.root / "batched"
+        directory.mkdir()
+        expected = list(worker.inspection_lines(source, directory.name))
+        checkpoint = worker._checkpoint
+        checkpoints = []
+
+        def record(db):
+            self.assertFalse(db.in_transaction)
+            checkpoint(db)
+            with store.read_db(directory / "events.sqlite") as reader:
+                checkpoints.append(reader.execute("SELECT count(*) FROM events").fetchone()[0])
+
+        with patch.object(worker, "time") as clock, patch.object(worker, "_checkpoint", record):
+            clock.monotonic.return_value = 100
+            self.assertEqual(worker.run(directory, source, "container"), 0)
+        self.assertEqual(sorted(set(checkpoints)), [0, 1, 65, 129, len(expected)])
+        self.assertEqual((directory / "events.ndjson").read_bytes(), b"".join(expected))
+
+    def test_byte_flush_isolates_oversize_records(self):
+        source = self.root / "capture.pcap"
+        source.write_bytes(capture([frame(100, 2)] * 5))
+        directory = self.root / "sized"
+        directory.mkdir()
+        lines = list(worker.inspection_lines(source, "2000"))
+        limit = sum(map(len, lines[1:3]))
+        checkpoint = worker._checkpoint
+        for cap in (limit, limit - 1, 1):
+            sizes = []
+
+            def record(db, sizes=sizes):
+                checkpoint(db)
+                sizes.append(db.execute("SELECT count(*) FROM events").fetchone()[0])
+
+            target = directory / str(cap).zfill(4)
+            target.mkdir()
+            with (
+                patch.object(worker, "time") as clock,
+                patch.object(worker, "_checkpoint", record),
+                patch.object(worker, "BATCH_BYTES", cap),
+            ):
+                clock.monotonic.return_value = 100
+                self.assertEqual(worker.run(target, source, "container"), 0)
+            actual = (target / "events.ndjson").read_bytes().splitlines(keepends=True)
+            for a, b in pairwise(sizes):
+                self.assertTrue(b - a <= 1 or sum(map(len, actual[a:b])) <= cap)
+            self.assertEqual(sizes[2], 3 if cap == limit else 2)
+
+    def test_failed_projection_leaves_exact_committed_prefix(self):
+        source = self.root / "capture.pcap"
+        source.write_bytes(capture([frame(100, 2)] * 92))
+        directory = self.root / "interrupted"
+        directory.mkdir()
+        project = worker._project
+
+        def fail_after_insert(db, wrapper, event, *args):
+            result = project(db, wrapper, event, *args)
+            if event["sequence"] == "69":
+                raise ValueError("interrupted batch")
+            return result
+
+        with (
+            patch.object(worker, "time") as clock,
+            patch.object(worker, "_project", fail_after_insert),
+        ):
+            clock.monotonic.return_value = 100
+            self.assertEqual(worker.run(directory, source, "container"), 1)
+        status = json.loads((directory / "state.json").read_bytes())
+        self.assertEqual(
+            (status["source_binding"], status["events"], status["packets"]),
+            ("provisional_prefix", "65", "63"),
+        )
+        self.assertTrue(status["log_tail_may_exceed_projection"])
+        prefix = (directory / "events.ndjson").read_bytes().splitlines()[:65]
+        self.assertEqual(
+            [json.loads(event)["event"]["kind"] for event in prefix[:2]],
+            ["capture.start", "capture.metadata"],
+        )
+        with store.read_db(directory / "events.sqlite") as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 65)
+            self.assertEqual(db.execute("SELECT count(*) FROM packets").fetchone()[0], 63)
+            self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_pre_cancelled_worker_cannot_publish_complete(self):
         source = self.root / "capture.pcap"

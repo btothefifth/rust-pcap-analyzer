@@ -59,6 +59,29 @@ select its application message to inspect object fields.
   message. A frame with more than 256 network or message observations
   exceeds the page budget. Use **Packets & events** in that case.
 
+## Desktop indexing and failures
+
+The worker groups up to 64 events or 256 KiB of encoded log lines in a
+SQLite transaction. A single larger event runs alone under the existing
+event and disk limits. A progress update can close a batch earlier. Each
+commit flushes the event log to the OS and checkpoints SQLite before
+the next batch. The worker syncs the completed log and verifies the
+source digest and packet count before reporting completion.
+
+If indexing stops during a batch, the database exposes the last committed
+prefix. Failure status reports the corresponding packet and event counts.
+The log can extend beyond that point. Treat the entire run as provisional.
+
+A Linux desktop trial used the [search workload](../search/CONTRACT.md#selective-query-cost)
+with 245 UDP sources, 2,451 packets and 8,092 events. The input SHA-256 was
+`d3d241f8ade3ec30c5e87dbaf4afe6155b15b8a45a359fee05d6bbdbb3f88ea2`.
+With a 512 MiB worker budget and the release engine, one instrumented
+comparison went from 8,237 explicit checkpoint calls to 133, and from
+69.9 s to 2.55 s for the full job. The event log and ordered contents
+of all nine SQLite tables matched. Filesystem latency and concurrent
+builds affect these timings. The event and byte limits govern the
+transaction size regardless of clock speed.
+
 ## Other views
 
 Overview shows source/run identity, counts, binding status and scope. Packets/events
