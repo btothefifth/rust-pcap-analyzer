@@ -1,0 +1,29 @@
+[package]
+name = "pcap-evidence-bundle"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+autotests = false
+
+[[bin]]
+name = "pcap-bundle"
+path = "src/main.rs"
+
+[dependencies]
+pcap-evidence-export = { path = "../export" }
+pcap-evidence-protocols = { path = "../protocols" }
+pcap-evidence-core = { path = "../core" }
+pcap-evidence-index = { path = "../index" }
+pcap-evidence = { path = "../snapshot" }
+
+[dev-dependencies]
+pcap-evidence-testkit = { path = "../testkit" }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true

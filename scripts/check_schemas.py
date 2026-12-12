@@ -48,6 +48,21 @@ SAMPLES = sorted(ROOT.glob("crates/*/tests/fixtures/schema_samples"))
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.evidence-ref.v1": "evidence-ref.v1.schema.json",
+    "pcap-evidence.transaction-evidence.v1": "transaction-evidence.v1.schema.json",
+    "pcap-evidence.projection-manifest.v1": "projection-manifest.v1.schema.json",
+    "pcap-evidence.session-search.v1": "session-search.v1.schema.json",
+    "pcap-evidence.locator-mapping.v1": "locator-mapping.v1.schema.json",
+    "pcap-evidence.packet-retrieval-plan.v1": "packet-retrieval-plan.v1.schema.json",
+    "pcap-evidence.session-export-manifest.v1": "session-export-manifest.v1.schema.json",
+    "pcap-evidence.session-replay.v1": "session-replay.v1.schema.json",
+    "pcap-evidence.capture-chain.v1": "capture-chain.v1.schema.json",
+    "pcap-evidence.chain-cursor.v1": "chain-cursor.v1.schema.json",
+    "pcap-evidence.chain-checkpoint.v1": "chain-checkpoint.v1.schema.json",
+    "pcap-evidence.chain-receipt.v1": "chain-receipt.v1.schema.json",
+    "pcap-evidence.member-index.v1": "member-index.v1.schema.json",
+    "pcap-evidence.session-segment.v1": "session-segment.v1.schema.json",
+    "pcap-evidence.session-closure.v1": "session-closure.v1.schema.json",
     "pcap-evidence.analysis.v2": "analysis.v2.schema.json",
     "pcap-evidence.inspect.v2": "inspect.v2.schema.json",
     "pcap-evidence.packet.v2": "packet.v2.schema.json",
@@ -133,9 +148,14 @@ BY_ID = {
     "pcap-evidence.bgp.replay-feed.v2": "bgp.replay-feed.v2.schema.json",
     "pcap-evidence.bgp.replay-receipt.v2": "bgp.replay-receipt.v2.schema.json",
     "pcap-evidence.register-model.v1": "register-model.v1.schema.json",
+    "pcap-evidence.ingest-receipt.v1": "ingest-receipt.v1.schema.json",
+    "pcap-evidence.session-record.v1": "session-record.v1.schema.json",
+    "pcap-evidence.unassigned-frame.v1": "unassigned-frame.v1.schema.json",
+    "pcap-evidence.range-index.v1": "range-index.v1.schema.json",
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "capture-chain.v1.schema.json": "crates/index/src/chain/declaration/tests.rs",
     "bgp.candidate-boundary.v1.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-association.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-feed.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",

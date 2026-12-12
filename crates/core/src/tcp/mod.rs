@@ -8,5 +8,8 @@ pub mod ownership;
 pub use assembler::{
     sequence_delta, Conflict, OverlapPolicy, StreamAssembler, StreamChunk, StreamGap, StreamResult,
 };
-pub use generation::{Assignment, Capacity, FlowKey, FlowResult, TcpTracker};
+pub use generation::{
+    decide, Assignment, Capacity, Decision, FlowKey, FlowResult, GenerationState, OwnershipRules,
+    SequenceWindow, TcpTracker,
+};
 pub use loss::HeaderDisposition;

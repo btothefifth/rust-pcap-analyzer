@@ -20,9 +20,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcap-evidence-bundle"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence",
+ "pcap-evidence-core",
+ "pcap-evidence-export",
+ "pcap-evidence-index",
+ "pcap-evidence-protocols",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
 name = "pcap-evidence-core"
 version = "0.1.0"
 dependencies = [
+ "pcap-evidence-testkit",
+]
+
+[[package]]
+name = "pcap-evidence-export"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence",
+ "pcap-evidence-core",
+ "pcap-evidence-index",
  "pcap-evidence-testkit",
 ]
 
@@ -38,6 +60,15 @@ name = "pcap-evidence-history"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence",
+ "pcap-evidence-core",
+ "pcap-evidence-protocols",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
+name = "pcap-evidence-index"
+version = "0.1.0"
+dependencies = [
  "pcap-evidence-core",
  "pcap-evidence-protocols",
  "pcap-evidence-testkit",
@@ -60,6 +91,16 @@ name = "pcap-evidence-protocols"
 version = "0.1.0"
 dependencies = [
  "pcap-evidence-core",
+ "pcap-evidence-testkit",
+]
+
+[[package]]
+name = "pcap-evidence-search"
+version = "0.1.0"
+dependencies = [
+ "pcap-evidence-core",
+ "pcap-evidence-export",
+ "pcap-evidence-index",
  "pcap-evidence-testkit",
 ]
 

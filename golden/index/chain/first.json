@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.chain-cursor.v1\",\"header\":\"a344bc8fc6ee0ffbe2619d6bfdfbbf1da9fce1b5a14cea84b9085b6327a8aff0\",\"cursor_sequence\":\"1\",\"revision\":\"1\",\"next_member\":2,\"head\":{\"revision\":\"1\",\"member\":1,\"status\":\"committed\",\"receipt\":\"8c88416fc2f26b3e7af76acec391ff6b863bedf2db9b46d634f73b3539846ad5\",\"checkpoint\":\"f184b3553b1a4ae1045ba5f33abe223b821bb5bfcd57fa27347b45e420d3ccae\"},\"sealed_pages\":0,\"tail_entries\":0,\"pending\":null,\"outcome\":null}\n"
+}

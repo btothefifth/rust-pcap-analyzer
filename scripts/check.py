@@ -56,6 +56,13 @@ ALLOWED_DEPENDENCIES: dict[str, set[str]] = {
     "pcap-evidence-stream": {"pcap-evidence-core", "pcap-evidence-protocols", "pcap-evidence"},
     "pcap-evidence-history": {"pcap-evidence-core", "pcap-evidence-protocols", "pcap-evidence"},
     "pcap-evidence-bgp": {"pcap-evidence-core"},
+    "pcap-evidence-index": {"pcap-evidence-core", "pcap-evidence-protocols"},
+    "pcap-evidence-export": {"pcap-evidence-core", "pcap-evidence-index", "pcap-evidence"},
+    "pcap-evidence-search": {"pcap-evidence-core", "pcap-evidence-index", "pcap-evidence-export"},
+    "pcap-evidence-bundle": {
+        "pcap-evidence-core", "pcap-evidence-index", "pcap-evidence-export", "pcap-evidence",
+        "pcap-evidence-protocols",
+    },
     "pcap-evidence-product": {
         "pcap-evidence-core", "pcap-evidence-protocols", "pcap-evidence", "pcap-evidence-stream",
         "pcap-evidence-bgp",
@@ -276,6 +283,7 @@ GATES: tuple[Gate, ...] = (
          needs=("test",)),
     Gate("schemas", "quick", lambda c: ok(script("check_schemas")), needs=("test",)),
     Gate("docs", "quick", lambda c: ok(script("check_docs"))),
+    Gate("workflows", "quick", lambda c: ok(script("check_workflows"))),
     Gate("doctest", "full", lambda c: ok(cargo("test", "--workspace", "--doc", *CARGO_FLAGS))),
     Gate("doc", "full", lambda c: ok(cargo("doc", "--workspace", "--no-deps", *CARGO_FLAGS)),
          env=(("RUSTDOCFLAGS", "-D warnings"),)),

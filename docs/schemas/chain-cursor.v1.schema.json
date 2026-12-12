@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.chain-cursor.v1",
+  "title": "Committed cursor and repair progress, v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "header",
+    "cursor_sequence",
+    "revision",
+    "next_member",
+    "head",
+    "sealed_pages",
+    "tail_entries",
+    "pending",
+    "outcome"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.chain-cursor.v1"
+    },
+    "header": {
+      "$ref": "#/$defs/sha256"
+    },
+    "cursor_sequence": {
+      "$ref": "#/$defs/decimal"
+    },
+    "revision": {
+      "$ref": "#/$defs/decimal"
+    },
+    "next_member": {
+      "$ref": "#/$defs/u32"
+    },
+    "head": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/head"
+        }
+      ]
+    },
+    "sealed_pages": {
+      "$ref": "#/$defs/u32"
+    },
+    "tail_entries": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 63
+    },
+    "pending": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/pending"
+        }
+      ]
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/switched"
+        },
+        {
+          "$ref": "#/$defs/failed"
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "head": {
+      "type": "object",
+      "required": [
+        "revision",
+        "member",
+        "status",
+        "receipt",
+        "checkpoint"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/decimal"
+        },
+        "member": {
+          "$ref": "#/$defs/u32"
+        },
+        "status": {
+          "enum": [
+            "committed",
+            "gap"
+          ]
+        },
+        "receipt": {
+          "$ref": "#/$defs/sha256"
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/sha256"
+        }
+      },
+      "additionalProperties": false
+    },
+    "pending": {
+      "type": "object",
+      "required": [
+        "revision",
+        "first_member",
+        "next_member",
+        "target",
+        "switch_pending",
+        "lag"
+      ],
+      "properties": {
+        "revision": {
+          "$ref": "#/$defs/decimal"
+        },
+        "first_member": {
+          "$ref": "#/$defs/u32"
+        },
+        "next_member": {
+          "$ref": "#/$defs/u32"
+        },
+        "target": {
+          "$ref": "#/$defs/u32"
+        },
+        "switch_pending": {
+          "type": "boolean"
+        },
+        "lag": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "switched": {
+      "type": "object",
+      "required": [
+        "status",
+        "revision",
+        "before_fence",
+        "lag",
+        "failed_swaps"
+      ],
+      "properties": {
+        "status": {
+          "const": "switched"
+        },
+        "revision": {
+          "$ref": "#/$defs/decimal"
+        },
+        "before_fence": {
+          "$ref": "#/$defs/u32"
+        },
+        "lag": {
+          "$ref": "#/$defs/u32"
+        },
+        "failed_swaps": {
+          "$ref": "#/$defs/u32"
+        }
+      },
+      "additionalProperties": false
+    },
+    "failed": {
+      "type": "object",
+      "required": [
+        "status",
+        "revision",
+        "reason",
+        "failed_swaps"
+      ],
+      "properties": {
+        "status": {
+          "const": "repair_failed"
+        },
+        "revision": {
+          "$ref": "#/$defs/decimal"
+        },
+        "reason": {
+          "enum": [
+            "fence_contention",
+            "member_gone",
+            "indexing_failed"
+          ]
+        },
+        "failed_swaps": {
+          "$ref": "#/$defs/u32"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

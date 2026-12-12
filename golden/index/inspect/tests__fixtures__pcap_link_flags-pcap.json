@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.range-index.v1\",\"object\":{\"store\":\"local\",\"key\":\"tests__fixtures__pcap_link_flags-pcap\",\"version\":\"g\"},\"source\":{\"bytes\":\"90\",\"sha256\":\"d1f33cbc4966a993ca6f23bbca3e86f526ae8908153644cf1dfa0f0e18130fce\",\"format\":\"pcap\",\"records\":\"2\",\"packets\":\"1\"},\"metadata\":[{\"kind\":\"pcap_header\",\"record_offset\":\"0\",\"record_length\":24,\"record_sha256\":\"95e57f74e31034bdc0abbfa71406562db46e5963e345c87fa3e77eaec6946932\",\"section\":0,\"interface\":0,\"link_type\":67108865,\"snaplen\":65535,\"resolution\":{\"base\":10,\"exponent\":6},\"offset_seconds\":\"0\"}],\"packets\":[{\"frame\":\"1\",\"record_offset\":\"24\",\"record_length\":66,\"data_offset\":16,\"block\":0,\"timestamp\":\"present\",\"record_sha256\":\"b129b1af2996f1c5521d50a6b63ce9b97033116a4e28498cdb14164555829289\"}]}\n"
+}
