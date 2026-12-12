@@ -1,6 +1,7 @@
 """Exercise the real capture subprocess lifecycle with a private, offline provider."""
 
 import hashlib
+import io
 import json
 import os
 import struct
@@ -11,6 +12,8 @@ import unittest
 from pathlib import Path
 
 from scripts.make_fixtures import block, epb, eth, idb, ipv4, opt, shb, udp
+from scripts.product_fixtures import conversation_packets
+from tools.product.live_watch import watch
 from tools.schemas import Validator
 from tools.tests.native import require_binary
 
@@ -104,6 +107,68 @@ class LiveCapture(unittest.TestCase):
         schema = Path(__file__).resolve().parents[2] / "docs/schemas/live.v1.schema.json"
         self.assertEqual(Validator(json.loads(schema.read_bytes())).errors(receipt), [])
         return receipt
+
+    def test_watch_joins_slmp_binary_examples_to_the_recorded_fields(self):
+        # Mitsubishi SLMP Reference Manual SH-080956ENG-N §5.2, pp. 48–49.
+        # The two M100 command bodies and results use synthetic 3E and TCP headers.
+        examples = (
+            ("bit", "8", "0104 0100 640000 90 0800", "00010011"),
+            ("word", "2", "0104 0000 640000 90 0200", "34120200"),
+        )
+        for unit, count, command, result in examples:
+            request = bytes.fromhex("500000ffff0300 0c00 1000 " + command)
+            reply = bytes.fromhex("d00000ffff0300 0600 0000 " + result)
+            frames = conversation_packets([(True, request), (False, reply)], 41000)
+            self.source.write_bytes(
+                shb()
+                + idb(1, 65535)
+                + b"".join(epb(0, i, frame) for i, frame in enumerate(frames, 1))
+            )
+            self.live(
+                unit,
+                flags=self.flags[:-2] + ["--all-packets"],
+                caps=["--max-packets", "8", *self.caps[2:]],
+            )
+            directory = self.root / unit
+            output = io.BytesIO()
+            watch(
+                directory,
+                output,
+                max_source_bytes=4096,
+                max_output_bytes=131072,
+                max_packets=8,
+                max_view_bytes=65536,
+                timeout_seconds=3,
+            )
+            *events, end = map(json.loads, output.getvalue().splitlines())
+            self.assertEqual(end["kind"], "watch.verified")
+            observations = [
+                e
+                for e in events
+                if e["protocol"] == "melsec_3e" and e["event_kind"] == "protocol.message"
+            ]
+            self.assertEqual([e["first_frame"] for e in observations], ["4", "5"])
+            records = (directory / "events.ndjson").read_bytes().splitlines()
+            fields = []
+            for summary, payload in zip(observations, (request, reply), strict=True):
+                row = json.loads(records[int(summary["sequence"]) - 1])
+                self.assertEqual(row["event_sha256"], summary["event_sha256"])
+                event = row["event"]
+                self.assertEqual(
+                    event["evidence"]["reconstructed_sha256"], hashlib.sha256(payload).hexdigest()
+                )
+                fields.append(event["data"]["fields"])
+            query, response = fields
+            self.assertEqual(query["command"], str(0x0401))
+            self.assertEqual(query["device_code"], str(0x90))
+            self.assertEqual(query["device_number"], "100")
+            self.assertEqual(query["access_unit"], unit)
+            self.assertEqual(query["device_points"], count)
+            self.assertEqual(response["end_code"], "0")
+            self.assertNotIn("command", response)
+            self.assertEqual(
+                response["opaque_data_sha256"], hashlib.sha256(bytes.fromhex(result)).hexdigest()
+            )
 
     def test_refusals_precede_opening_the_interface(self):
         for flags in (

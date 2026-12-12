@@ -25,6 +25,8 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `unassigned-frame.v1.schema.json` | `pcap-evidence.unassigned-frame.v1` | `pcap-index build` `unassigned-frames.ndjson` lines |
 | `range-index.v1.schema.json` | `pcap-evidence.range-index.v1` | `pcap-index inspect` |
 | `live.v1.schema.json` | `pcap-evidence.live.v1` | `pcap-product live` capture and event receipt |
+| `live-preview.v1.schema.json` | `pcap-evidence.live-preview.v1` | `pcap-product preview` provisional NDJSON lines |
+| `live-watch.v1.schema.json` | `pcap-evidence.live-watch.v1` | `python3 -m tools.product.live watch` NDJSON summaries and verification marker |
 | `product-framing.v3.schema.json` | `decoder_version` `product-framing/3` | [Structured protocol fields](../product/SERVICE_FIELDS.md) |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v6` | BGP association reports (v5: no route-evidence internal input; v6: route evidence on both sides) |
@@ -96,6 +98,49 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `interpretation.v1.schema.json` | `pcap-evidence.interpretation.v1` | `tools.product.comparison` research documents |
 | `container-inspection.v1.schema.json` | `pcap-evidence.container-inspection.v1` | `tools/desktop/worker.py` container-only mode (Python, not the Rust analyzer; hash domain `pcap-evidence/container-inspection/v1`) |
 
+## Live preview
+
+Each [preview](../product/LIVE_CAPTURE.md#inspect-a-quiet-session) line
+requires `provisional: true`. For `preview.event`, the schema gate checks
+`data` against the root of [event.v2](event.v2.schema.json). The preview
+excludes `capture.complete` and `capture.aborted` and omits the hash chain.
+`preview.end` gives the prefix length, SHA-256, packet count, number of
+preceding events and interface statistics. It closes only that reading.
+Discard the preview if the process fails or the end line is missing.
+
+## Live watch
+
+Each [watch](../product/LIVE_CAPTURE.md#watch-events-in-another-terminal)
+line carries its own schema id. A `watch.event` summarizes one event by
+sequence and event hash. It remains provisional even for `capture.complete`.
+Unknown protocol names become null. Only `packet.observed` can supply a
+timestamp. A `watch.verified` marker identifies the checked local source
+and event log. Its `events_sha256` covers the original log bytes including
+line endings. Require that marker and a successful exit before relying on
+the local byte checks. The verified marker also carries the checked interface
+statistics from the receipt, preserving nulls for absent counters. These checks establish neither producer authenticity
+nor lossless capture.
+
+To refresh the [sample](../../tools/tests/fixtures/schema_samples/live-watch.v1.ndjson)
+from the synthetic test recording, run these commands from the repository
+root. They use only Python and local files.
+
+```sh
+python3 -B - <<'PY'
+from tools.tests.test_live_watch import LiveWatch, SAMPLE
+
+case = LiveWatch()
+try:
+    case.setUp()
+    case.commit()
+    case.follow()
+    SAMPLE.write_bytes(case.output.getvalue())
+finally:
+    case.doCleanups()
+PY
+python3 -B -m unittest tools.tests.test_live_watch.LiveWatch.test_watch_schema
+```
+
 ## Encoding rules the v2 schemas enforce
 
 - A value whose Rust type is 32 bits wide or narrower is a JSON number. The
@@ -157,17 +202,17 @@ by its own id.
 `python3 -m scripts.check_schemas` (the `schemas` gate of `scripts/check.py`,
 quick and full tiers) runs every golden case as `scripts/golden.py` does, keeping
 outputs whole, and validates every object whose id has a file here with
-`tools/schemas.py`, a standard-library validator for exactly the keywords these
-files use; any other keyword is refused. It also validates the samples Rust
-tests pin under `crates/*/tests/fixtures/schema_samples`. Coverage is per id:
-every id a file holds needs at least one golden instance, with two exceptions.
-The library-only files (`SAMPLE_ONLY`) require pinned samples. The
-`bgp/associate/mrt-no-routes` golden exercises the v5 flow report with a
+`tools/schemas.py`. This standard-library validator accepts only the keywords
+these files use. It also validates the samples pinned under
+`crates/*/tests/fixtures/schema_samples` and `tools/tests/fixtures/schema_samples`.
+Each id needs at least one golden instance, with two exceptions.
+Files in `SAMPLE_ONLY`, including the live receipt, preview and watch lines,
+require pinned samples. The two Python-tool files (`VECTOR_ONLY`) are
+validated by `tools/tests` against vectors. The gate lists ids without
+a schema file and continues.
+
+The `bgp/associate/mrt-no-routes` golden exercises the v5 flow report with a
 second store containing session events but no route update.
-The two Python-tool files (`VECTOR_ONLY`) are validated by
-`tools/tests` against vectors. Ids in
-the outputs without a file here are listed by the gate, not failed; none is
-listed now.
 
 The files describe what this tool writes. A route-evidence document a caller
 hands the library is held to the same files by its reader:

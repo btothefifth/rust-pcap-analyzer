@@ -46,7 +46,60 @@ filesystem overhead. The first provider stop condition ends recording.
 Hitting a byte limit during analysis fails the run. It does not seal a
 truncated file. Disk latency and analysis can delay completion.
 
+## Watch events in another terminal
+
+While the recorder is running, follow its local event log from the first line.
+
+```sh
+python3 -B -m tools.product.live watch observation \
+  --timeout-seconds 60 --max-packets 1000 --max-source-bytes 8388608 \
+  --max-output-bytes 16777216 --max-view-bytes 16777216
+```
+
+The watcher only reads local files. Use a private recording directory that
+stays stable after publication. Starting late includes earlier events. The
+watcher waits for complete lines and follows the same file across publication.
+It cannot close a quiet TCP window. Use `preview` for an earlier reading.
+
+Each `pcap-evidence.live-watch.v1` JSON line with kind `watch.event` is
+provisional, including the summary of `capture.complete`. Use `sequence`
+and `event_sha256` to find the original event. The view includes its kind,
+status, session, direction, known protocol name, first frame and packet
+reference count. `timestamp_ns` is from a packet observation when available.
+Unknown protocol names are null. The view omits payloads, arbitrary event
+fields, the run ID, interface and capture filter.
+
+Only `watch.verified` identifies a locally verified recording. The watcher
+waits for receipt publication and removal of the recorder’s temporary
+receipt link, runs the same checks as `verify` and compares the
+observed event bytes and SHA-256 with the committed log. The marker
+also carries the verified interface statistics. Null means unreported.
+A zero count does not establish complete capture. A missing marker
+or nonzero exit leaves the view unverified. Ctrl-C stops the watcher alone.
+If publication leaves both receipt links in place, the watcher waits up
+to its deadline. Check the recording with `verify` after the writer exits.
+
+The default deadline is 60 seconds (range 1 to 86,400). It includes waiting,
+reading and verification. Use a responsive output sink and an external
+process timeout if an OS read or write could block. Source and event-log
+size limits default to 1 GiB each and the packet limit to 100,000.
+`--max-output-bytes` bounds the event log, read once while following and
+again by verification. `--max-view-bytes` bounds stdout including the end
+marker and defaults to 64 MiB. Exceeding a limit stops the watcher.
+For example, a recording with many events per packet can reach the
+view limit before reaching the packet cap. A provisional packet check
+covers the recorded data, alignment padding and block trailer. Extra
+packet options may only become evident at the next record or final
+length check. Full verification includes those bytes.
+
 ## Inspect a quiet session
+
+At the default packet cap of 100,000 and idle threshold of 100,000
+frames, the recorder will finish before a connection can expire by
+frame count alone. An idle cut needs **more** later frames than the
+threshold. For example, with `--idle-frames 2`, three subsequent
+unrelated frames can close a window. A smaller value may separate a
+request from its response. There is no background timer.
 
 For a short TCP exchange, the analyzer may hold the application events
 until the TCP window closes. To inspect it sooner, add `--flush-records`
@@ -179,10 +232,12 @@ timeout 26 unshare --user --map-root-user --net sh -ec '
 '
 ```
 
-The check generates a local DNS observation, excludes a separate datagram,
-then verifies a Modbus request and response on local sockets. It checks a quiet
-preview before additional UDP packets advance the TCP window, verifies the
-preview digest against the final capture prefix and checks the ordinary
-event stream before the receipt, exact file replay and index reopening.
+The check follows DNS through the recorder and watcher, matches every
+summary to the event sequence and hash, checks the interface statistics
+and excludes a separate datagram. It then verifies a Modbus exchange
+on local sockets. It takes a quiet preview before more UDP packets
+advance the TCP window. It checks the preview against the final capture
+prefix and confirms that the ordinary stream reports the exchange before
+receipt publication. It also checks exact file replay and index reopening.
 The result applies to those inputs and that provider. It does not measure
 sustained deployment throughput or other operating systems.

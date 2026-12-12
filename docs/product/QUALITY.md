@@ -55,8 +55,12 @@ named `old` and `new`. They must identify the same point and epoch.
 - **Unknown extent** has no measured length. A missing member has an
   unknown packet count. An unanchored start, unclosed end or session with
   no replay cannot establish absence.
-- **Provider counters** are unavailable. The view does not estimate how
-  much traffic the capture system missed.
+- **Provider counters** apply to one interface of a
+  [verified live directory import](LIVE_IMPORT.md). The last PCAPNG
+  interface statistics block supplies the cumulative readings. A missing
+  counter is unknown even if an earlier block reported it. A reported zero
+  cannot establish complete capture. Interface and OS drops may overlap.
+  Keep them separate from one another and from inferred loss.
 
 A member boundary is informational. Midstream starts can limit pairing.
 Missing members and resource cuts limit reconstruction. Each boundary
@@ -64,13 +68,32 @@ names its kind. Compare items within the same packet scope. Register
 search includes a digest for each input and attaches diagnostics only for
 the corresponding selected scopes.
 
+## Read provider counters
+
+For a verified recording, inspect `receipt.members[0].live`. The section and
+interface numbers are local to that member. Its `statistics` object includes
+the byte offset of the last statistics block, interface drops (`isb_ifdrop`),
+OS drops (`isb_osdrop`), received, filter-accepted and delivered counts.
+The five counters use decimal strings or null. A null offset means no block
+was present. `counter_status` is `reported` if any counter is present and
+`unavailable` otherwise. Check each value separately.
+
+The v1 top-level `provider_counters` field remains `unavailable` because the
+view supplies no aggregate counter. Raw files and rotations have no live
+member summary. Filtering rows by session or packet scope leaves the member
+readings at their original interface scope. The view never assigns them to
+a session or a time bin.
+
 ## Inputs, limits and evidence
 
 The receipt component uses indexed record positions for a bounded read of
 packet headers. On a cut it can read additional link, IP and TCP header
 bytes. The report states records visited and bytes read by this pass.
 Separate workspace dependency checks and replay reads are outside this
-counter. The replay component names the manifests it verified. Running a
+counter. For a verified recording, the workspace also hashes the complete
+private source (up to 16 MiB) before returning the readings. It binds the
+summary to the snapshot and the receipt component key. The replay
+component names the manifests it verified. Running a
 new job changes that component while keeping the receipt component stable.
 To inspect a separate physical export stream, supply `active_flows` from 1
 through 256. This runs the pinned streaming producer on verified exported

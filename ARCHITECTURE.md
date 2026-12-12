@@ -19,8 +19,12 @@ through `analyze_with_records`. An observer writes the original records and
 reads cumulative interface statistics. The same registry and product sink
 process files and pipes. The provider must exit successfully before the
 reader accepts EOF. The last file published is the receipt.
-[Live directory imports](docs/product/LIVE_IMPORT.md) verify its source
-and event chain before indexing a private copy. Ordinary file tools take
+The [read-only watcher](docs/product/LIVE_CAPTURE.md#watch-events-in-another-terminal)
+follows the staged event file across publication. It marks every event
+provisional until it verifies the receipt and matches the observed log digest.
+[Live directory imports](docs/product/LIVE_IMPORT.md) verify the source
+and event chain before indexing a private copy. Capture quality retains the
+reported interface counters and receipt digest per source. Ordinary file tools take
 a raw capture path and have no receipt requirement. Give them sealed files.
 
 ## Local investigation

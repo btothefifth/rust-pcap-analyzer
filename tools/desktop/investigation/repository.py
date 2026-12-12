@@ -35,6 +35,14 @@ def initial():
     )
 
 
+def _live_binding(datasets):
+    # The same native index can be pinned before and after a verified directory import.
+    observations = {digest(d["entry"]): d["live"] for d in datasets if "live" in d}
+    if observations:
+        return dict(schema_version=1, builder_sha256=digest(["live.v1", observations]))
+    return None
+
+
 class Repository:
     def __init__(self, root):
         self.path = Path(root) / "investigation"
@@ -52,7 +60,9 @@ class Repository:
         return obj
 
     def load(self):
-        if not self.pointer.exists():
+        try:
+            self.pointer.stat()
+        except FileNotFoundError:
             return initial()
         pointer = read(self.pointer, 65536)
         return self.record("manifests", pointer["manifest"])
@@ -98,6 +108,8 @@ class Repository:
             digest(entry) for entry in snapshot["inputs"]
         ):
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
+        if snapshot["projections"]["derived"].get("live") != _live_binding(datasets.values()):
+            raise Problem("snapshot_mismatch", "live", "reopen_under_snapshot")
         return snapshot, datasets
 
     def refresh(self, manifest, native, profile, maps=None):
@@ -137,6 +149,8 @@ class Repository:
         )
         if annotations:
             snapshot["projections"]["derived"]["annotations"] = topology.binding(annotations)
+        if live := _live_binding(data):
+            snapshot["projections"]["derived"]["live"] = live
         key = digest(snapshot)
         if manifest["current_snapshot"] != key:
             seal(self.path / "snapshots" / key, snapshot)
@@ -257,11 +271,11 @@ def collect(root, request, flag):
                 status="committed" if sha else "gap",
             )
         )
-    return key, declaration, objects, files
+    return key, declaration, objects, files, receipt
 
 
 def ingest(repo, manifest, root, request, native):
-    key, decl, objects, files = collect(root, request, native.flag)
+    key, decl, objects, files, receipt = collect(root, request, native.flag)
     previous = None
     for other, version in manifest["inputs"].items():
         data = repo.dataset(version)
@@ -280,6 +294,15 @@ def ingest(repo, manifest, root, request, native):
                     field="object_version",
                     member=row["member"],
                 )
+            if old and receipt is not None and "live" in data:
+                if data["live"]["receipt_sha256"] != digest(receipt):
+                    raise Problem(
+                        "source_mismatch",
+                        "member",
+                        "replace_member",
+                        field="live_receipt",
+                        member=0,
+                    )
     if decl:
         for m, row in zip(decl["members"], objects, strict=True):
             if row["sha256"] and m.get("expected_sha256", row["sha256"]) not in (
@@ -303,6 +326,10 @@ def ingest(repo, manifest, root, request, native):
                     != row["sha256"]
                 ):
                     raise Problem("source_mismatch", "stored_source", "restore_dependency")
+            if receipt is not None and "live" not in previous:
+                # Upgrade a file-only import by sealing a new descriptor for the same bytes.
+                data = {k: v for k, v in previous.items() if k != "directory"}
+                return _publish(repo, manifest, key, data, receipt, native.flag)
             return dict(input=key, changed=False, revision=manifest["revision"])
         if len(previous["objects"]) > len(objects):
             raise Problem("chain_sequence", "member", "replace_member")
@@ -313,8 +340,6 @@ def ingest(repo, manifest, root, request, native):
     if directory.exists():
         raise Problem("interrupted_generation", "generation", "inspect_workspace")
     directory.mkdir()
-    retained = False
-    location = None
     try:
         sources = directory / "sources"
         sources.mkdir()
@@ -348,24 +373,64 @@ def ingest(repo, manifest, root, request, native):
         if decl:
             deps["chain.json"] = file_hash(directory / "chain.json")
         data.update(declaration=envelope, dependencies=deps, generation=generation)
-        version = digest(data)
-        target = repo.path / "datasets" / version
-        target.mkdir()
-        location = target
-        seal(location / "descriptor.json", data)
         sync(directory)
         sync(directory.parent)
+    except BaseException:
+        shutil.rmtree(directory)
+        raise
+    return _publish(repo, manifest, key, data, receipt, native.flag, directory)
+
+
+def _publish(repo, manifest, key, data, receipt, flag, staged=None):
+    retained = False
+    location = None
+    try:
+        if receipt is not None:
+            # live.verify checked the final statistics against section 0, interface 0.
+            # Keep the checked values without copying filters or rereading the marker.
+            stats = receipt["statistics"]
+            reported = any(v is not None for k, v in stats.items() if k.startswith("isb_"))
+            data["live"] = dict(
+                receipt_sha256=digest(receipt),
+                last_event_sha256=receipt["last_event_sha256"],
+                provider=receipt["provider"],
+                section=0,
+                interface=0,
+                statistics=stats,
+                counter_status="reported" if reported else "unavailable",
+                lossless_capture_established=False,
+            )
+        version = digest(data)
+        target = repo.path / "datasets" / version
+        try:
+            target.mkdir()
+        except FileExistsError:
+            # A previous upgrade may have sealed this descriptor before interruption.
+            # Verify its identity, but never take ownership of a preexisting directory.
+            if staged is not None or target.is_symlink():
+                raise
+            repo.dataset(version)
+            # A prior writer may have flushed the bytes but not synced the file.
+            with (target / "descriptor.json").open("r+b") as descriptor:
+                os.fsync(descriptor.fileno())
+            sync(target)
+        else:
+            location = target
+            seal(location / "descriptor.json", data)
         sync(target.parent)
-        check_cancel(native.flag)
+        check_cancel(flag)
         manifest["inputs"][key] = version
+        # Even a failed commit may have replaced the pointer. Keep both artifacts
+        # unless we can read back a manifest that does not use them.
+        retained = True
         try:
             repo.commit(manifest)
         finally:
-            # After an indeterminate replacement, keep any generation the pointer names.
             retained = repo.load()["inputs"].get(key) == version
         return dict(input=key, changed=True, revision=manifest["revision"])
     finally:
         if not retained:
-            shutil.rmtree(directory)
+            if staged is not None:
+                shutil.rmtree(staged)
             if location is not None and location.exists():
                 shutil.rmtree(location)

@@ -15,8 +15,8 @@ without one, the object must carry an id of its own.
 
 The samples Rust and Python tests pin under tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
-at least one golden instance. The ids of SAMPLE_ONLY files (library outputs and the opt-in live
-receipt) need a pinned sample instead, and
+at least one golden instance. The ids of SAMPLE_ONLY files (including the live
+receipt, preview and watch lines) need a pinned sample instead, and
 the files in VECTOR_ONLY, which no Rust output produces, are covered by their
 tools/tests vectors.
 Schema ids in the outputs without a schema file are listed, not failed.
@@ -51,6 +51,8 @@ SAMPLES = [
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
     "pcap-evidence.live.v1": "live.v1.schema.json",
+    "pcap-evidence.live-preview.v1": "live-preview.v1.schema.json",
+    "pcap-evidence.live-watch.v1": "live-watch.v1.schema.json",
     "pcap-evidence.arkime-comparison.v1": "arkime-comparison.v1.schema.json",
     "pcap-evidence.evidence-export.v1": "evidence-export.v1.schema.json",
     "pcap-evidence.sensor-map.v1": "sensor-map.v1.schema.json",
@@ -193,9 +195,11 @@ BY_ID = {
     "pcap-evidence.unassigned-frame.v1": "unassigned-frame.v1.schema.json",
     "pcap-evidence.range-index.v1": "range-index.v1.schema.json",
 }
-# Library outputs no CLI writes -> the test that pins their samples.
+# Outputs outside the golden cases -> the test that pins their samples.
 SAMPLE_ONLY = {
     "live.v1.schema.json": "tools/tests/test_live.py",
+    "live-preview.v1.schema.json": "tools/tests/test_live_preview_schema.py",
+    "live-watch.v1.schema.json": "tools/tests/test_live_watch.py",
     "arkime-comparison.v1.schema.json": "tools/tests/test_compare_arkime.py",
     "evidence-export.v1.schema.json": "tools/tests/test_interop.py",
     "sensor-map.v1.schema.json": "tools/tests/test_interop.py",

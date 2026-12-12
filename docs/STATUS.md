@@ -10,7 +10,9 @@ sets out the intended workflow. This page records its current limits.
 ## Capture and protocol scope
 
 [Live recording](product/LIVE_CAPTURE.md) uses an optional provider and
-the ordinary event stream. For quiet TCP sessions,
+the ordinary event stream. The
+[live log](product/LIVE_CAPTURE.md#watch-events-in-another-terminal) follows
+provisional events and verifies the completed recording. A separate
 [preview](product/LIVE_CAPTURE.md#inspect-a-quiet-session) can show a
 provisional reading of a captured prefix while recording continues.
 [Network services](streaming/NETWORK_SERVICES.md),
@@ -22,13 +24,17 @@ comparison does not certify a complete standard. See the
 
 The [offline decoder comparison](product/SERVICE_FIELDS.md#compare-decoded-fields)
 checks 1,049 frame and field pairs against TShark. It covers 46 of the 47
-capture protocol names in the matrix plus [ICMPv6 Neighbor Discovery](streaming/NEIGHBOR_DISCOVERY.md). The count treats RTP and RTCP as one matrix row.
-MELSEC 3E has [local tests](../crates/product/tests/it/industrial_fields.rs)
-but lacks a matching reference reader here. The two standalone rows,
-ISO COTP and Zigbee, have separate input and field-range tests.
-It includes application, media and industrial link frames. The result covers
-the listed fixtures and field choices. It leaves interoperability with live
-endpoints and untested clauses of each standard open.
+capture protocol names in the matrix plus [ICMPv6 Neighbor Discovery](streaming/NEIGHBOR_DISCOVERY.md).
+The count treats RTP and RTCP as one matrix row. The comparisons include
+application, media and industrial link frames.
+
+MELSEC 3E lacks a matching reference reader here. In addition to the
+[field tests](../crates/product/tests/it/industrial_fields.rs), a
+[recorder and watcher test](../tools/tests/test_live.py) checks the M100
+bit and word reads from the [Mitsubishi SLMP Reference Manual, §5.2](https://dl.mitsubishielectric.com/dl/fa/document/manual/plc/sh080956eng/sh080956engn.pdf#page=50).
+It uses synthetic transport headers and a file-backed provider. The two
+standalone rows, ISO COTP and Zigbee, have separate input and field-range
+tests. Live endpoint interoperability and untested clauses remain open.
 
 ## What works
 
@@ -83,7 +89,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   on KDE Plasma with Wayland. Other desktops remain unverified.
 - **Capture quality** ([guide](product/QUALITY.md)). The desktop and CLI
   distinguish reconciled counts, measured gaps, inferred loss and unknown
-  extents. Provider counters are unavailable.
+  extents. Verified live directory imports preserve interface counters per
+  recording, separately from inferred loss.
 - **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
   workspace can search read and write items with explicit coverage and open
   the original evidence. External search parity is unverified.

@@ -4,8 +4,8 @@ from collections import Counter
 from pathlib import Path
 
 from . import quality_frames, quality_headers, quality_replay
-from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, checked, digest
-from .repository import file_hash
+from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, checked, confined, digest
+from .repository import file_hash, inspect_file
 
 SCHEMA = "pcap-evidence.quality-view.v1"
 LINKS = 4096
@@ -67,10 +67,22 @@ def build(
     )
     bin_ns = frames["bin_ns"]
     check_cancel(workspace.native.flag)
+    basis = dict(entry=data["entry"], projection=spec, bin_ns=bin_ns)
+    if "live" in data:
+        # The header pass skips statistics bodies. Check the whole stored source first.
+        (member,) = frames["members"]
+        source = member["source"]
+        path = confined(data["directory"], "sources/0.pcap")
+        if member["member"] != 0 or inspect_file(path, workspace.native.flag) != (
+            source["bytes"],
+            source["sha256"],
+        ):
+            raise Problem("source_mismatch", "stored_source", "restore_dependency")
+        member["live"] = basis["live"] = data["live"]
     replay = quality_replay.build(
         workspace, snapshot, data, frames, active_flows=active_flows, on_replay=on_replay
     )
-    receipt_key = digest(dict(entry=data["entry"], projection=spec, bin_ns=bin_ns))
+    receipt_key = digest(basis)
     rows = frames.pop("rows") + replay.pop("rows")
     for index, row in enumerate(rows):
         if "link_count" in row:
