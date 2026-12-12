@@ -364,6 +364,14 @@
       "basis": "normative_specification",
       "review": "primary_edition_access_required"
     },
+    "ptp": {
+      "id": "ptp",
+      "section": "Clause 13 timing message layouts, Annexes C, D and E; edition review required",
+      "title": "IEEE Std 1588-2019",
+      "url": null,
+      "basis": "normative_specification",
+      "review": "primary_edition_access_required"
+    },
     "ieee802154": {
       "id": "ieee802154",
       "section": "Clause 7.2 MAC frame formats and FCS; edition review required",
@@ -1011,6 +1019,45 @@
       ],
       "adversarial": [
         "pptp.short-header"
+      ],
+      "properties": [
+        {
+          "path": "crates/product/tests/it/research_properties.rs",
+          "selector": "all_protocol_mutations_are_deterministic"
+        }
+      ],
+      "fuzz": [
+        {
+          "path": "fuzz/fuzz_targets/research.rs",
+          "selector": "fuzz_target!"
+        }
+      ],
+      "differential": [
+        {
+          "adapter": "native-probe",
+          "status": "semantic_adapter_implemented"
+        },
+        {
+          "adapter": "tshark-fields",
+          "status": "capture_transport_fields_only"
+        },
+        {
+          "adapter": "attributed-normalized-import",
+          "status": "explicit_per_field_normalization_required"
+        }
+      ],
+      "normative_review": "pending",
+      "qualification_receipts": [],
+      "support_depth": "see docs/PROTOCOL_MATRIX.md"
+    },
+    {
+      "id": "ptp",
+      "layer": "protocol_message",
+      "conformance": [
+        "ptp.framing-kat"
+      ],
+      "adversarial": [
+        "ptp.short-header"
       ],
       "properties": [
         {
@@ -3777,6 +3824,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/command",
+          "op": "equals",
+          "value": "NOOP",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -3842,6 +3895,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/response",
+          "op": "equals",
+          "value": "+OK",
           "basis": "normative_specification"
         }
       ],
@@ -3909,6 +3968,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/verb",
+          "op": "equals",
+          "value": "NOOP",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -3974,6 +4039,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/option",
+          "op": "equals",
+          "value": "1",
           "basis": "normative_specification"
         }
       ],
@@ -4113,6 +4184,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/method",
+          "op": "equals",
+          "value": "OPTIONS",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4231,15 +4308,15 @@
       "payload": {
         "path": "crates/product/research/fixtures/pptp.valid.bin",
         "identity": {
-          "sha256": "6571a9c39354da77ff15188bffe0b8a1a5697cf9afd659dea03061e4a1a4534e",
-          "bytes": "12"
+          "sha256": "0cbfec803eb1143af8456155e374631b736f906284b5d0bd5c341d027e805f4e",
+          "bytes": "16"
         }
       },
       "capture": {
         "path": "crates/product/research/fixtures/pptp.valid.pcap",
         "identity": {
-          "sha256": "5e9feb2d71574bf992ed419531df5d29a763ecaac503b15d4b6b0309046432c3",
-          "bytes": "526"
+          "sha256": "617453c51ba00c28150949173d19c59af902b8fec2383a46c382f448f938f157",
+          "bytes": "530"
         }
       },
       "specifications": [
@@ -4251,13 +4328,19 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/echo_identifier",
+          "op": "equals",
+          "value": "305441741",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
       "state_witness": {
         "capture_time_driven": true,
         "port_is_not_identity": true,
-        "raw_payload_sha256": "6571a9c39354da77ff15188bffe0b8a1a5697cf9afd659dea03061e4a1a4534e"
+        "raw_payload_sha256": "0cbfec803eb1143af8456155e374631b736f906284b5d0bd5c341d027e805f4e"
       }
     },
     {
@@ -4276,6 +4359,78 @@
       "capture": null,
       "specifications": [
         "pptp",
+        "evidence-policy"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "error",
+          "basis": "project_invariant"
+        }
+      ],
+      "rationale": "A one-octet prefix cannot establish this supported frame. Preserve the bytes and fail/incomplete explicitly; do not speculate about endpoint action."
+    },
+    {
+      "id": "ptp.framing-kat",
+      "family": "ptp",
+      "layer": "protocol_message",
+      "kind": "conformance",
+      "native_protocol": "ptp",
+      "payload": {
+        "path": "crates/product/research/fixtures/ptp.valid.bin",
+        "identity": {
+          "sha256": "d6b1de2010b58cad311e1d2d0938c86518e32baefce67abee24fd16cc8be29fd",
+          "bytes": "44"
+        }
+      },
+      "capture": {
+        "path": "crates/product/research/fixtures/ptp.valid.pcap",
+        "identity": {
+          "sha256": "be92da9ec577e071215afa3432d8b5c68aaa511026b504e15b2684096eec5533",
+          "bytes": "126"
+        }
+      },
+      "specifications": [
+        "ptp"
+      ],
+      "assertions": [
+        {
+          "path": "/observation/result",
+          "op": "equals",
+          "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/timestamp_seconds",
+          "op": "equals",
+          "value": "4294967298",
+          "basis": "normative_specification"
+        }
+      ],
+      "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
+      "state_witness": {
+        "capture_time_driven": true,
+        "port_is_not_identity": true,
+        "raw_payload_sha256": "d6b1de2010b58cad311e1d2d0938c86518e32baefce67abee24fd16cc8be29fd"
+      }
+    },
+    {
+      "id": "ptp.short-header",
+      "family": "ptp",
+      "layer": "protocol_message",
+      "kind": "adversarial",
+      "native_protocol": "ptp",
+      "payload": {
+        "path": "crates/product/research/fixtures/ptp.short.bin",
+        "identity": {
+          "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+          "bytes": "1"
+        }
+      },
+      "capture": null,
+      "specifications": [
+        "ptp",
         "evidence-policy"
       ],
       "assertions": [
@@ -4316,6 +4471,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/service_choice",
+          "op": "equals",
+          "value": "8",
           "basis": "normative_specification"
         }
       ],
@@ -4383,6 +4544,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/command",
+          "op": "equals",
+          "value": "101",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4448,6 +4615,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/invoke_id",
+          "op": "equals",
+          "value": "1",
           "basis": "normative_specification"
         }
       ],
@@ -4515,6 +4688,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/format",
+          "op": "equals",
+          "value": "U",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4580,6 +4759,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/pdu_reference",
+          "op": "equals",
+          "value": "1",
           "basis": "normative_specification"
         }
       ],
@@ -4647,6 +4832,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/sequence",
+          "op": "equals",
+          "value": "1",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4712,6 +4903,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/gateway_count",
+          "op": "equals",
+          "value": "2",
           "basis": "normative_specification"
         }
       ],
@@ -4779,6 +4976,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/length",
+          "op": "equals",
+          "value": "8",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4844,6 +5047,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/command",
+          "op": "equals",
+          "value": "1",
           "basis": "normative_specification"
         }
       ],
@@ -4911,6 +5120,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/message_size",
+          "op": "equals",
+          "value": "28",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -4977,6 +5192,12 @@
           "op": "equals",
           "value": "decoded",
           "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/data_length",
+          "op": "equals",
+          "value": "6",
+          "basis": "normative_specification"
         }
       ],
       "rationale": "Independently constructed header/envelope, not copied from another parser. Scope is the named framing subset, not whole-protocol conformance.",
@@ -5042,6 +5263,12 @@
           "path": "/observation/result",
           "op": "equals",
           "value": "decoded",
+          "basis": "normative_specification"
+        },
+        {
+          "path": "/observation/decoded/fields/seconds",
+          "op": "equals",
+          "value": "7",
           "basis": "normative_specification"
         }
       ],

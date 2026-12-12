@@ -287,7 +287,8 @@ def examples():
         ),
     )
     put("rtp", "Rtp", "udp", struct.pack("!BBHII", 0x80, 96, 1, 1234, 1))
-    put("pptp", "Pptp", "tcp", struct.pack("!HHIHH", 12, 1, 0x1A2B3C4D, 5, 0))
+    put("pptp", "Pptp", "tcp", struct.pack("!HHIHHI", 16, 1, 0x1A2B3C4D, 5, 0, 0x1234ABCD))
+    put("ptp", "Ptp", "udp", ptp_sync(), "standard")
     put("bacnet_ip", "BacnetIp", "udp", bytes.fromhex("810a000801001008"), "industrial")
     put(
         "enip_cip",
@@ -529,8 +530,41 @@ def mstp_services():
     ]
 
 
+def ptp_sync():
+    return bytes.fromhex(
+        "0002 002c 0700 0000 0000000000018000 00000000 "
+        "020000fffe000001 0003 1234 00fe 000100000002 075bcd15"
+    )
+
+
+def ptp_messages():
+    sync = ptp_sync()
+    announce = bytes.fromhex(
+        "0b02 0040 0700 003c 0000000000000000 00000000 "
+        "020000fffe000001 0003 1235 0501 000000000000 00000000 "
+        "0025 00 80 06 20 1234 81 020000fffe000002 0002 20"
+    )
+    return [
+        packet(sync, "udp", src_port=319, dst_port=319),
+        bytes.fromhex("011b19000000 020000000001 88f7")
+        + sync[:1]
+        + b"\x12"
+        + sync[2:]
+        + b"\x00\x00",
+        packet(announce, "udp", src_port=320, dst_port=320),
+    ]
+
+
 def radio_packets():
     return [bytes.fromhex("6198 2a 3412 cdab 7856 7181"), bytes.fromhex("0200 2a e03b")]
+
+
+def framing_capture(name, transport, body):
+    if transport == "tcp":
+        return tcp_capture(body)
+    if name == "ptp":
+        return pcap([packet(body, "udp", src_port=319, dst_port=319)])
+    return pcap([packet(body, transport)])
 
 
 def generated():
@@ -539,9 +573,7 @@ def generated():
     inventory = []
     for name, (variant, transport, body, feature) in examples().items():
         files[name + ".bin"] = body
-        files[name + ".pcap"] = (
-            tcp_capture(body) if transport == "tcp" else pcap([packet(body, transport)])
-        )
+        files[name + ".pcap"] = framing_capture(name, transport, body)
         inventory.append(
             {"protocol": name, "variant": variant, "transport": transport, "feature": feature}
         )
@@ -550,6 +582,7 @@ def generated():
     files["mms_presentation.pcap"] = pcap(mms_packets())
     files["s7_setup.pcap"] = pcap(s7_setup_packets())
     files["bacnet_mstp_services.pcap"] = pcap(mstp_services(), 165)
+    files["ptp_timing.pcap"] = pcap(ptp_messages())
     files["ieee802154.pcap"] = pcap(radio_packets(), 195)
     files["ieee802154_nofcs.pcap"] = pcap([f[:-2] for f in radio_packets()], 230)
     files["stp_variants.pcap"] = pcap(spanning_tree())

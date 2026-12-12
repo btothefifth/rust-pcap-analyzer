@@ -21,7 +21,7 @@ def run(binary, root):
     for capture_file in (split, split.with_name("dnp3_split_valid.pcap")):
         (sources / capture_file.name).write_bytes(capture_file.read_bytes())
     fixtures = Path(__file__).resolve().parents[1] / "crates/product/tests/fixtures"
-    for name in ("lldp.pcap", "ieee802154.pcap", "bacnet_mstp_services.pcap"):
+    for name in ("lldp.pcap", "ieee802154.pcap", "bacnet_mstp_services.pcap", "ptp_timing.pcap"):
         (sources / name).write_bytes((fixtures / name).read_bytes())
     connect = (fixtures / "mqtt.bin").read_bytes()
     (sources / "split.pcap").write_bytes(

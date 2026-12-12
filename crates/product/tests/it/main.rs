@@ -34,6 +34,8 @@ mod bounded_events;
 #[cfg(feature = "industrial")]
 mod cip_fields;
 mod continuation_parser;
+#[cfg(feature = "extensions")]
+mod control_fields;
 mod deep_contracts;
 mod deep_sessions;
 mod depth_cli_arguments;
@@ -63,6 +65,8 @@ mod opcua_stream;
 mod overlay;
 mod pcap_depth_cli;
 mod protocol_matrix;
+#[cfg(feature = "standard")]
+mod ptp_fields;
 mod refusal;
 mod rendered_claims;
 mod research_properties;

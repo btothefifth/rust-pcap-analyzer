@@ -27,7 +27,7 @@
     "isb_usrdeliv": null
   },
   "events": "4",
-  "events_bytes": "4395",
-  "last_event_sha256": "807c6ff33934b37dc5346ea6f27cc36ebb2b7055011f9d11c0713b9e8d40fb17",
+  "events_bytes": "4401",
+  "last_event_sha256": "b750b7579bf2fbdcf0f35df2c237866989a942ea5dc5127774c06461d4abf476",
   "lossless_capture_established": false
 }

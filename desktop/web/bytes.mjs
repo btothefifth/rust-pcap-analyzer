@@ -8,7 +8,7 @@ const BYTE_PAGE = 256;
 const hexAt = n => n.toString(16).toUpperCase().padStart(4, '0');
 // ProductSink emits its link decodings as network.observed, without a message.
 const PRODUCT_LINKS = new Set([
-  'lldp', 'bacnet_mstp', 'ieee802154', 'goose', 'sampled_values', 'ethercat', 'profinet_rt', 'powerlink', 'stp'
+  'lldp', 'bacnet_mstp', 'ieee802154', 'ptp', 'goose', 'sampled_values', 'ethercat', 'profinet_rt', 'powerlink', 'stp'
 ]);
 
 function localSpans(item, frame) {

@@ -79,6 +79,7 @@ async function exercise(browser, {origin, token}) {
     for (const [capture, label, parts] of [
       ['split.pcap', 'keep alive seconds', [[4, ['00']], [5, ['3c']]]],
       ['lldp.pcap', 'ttl seconds', [[1, ['00', '78']]]],
+      ['ptp_timing.pcap', 'sequence id', [[1, ['12', '34']], [2, ['12', '34']]]],
       ['ieee802154.pcap', 'destination pan', [[1, ['34', '12']]]],
       ['bacnet_mstp_services.pcap', 'header crc', [[1, ['2a']]]]
     ]) {

@@ -79,6 +79,7 @@ and normative all-variation conformance are not claimed.
 
 | Identifier | Entry surface | Implemented subset | Explicit boundary |
 |---|---|---|---|
+| [ptp](TIMING_FIELDS.md) | UDP, EtherType 0x88f7 | Eight PTP v2 timing message layouts and bounded TLV headers | Zero SDO identifier, no clock selection or synchronization claims |
 | [netflow9, ipfix](FLOW_FIELDS.md) | UDP | Data and Options Templates, typed records and ranges | Templates local to one datagram |
 | bgp | TCP | Common <=4096-byte message envelopes plus opt-in bounded route-evidence normalization for complete OPEN/UPDATE/KEEPALIVE/NOTIFICATION/ROUTE-REFRESH messages, supported prefixes, withdrawals, and path-attribute ranges | No extended-message negotiation, RIB/best-path state, endpoint effect, timing causality, or full path-attribute/conformance semantics |
 | [snmp](SNMP_FIELDS.md) | UDP | Versions 1, 2c and 3, PDUs, OIDs and variable bindings | Encrypted data opaque, no MIB inference |
@@ -87,10 +88,10 @@ and normative all-variation conformance are not claimed.
 | [tftp](TFTP.md) | UDP | Requests, data, acknowledgements, errors and size, timeout and window options | No negotiated transfer/session reconstruction |
 | pop3 | TCP | Command and status line metadata | No authentication/body export or multiline download state |
 | imap | TCP | Tagged/untagged line metadata | No literal body or complete IMAP state machine |
-| telnet | TCP | IAC command/option envelope | No NVT terminal/session simulation or plaintext export |
+| [telnet](TIMING_FIELDS.md) | TCP | IAC commands, option envelope and NAWS dimensions | No NVT terminal/session simulation or plaintext export |
 | [sip](SIP.md) | TCP, UDP | Start line, CSeq, Call-ID digest, Via transport, body length | No folded headers, dialog, media or authorization interpretation |
 | [rtp](RTP_FIELDS.md) | UDP | RTP v2 header, extensions and compound RTCP reports | Structural candidate only, no media content |
-| pptp | TCP | Control header, length, cookie and message type | Not every message body or GRE/PPP connection state |
+| [pptp](TIMING_FIELDS.md) | TCP | Control header, length, cookie, message type and Echo fields | Not every message body or GRE/PPP connection state |
 | [bacnet_ip](BACNET_FIELDS.md) | UDP | Discovery, property services and bounded tag values | Partial services and segmentation |
 | [bacnet_mstp](SERIAL_FIELDS.md) | Link type 165 | Legacy CRCs, routing, discovery and property services | No extended frames or cross-frame pairing |
 | [ieee802154](SERIAL_FIELDS.md) | Link types 195 and 230 | Classic MAC control, addresses, PAN and optional FCS | No radio input or protected payload interpretation |
@@ -113,6 +114,16 @@ and normative all-variation conformance are not claimed.
 | [lldp](MQTT_LLDP.md) | EtherType 0x88cc | Mandatory TLVs, names, capabilities and management addresses | No topology inference |
 | stp | 802.3 LLC | [Config, TCN, RSTP and MSTP with CIST and ordered MSTIs](FIELDBUS_FIELDS.md#spanning-tree) | No bridge topology or state simulation |
 
+## Choosing a product registry
+
+Rust callers can use `pcap_evidence_product::registry::stream_config()`
+to start with the same detector capacity as the product and depth CLIs.
+It reserves capacity for up to 64 detectors. The stream-only default of 16
+is too small for `ics-core` with all default features and UDP timing enabled.
+The registry rejects a caller limit below the selected profile's size.
+Adding a reader changes the plugin list and the detection observations,
+including nonmatches, so even unchanged captures can have new chain hashes.
+
 ## Specification references and test scope
 
 See `crates/product/research/catalog.json` for per-family primary specification URLs,
@@ -120,8 +131,9 @@ clause references where recorded, independently built fixtures, exact source has
 assertions and the normative-review status. A pending standard edition review must
 not be converted to reviewed merely because a URL or an upstream implementation
 exists. Protocol-specific external semantic adapters and native execution are not
-complete for every family. Direct framing fixtures cover 23 stream/datagram subsets;
-additional link cases and inherited cases live in the research catalog.
+complete for every family. The [framing inventory](../../crates/product/tests/fixtures/inventory.json)
+lists the direct stream and datagram fixtures. Link and inherited cases
+live in the research catalog.
 
 Field ranges refer to the current reconstructed message. Some metadata, such as
 counts or derived lengths, is computed from a range rather than a literal single

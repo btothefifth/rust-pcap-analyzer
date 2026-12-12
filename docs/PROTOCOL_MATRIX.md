@@ -69,6 +69,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `stp` | product | link | `stp` | no | `standard` |
 | `lldp` | product | link | no | no | `standard` |
 | `ieee802154` | product | link | `ieee802154` | no | `standard` |
+| `ptp` | product | udp, link | no | no | `standard` |
 | `iso_cotp` | depth, history | tcp | `iso_cotp` | yes | always |
 | `zigbee` | depth | framed unit | `zigbee` | no | always |
 

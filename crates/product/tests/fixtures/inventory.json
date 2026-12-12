@@ -78,6 +78,12 @@
     "feature": "extensions"
   },
   {
+    "protocol": "ptp",
+    "variant": "Ptp",
+    "transport": "udp",
+    "feature": "standard"
+  },
+  {
     "protocol": "bacnet_ip",
     "variant": "BacnetIp",
     "transport": "udp",

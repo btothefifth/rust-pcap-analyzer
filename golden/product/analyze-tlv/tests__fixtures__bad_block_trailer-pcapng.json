@@ -2,7 +2,7 @@
  "exit": 4,
  "stderr": "{\"error\":{\"code\":\"length_mismatch\",\"offset\":\"24\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}}\n",
  "stdout": {
-  "bytes": 2961,
-  "sha256": "dabc907b28defb1d68390cdd0000cd2ce9fcb70ee40e5dde4268562e04a08375"
+  "bytes": 2969,
+  "sha256": "d119379aa04fa9b6200f99ab314f758afc5ef8e9cb3f83552a025604eb87083a"
  }
 }

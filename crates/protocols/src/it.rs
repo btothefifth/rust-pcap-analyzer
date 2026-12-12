@@ -302,7 +302,42 @@ pub fn telnet(b: &[u8]) -> Result<Frame> {
     if n >= 3 {
         d = d.num("option", b[2], 2, 3);
     }
+    if b[1] == 250 {
+        d = d.num("iac_end", b[n - 1], n - 1, n);
+        if b[2] == 31 {
+            return naws(d, b);
+        }
+    }
     Ok(d)
+}
+
+// RFC 1073. The framer has checked IAC escaping. Keep each dimension's
+// original span even if a literal ff takes two wire octets.
+fn naws(mut frame: Frame, b: &[u8]) -> Result<Frame> {
+    let end = frame.consumed - 2;
+    let mut at = 3;
+    let mut values = [(0u16, 0, 0); 2];
+    for (value, start, stop) in &mut values {
+        *start = at;
+        for _ in 0..2 {
+            if at >= end {
+                frame.issues.push("telnet_naws_length_mismatch");
+                return Ok(frame);
+            }
+            *value = (*value << 8) | u16::from(b[at]);
+            at += if b[at] == 255 { 2 } else { 1 };
+        }
+        *stop = at;
+    }
+    if at != end {
+        frame.issues.push("telnet_naws_length_mismatch");
+        return Ok(frame);
+    }
+    for (name, (value, start, stop)) in ["window_width", "window_height"].into_iter().zip(values) {
+        frame = frame.num(name, value, start, stop);
+    }
+    frame.support = "implemented-partial";
+    Ok(frame)
 }
 
 mod sip;
@@ -323,7 +358,27 @@ pub fn pptp(b: &[u8]) -> Result<Frame> {
     if !(1..=15).contains(&ty) {
         return Err(bad("pptp_type", "unknown control message"));
     }
-    Ok(Frame::new(n)
+    let mut d = Frame::new(n)
         .num("control_type", ty, 8, 10)
-        .num("message_length", n as u64, 0, 2))
+        .num("message_length", n as u64, 0, 2)
+        .num("message_type", be16(b, 2), 2, 4)
+        .num("magic_cookie", be32(b, 4), 4, 8);
+    match (ty, n) {
+        (5, 16) | (6, 20) => {
+            d = d.num("echo_identifier", be32(b, 12), 12, 16);
+            if ty == 6 {
+                d = d
+                    .num("result_code", b[16], 16, 17)
+                    .num("error_code", b[17], 17, 18);
+                if be16(b, 18) != 0 || !matches!((b[16], b[17]), (1, 0) | (2, 1..=6)) {
+                    d.issues.push("pptp_echo_reply_fields_inconsistent");
+                    return Ok(d);
+                }
+            }
+            d.support = "implemented-partial";
+        }
+        (5 | 6, _) => d.issues.push("pptp_echo_length_mismatch"),
+        _ => d.issues.push("pptp_control_body_opaque"),
+    }
+    Ok(d)
 }

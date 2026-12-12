@@ -8,12 +8,11 @@ use pcap_evidence_stream::{analyze_reader, StreamConfig};
 
 pub(super) fn analyze(source: &[u8], profile: &str, format: EventFormat) -> Vec<u8> {
     let config = StreamConfig {
-        max_detectors: 64,
         max_source_bytes: 16 * 1024,
         window_packets: 16,
         max_plugin_events: 64,
         max_event_bytes: 65536,
-        ..StreamConfig::default()
+        ..registry::stream_config()
     };
     let registry = registry::registry(&config, profile).unwrap();
     let bytes = ByteBudget {

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from scripts.check_schemas import BY_DECODER, SCHEMAS
 from scripts.compare_instruments import configuration_frame, unit
-from scripts.compare_protocols import CASES
+from scripts.compare_protocols import CASES, COMPARED
 from scripts.compare_serial import bit
 from scripts.product_fixtures import (
     ber,
@@ -28,6 +28,7 @@ from tools.desktop.investigation.common import Problem
 from tools.evidence.containers import Reader
 from tools.evidence.index import ChainReader
 from tools.product.tlv import events
+from tools.research import cases as research_cases
 from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.native import require_binary, run
@@ -37,6 +38,7 @@ NETWORK = {
     "lldp",
     "bacnet_mstp",
     "ieee802154",
+    "ptp",
     "goose",
     "sampled_values",
     "ethercat",
@@ -50,7 +52,51 @@ NETWORK = {
 }
 
 
+STANDALONE = {
+    "iso_cotp": (
+        "0300 0019 14 e0 0000 1234 00 c0010a c105616c706861 c2020102",
+        (),
+        "source_reference",
+        "4660",
+        8,
+        10,
+    ),
+    "zigbee": (
+        "019c 2a 3412 efcdab8967452301 efbe 7516 0900 3412 7856 1e9a 41e0",
+        ("--fcs",),
+        "nwk_sequence",
+        "154",
+        24,
+        25,
+    ),
+}
+
+
 class ReferenceValues(unittest.TestCase):
+    def test_matrix_names_have_explicit_delivery_and_comparison_coverage(self):
+        matrix = (
+            (ROOT / "docs/PROTOCOL_MATRIX.md")
+            .read_text()
+            .split("<!-- BEGIN GENERATED: protocol matrix -->")[1]
+            .split("<!-- END GENERATED: protocol matrix -->")[0]
+        )
+        rows = [line.split("|") for line in matrix.splitlines() if line.startswith("| `")]
+        capture = {
+            row[1].strip(" `")
+            for row in rows
+            if {"stream", "product"} & set(row[2].strip().split(", "))
+        }
+        self.assertEqual({r[1].strip(" `") for r in rows} - capture, set(STANDALONE))
+        self.assertEqual(capture - COMPARED, {"melsec_3e"})
+        self.assertFalse(COMPARED - capture)
+        report = research_cases.audit(ROOT, required_families=capture)
+        self.assertEqual(report["findings"], [])
+        catalog = json.loads((ROOT / research_cases.CATALOG).read_bytes())
+        positive = {
+            c["family"] for c in catalog["cases"] if c["capture"] and c["kind"] == "conformance"
+        }
+        self.assertFalse(capture - positive)
+
     def test_radio_flags_must_be_bits(self):
         with self.assertRaises(Problem):
             bit("2")
@@ -116,7 +162,7 @@ class ProtocolDelivery(unittest.TestCase):
                 continue
             data = event["data"]
             version = data.get("decoder_version")
-            if event["protocol"] in {"bacnet_mstp", "ieee802154"}:
+            if event["protocol"] in {"bacnet_mstp", "ieee802154", "ptp"}:
                 self.assertEqual(version, "product-framing/3")
             if version in self.validators:
                 self.assertEqual(self.validators[version].errors(data), [])
@@ -390,6 +436,24 @@ class ProtocolDelivery(unittest.TestCase):
         self.assertEqual(values, ["18"])
         self.assertIn("cotp_segmented_tsdu_end_opaque", json.dumps(rows))
 
+    def test_standalone_matrix_rows_bind_exact_input_fields(self):
+        binary = require_binary(self, "pcap-depth")
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "unit"
+            for name, (wire, flags, key, value, start, end) in STANDALONE.items():
+                with self.subTest(protocol=name):
+                    raw = bytes.fromhex(wire)
+                    source.write_bytes(raw)
+                    row = json.loads(run(binary, "decode", name, source, *flags).stdout)
+                    self.assertEqual(row["source_sha256"], hashlib.sha256(raw).hexdigest())
+                    self.assertEqual(row["input_domain"], "standalone_protocol_unit_not_pcap")
+                    report = row["report"]
+                    self.assertEqual(report["protocol"], name)
+                    (f,) = [f for f in report["fields"] if f["name"] == key]
+                    self.assertEqual(
+                        (f["value"], int(f["start"]), int(f["end"])), (value, start, end)
+                    )
+
     def test_catalog_outputs(self):
         catalog = json.loads((ROOT / "crates/product/research/catalog.json").read_bytes())
         for case in catalog["cases"]:
@@ -401,7 +465,11 @@ class ProtocolDelivery(unittest.TestCase):
                 result = self.analyze(ROOT / capture["path"])
                 self.assertEqual(result[-1]["data"]["source_sha256"], capture["identity"]["sha256"])
                 if name in NETWORK or case["layer"] == "protocol_message":
-                    kind = "network.observed" if name in NETWORK else "protocol.message"
+                    kind = (
+                        "protocol.message"
+                        if case["layer"] == "protocol_message"
+                        else "network.observed"
+                    )
                     self.assertIn(name, {e["protocol"] for e in result if e["kind"] == kind})
 
     def synthetic(self, frames, link=1):
@@ -411,6 +479,20 @@ class ProtocolDelivery(unittest.TestCase):
 
     def test_reference_capture_projections(self):
         expected = {
+            "ptp": (1, "ptp.v2.sdr.origintimestamp.seconds", 4294967298),
+            "ftp": (4, "ftp.request.command", "SYST"),
+            "pop3": (5, "pop.response.indicator", "+OK"),
+            "imap": (4, "imap.request.command", "NOOP"),
+            "telnet": (7, "telnet.naws_subopt.width", 255),
+            "pptp": (5, "pptp.identifier", 0x1234ABCD),
+            "hart_ip": (7, "hart_ip.pt.rsp.pv", [-12.75]),
+            "fins_udp": (1, "omron.memory.address", 0x1234),
+            "fins_tcp": (6, "omron.memory.address.bits", 7),
+            "ads": (7, "ams.ads_devicestate", 0x3456),
+            "netflow9": (1, "cflow.octets", [2048, 251]),
+            "ipfix": (1, "cflow.packets", [4294967313, 3]),
+            "snmp": (4, "snmp.error_index", 2),
+            "bgp": (9, "bgp.route_refresh.afi", 2),
             "ieee802154": (1, "wpan.dst16", 0xABCD),
             "bacnet_mstp": (2, "bacapp.property_identifier", [85]),
             "s7": (7, "s7comm.param.pdu_length", 240),
@@ -451,6 +533,32 @@ class ProtocolDelivery(unittest.TestCase):
                 rows = case.project_events(self.synthetic(case.packets(), case.link), name)
                 frame, key, value = expected[name]
                 self.assertEqual(rows[frame][key], value)
+
+    def test_ptp_tlv_hash_and_nested_schema(self):
+        packet = bytearray(CASES["ptp"].packets()[1][:-2])
+        packet[16:18] = (52).to_bytes(2, "big")
+        packet += bytes.fromhex("4001 0004 61626364 0000")
+        (event,) = [
+            row
+            for row in self.synthetic([packet])
+            if row["kind"] == "network.observed" and row["protocol"] == "ptp"
+        ]
+        data = event["data"]
+        self.assertEqual(data["consumed"], "52")
+        (item,) = data["fields"]["ptp_tlvs"]
+        self.assertEqual(
+            item,
+            {
+                "type": 0x4001,
+                "length": 4,
+                "start": "44",
+                "value_start": "48",
+                "end": "52",
+                "value_sha256": hashlib.sha256(b"abcd").hexdigest(),
+            },
+        )
+        item.pop("value_sha256")
+        self.assertTrue(self.validators["product-framing/3"].errors(data))
 
     def test_vlan_spanning_tree_records_match_exact_bridge_and_instance_bytes(self):
         wire = CASES["stp"].packets()[-1]
