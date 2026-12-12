@@ -1,0 +1,144 @@
+# Export and replay a session
+
+`pcap-session` reads a published [index](../index/CONTRACT.md) or a pinned
+[rotation](../index/CHAIN.md). It needs the uncompressed original objects, or
+byte-identical copies, to export packets. Replay needs only the committed export.
+This is an offline tool. It does no remote reads.
+
+## Try the split Modbus request
+
+Run from the repository root with an empty scratch directory. The capture has
+one session. Frame 4 ends with the high byte of the read address and frame 5
+starts with the low byte.
+
+```sh
+cargo build --locked --offline --bin pcap-index --bin pcap-session
+root=$(mktemp -d)
+src=fixtures/semantics/modbus_fc23_split.pcap
+target/debug/pcap-index build "$src" "$root" --object-key fixture --object-version v1
+run=$(find "$root/runs" -mindepth 1 -maxdepth 1 -type d)
+id=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["identity"])' < "$run/sessions.ndjson")
+target/debug/pcap-session plan "$run" "$src" "$id"
+mkdir "$root/export"
+target/debug/pcap-session export-session "$run" "$src" "$root/export" "$id"
+target/debug/pcap-session replay-session "$root/export"
+target/debug/pcap-session audit-source "$run" "$src"
+```
+
+For a rotation, replace the run directory with the chain root and the source
+with the directory containing `1.pcap`, `2.pcap` and so on. Add
+`--chain DECLARATION --revision N` and the profile options used at ingest.
+Add `--cursor-sequence N` to resolve a particular committed prefix. Without it,
+the reader pins the current prefix of the named active revision. To reproduce an
+older result, retain the pinned receipts, artifacts and cursor history.
+
+Repeat `--session ID` for additional sessions in the same run or chain.
+`--with-predecessors` follows possible predecessor links through ledger cuts
+and gaps. It never asserts that two sessions are one connection.
+`--snapshot SHA256` records the enclosing investigation snapshot, if supplied.
+Replay requires the same value, including absence, or returns `snapshot_mismatch`.
+
+## What is verified
+
+The trusted inputs are the protected receipt and version-binding storage,
+the chain cursor history, and the committed export manifest. Hashes cannot
+authenticate an author or detect replacement of both evidence and its trust
+anchor. Keep that storage immutable. Access control belongs to the deployment.
+
+The [plan](../schemas/packet-retrieval-plan.v1.schema.json) gives half-open
+ranges, a version and validator per current location, and the total bytes
+requested. Adjacent ranges merge. `--coalesce-bytes N` allows a gap of at
+most N bytes between consecutive ranges. The plan reports the sum of those
+gaps in `overread_bytes`. Gap bytes have no evidentiary role.
+
+- Indexing binds the entire source digest to its object version. Selection
+  checks artifact hashes and uses the session frame lists. It scans session
+  records and pins each inspected member receipt, including intervening gaps.
+- Export checks the reported version, validator, range and length before
+  decoding. It verifies the hash of each complete selected record including
+  its header, and the file header or section and interface blocks it uses.
+  A successful manifest says `record_verified`. Other records can change
+  without affecting this check.
+- `audit-source` reads a whole standalone version in bounded chunks and compares
+  its digest. The library also exposes `source::audit` for a resolved member.
+
+A failed read, wrong version, validator mismatch or shifted or short response
+returns `source_read_failed` with its cause. Retry is safe. A confirmed
+length contradiction (`source_length_mismatch`) or changed record, metadata
+or audited source (`source_mismatch`) quarantines the original version under
+`ROOT/quarantine/`. Subsequent exports fail with `source_quarantined`.
+Audit does not clear the marker. An operator must resolve the discrepancy,
+audit the restored copy and decide whether to remove the marker.
+
+Rust callers can use `source::Local::register` for a migrated copy. The local
+validator is a caller-supplied opaque label. The adapter relies on immutable
+files and verifies the records read. Other implementations of `source::Store`
+must enforce conditional reads and report actual response metadata.
+
+## Files and coordinates
+
+Create an empty destination directory. Publication stages `session.pcapng`
+(or `session.pcap`) and [manifest.json](../schemas/session-export-manifest.v1.schema.json)
+without overwriting existing names. The manifest is linked last. A capture on
+its own is uncommitted. Replay checks the capture digest, size, packet count
+and physical interface assignments against the manifest.
+
+Packets appear once in member and record order, including original encapsulation
+and fragments. Each member-local section and interface gets its own physical
+PCAPNG interface with the original clock. `--format pcap-us` and `pcap-ns`
+require one link type and exact timestamp conversion. An absent timestamp
+returns `timestamp_absent` with the affected member and frame numbers.
+
+In the [replay](../schemas/session-replay.v1.schema.json), apply the following
+formula to a field span to read the byte range from its original object.
+
+```text
+first = record_offset + data_offset + packet_start
+past_last = first + (end - start)
+```
+
+Member zero denotes a standalone run. Chain members start at one. Packet
+references name the original member-local frame, object version, source digest,
+section, interface and record hash. The packet metadata describes the new
+container. Replay projections carry `projected_from` because their extended
+packet references differ from ordinary snapshot references.
+
+## How replay treats missing observations
+
+Replay assigns logical interfaces before IP reassembly and TCP tracking.
+VLANs, link interfaces and tunnel paths remain part of packet scope. A fresh
+internal section number isolates each reconstruction cut. Look up the
+logical and original section in the packet map.
+
+| Boundary | Effect within the packet scope |
+| --- | --- |
+| `member_boundary`, `sequence_gap` | Report the position. The TCP engine still determines actual missing sequence ranges. |
+| `midstream_start` | Allow reconstruction to continue. Separate requests and responses by the position of their last contributing packet. |
+| `chain_gap`, `time_reversal`, `session_link`, `cut_by_budget`, `fragment_unassigned`, `ambiguous_excluded` | Restart reconstruction and pairing. The missing length is unknown even if sequence numbers look contiguous. |
+
+Unassigned fragment candidates inside the session frame span are verified
+and compared with the known packet scope, addresses and IP protocol.
+An undecidable match conservatively interrupts reconstruction. Candidate
+fragments are never silently added as owned packets. Ambiguous ownership
+normally leaves a boundary. With `--include-ambiguous` each included
+`candidate_only` packet makes dependent fields, messages and transactions
+conditional. Their `conditional_on` lists name the original records.
+
+`analysis_scope` is `session_replay`. Replay uses the snapshot engine with its
+default profile. The report binds the manifest, engine version, format revision,
+profile, scope map, boundary list and candidate list. A selected replay can
+differ from a full run. Other traffic can evict a streaming window, advance a
+frame-based idle timeout or contribute competing observations. The golden
+checks exercise a window eviction between the two halves of the address.
+
+## Limits
+
+The defaults in `crates/export/src/lib.rs` allow 65,536 packet records,
+65,536 ranges, 1,024 candidate fragments and 65,536 metadata records per
+range index. Each of the fetched bytes, encoded capture and individual JSON
+documents has a 64 MiB default ceiling. The read budget includes metadata,
+candidate records and coalesced gaps across all selected members.
+These are logical limits. The export and replay paths hold multiple bounded
+representations in memory. They have no measured production throughput or
+resident-memory guarantee. Compressed sources require a separate ingest
+design with explicit original and derivative coordinates.

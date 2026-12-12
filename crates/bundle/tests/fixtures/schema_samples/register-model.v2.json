@@ -1,0 +1,38 @@
+{
+  "schema": "pcap-evidence.register-model.v2",
+  "maps": [
+    {
+      "identifier": "fc23-example",
+      "version": "1",
+      "server": {"address": "192.0.2.2", "port": 502},
+      "unit_id": 1,
+      "scope": {"capture_point": "*", "interface": "*", "vlans": "*", "tunnel_path": "*"},
+      "validity": "all_time",
+      "holding": [
+        {
+          "name": "counter", "address": 43981, "type": "u32",
+          "word_order": ["0", "1"], "swap_bytes_in_word": false,
+          "scale_numerator": "1", "scale_denominator": "1",
+          "offset_numerator": "0", "offset_denominator": "1",
+          "unit": "count"
+        },
+        {
+          "name": "setpoint", "address": 7, "type": "u16",
+          "word_order": ["0"], "swap_bytes_in_word": false,
+          "scale_numerator": "1", "scale_denominator": "10",
+          "offset_numerator": "0", "offset_denominator": "1",
+          "unit": "kPa"
+        }
+      ],
+      "input": [
+        {
+          "name": "sensor", "address": 7, "type": "i16",
+          "word_order": ["0"], "swap_bytes_in_word": false,
+          "scale_numerator": "1", "scale_denominator": "100",
+          "offset_numerator": "0", "offset_denominator": "1",
+          "unit": "kPa"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,780 @@
+{
+  "sessions": {
+    "target": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41000
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "S1",
+          "member": 1,
+          "frame": "1",
+          "record_offset": "60",
+          "record_length": 88,
+          "record_sha256": "321d1b970d83f27f9f1da8f4cc9580474110232761de83ec788fa83f3ad30cbe",
+          "data_offset": 28,
+          "packet_sha256": "467bd4efc1544ecfde22fe1f020069957ff8408ef3a08a3d6c95f74306892bb0",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000000000000",
+          "ticks": "1700000000000000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3"
+        },
+        {
+          "label": "S2",
+          "member": 1,
+          "frame": "2",
+          "record_offset": "148",
+          "record_length": 88,
+          "record_sha256": "b4d601878472bf6b913184983f3b513c249486e1bdf98babeb244d057644ca2f",
+          "data_offset": 28,
+          "packet_sha256": "dd0906025e80f660077787e46a0f660bbfb7d934e34c409b3d4964b6576c99c4",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000001000000",
+          "ticks": "1700000000001000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3"
+        },
+        {
+          "label": "S3",
+          "member": 1,
+          "frame": "3",
+          "record_offset": "236",
+          "record_length": 88,
+          "record_sha256": "a8b51eb9345bdf780cf65b06fd26d6fbc27e1c8a0b2c090bc57c9e7c4b07efe1",
+          "data_offset": 28,
+          "packet_sha256": "0c59d2c4e69b2842ee9ae38b94fab7e1f82b1ef4d3195e653a10bb9f83439e16",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000002000000",
+          "ticks": "1700000000002000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3"
+        },
+        {
+          "label": "Q42",
+          "member": 1,
+          "frame": "4",
+          "record_offset": "324",
+          "record_length": 108,
+          "record_sha256": "cfc439d20d7da033c3916f7939ee1355c837c2843ea2b35a6e8f0cea0a7cc5a7",
+          "data_offset": 28,
+          "packet_sha256": "81028287bd5bd67521854dc8712d45513d17a790ae5ee8c25200d7e85cd23d67",
+          "captured_length": 73,
+          "original_length": 73,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000003000000",
+          "ticks": "1700000000003000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3"
+        },
+        {
+          "label": "Q43a",
+          "member": 1,
+          "frame": "5",
+          "record_offset": "432",
+          "record_length": 96,
+          "record_sha256": "ce8c44d7c9755fabd2abcfed97d6e13a1114f2036258a37e47edca52f2167ce5",
+          "data_offset": 28,
+          "packet_sha256": "c31e16860659b7e61c31e7632465223097f42044061c2057a9e93acd8f77ed29",
+          "captured_length": 63,
+          "original_length": 63,
+          "section": 0,
+          "interface": 0,
+          "link_type": 1,
+          "timestamp_ns": "1700000000004000000",
+          "ticks": "1700000000004000",
+          "resolution": 6,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v1"
+          },
+          "source_sha256": "b21427f1618d213753ad1ae977d2dd8c5f3a9a31719850b1d3ad6e3cafde50b3"
+        },
+        {
+          "label": "Q43b",
+          "member": 3,
+          "frame": "1",
+          "record_offset": "92",
+          "record_length": 96,
+          "record_sha256": "06d71e60bc505b485701ca5dfa19b1c6cc4fbe8ada1c84dd6f22fd6275c4976d",
+          "data_offset": 28,
+          "packet_sha256": "7172f91499d45f838a23ab2678a04fb5f35b0bd42cd9be3147e735afd1898ab2",
+          "captured_length": 64,
+          "original_length": 64,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000006000123",
+          "ticks": "1700000000006000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v3"
+          },
+          "source_sha256": "97f930e192ec156156c64787a41d5c50e6eb8a8bff7859af71f392158d9abeeb"
+        },
+        {
+          "label": "A42",
+          "member": 3,
+          "frame": "2",
+          "record_offset": "188",
+          "record_length": 100,
+          "record_sha256": "7646726d920e0ae52fe0ac36f6f766f181b9b2d53a91df98ccb3c01ed6c6bed3",
+          "data_offset": 28,
+          "packet_sha256": "38281672d00046111ab64bbb6c97ddb0cf48ec20a25523d14d2fe83569236840",
+          "captured_length": 67,
+          "original_length": 67,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000007000123",
+          "ticks": "1700000000007000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v3"
+          },
+          "source_sha256": "97f930e192ec156156c64787a41d5c50e6eb8a8bff7859af71f392158d9abeeb"
+        }
+      ],
+      "fields": [
+        {
+          "name": "transaction_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 42,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 54,
+              "length": 2,
+              "hex": "002a",
+              "bytes_sha256": "587bae728805519c3542d21766295396bd01087b6c47765ae3cadbf679813bbe"
+            }
+          ]
+        },
+        {
+          "name": "protocol_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 0,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 56,
+              "length": 2,
+              "hex": "0000",
+              "bytes_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"
+            }
+          ]
+        },
+        {
+          "name": "length",
+          "role": "request",
+          "transaction": 42,
+          "value": 13,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 58,
+              "length": 2,
+              "hex": "000d",
+              "bytes_sha256": "a1f386a0ecb061b3c46a038616212779858ba7258b2eccb818a64986c97282da"
+            }
+          ]
+        },
+        {
+          "name": "unit_id",
+          "role": "request",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 60,
+              "length": 1,
+              "hex": "01",
+              "bytes_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "role": "request",
+          "transaction": 42,
+          "value": 23,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "17",
+              "bytes_sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"
+            }
+          ]
+        },
+        {
+          "name": "read_start_zero_based",
+          "role": "request",
+          "transaction": 42,
+          "value": 43981,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 62,
+              "length": 2,
+              "hex": "abcd",
+              "bytes_sha256": "123d4c7ef2d1600a1b3a0f6addc60a10f05a3495c9409f2ecbf4cc095d000a6b"
+            }
+          ]
+        },
+        {
+          "name": "read_quantity",
+          "role": "request",
+          "transaction": 42,
+          "value": 2,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 64,
+              "length": 2,
+              "hex": "0002",
+              "bytes_sha256": "fcf0a6c700dd13e274b6fba8deea8dd9b26e4eedde3495717cac8408c9c5177f"
+            }
+          ]
+        },
+        {
+          "name": "write_start_zero_based",
+          "role": "request",
+          "transaction": 42,
+          "value": 7,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 66,
+              "length": 2,
+              "hex": "0007",
+              "bytes_sha256": "2ecd8a6b7d2845546659ad4cf443533cf921b19dc81fa83934e83821b4dfdcb7"
+            }
+          ]
+        },
+        {
+          "name": "write_quantity",
+          "role": "request",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 68,
+              "length": 2,
+              "hex": "0001",
+              "bytes_sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2"
+            }
+          ]
+        },
+        {
+          "name": "byte_count",
+          "role": "request",
+          "transaction": 42,
+          "value": 2,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 70,
+              "length": 1,
+              "hex": "02",
+              "bytes_sha256": "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "request",
+          "transaction": 42,
+          "value": 39612,
+          "spans": [
+            {
+              "label": "Q42",
+              "member": 1,
+              "frame": "4",
+              "packet_offset": 71,
+              "length": 2,
+              "hex": "9abc",
+              "bytes_sha256": "4c2dec414d7a1b665913222a453d046cd653d28a1ed2751c940bb1fc4c0dbbd9"
+            }
+          ]
+        },
+        {
+          "name": "transaction_id",
+          "role": "request",
+          "transaction": 43,
+          "value": 43,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 54,
+              "length": 2,
+              "hex": "002b",
+              "bytes_sha256": "541232e2aa3f8edc67d9f9ea0c39d63311cda71c466343617fd9f6672ffd31a3"
+            }
+          ]
+        },
+        {
+          "name": "protocol_id",
+          "role": "request",
+          "transaction": 43,
+          "value": 0,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 56,
+              "length": 2,
+              "hex": "0000",
+              "bytes_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"
+            }
+          ]
+        },
+        {
+          "name": "length",
+          "role": "request",
+          "transaction": 43,
+          "value": 13,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 58,
+              "length": 2,
+              "hex": "000d",
+              "bytes_sha256": "a1f386a0ecb061b3c46a038616212779858ba7258b2eccb818a64986c97282da"
+            }
+          ]
+        },
+        {
+          "name": "unit_id",
+          "role": "request",
+          "transaction": 43,
+          "value": 1,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 60,
+              "length": 1,
+              "hex": "01",
+              "bytes_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "role": "request",
+          "transaction": 43,
+          "value": 23,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "17",
+              "bytes_sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"
+            }
+          ]
+        },
+        {
+          "name": "read_start_zero_based",
+          "role": "request",
+          "transaction": 43,
+          "value": 57005,
+          "spans": [
+            {
+              "label": "Q43a",
+              "member": 1,
+              "frame": "5",
+              "packet_offset": 62,
+              "length": 1,
+              "hex": "de",
+              "bytes_sha256": "7941cb07924fdc7b710e11d98d82850e89566e1c3cb980517ffe4b430f86dfd5"
+            },
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 54,
+              "length": 1,
+              "hex": "ad",
+              "bytes_sha256": "22adaf058a2cb668b15cb4c1f30e7cc720bbe38c146544169db35fbf630389c4"
+            }
+          ]
+        },
+        {
+          "name": "read_quantity",
+          "role": "request",
+          "transaction": 43,
+          "value": 2,
+          "spans": [
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 55,
+              "length": 2,
+              "hex": "0002",
+              "bytes_sha256": "fcf0a6c700dd13e274b6fba8deea8dd9b26e4eedde3495717cac8408c9c5177f"
+            }
+          ]
+        },
+        {
+          "name": "write_start_zero_based",
+          "role": "request",
+          "transaction": 43,
+          "value": 7,
+          "spans": [
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 57,
+              "length": 2,
+              "hex": "0007",
+              "bytes_sha256": "2ecd8a6b7d2845546659ad4cf443533cf921b19dc81fa83934e83821b4dfdcb7"
+            }
+          ]
+        },
+        {
+          "name": "write_quantity",
+          "role": "request",
+          "transaction": 43,
+          "value": 1,
+          "spans": [
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 59,
+              "length": 2,
+              "hex": "0001",
+              "bytes_sha256": "b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2"
+            }
+          ]
+        },
+        {
+          "name": "byte_count",
+          "role": "request",
+          "transaction": 43,
+          "value": 2,
+          "spans": [
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "02",
+              "bytes_sha256": "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "request",
+          "transaction": 43,
+          "value": 39612,
+          "spans": [
+            {
+              "label": "Q43b",
+              "member": 3,
+              "frame": "1",
+              "packet_offset": 62,
+              "length": 2,
+              "hex": "9abc",
+              "bytes_sha256": "4c2dec414d7a1b665913222a453d046cd653d28a1ed2751c940bb1fc4c0dbbd9"
+            }
+          ]
+        },
+        {
+          "name": "transaction_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 42,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 54,
+              "length": 2,
+              "hex": "002a",
+              "bytes_sha256": "587bae728805519c3542d21766295396bd01087b6c47765ae3cadbf679813bbe"
+            }
+          ]
+        },
+        {
+          "name": "protocol_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 0,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 56,
+              "length": 2,
+              "hex": "0000",
+              "bytes_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7"
+            }
+          ]
+        },
+        {
+          "name": "length",
+          "role": "response",
+          "transaction": 42,
+          "value": 7,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 58,
+              "length": 2,
+              "hex": "0007",
+              "bytes_sha256": "2ecd8a6b7d2845546659ad4cf443533cf921b19dc81fa83934e83821b4dfdcb7"
+            }
+          ]
+        },
+        {
+          "name": "unit_id",
+          "role": "response",
+          "transaction": 42,
+          "value": 1,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 60,
+              "length": 1,
+              "hex": "01",
+              "bytes_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+            }
+          ]
+        },
+        {
+          "name": "function",
+          "role": "response",
+          "transaction": 42,
+          "value": 23,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 61,
+              "length": 1,
+              "hex": "17",
+              "bytes_sha256": "8f11b05da785e43e713d03774c6bd3405d99cd3024af334ffd68db663aa37034"
+            }
+          ]
+        },
+        {
+          "name": "byte_count",
+          "role": "response",
+          "transaction": 42,
+          "value": 4,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 62,
+              "length": 1,
+              "hex": "04",
+              "bytes_sha256": "e52d9c508c502347344d8c07ad91cbd6068afc75ff6292f062a09ca381c89e71"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "response",
+          "transaction": 42,
+          "value": 4660,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 63,
+              "length": 2,
+              "hex": "1234",
+              "bytes_sha256": "3a103a4e5729ad68c02a678ae39accfbc0ae208096437401b7ceab63cca0622f"
+            }
+          ]
+        },
+        {
+          "name": "register_u16",
+          "role": "response",
+          "transaction": 42,
+          "value": 22136,
+          "spans": [
+            {
+              "label": "A42",
+              "member": 3,
+              "frame": "2",
+              "packet_offset": 65,
+              "length": 2,
+              "hex": "5678",
+              "bytes_sha256": "0bb404b255c8235d6d5113cc3e49262a99c374b16f16cd6bf2380052b091c876"
+            }
+          ]
+        }
+      ],
+      "birth_member": 1,
+      "birth_frame": "1",
+      "identity": "dfab343ade94ffbb12a194cd0978da1b5de689fe8224d4d39238307a9ac72bb1",
+      "first_timestamp_ns": "1700000000000000000",
+      "last_timestamp_ns": "1700000000007000123",
+      "resume_identity": "ea8c18261c6be6485b36c49839f3ebb6122bafd51c10da5d087ba9f3e576da12"
+    },
+    "pressure": {
+      "transport": "tcp",
+      "protocol": 6,
+      "scope": {
+        "section": 0,
+        "interface": 7,
+        "link_interface": null,
+        "vlans": [],
+        "tunnel_path": []
+      },
+      "initiator": {
+        "address": "192.0.2.1",
+        "port": 41001
+      },
+      "responder": {
+        "address": "192.0.2.2",
+        "port": 502
+      },
+      "packets": [
+        {
+          "label": "P",
+          "member": 2,
+          "frame": "1",
+          "record_offset": "92",
+          "record_length": 88,
+          "record_sha256": "0dd677b863f30571c2a77de2c00b84e75846bec0f1d1838fe300d4c7428d814b",
+          "data_offset": 28,
+          "packet_sha256": "ad575bcc0726beb5e682fe5543c6198a429b3f090174b560ac65154be9dcb3ae",
+          "captured_length": 54,
+          "original_length": 54,
+          "section": 0,
+          "interface": 1,
+          "link_type": 1,
+          "timestamp_ns": "1700000000005000123",
+          "ticks": "1700000000005000123",
+          "resolution": 9,
+          "offset_seconds": "0",
+          "object": {
+            "store": "local",
+            "key": "boundary.pcap",
+            "version": "v2"
+          },
+          "source_sha256": "703169d179c79a35c1a9895dc8670d66e57a5dbaaafd7e28cb77a40c4f54f6d6"
+        }
+      ],
+      "birth_member": 2,
+      "birth_frame": "1",
+      "identity": "0167dcc86290dc047300c172de409d834e5c0dd3b12d610018db086a598d1712",
+      "first_timestamp_ns": "1700000000005000123",
+      "last_timestamp_ns": "1700000000005000123"
+    }
+  },
+  "capture_point": "local",
+  "epoch": "57b9381e6ed927c46dea8a899ccf7beac45c2b98ed74c36f90135a4810313744"
+}

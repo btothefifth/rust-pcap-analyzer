@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.replay-job.v1",
+  "title": "Replay job envelope, v1",
+  "$comment": "The SHA-256 key covers only inputs in replay-key.v1 binary order. Snapshot identifies this request. Limits can only make the request fail. State and job ID are stored separately.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "snapshot", "key", "inputs", "limits"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.replay-job.v1"},
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "key": {"$ref": "#/$defs/hash"},
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_bytes", "timeout_ms"],
+      "properties": {
+        "max_bytes": {"$ref": "#/$defs/limit"},
+        "timeout_ms": {"$ref": "#/$defs/limit"}
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "revision", "header_sha256", "cursor_sequence", "receipts", "gaps", "executables", "profile_sha256", "maps", "with_predecessors", "include_ambiguous", "payload_bytes_omitted"],
+      "properties": {
+        "session": {"$ref": "#/$defs/hash"},
+        "revision": {"$ref": "#/$defs/ordinal"},
+        "header_sha256": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hash"}]},
+        "cursor_sequence": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/ordinal"}]},
+        "receipts": {"type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/pin"}},
+        "gaps": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/pin"}},
+        "executables": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pcap-bundle", "pcap-session"],
+          "properties": {
+            "pcap-bundle": {"$ref": "#/$defs/hash"},
+            "pcap-session": {"$ref": "#/$defs/hash"}
+          }
+        },
+        "profile_sha256": {"$ref": "#/$defs/hash"},
+        "maps": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/map"}},
+        "with_predecessors": {"type": "boolean"},
+        "include_ambiguous": {"type": "boolean"},
+        "payload_bytes_omitted": {"type": "boolean"}
+      },
+      "if": {"properties": {"header_sha256": {"type": "null"}}},
+      "then": {
+        "properties": {
+          "cursor_sequence": {"type": "null"},
+          "revision": {"const": "1"},
+          "receipts": {"maxItems": 1, "items": {"properties": {"member": {"const": 0}}}},
+          "gaps": {"maxItems": 0}
+        }
+      },
+      "else": {
+        "properties": {
+          "cursor_sequence": {"$ref": "#/$defs/ordinal"},
+          "receipts": {"items": {"properties": {"member": {"minimum": 1}}}},
+          "gaps": {"items": {"properties": {"member": {"minimum": 1}}}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "limit": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+    "ordinal": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "pin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["member", "sha256"],
+      "properties": {
+        "member": {"type": "integer", "minimum": 0, "maximum": 64},
+        "sha256": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "map": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "version": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "sha256": {"$ref": "#/$defs/hash"}
+      }
+    }
+  }
+}

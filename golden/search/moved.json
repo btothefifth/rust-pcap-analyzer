@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.locator-mapping.v1\",\"original\":{\"store\":\"local\",\"key\":\"rotation\",\"version\":\"1\"},\"destination\":{\"store\":\"archive\",\"key\":\"capture\",\"version\":\"v2\"},\"bytes\":\"313\",\"source_sha256\":\"e02551d8fc22609bd64cec07c7f70c1b9722b2295cc0b1c3ad00140349571e77\",\"migration_manifest_sha256\":\"503058c793708a8bba9c11a7cb737a017c7ffe93dd2dcde5701088193d43381c\"}\n"
+}

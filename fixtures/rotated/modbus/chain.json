@@ -1,0 +1,61 @@
+{
+  "schema": "pcap-evidence.capture-chain.v1",
+  "header": {
+    "capture_point": "local",
+    "epoch": "a1e4e0d487cf0906f02984a86ca5de1b09f1db5ff392d971d07140c2e07fcda0",
+    "interfaces": [
+      {
+        "id": 7,
+        "link_type": 1,
+        "name": null
+      },
+      {
+        "id": 8,
+        "link_type": 1,
+        "name": null
+      }
+    ],
+    "sha256": "3ceaaabde12f4378f3ea0181fcc0ba68f76db22eec61cf0139d8fe386489e139"
+  },
+  "members": [
+    {
+      "sequence": 1,
+      "object": {
+        "store": "local",
+        "key": "modbus.pcap",
+        "version": "v1"
+      },
+      "expected_sha256": "31d5702a69b87f5c5299a6e758a4dca459fb163744a9f7e399bd126a075614ce",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 7
+        }
+      ],
+      "sha256": "6db7626f2a147d79553ce2ddbd22e96d545477755893e04728f830b00ebe165a"
+    },
+    {
+      "sequence": 2,
+      "object": {
+        "store": "local",
+        "key": "modbus.pcap",
+        "version": "v2"
+      },
+      "expected_sha256": "2f3a6ae7405c87da42360b5718a91c505a1e1ce9e6bb3c73a2ac222e4255854f",
+      "mappings": [
+        {
+          "section": 0,
+          "interface": 0,
+          "logical": 8
+        },
+        {
+          "section": 0,
+          "interface": 1,
+          "logical": 7
+        }
+      ],
+      "sha256": "da86974e13b9af28df07c105651deba30ac9a75eff3b7e613463646170f3b19c"
+    }
+  ]
+}

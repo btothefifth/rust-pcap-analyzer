@@ -517,6 +517,11 @@
       "sha256": "35e2c8a67aeb11af064c2d3ad659d5ff8a81f9a4400d04900dcf6c930e16544b"
     },
     {
+      "path": "dnp3_iin_split.pcap",
+      "bytes": 488,
+      "sha256": "3750cd0f0c6bf931f1a74ab27a138731d1cb85b1742279c6332d83ee5ef9df68"
+    },
+    {
       "path": "iec104_session.pcap",
       "bytes": 1405,
       "sha256": "4fd83f1d211ba59cff56a73d0cabb2996d4cead2eeb229086c849e830444c337"

@@ -105,7 +105,7 @@ pub enum Value {
     RelativeMilliseconds16(u16),
 }
 impl Value {
-    fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Unsigned(_) => "unsigned",
             Self::Signed(_) => "signed",
@@ -117,7 +117,7 @@ impl Value {
             Self::RelativeMilliseconds16(_) => "relative_milliseconds_16_unresolved",
         }
     }
-    fn json(&self) -> Json {
+    pub fn json(&self) -> Json {
         match self {
             Self::Unsigned(n) | Self::Milliseconds48(n) => n.to_string().into(),
             Self::Signed(n) => n.to_string().into(),
