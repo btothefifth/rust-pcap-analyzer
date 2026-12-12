@@ -26,6 +26,27 @@ available. That mode supplies record/packet/clock inspection, not Rust protocol
 analysis. Native failure never silently falls back. Add `--tshark /trusted/tshark`
 only to authorize that local executable as a separately attributed comparison tool.
 
+## Explore sessions across files
+
+In **Investigator**, import captures or declarations and choose **Refresh
+snapshot**. **Session explorer** starts with the most recent sessions.
+Enter an endpoint IP, a port or both. When both are set they must belong
+to the same endpoint. Choose a transport or a minimum frame count and
+press Enter in a field or choose **Search sessions**.
+
+Group by transport, responder port, address or TCP close state. Select a
+group to inspect its sessions and **Back to groups** to return to that
+page. Each bar shows the group's share of all sessions in the snapshot.
+The coverage strip reports missing timestamps and gaps across the full
+snapshot. A gap can hide traffic even when the filter returns nothing.
+
+Use **Open session** to check the source records and follow fields to
+their bytes. The input identifier distinguishes identical traffic at
+different capture points. **Exact capture scope** keeps the original
+[tuple, time and interface workflow](INVESTIGATOR.md#find-each-session).
+See the [query guide](../search/SESSION_QUERIES.md) for the desktop
+limits and corresponding CLI requests.
+
 ## Inspect packets
 
 The capture library shows up to 200 filenames per page. The filename filter

@@ -1,5 +1,6 @@
 import {observationPanel, sensorPanel, baselinePanel} from './investigation-tools.mjs';
 import {questionPanel} from './questions.mjs';
+import {explorerRows, sessionFilters} from './session-explorer.mjs';
 import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
 // Only Refresh adopts a new snapshot while this view is open.
@@ -138,7 +139,9 @@ export async function investigator(main, binding) {
   const results = el('div');
   const selected = el('div');
   const unassigned = el('div');
-  const filters = searchControls();
+  const scope = searchControls();
+  const explorer = sessionFilters();
+  let filters = explorer;
   let snapshot = null;
   let catalogInputs = [];
   let page = 0;
@@ -214,7 +217,18 @@ export async function investigator(main, binding) {
     }
   }
 
-  async function search(selectors, cursors = []) {
+  function scopeRows(sessions, guard) {
+    return sessions.map(row => {
+      verifyWorkspaceLink(row.link, snapshot, row.input, row.identity);
+      return el('div', {class: 'ws-result'},
+        el('div', {}, el('code', {title: row.identity}, row.identity.slice(0, 20) + '…'),
+          el('small', {}, 'Members ', row.members.join(', '), ' · ', row.frame_count, ' frames'),
+          el('small', {}, row.first_timestamp_ns ?? 'Unknown', ' – ', row.last_timestamp_ns ?? 'Unknown', ' ns')),
+        button('Open session', () => openSession(row, guard), {'data-session': row.identity}));
+    });
+  }
+
+  async function search(selectors, cursors = [], parent = null) {
     current();
     resetResults();
     const request = page;
@@ -226,29 +240,38 @@ export async function investigator(main, binding) {
     try {
       const args = {snapshot, ...selectors};
       if (cursors.length) args.cursor = cursors.at(-1);
-      const data = await workspaceRequest(binding, 'query', args, guard);
+      const indexed = filters === explorer;
+      const data = await workspaceRequest(binding, indexed ? 'search-sessions' : 'query', args, guard);
       guard();
-      const rows = data.sessions.map(row => {
-        verifyWorkspaceLink(row.link, snapshot, row.input, row.identity);
-        return el('div', {class: 'ws-result'},
-          el('div', {}, el('code', {title: row.identity}, row.identity.slice(0, 20) + '…'),
-            el('small', {}, 'Members ', row.members.join(', '), ' · ', row.frame_count, ' frames'),
-            el('small', {}, row.first_timestamp_ns ?? 'Unknown', ' – ', row.last_timestamp_ns ?? 'Unknown', ' ns')),
-          button('Open session', () => openSession(row, guard), {'data-session': row.identity}));
-      });
+      const drill = (value, name) => {
+        guard();
+        return search({where: {and: [selectors.where, {[selectors.group_by]: value}]},
+          limit: selectors.limit, sort: {field: 'first_ns', direction: 'desc'}}, [],
+          {name, selectors, cursors});
+      };
+      if (indexed && !data.group_by) {
+        for (const row of data.rows) verifyWorkspaceLink(row.link, snapshot, row.input, row.session);
+      }
+      const rows = indexed
+        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill)
+        : scopeRows(data.sessions, guard);
       const paging = el('div', {class: 'ws-actions'});
+      if (parent) paging.append(button('← Back to groups', () => {
+        guard();
+        return search(parent.selectors, parent.cursors);
+      }));
       if (cursors.length) paging.append(button('Previous page', () => {
         guard();
-        return search(selectors, cursors.slice(0, -1));
+        return search(selectors, cursors.slice(0, -1), parent);
       }));
       if (data.next_cursor) paging.append(button('Next page', () => {
         guard();
-        return search(selectors, [...cursors, data.next_cursor]);
+        return search(selectors, [...cursors, data.next_cursor], parent);
       }));
-      results.replaceChildren(panel('Sessions', 'Page ' + (cursors.length + 1)),
-        ...rows, paging);
-      if (!rows.length) results.append(el('p', {class: 'tx-note'}, 'No matching sessions on this page.'));
-      if (data.pending.length) results.append(el('details', {class: 'ws-section tx-caution', open: true},
+      const title = parent ? 'Sessions · ' + parent.name : data.group_by ? 'Session groups' : 'Sessions';
+      results.replaceChildren(panel(title, 'Page ' + (cursors.length + 1)), ...rows, paging);
+      if (!(indexed ? data.rows : rows).length) results.append(el('p', {class: 'tx-note'}, 'No matching sessions on this page.'));
+      if (data.pending?.length) results.append(el('details', {class: 'ws-section tx-caution', open: true},
         el('summary', {}, 'Pending projections · incomplete results'), jsonPreview(data.pending)));
     } catch (error) {
       guard();
@@ -293,7 +316,7 @@ export async function investigator(main, binding) {
     unassigned.replaceChildren();
     pin.replaceChildren(snapshot ? el('code', {}, snapshot)
       : el('span', {}, 'Import a capture and refresh to start searching.'));
-    submit.disabled = !snapshot;
+    submit.disabled = clear.disabled = !snapshot;
     if (snapshot) {
       await submitQuery();
       current();
@@ -374,8 +397,37 @@ export async function investigator(main, binding) {
     }
   });
   const submit = button('Search sessions', submitQuery, {class: 'primary'});
-  filters.controls.addEventListener('input', () => {
+  const filterArea = el('div');
+  const browse = button('Session explorer', () => switchMode(explorer));
+  const exact = button('Exact capture scope', () => switchMode(scope));
+  const clear = button('Reset filters', () => {
+    current();
+    explorer.reset();
+    return submitQuery();
+  });
+  function displayMode() {
+    const indexed = filters === explorer;
+    browse.setAttribute('aria-pressed', String(indexed));
+    exact.setAttribute('aria-pressed', String(!indexed));
+    filterArea.replaceChildren(filters.controls, el('div', {class: 'ws-actions'},
+      indexed ? clear : null, submit));
+  }
+  function switchMode(mode) {
+    current();
+    if (mode === filters) return;
+    filters = mode;
+    displayMode();
+    return submitQuery();
+  }
+  displayMode();
+  filterArea.addEventListener('input', () => {
     if (document.querySelector('#investigator') === workspace) resetResults();
+  });
+  filterArea.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+      event.preventDefault();
+      return submitQuery();
+    }
   });
   ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
   workspace.append(panel('Local inputs', 'OFFLINE'),
@@ -384,7 +436,8 @@ export async function investigator(main, binding) {
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
     panel('Investigation snapshot', 'SHA-256'), pin,
     ...snapshotPanels.map(view => view.root),
-    el('section', {class: 'ws-section'}, filters.controls, el('div', {class: 'ws-actions'}, submit)),
+    el('section', {class: 'ws-section', id: 'ws-explorer'},
+      el('div', {class: 'explorer-modes', role: 'group', 'aria-label': 'Session search mode'}, browse, exact), filterArea),
     results, selected, unassigned);
   clearSelection();
   try {
