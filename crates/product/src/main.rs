@@ -12,7 +12,7 @@ use pcap_evidence_product::{
     protocols::Protocol,
     registry, Result,
 };
-use pcap_evidence_stream::StreamConfig;
+use pcap_evidence_stream::{EventSink, StreamConfig};
 use std::{
     fs::File,
     io::{self, BufWriter, Write},
@@ -32,14 +32,19 @@ USAGE: pcap-product analyze CAPTURE [--profile it-light|it-full|ics-core|ics-ful
    (--filter BPF | --all-packets) [--snaplen BYTES] [--buffer-mib N]
    [--profile PROFILE] [--max-packets N] [--max-source-bytes N] [--max-output-bytes N]
    [--window-packets N] [--window-bytes N] [--idle-frames N] [--idle-ns N]
-   [--strict-checksums]
+   [--strict-checksums] [--flush-records]
+ pcap-product preview LIVE_DIR [--profile PROFILE] [--max-packets N]
+   [--max-source-bytes N] [--max-output-bytes N] [analysis window and protocol options]
  pcap-product registry
  pcap-product --version
+For prompt preview of quiet sessions, start live with --flush-records.
+Repeat the analysis options for each preview. All rows, including preview.end, are provisional.
 Live mode requires a local dumpcap installation. Full-history reconstruction is NOT claimed.
 ";
 struct Args {
     path: PathBuf,
     live: Option<live::Options>,
+    preview: bool,
     output: Option<PathBuf>,
     profile: String,
     format: EventFormat,
@@ -50,26 +55,42 @@ struct Args {
     overlay: overlay::Options,
     interpretations: Option<PathBuf>,
 }
+impl Args {
+    fn product<'a>(&self, inner: &'a mut dyn EventSink) -> ProductSink<'a> {
+        ProductSink {
+            inner,
+            packets: 0,
+            maximum: self.max_packets,
+            profile: self.profile.clone(),
+            emitted: 0,
+        }
+    }
+}
 fn args(v: &[String]) -> Result<Args> {
-    if v.len() < 2 || !matches!(v[0].as_str(), "analyze" | "live") {
+    if v.len() < 2 || !matches!(v[0].as_str(), "analyze" | "live" | "preview") {
         return Err(usage(
-            "expected analyze CAPTURE or live NEW_DIR; see --help",
+            "expected analyze CAPTURE, live NEW_DIR or preview LIVE_DIR; see --help",
         ));
     }
     let mut a = Args {
         path: PathBuf::from(&v[1]),
         live: (v[0] == "live").then(live::Options::default),
+        preview: v[0] == "preview",
         output: None,
         profile: "ics-full".into(),
         format: EventFormat::Ndjson,
         run: "analysis".into(),
-        max_packets: if v[0] == "live" { 100_000 } else { u64::MAX },
+        max_packets: if v[0] == "analyze" { u64::MAX } else { 100_000 },
         // AD-9: no default above 1 GiB; `--max-output-bytes` raises it.
         max_output: 1024 * 1024 * 1024,
         c: StreamConfig::default(),
         overlay: Default::default(),
         interpretations: None,
     };
+    if a.preview {
+        a.c.max_source_bytes = 16 * 1024 * 1024;
+        a.max_output = 64 * 1024 * 1024;
+    }
     a.c.max_detectors = 64;
     let mut i = 2;
     let mut seen = std::collections::BTreeSet::new();
@@ -83,7 +104,11 @@ fn args(v: &[String]) -> Result<Args> {
         if !first && !cli_options::REPEATABLE.contains(&flag) {
             return Err(usage("duplicate option"));
         }
-        let switch = (a.live.is_some() && matches!(flag, "--allow-live-capture" | "--all-packets"))
+        let switch = (a.live.is_some()
+            && matches!(
+                flag,
+                "--allow-live-capture" | "--all-packets" | "--flush-records"
+            ))
             || matches!(
                 flag,
                 "--include-payload" | "--evidence" | "--strict-checksums" | "--allow-port-hints"
@@ -173,13 +198,7 @@ fn analyze(a: &Args, w: &mut dyn Write) -> Result<Option<String>> {
     };
     a.format
         .write(&mut writer, a.run.clone(), a.c.max_event_bytes, |sink| {
-            let mut product = ProductSink {
-                inner: sink,
-                packets: 0,
-                maximum: a.max_packets,
-                profile: a.profile.clone(),
-                emitted: 0,
-            };
+            let mut product = a.product(sink);
             let (_, report) = a.overlay.analyze(input, a.c.clone(), &r, &mut product)?;
             document = report;
             Ok(())
@@ -271,6 +290,7 @@ fn main() -> ExitCode {
     }
     let result = args(&v).and_then(|a| match &a.live {
         Some(live) => live.capture(&a),
+        None if a.preview => live::preview::show(&a),
         None => publish(&a),
     });
     match result {

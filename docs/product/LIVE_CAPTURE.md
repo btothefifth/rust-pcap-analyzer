@@ -46,6 +46,41 @@ filesystem overhead. The first provider stop condition ends recording.
 Hitting a byte limit during analysis fails the run. It does not seal a
 truncated file. Disk latency and analysis can delay completion.
 
+## Inspect a quiet session
+
+For a short TCP exchange, the analyzer may hold the application events
+until the TCP window closes. To inspect it sooner, add `--flush-records`
+when starting `live`. In another terminal, repeat the profile, protocol and
+window options you want to use for this reading.
+
+```sh
+target/debug/pcap-product preview observation --profile it-full \
+  --max-packets 1000 --max-source-bytes 8388608 --max-output-bytes 16777216
+```
+
+`preview` opens the uncommitted `capture.pcapng.partial` read-only. It
+takes the current file length once and replays that prefix in its own
+process. Only this reader closes its windows at the end of the prefix.
+Each invocation starts over, so use it on demand. The defaults are
+16 MiB of input, 100,000 packets, 64 MiB of output and the `ics-full`
+profile. The recorder's settings are independent. Flushing each record
+bypasses a 64 KiB output buffer and can increase write overhead. It cannot
+force the provider or OS to deliver packets sooner.
+
+Every stdout line has schema `pcap-evidence.live-preview.v1` and
+`provisional: true`. The `data` of a `preview.event` is the corresponding
+analysis event, including its sequence number and packet spans. A successful
+read ends with `preview.end` containing the prefix SHA-256, length, packet
+and event counts and statistics seen so far. It never emits
+`capture.complete`. A partial block, an empty source or a limit can fail
+the read. Discard the result on any error or missing end marker and retry
+once more records are available. The file can disappear at publication.
+
+Even a successful preview can change. A later request can reuse a transaction
+ID, or the provider can fail and discard the run. Keep preview references
+within that single reading. Use the committed files for evidence, indexing
+and replay.
+
 ## What a reader can trust
 
 The provider owns the interface. Its PCAPNG stream enters the same record
@@ -145,7 +180,9 @@ timeout 26 unshare --user --map-root-user --net sh -ec '
 ```
 
 The check generates a local DNS observation, excludes a separate datagram,
-then verifies a Modbus request and response on local sockets. It checks
-event visibility before the receipt, exact file replay and index reopening.
+then verifies a Modbus request and response on local sockets. It checks a quiet
+preview before additional UDP packets advance the TCP window, verifies the
+preview digest against the final capture prefix and checks the ordinary
+event stream before the receipt, exact file replay and index reopening.
 The result applies to those inputs and that provider. It does not measure
 sustained deployment throughput or other operating systems.

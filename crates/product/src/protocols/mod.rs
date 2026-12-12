@@ -193,6 +193,7 @@ impl Protocol {
             | Self::Profinet
             | Self::Goose
             | Self::SampledValues
+            | Self::Stp
             | Self::Lldp => "product-framing/3",
             _ => "product-framing/2",
         }
@@ -200,7 +201,9 @@ impl Protocol {
     /// Maximum implemented support. Each message reports what it decoded.
     pub fn support(self) -> &'static str {
         match self {
-            Self::BacnetIp
+            Self::Stp
+            | Self::Powerlink
+            | Self::BacnetIp
             | Self::Enip
             | Self::S7
             | Self::Snmp

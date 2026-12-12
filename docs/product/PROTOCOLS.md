@@ -108,9 +108,9 @@ and normative all-variation conformance are not claimed.
 | [c37118](INDUSTRIAL_FIELDS.md) | TCP, UDP | Synchrophasor time quality, CRC, commands, header digests and CFG-1/2 device layouts | Measurement scaling and CFG-3 content remain open |
 | [ethercat](FIELDBUS_FIELDS.md) | EtherType 0x88a4 | Ordered commands, addressing, flags, IRQ and working counters | No process image or device state |
 | [profinet_rt](FIELDBUS_FIELDS.md) | EtherType 0x8892 | Cyclic status, DCP discovery, selectors, parameters and control responses | No complete IRT, configuration or device model |
-| powerlink | EtherType 0x88ab | Minimal message-type/node envelope | Metadata only; no complete cyclic/control payload validation |
+| powerlink | EtherType 0x88ab | [SoC, PReq/PRes, SoA and ASnd control fields](FIELDBUS_FIELDS.md#powerlink) | PDO mapping, service payloads and clock synchronization unknown |
 | [lldp](MQTT_LLDP.md) | EtherType 0x88cc | Mandatory TLVs, names, capabilities and management addresses | No topology inference |
-| stp | 802.3 LLC | Config/TCN/RSTP bounded BPDU fields | No MSTP or bridge topology/state simulation |
+| stp | 802.3 LLC | [Config, TCN, RSTP and MSTP with CIST and ordered MSTIs](FIELDBUS_FIELDS.md#spanning-tree) | No bridge topology or state simulation |
 
 ## Specification references and test scope
 

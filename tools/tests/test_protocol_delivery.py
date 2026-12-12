@@ -145,6 +145,8 @@ class ProtocolDelivery(unittest.TestCase):
 
     def test_reference_capture_projections(self):
         expected = {
+            "stp": (4, "mstp.msti.msti_id", [1, 2]),
+            "powerlink": (2, "epl.preq.size", 4),
             "tftp": (1, "tftp.option.value", [1024, 3, 0, 12]),
             "c37118": (1, "synphasor.idcode_data_source", [37, 22]),
             "dns": (2, "dns.resp.ttl", [30, 60]),
@@ -179,6 +181,47 @@ class ProtocolDelivery(unittest.TestCase):
                 rows = case.project_events(self.synthetic(case.packets()), name)
                 frame, key, value = expected[name]
                 self.assertEqual(rows[frame][key], value)
+
+    def test_vlan_spanning_tree_records_match_exact_bridge_and_instance_bytes(self):
+        wire = CASES["stp"].packets()[-1]
+        (event,) = [
+            e
+            for e in self.synthetic([wire])
+            if e["protocol"] == "stp" and e["kind"] == "network.observed"
+        ]
+        (span,) = event["evidence"]["spans"]
+        self.assertEqual(int(span["packet_start"]), 21)
+        bpdu = wire[21:]
+        data = event["data"]
+        f = data["fields"]
+        self.assertEqual(f["cist_regional_root_id"], "8000020000000002")
+        self.assertEqual(f["cist_bridge_id"], "90000200000000aa")
+        self.assertEqual(
+            f["mst_configuration_name_sha256"], hashlib.sha256(bpdu[39:71]).hexdigest()
+        )
+        for i, instance in enumerate(f["mst_instances"]):
+            self.assertEqual(
+                (int(instance["start"]), int(instance["end"])), (102 + 16 * i, 118 + 16 * i)
+            )
+            raw = {
+                r["name"]: bpdu[int(r["start"]) : int(r["end"])] for r in instance["field_ranges"]
+            }
+            self.assertEqual(raw["regional_root_id"].hex(), instance["regional_root_id"])
+            self.assertEqual(
+                int.from_bytes(raw["internal_root_path_cost"], "big"),
+                instance["internal_root_path_cost"],
+            )
+        for key, value in [
+            ("mstid", 4096),
+            ("regional_root_id", "abc"),
+            ("master", 0),
+            ("device_effect_established", True),
+            ("field_ranges", "wrong"),
+        ]:
+            with self.subTest(key=key):
+                changed = json.loads(json.dumps(data))
+                changed["fields"]["mst_instances"][0][key] = value
+                self.assertTrue(self.validators[changed["decoder_version"]].errors(changed))
 
     def test_configuration_over_tcp_keeps_the_same_fields_and_original_device_spans(self):
         frame = configuration_frame()

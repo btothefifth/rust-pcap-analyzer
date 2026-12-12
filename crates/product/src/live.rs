@@ -1,8 +1,9 @@
 //! Record and analyze one finite local capture. Only receipt.json commits a run.
+pub(super) mod preview;
 mod provider;
 mod recording;
 
-use crate::{Args, EventFormat, ProductSink};
+use crate::{Args, EventFormat};
 use pcap_evidence_core::{
     cli::usage,
     hex,
@@ -14,11 +15,12 @@ use pcap_evidence_product::registry;
 use pcap_evidence_stream::{runner::analyze_with_records, NdjsonSink};
 use std::{
     fs::DirBuilder,
-    io::{BufReader, LineWriter, Write},
+    io::{BufReader, BufWriter, LineWriter, Write},
 };
 
 pub(super) struct Options {
     allowed: bool,
+    flush_records: bool,
     interface: String,
     seconds: u64,
     filter: Option<String>,
@@ -31,6 +33,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             allowed: false,
+            flush_records: false,
             interface: String::new(),
             seconds: 0,
             filter: None,
@@ -47,6 +50,7 @@ impl Options {
             "--allow-live-capture" => self.allowed = true,
             "--interface" => self.interface = value.into(),
             "--filter" => self.filter = Some(value.into()),
+            "--flush-records" => self.flush_records = true,
             "--all-packets" => self.all = true,
             "--duration" => self.seconds = value.parse().map_err(|_| usage("invalid duration"))?,
             "--snaplen" => self.snaplen = value.parse().map_err(|_| usage("invalid snaplen"))?,
@@ -114,19 +118,16 @@ impl Options {
             }
         })?;
         let mut files = Staged::new(&args.path)?;
-        let mut capture = recording::Recording::new(files.create("capture.pcapng")?);
+        let mut capture = recording::Recording::new(BufWriter::with_capacity(
+            if self.flush_records { 0 } else { 65536 },
+            files.create("capture.pcapng")?,
+        ));
         let output = ByteBudget {
             inner: LineWriter::new(files.create("events.ndjson")?),
             remaining: args.max_output,
         };
         let mut events = NdjsonSink::new(output, args.run.clone(), args.c.max_event_bytes)?;
-        let mut product = ProductSink {
-            inner: &mut events,
-            packets: 0,
-            maximum: args.max_packets,
-            profile: args.profile.clone(),
-            emitted: 0,
-        };
+        let mut product = args.product(&mut events);
         let provider = provider::start(self, args.max_packets)?;
         let summary = analyze_with_records(
             BufReader::with_capacity(65536, provider),

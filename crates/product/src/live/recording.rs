@@ -3,10 +3,10 @@ use pcap_evidence_core::{
     json::Json,
     Error, ErrorCode, Result,
 };
-use std::io::{BufWriter, Write};
+use std::io::Write;
 
 pub(super) struct Recording<W: Write> {
-    raw: BufWriter<W>,
+    raw: W,
     interface: Option<Interface>,
     last_stats: Option<u64>,
     counters: [Option<u64>; 5],
@@ -17,7 +17,7 @@ pub(super) struct Recording<W: Write> {
 impl<W: Write> Recording<W> {
     pub(super) fn new(writer: W) -> Self {
         Self {
-            raw: BufWriter::with_capacity(65536, writer),
+            raw: writer,
             interface: None,
             last_stats: None,
             counters: [None; 5],

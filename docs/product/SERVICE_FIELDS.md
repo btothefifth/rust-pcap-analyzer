@@ -12,7 +12,7 @@ treat an object as a scalar.
   [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md),
   [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
   [synchrophasors](INDUSTRIAL_FIELDS.md),
-  [EtherCAT and PROFINET](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
+  [EtherCAT, PROFINET and STP](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
   [MQTT and LLDP](MQTT_LLDP.md), [SIP](SIP.md), and [RTP and RTCP](RTP_FIELDS.md). For example, current CIP symbolic
   segments report their lengths and digests. A reader expecting symbol
   bytes must update its projection.
@@ -73,6 +73,8 @@ leaving automatic detection in the reference reader untested.
 | BACnet/IP, EtherNet/IP with CIP, OPC UA TCP | 174 |
 | SIP, MQTT, SMB2, RTP with RTCP, LLDP | 47 |
 | GOOSE, sampled values, PROFINET DCP, EtherCAT | 32 |
+| STP, including rapid and multiple spanning tree | 52 |
+| POWERLINK | 29 |
 
 The [source of the comparisons](../../scripts/compare_protocols.py) lists
 the profiles. It runs separately from the portable acceptance suite, which
