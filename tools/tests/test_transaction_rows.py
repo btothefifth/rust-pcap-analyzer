@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.desktop.investigation import case_writer, drilldown, job_key, transaction_rows
 from tools.desktop.investigation.common import Problem, canonical, digest, read
@@ -84,6 +85,21 @@ class TransactionRowsTests(unittest.TestCase):
         ref["inputs"] = [target["reference"]]
         with self.assertRaises(Problem):
             transaction_rows.build(altered, self.data)
+        with self.assertRaisesRegex(Problem, "transaction_evidence_mismatch"):
+            transaction_rows.service_units(altered, self.data)
+
+    def test_service_summary_preserves_wire_and_interpretation_limits(self):
+        for result in self.results.values():
+            full = transaction_rows.build(result, self.data)
+            expected = {(digest(r["server"]), r["unit_id"]) for r in full["rows"]}
+            summary = transaction_rows.service_units(result, self.data)
+            self.assertCountEqual([(digest(r["server"]), r["unit_id"]) for r in summary], expected)
+            self.assertTrue(all(set(r) == {"server", "unit_id"} for r in summary))
+            size = sum(len(canonical(r)) + 1 for r in full["rows"] + full["maps"])
+            if size:
+                with patch.object(transaction_rows, "MAX_DOC", size - 1):
+                    with self.assertRaisesRegex(Problem, "view_limit"):
+                        transaction_rows.service_units(result, self.data)
 
     def test_all_items_and_witnesses_against_independent_oracle(self):
         self.assertEqual(self.results.keys(), self.oracle["sessions"].keys())

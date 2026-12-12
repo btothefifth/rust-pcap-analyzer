@@ -93,7 +93,7 @@ class _Request:
                 "protocol",
             )
         if "vlan" in self.filters:
-            _need(type(self.filters["vlan"]) is int and 0 <= self.filters["vlan"] <= 65535, "vlan")
+            _need(type(self.filters["vlan"]) is int and 0 <= self.filters["vlan"] <= 4095, "vlan")
         for key in ("capture_point", "device"):
             if key in self.filters:
                 _need(
@@ -116,7 +116,7 @@ class _Request:
         return (
             f.get("capture_point", point) == point
             and f.get("scope", scope) == scope
-            and ("vlan" not in f or f["vlan"] in scope["vlans"])
+            and ("vlan" not in f or scope["vlans"] == [f["vlan"]])
         )
 
 
@@ -144,14 +144,22 @@ def _uncertain(view, window):
     return scopes
 
 
-def _opening(service, job, result, row):
+def _opening(service, job, source_sha, row, producer):
     if row["tcp"]["midstream"] or row["tcp"]["late_syn_after_data"] or int(row["ambiguous_frames"]):
         return False
-    source = service.jobs.results / job["key"] / "export/session.pcapng"
-    with TemporaryDirectory(dir=service.repo.path) as tmp:
-        proof = service.workspace.native("pcap-history", "opening", source, Path(tmp) / "history")
-    if proof["source_sha256"] != result["export"]["sha256"]:
-        raise Problem("identity_mismatch", "session.pcapng", "verify_job")
+    key = (source_sha, producer)
+    proof = service.opening_proofs.get(key)
+    if proof is None:
+        source = service.jobs.results / job["key"] / "export/session.pcapng"
+        with TemporaryDirectory(dir=service.repo.path) as tmp:
+            proof = service.workspace.native(
+                "pcap-history", "opening", source, Path(tmp) / "history"
+            )
+        if proof["source_sha256"] != source_sha:
+            raise Problem("identity_mismatch", "session.pcapng", "verify_job")
+        if len(service.opening_proofs) >= 256:
+            service.opening_proofs.pop(next(iter(service.opening_proofs)))
+        service.opening_proofs[key] = proof
     return (
         proof["first_tcp"]
         == dict(row["initiator"], frame="1", observed_syn_generation_boundary=True)
@@ -228,6 +236,7 @@ class Graph:
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         self.service = service
         self.quality = quality or {}
+        self.projections = {}
         annotations = annotations or {}
         self.labels = {
             label["endpoint"]: {k: v for k, v in label.items() if k != "endpoint"}
@@ -239,17 +248,43 @@ class Graph:
             for node in asset["endpoints"]:
                 self.joins[node].append(asset)
 
-    def _projection(self, data, session, row):
+    def cache_projection(self, result, data, selected=None):
+        detail = result["inputs"]["session"] == selected
+        items = (
+            transaction_rows.build(result, data)["rows"]
+            if detail
+            else transaction_rows.service_units(result, data)
+        )
+        decoded = any(
+            b["protocol"] == "modbus"
+            and any(f["name"] == "function" and f["status"] == "observed" for f in b["fields"])
+            for b in result["bundles"]
+        )
+        self.projections[result["key"], detail] = (
+            result["export"]["sha256"],
+            items,
+            "modbus" if decoded else "undecided",
+        )
+
+    def _projection(self, data, session, row, selected):
         if self.service and row["transport"] == "tcp":
             check_cancel(self.service.workspace.native.flag)
             job = job_key.envelope(self.snapshot, data, session)
             path = self.service.jobs.results / job["key"]
-            if path.exists() or path.is_symlink():
-                result = self.service.read_result(job)
-                items = transaction_rows.build(result, data)["rows"]
-                opening = _opening(self.service, job, result, row)
-                return job["key"], items, ("opening_syn" if opening else FIRST)
-        return None, [], FIRST
+            key = (job["key"], session == selected)
+            if key not in self.projections and (path.exists() or path.is_symlink()):
+                self.cache_projection(self.service.read_result(job), data, selected)
+            if key in self.projections:
+                source, items, protocol = self.projections[key]
+                opening = _opening(
+                    self.service,
+                    job,
+                    source,
+                    row,
+                    self.snapshot["analysis"]["executables"]["pcap-history"],
+                )
+                return job["key"], items, ("opening_syn" if opening else FIRST), protocol
+        return None, [], FIRST, "undecided"
 
     def _assets(self, pair, first):
         if first is None:
@@ -281,6 +316,7 @@ class Graph:
         nodes = {}
         observed, absent = set(), set()
         selected = None
+        requested_session = query.link["session"] if query.link else None
         details = []
         unknown_count = 0
         for key, data, session, row in _sessions(self.inputs):
@@ -297,8 +333,9 @@ class Graph:
             )
             if outside and not (None in gaps.get(key, ()) or digest(scope) in gaps.get(key, ())):
                 continue
-            analysis, items, basis = self._projection(data, session, row)
-            protocol = "modbus" if items else "undecided"
+            analysis, items, basis, protocol = self._projection(
+                data, session, row, requested_session
+            )
             if query.filters.get("protocol") not in (None, protocol, row["transport"]):
                 continue
             addresses = (row["initiator"]["address"], row["responder"]["address"])

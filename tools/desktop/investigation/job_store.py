@@ -89,7 +89,7 @@ def _manifest(directory, key, details, *, sealed):
     )
 
 
-def _size(manifest):
+def manifest_size(manifest):
     return len(canonical(manifest)) + sum(row["bytes"] for row in manifest["files"])
 
 
@@ -101,7 +101,7 @@ def budget(size, job):
 def finish(stage, job, details):
     """Validate worker output, then seal the deterministic manifest last."""
     manifest = _manifest(stage, job["key"], details, sealed=False)
-    budget(_size(manifest), job)
+    budget(manifest_size(manifest), job)
     sync(stage / "export")
     seal(stage / MANIFEST, manifest)
     return manifest
@@ -172,7 +172,7 @@ class Store:
             sync(self.results)
             raise Problem("cache_entry_corrupt", key, "run_job") from exc
         # A smaller budget in a new request never invalidates a good result.
-        budget(_size(expected), job)
+        budget(manifest_size(expected), job)
         return expected
 
     def publish(self, stage, job, manifest):

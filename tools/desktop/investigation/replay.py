@@ -24,6 +24,8 @@ OPERATIONS = {
 def select_maps(workspace, request):
     """Copy validated, immutable map bytes into the workspace before snapshot publication."""
     if not request:
+        return None
+    if request == {"register_map": None}:
         return []
     if request.keys() != {"register_map"}:
         raise Problem("invalid_request", "register_map", "check_request")
@@ -94,6 +96,7 @@ def _request(snapshot, datasets, request):
 class Replay:
     def __init__(self, workspace):
         self.workspace = workspace
+        self.opening_proofs = {}
         self.repo = workspace.repo
         self.jobs = jobs.Jobs(self.repo.path, self._worker)
 
@@ -172,7 +175,10 @@ class Replay:
             native.check_space = before
 
     def read_result(self, job):
-        self.jobs.load(job)
+        return self.read_verified(job)[1]
+
+    def read_verified(self, job):
+        manifest = self.jobs.load(job)
         snapshot, data = self.selection(job)
         path = self.jobs.results / job["key"]
         export = read(path / "export/manifest.json")
@@ -207,7 +213,7 @@ class Replay:
                 map_sha256=sha,
                 register_map=declared,
             )
-        return dict(
+        return manifest, dict(
             snapshot=job["snapshot"],
             key=job["key"],
             inputs=job["inputs"],

@@ -2,7 +2,7 @@
 
 import time
 
-from . import job_key, predicate, replay, transaction_rows, transaction_store, views
+from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 
 DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=64 << 20, time_ms=60000)
@@ -125,10 +125,11 @@ def project(service, tx, job, data, budget, complete):
         if not budget.left["replay_bytes"]:
             budget.exhausted.add("replay_bytes")
             return "pending", None, None
-        job["limits"]["max_bytes"] = min(budget.left["replay_bytes"], job["limits"]["max_bytes"])
+        limits = job["limits"].copy()
+        limits["max_bytes"] = min(budget.left["replay_bytes"], limits["max_bytes"])
         remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
-        job["limits"]["timeout_ms"] = min(job["limits"]["timeout_ms"], remaining_ms)
-        result = service.jobs.run(job)
+        limits["timeout_ms"] = min(limits["timeout_ms"], remaining_ms)
+        result = service.jobs.run(job, limits=limits)
         if result["state"] != "complete":
             reason = result.get("error")
             if reason == "job_time_budget" and not budget.within_time():
@@ -140,7 +141,7 @@ def project(service, tx, job, data, budget, complete):
                 reason = "replay_failed"
             return "unavailable", None, reason
         manifest = service.jobs.load(job)
-        size = len(canonical(manifest)) + sum(x["bytes"] for x in manifest["files"])
+        size = job_store.manifest_size(manifest)
         if not budget.charge("replay_bytes", size):
             return "pending", None, None
     projection = transaction_rows.build(service.read_result(job), data)
@@ -266,6 +267,14 @@ def search(workspace, request):
                 raise Problem("view_limit", "coverage", "reduce_input")
         budget.within_time()
         manifest = digest(tx.manifest())
+        exhausted = sorted(budget.exhausted)
+        page_manifest = digest(
+            [
+                manifest,
+                [(r["analysis_key"], r["status"], r["reason"]) for r in details],
+                exhausted,
+            ]
+        )
         result = dict(
             schema="pcap-evidence.search-result.v1",
             snapshot=pin,
@@ -274,9 +283,9 @@ def search(workspace, request):
             mode=mode,
             narrowed_by_port_rule="port" in selector,
             sessions=details,
-            exhausted=sorted(budget.exhausted),
-            **predicate.summary(details, exhausted=bool(budget.exhausted)),
-            **_page(hits, limit, pin, manifest, query, request.get("cursor")),
+            exhausted=exhausted,
+            **predicate.summary(details, exhausted=bool(exhausted)),
+            **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality
 

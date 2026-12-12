@@ -43,7 +43,39 @@ function qualityWitness(link, inspectLinked, members) {
     link.session ? button('Inspect session', () => inspectLinked(link.session)) : null);
 }
 
-function qualityDiagnosis(item, inspectLinked, members) {
+const LINK_PAGE_SIZE = 50;
+
+function qualityDiagnosis(item, inspectLinked, members, fetchLinks) {
+  const total = item.link_count ?? item.links.length;
+  const evidence = el('div');
+  function show(links, offset) {
+    const at = offset + links.length;
+    const controls = el('div', {class: 'ws-actions'});
+    const buttons = [];
+    const errorMessage = el('span', {role: 'alert'});
+    function navigate(label, start) {
+      const control = button(label, async () => {
+        if (control.disabled) return;
+        if (!start) return show(item.links, 0);
+        for (const b of buttons) b.disabled = true;
+        errorMessage.textContent = '';
+        try {
+          const page = await fetchLinks(item, start);
+          show(page.links, start);
+        } catch (error) {
+          if (!(error instanceof StaleResponse)) errorMessage.textContent = error.message;
+          for (const b of buttons) b.disabled = false;
+        }
+      });
+      buttons.push(control);
+      controls.append(control);
+    }
+    if (offset) navigate('Previous links', offset === item.links.length ? 0 : offset - LINK_PAGE_SIZE);
+    if (at < total) navigate('More links', at);
+    controls.append(errorMessage);
+    evidence.replaceChildren(transactionPages(links, link => qualityWitness(link, inspectLinked, members), 5), controls);
+  }
+  show(item.links, 0);
   const shownCount = item.count === 'unknown' ? 'Unknown' : String(item.count);
   const label = [qualityScope(item), item.metric];
   if (item.bin_start_ns != null) label.push(item.bin_start_ns === 'unknown_time'
@@ -64,9 +96,9 @@ function qualityDiagnosis(item, inspectLinked, members) {
       el('strong', {class: 'quality-count'}, shownCount),
       el('span', {}, el('code', {}, item.reason),
         el('small', {}, label.join(' · ')), el('small', {}, meaning.join(' · '))),
-      el('span', {}, item.links.length === 1 ? '1 link' : item.links.length + ' links'))),
+      el('span', {}, total === 1 ? '1 link' : total + ' links'))),
     Object.keys(context).length ? facts(context) : null,
-    transactionPages(item.links, link => qualityWitness(link, inspectLinked, members), 5));
+    evidence);
 }
 
 function qualityOverview(data) {
@@ -78,7 +110,7 @@ function qualityOverview(data) {
     el('div', {class: 'ws-result'}, el('strong', {}, qualityPoint(entry)), source),
     el('div', {class: 'quality-stats'},
       stat('Observed packets', totals.packets, totals.assigned + ' assigned · ' + totals.unassigned + ' unassigned'),
-      stat('Unknown time', totals.unknown_time, receipt.bins + ' timed bins'),
+      stat('Unknown time', totals.unknown_time, receipt.bins + ' timed bins · ' + receipt.bin_ns + ' ns each'),
       stat('Replayed sessions', replay.replayed, replay.not_replayed + ' not replayed')),
     gaps.length ? el('p', {class: 'quality-missing'},
       'Missing members · ', gaps.join(', '), ' · Packet counts unknown') : null,
@@ -110,6 +142,7 @@ export function qualityPanel({current, request, openSession}) {
     const input = el('select', {id: 'ws-quality-input'}, inputs.map(item =>
       el('option', {value: item.input}, qualityPoint(item), ' · ', item.input.slice(0, 12), '…')));
     const width = el('select', {id: 'ws-quality-width'},
+      el('option', {value: 'auto'}, 'Automatic'),
       el('option', {value: '1000000000'}, '1 second'),
       el('option', {value: '1000000'}, '1 millisecond'),
       el('option', {value: '60000000000'}, '1 minute'));
@@ -136,7 +169,8 @@ export function qualityPanel({current, request, openSession}) {
     async function load(cursors = [], expected = null) {
       mounted();
       const seq = ++version;
-      const args = {snapshot, input: input.value, bin_ns: Number(width.value), page_size: Number(size.value)};
+      const args = {snapshot, input: input.value, page_size: Number(size.value)};
+      if (width.value !== 'auto') args.bin_ns = Number(width.value);
       if (stream.value) args.active_flows = Number(stream.value);
       if (cursors.length) args.cursor = cursors.at(-1);
       const guard = () => {
@@ -165,9 +199,22 @@ export function qualityPanel({current, request, openSession}) {
           guard();
           return openSession({snapshot, input: args.input, session});
         };
+        async function fetchLinks(item, offset) {
+          guard();
+          const query = {...args, limits: {links: LINK_PAGE_SIZE},
+            link_page: {view_sha256: data.view_sha256, row: item.link_row, offset}};
+          delete query.cursor;
+          const part = await request('quality', query, guard);
+          guard();
+          const row = part.rows[0];
+          if (part.snapshot !== snapshot || part.input !== data.input || part.view_sha256 !== data.view_sha256 ||
+              row?.link_row !== item.link_row || (item.row_sha256 && row.row_sha256 !== item.row_sha256) ||
+              row.link_offset !== offset) throw Error('quality_view_changed · restart_query');
+          return row;
+        }
         const range = data.rows.length ? (start + 1) + '–' + (start + data.rows.length) : '0';
         output.replaceChildren(qualityOverview(data),
-          ...data.rows.map(item => qualityDiagnosis(item, inspectLinked, data.receipt.members)), paging);
+          ...data.rows.map(item => qualityDiagnosis(item, inspectLinked, data.receipt.members, fetchLinks)), paging);
         progress.textContent = 'Rows ' + range + ' of ' + data.total_rows;
       } catch (error) {
         guard();
@@ -183,7 +230,7 @@ export function qualityPanel({current, request, openSession}) {
       el('div', {class: 'ws-grid'},
         el('label', {}, 'Input', input), el('label', {}, 'Time bin', width),
         el('label', {}, 'Physical export stream', stream), el('label', {}, 'Rows per page', size)),
-      el('small', {}, 'Up to 4,096 links per page. Choose fewer rows for dense results.'),
+      el('small', {}, 'Expand a count to inspect its packet links. Automatic bins widen for long captures.'),
       el('div', {class: 'ws-actions'}, button('Show quality', () => load()), progress), output));
   }
   return {root, adopt};

@@ -63,7 +63,9 @@ service. Provide a snapshot and optionally these inputs.
 - `page_size` defaults to 100 and is capped at 200. Pass `next_cursor` back
   as `cursor` with the same query. Order follows capture point, epoch,
   revision, session, first frame, item ordinal and row ID. A changed
-  snapshot or projection manifest requires a restart.
+  snapshot, projection manifest or session coverage requires a restart.
+The cursor binds the available sessions, including changes after eviction.
+Pass the cursor through unchanged.
 
 ## Storage and rebuilding
 
@@ -72,9 +74,12 @@ identifies the snapshot, analysis options and row builder. A transaction
 commits the coverage, wire rows, interpretations and manifest together.
 Cancellation rolls that transaction back. Complete replay artifacts can
 survive and are verified before reuse. The database has a 64 MiB limit.
+It retains up to eight projections and reclaims other views when half
+the space is in use. A full database can return `retry` after clearing
+other views. Rebuilding uses the original replay results.
 With the workspace closed, deleting the projection leaves the receipts,
 cases and results intact. Rerun the same selection to rebuild from those
-inputs. A cursor remains valid when the rebuilt manifest matches exactly.
+inputs. A cursor remains valid when the rebuilt manifest and coverage match.
 
 This is the local profile. The existing event analytics schema is unchanged.
 No external search service is needed.

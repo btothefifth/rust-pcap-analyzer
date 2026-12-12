@@ -4,6 +4,7 @@ import time
 
 from . import (
     job_key,
+    job_store,
     quality,
     replay,
     semantic_search,
@@ -30,7 +31,7 @@ def _jobs(workspace, snapshot, inputs, selector):
     for session, name, _ in selected:
         check_cancel(workspace.native.flag)
         job = job_key.envelope(snapshot, inputs[name], session)
-        limits = job["limits"]
+        limits = job["limits"].copy()
         millis = (deadline - time.monotonic_ns()) // 1_000_000
         if millis <= 0:
             timeline._limit("replay_ms", 60000)
@@ -38,11 +39,11 @@ def _jobs(workspace, snapshot, inputs, selector):
             timeline._limit("replay_bytes", 8 * MAX_BYTES)
         limits["timeout_ms"] = min(millis, limits["timeout_ms"])
         limits["max_bytes"] = min(remaining, limits["max_bytes"])
-        state = service.jobs.run(job)
+        state = service.jobs.run(job, limits=limits)
         if state["state"] != "complete":
             raise Problem("replay_unavailable", session, "inspect_job", reason=state.get("error"))
         manifest = service.jobs.load(job)
-        remaining -= len(canonical(manifest)) + sum(item["bytes"] for item in manifest["files"])
+        remaining -= job_store.manifest_size(manifest)
         if remaining < 0:
             timeline._limit("replay_bytes", 8 * MAX_BYTES)
         jobs.append((name, job))
@@ -107,20 +108,28 @@ def operate(workspace, op, request):
     service = workspace.replays
     jobs = _jobs(workspace, snapshot, inputs, selector)
     # Read coverage only once every selected job has a committed result.
-    views = {name: quality.build(workspace, snapshot, data) for name, data in inputs.items()}
+    graph = None
+    if op == "timeline":
+        if specs.get("topology") != topology_graph.identity():
+            raise Problem("projection_mismatch", "topology", "refresh")
+        graph = topology_graph.Graph(
+            snapshot, inputs, service=service, annotations=topology.load(repo, snapshot)
+        )
+    views = {
+        name: quality.build(
+            workspace, snapshot, data, on_replay=graph.cache_projection if graph else None
+        )
+        for name, data in inputs.items()
+    }
     results = ((name, service.read_result(job)) for name, job in jobs)
     report = timeline.build(snapshot, inputs, results, views, **params)
     if op == "timeline-case":
         from . import timeline_cases
 
         return timeline_cases.export(workspace, snapshot, inputs, report)
-    if op != "timeline":
+    if graph is None:
         return _page(op, request, report, link)
-    if specs.get("topology") != topology_graph.identity():
-        raise Problem("projection_mismatch", "topology", "refresh")
-    graph = topology_graph.Graph(
-        snapshot, inputs, service=service, quality=views, annotations=topology.load(repo, snapshot)
-    )
+    graph.quality = views
     graph.render(dict(snapshot=pin))
     report["edges"] = {
         row["session"]: graph.session_edges[row["session"]] for row in report["rows"]

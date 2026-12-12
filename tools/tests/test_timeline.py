@@ -133,8 +133,23 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(earlier["history"][0]["events"][-1]["status"], "acknowledged")
         # Independent control for the raw-word comparison, without altering a bundle.
         later = dict(reported, raw_words=[2501])
-        (history,) = timeline_series.derive([requested, echo, later], {}, [])
+        (history,) = timeline_series.derive(
+            [requested, echo, later], {}, [], {later["id"]: echo["time"]["unix_ns"]}
+        )
         self.assertEqual(history["events"][-1]["status"], "read_back_different")
+
+    def test_readback_requires_a_subsequent_read_request(self):
+        write, echo = self.rows("set")
+        read = self.rows("readback")[0]
+        at = int(write["time"]["unix_ns"])
+        for requested in (None, str(at - 1), str(at), str(int(read["time"]["unix_ns"]) + 1)):
+            poll = dict(read, id="old")
+            (history,) = timeline_series.derive(
+                [write, echo, poll, read], {}, [], {"old": requested, read["id"]: str(at + 1)}
+            )
+            self.assertEqual(
+                [e["row"] for e in history["events"]], [write["id"], echo["id"], read["id"]]
+            )
 
     def test_separate_write_paths_and_negative_statuses(self):
         rows = self.rows("fc23")
@@ -345,7 +360,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "4f86bbaf19a4ad555fa8d29db824920516246d8aeed1d0ec02e5f34556a4acbf"
+            digest(samples[1]), "d185c1ef3819005871778aed9373e64337a650bbfc0f44c050258c990c728963"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])

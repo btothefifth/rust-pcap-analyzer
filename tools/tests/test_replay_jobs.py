@@ -133,6 +133,68 @@ class ReplayJobs(unittest.TestCase):
         self.assertTrue(two["cache_hit"])
         self.assertEqual(one["manifest"], two["manifest"])
 
+    def test_attached_caller_checks_its_own_budget(self):
+        entered, release, attached = threading.Event(), threading.Event(), threading.Event()
+
+        def worker(*args):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return output(*args)
+
+        def event(point):
+            if point == "envelope" and entered.is_set():
+                attached.set()
+
+        service = jobs.Jobs(self.root, worker, event=event)
+        small = dict(self.job, limits=dict(self.job["limits"], max_bytes=1))
+        with ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(service.run, self.job)
+            self.assertTrue(entered.wait(3))
+            waiting = pool.submit(service.run, small)
+            self.assertTrue(attached.wait(3))
+            release.set()
+            self.assertEqual(owner.result(3)["state"], "complete")
+            denied = waiting.result(3)
+        self.assertEqual(denied["error"], "job_byte_budget")
+        self.assertEqual(denied["envelope_sha256"], digest(small))
+        self.assertNotIn("manifest", denied)
+        self.assertTrue(service.run(self.job)["cache_hit"])
+
+    def test_cached_owner_refusal_does_not_reject_an_attached_reader(self):
+        submitted = threading.Event()
+
+        def event(point):
+            if point == "envelope":
+                submitted.set()
+
+        service = jobs.Jobs(self.root, output, concurrency=1, event=event)
+        service.run(self.job)
+        submitted.clear()
+        small = dict(self.job, limits=dict(self.job["limits"], max_bytes=1))
+        with ThreadPoolExecutor(2) as pool:
+            with service.slots:
+                owner = pool.submit(service.run, small)
+                self.assertTrue(submitted.wait(3))
+                submitted.clear()
+                waiting = pool.submit(service.run, self.job)
+                self.assertTrue(submitted.wait(3))
+            self.assertEqual(owner.result(3)["error"], "job_byte_budget")
+            accepted = waiting.result(3)
+        self.assertTrue(accepted["cache_hit"])
+        self.assertEqual(accepted["manifest"], service.load(self.job))
+
+    def test_reopening_an_older_snapshot_ignores_smaller_denied_recipes(self):
+        service = jobs.Jobs(self.root, output)
+        service.run(self.job)
+        other = dict(self.job, snapshot=digest("new snapshot"))
+        service.run(other)
+        for n in range(1, 9):
+            smaller = dict(self.job, limits=dict(self.job["limits"], max_bytes=n))
+            self.assertEqual(service.run(smaller)["error"], "job_byte_budget")
+        restored = service.envelope(self.job["key"], self.job["snapshot"])
+        self.assertEqual(restored, self.job)
+        self.assertTrue(service.run(restored)["cache_hit"])
+
     def test_two_private_workers_publish_once_and_loser_checks_winner(self):
         # Bypass the service's ordinary attachment path to force the rename race.
         race = threading.Barrier(2, timeout=4)

@@ -8,7 +8,17 @@ from io import BytesIO
 from tools.evidence.common import unsigned
 from tools.research.contract import decode_json
 
-from .common import HEX, MAX_BYTES, MAX_DOC, MAX_MEMBERS, Problem, canonical, confined, digest
+from .common import (
+    HEX,
+    MAX_BYTES,
+    MAX_DOC,
+    MAX_MEMBERS,
+    Problem,
+    canonical,
+    check_cancel,
+    confined,
+    digest,
+)
 from .quality_headers import Pass, limit, require
 
 _COUNTS = (
@@ -54,25 +64,56 @@ def row(
     )
 
 
+PREVIEW = 4
+
+
+class LinkPage:
+    def __init__(self, row, offset, size):
+        self.row = row
+        self.offset = offset
+        self.size = size
+        self.links = []
+        self.target = None
+
+
 class _Rows:
-    def __init__(self, bin_ns, max_bins, max_scopes):
+    def __init__(self, bin_ns, max_bins, max_scopes, page=None):
+        self.page = page
+        self.frame_times = {}
         self.bin_ns = bin_ns
         self.max_bins = max_bins
         self.max_scopes = max_scopes
         self.rows = {}
-        self.bins = set()
+        self.bins = {}
         self.scopes = set()
         self.scope_ids = {}
+        self.link_hashes = {}
         self.remaining = MAX_DOC
 
     def time(self, at):
         if at is None or at.denominator != 1:
             return "unknown_time"
-        start = str(at.numerator // self.bin_ns * self.bin_ns)
-        self.bins.add(start)
-        if len(self.bins) > self.max_bins:
-            limit("bins", self.max_bins)
-        return start
+        start = at.numerator // self.bin_ns * self.bin_ns
+        if start not in self.bins:
+            if len(self.bins) >= self.max_bins:
+                limit("bins", self.max_bins)
+            self.bins[start] = str(start)
+        return self.bins[start]
+
+    def _preview(self, key, current, link, encoded):
+        index = current["count"]
+        page = self.page
+        if page and page.target is current and page.offset <= index < page.offset + page.size:
+            page.links.append(link)
+        if index < PREVIEW:
+            return True
+        if key not in self.link_hashes:
+            hasher = self.link_hashes[key] = hashlib.sha256()
+            for previous in current["links"]:
+                hasher.update(canonical(previous))
+            self.remaining -= 128
+        self.link_hashes[key].update(encoded)
+        return False
 
     def add(
         self,
@@ -101,7 +142,8 @@ class _Rows:
                     ("session", identity, scope, identity),
                 )
             )
-        cost = len(canonical(link)) + 1
+        encoded = canonical(link)
+        cost = len(encoded) + 1
         for level, tag, packet_scope, session in targets:
             self.scopes.add((level, tag))
             if len(self.scopes) > self.max_scopes:
@@ -120,13 +162,17 @@ class _Rows:
                     quantity=quantity,
                     kind=kind,
                 )
+                if self.page and len(self.rows) == self.page.row:
+                    self.page.target = current
                 self.rows[key] = current
-                self.remaining -= len(canonical(current)) + 16
-            self.remaining -= cost
+                self.remaining -= len(canonical(current)) + 48
+            current = self.rows[key]
+            if metric not in ("time", "disposition") or self._preview(key, current, link, encoded):
+                self.remaining -= cost
+                current["links"].append(link)
             if self.remaining < 0:
                 limit("quality_bytes", MAX_DOC)
-            self.rows[key]["count"] += count
-            self.rows[key]["links"].append(link)
+            current["count"] += count
 
 
 def _bytes(data, run, name, expected=None):
@@ -198,12 +244,13 @@ def _partition(files, n, member, latest, rows):
         identity = s["identity"]
         require(HEX.fullmatch(identity) and (not n or s["member"] == n))
         require(unsigned(s["frames"]["offset"]) == count)
-        first = None
+        first = last = None
         for _ in range(unsigned(s["frames"]["count"])):
             (frame,) = struct.unpack_from("<Q", data, count * 8)
             require(1 <= frame <= packet_count and frame not in assigned)
             assigned[frame] = identity
             first = first or frame
+            last = frame
             count += 1
         link = dict(member=n, session=identity)
         if first:
@@ -220,7 +267,8 @@ def _partition(files, n, member, latest, rows):
                 kind="pairing-limiting",
                 quantity="extent_unknown",
             )
-        latest[identity] = (s, link)
+        end_link = dict(link, frame=str(last)) if last else latest.get(identity, (None, link))[1]
+        latest[identity] = (s, end_link)
     require(records == member["sessions"]["records"] and count * 8 == len(data))
     for item in _lines(files["unassigned-frames.ndjson"], "unassigned-frame"):
         frame = unsigned(item["frame"])
@@ -243,6 +291,7 @@ def _visit(data, obj, member, files, latest, rows, scan):
     ):
         packet_bytes += length
         at = rows.time(time)
+        rows.frame_times.setdefault(n, []).append(at)
         link = dict(member=n, frame=str(frame))
         if frame in assigned:
             link["session"] = assigned[frame]
@@ -386,11 +435,15 @@ def _build(data, scan, rows):
     require(
         totals["packet_record_bytes"] + totals["non_packet_record_bytes"] == totals["source_bytes"]
     )
+    for key, hasher in rows.link_hashes.items():
+        current = rows.rows[key]
+        current.update(link_count=current["count"], links_sha256=hasher.hexdigest())
     return dict(
         members=members,
         totals=dict(totals),
         payload_bytes=payload,
         pass_cost=scan.cost(),
+        frame_times=rows.frame_times,
         bin_ns=rows.bin_ns,
         bins=len(rows.bins),
         scopes=len(rows.scopes),
@@ -399,7 +452,17 @@ def _build(data, scan, rows):
     )
 
 
-def build(data, *, source_bytes=MAX_BYTES, bin_ns=1_000_000_000, max_bins=4096, max_scopes=4096):
+def build(
+    data,
+    *,
+    source_bytes=MAX_BYTES,
+    bin_ns=1_000_000_000,
+    max_bins=4096,
+    max_scopes=4096,
+    page=None,
+    automatic=False,
+    flag=None,
+):
     """Derive a complete view or fail before publication. Dataset is snapshot-pinned."""
     for name, value in (
         ("source_bytes", source_bytes),
@@ -409,8 +472,24 @@ def build(data, *, source_bytes=MAX_BYTES, bin_ns=1_000_000_000, max_bins=4096, 
     ):
         if type(value) is not int or value < 0 or (name == "bin_ns" and not value):
             raise Problem("invalid_request", name, "check_request")
+    scan = Pass(source_bytes)
+    widths = [bin_ns, 60 * bin_ns, 3600 * bin_ns] if automatic else [bin_ns]
     try:
-        return _build(data, Pass(source_bytes), _Rows(bin_ns, max_bins, max_scopes))
+        for width in widths:
+            if flag is not None:
+                check_cancel(flag)
+            try:
+                return _build(data, scan, _Rows(width, max_bins, max_scopes, page))
+            except Problem as exc:
+                if (
+                    width == widths[-1]
+                    or exc.code != "quality_limit"
+                    or exc.artifact not in ("bins", "quality_bytes")
+                ):
+                    raise
+                if page:
+                    page.links.clear()
+                    page.target = None
     except Problem:
         raise
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, struct.error) as exc:

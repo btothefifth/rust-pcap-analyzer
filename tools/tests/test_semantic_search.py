@@ -66,6 +66,31 @@ class SemanticSearch(unittest.TestCase):
             len(self.oracle["sessions"]),
         )
 
+    def test_cursor_tracks_evicted_sessions_even_with_identical_counts(self):
+        options = dict(selector=self.selector)
+        full = self.query("complete", **options)
+        a, b = [r["analysis_key"] for r in full["sessions"] if r["matched"] == 2]
+        for include in (True, False):
+            self.call("evict-job", dict(snapshot=self.pin, key=a))
+            first = self.query(page_size=4, include_quality=include, **options)
+            self.query("complete", **options)
+            self.call("evict-job", dict(snapshot=self.pin, key=b))
+            other = self.query(include_quality=include, **options)
+            self.assertEqual(first["counts"], other["counts"])
+            self.assertEqual(first["manifest"], other["manifest"])
+            with self.assertRaisesRegex(Problem, "cursor_projection_changed"):
+                self.query(cursor=first["next_cursor"], include_quality=include, **options)
+            self.query("complete", **options)
+
+    def test_query_budget_is_not_a_permanent_job_limit(self):
+        result = self.query(
+            "complete", selector=self.selector, limits=dict(replay_bytes=4000000, time_ms=15000)
+        )
+        self.assertEqual(result["coverage"], "complete")
+        for session in result["sessions"]:
+            job = self.ws.replays.jobs.envelope(session["analysis_key"], self.pin)
+            self.assertEqual(job["limits"], dict(max_bytes=16 << 20, timeout_ms=30000))
+
     def test_projection_pages_rebuild_and_cursor_guards(self):
         selector = self.selector
         result = self.query("complete", selector=selector, limits=dict(replay_jobs=2))

@@ -1,11 +1,13 @@
 """Exercise complete views, paging, revision diffs and scoped case attachments."""
 
+import hashlib
 import json
 import shutil
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.desktop.investigation import quality
 from tools.desktop.investigation.common import Problem, canonical, digest
@@ -64,11 +66,41 @@ class Quality(unittest.TestCase):
         self.assertEqual(seen, view["rows"])
         links = sum(len(r["links"]) for r in after["rows"])
         self.assertEqual(after, self.call("quality", dict(snapshot=pin, limits={"links": links})))
+        shorter = self.call("quality", dict(snapshot=pin, limits={"links": links - 1}))
+        self.assertIsNotNone(shorter["next_cursor"])
+        self.assertLessEqual(sum(len(r["links"]) for r in shorter["rows"]), links - 1)
         with self.assertRaises(Problem) as failure:
-            self.call("quality", dict(snapshot=pin, limits={"links": links - 1}))
+            self.call("quality", dict(snapshot=pin, limits={"links": 0}, session=link["session"]))
         self.assertEqual(failure.exception.details["field"], "links")
         with self.assertRaises(Problem):
             self.call("quality", dict(snapshot=pin, page_size=201))
+
+    def test_dense_witnesses_page_without_cutting_counts_or_crossing_views(self):
+        pin = self.single()
+        query = dict(snapshot=pin, limits={"links": 50})
+        view = self.call("quality", query)
+        row = next(
+            r for r in view["rows"] if r["metric"] == "disposition" and r["scope"] == "member"
+        )
+        self.assertEqual(row["link_count"], 111)
+        self.assertEqual(row["count"], 111)
+        self.assertEqual(len(row["links"]), 4)
+        links = row["links"].copy()
+        while len(links) < row["count"]:
+            page = dict(view_sha256=view["view_sha256"], row=row["link_row"], offset=len(links))
+            more = self.call("quality", dict(query, link_page=page))["rows"][0]
+            self.assertLessEqual(len(more["links"]), 50)
+            self.assertEqual(more["link_offset"], len(links))
+            self.assertEqual(more["row_sha256"], digest(row))
+            links.extend(more["links"])
+        self.assertEqual([int(link["frame"]) for link in links], list(range(1, 112)))
+        self.assertEqual(
+            row["links_sha256"], hashlib.sha256(b"".join(map(canonical, links))).hexdigest()
+        )
+        with self.assertRaisesRegex(Problem, "invalid_request"):
+            self.call("quality", dict(query, link_page=page, session=links[0]["session"]))
+        with self.assertRaisesRegex(Problem, "quality_view_changed"):
+            self.call("quality", dict(query, link_page=dict(page, view_sha256="0" * 64)))
 
     def test_scoped_findings_survive_cache_eviction(self):
         pin = self.single()
@@ -115,6 +147,27 @@ class Quality(unittest.TestCase):
                 ),
             )
         self.assertEqual(error.exception.code, "quality_view_changed")
+
+    def test_diff_ignores_link_position_and_bounds_the_combined_document(self):
+        pin = self.single()
+        ref = dict(snapshot=pin)
+        request = dict(old=ref, new=ref)
+        entry = dict(epoch="one", capture_point="local")
+        row = dict(reason="assigned", link_row=0, link_count=5)
+        old = dict(entry=entry, rows=[row])
+        added = dict(reason="earlier")
+        new = dict(entry=entry, rows=[added, dict(row, link_row=1)])
+        with patch.object(quality, "build", side_effect=[old, new]):
+            diff = self.call("quality-diff", request)
+        self.assertEqual(diff["removed"], [])
+        self.assertEqual(diff["added"], [added])
+        with (
+            patch.object(quality, "build", side_effect=[old, new]),
+            patch.object(quality, "MAX_DOC", len(canonical(diff)) - 1),
+            self.assertRaises(Problem) as failure,
+        ):
+            self.call("quality-diff", request)
+        self.assertEqual(failure.exception.details["field"], "document_bytes")
 
     def test_two_epochs_and_late_member_diff(self):
         root = ROOT / "fixtures/rotated"

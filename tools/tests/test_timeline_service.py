@@ -4,8 +4,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.timeline_fixture import NAME
+from tools.desktop.investigation import replay
 from tools.desktop.investigation.common import Problem, canonical
 from tools.desktop.workspace import Workspace
 from tools.tests.native import binary
@@ -19,7 +21,10 @@ class TimelineWorkspace(unittest.TestCase):
         ws = Workspace(folder / "ws", CAPTURES, binary().parent)
         ws.call("import", dict(path=NAME + ".pcap", capture_point="local"))
         req = dict(snapshot=ws.call("refresh", dict(register_map=NAME + ".map.json"))["snapshot"])
-        report = ws.call("timeline", req)
+        ws.replays = replay.Replay(ws)
+        with patch.object(ws.replays, "read_verified", wraps=ws.replays.read_verified) as verified:
+            report = ws.call("timeline", req)
+        self.assertEqual(verified.call_count, 2 * len(report["jobs"]))
         self.assertEqual(len(report["rows"]), 56)
         self.assertEqual(len(report["jobs"]), 9)
         for session, edge in report["edges"].items():
@@ -38,7 +43,8 @@ class TimelineWorkspace(unittest.TestCase):
         with self.assertRaises(Problem) as exc:
             ws.call("timeline-page", dict(req, cursor=cursor, bin_ns=123))
         self.assertEqual(exc.exception.code, "projection_changed")
-        second = ws.call("refresh", {})["snapshot"]
+        self.assertEqual(ws.call("refresh", {})["snapshot"], req["snapshot"])
+        second = ws.call("refresh", {"register_map": None})["snapshot"]
         self.assertNotEqual(second, req["snapshot"])
         for op, args in [
             ("timeline-page", dict(cursor=cursor)),

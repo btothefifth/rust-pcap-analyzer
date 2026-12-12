@@ -34,6 +34,8 @@ def bands(name, quality, clocks, markers):
     seen = set()
     for item in quality["rows"]:
         metric = item["metric"]
+        if item["reason"] == "not_replayed":
+            continue
         if item["scope"] == "session":
             if metric not in (
                 "stream.gap",
@@ -99,7 +101,7 @@ def _between(bands, before, after):
     ]
 
 
-def derive(rows, models, bands):
+def derive(rows, models, bands, read_requests):
     """Compare raw words only, and name both observations behind each change."""
     previous = {}
     writes = {}
@@ -143,7 +145,12 @@ def derive(rows, models, bands):
                     models[change["id"]] = dict(right, row_id=change["id"])
                 yield change
             written = writes.get(key)
-            if written and int(_ns(written)) < int(_ns(row)):
+            requested = read_requests[rid]
+            if (
+                written
+                and requested is not None
+                and int(_ns(written)) < int(requested) <= int(_ns(row))
+            ):
                 status = (
                     "read_back"
                     if written["raw_words"] == row["raw_words"]

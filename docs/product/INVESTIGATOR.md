@@ -94,7 +94,10 @@ object version is refused.
 A successful import publishes one manifest pointer after staging and checking
 the source copies, ledger and search projection. Importing the same input
 again verifies the stored bytes and leaves the pointer alone. A refresh pins
-one set of receipts, executable digests and search settings. Pass the returned
+one set of receipts, executable digests and search settings. A plain refresh
+keeps the selected map and annotation revision. Supply a new `register_map`
+path to replace the map or `{"register_map":null}` to clear it. Use
+`select-annotations` with revision `"0"` to remove labels. Pass the returned
 `snapshot` to `query` or `unassigned` and keep the same filters when using
 `next_cursor` as `cursor`. Pass the snapshot and a result's `link` to
 `open` or `replay`. The `evidence` operation also takes the

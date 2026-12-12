@@ -105,11 +105,16 @@ class Jobs:
             job = self._read(key, preferred)
             if job["snapshot"] == snapshot:
                 return job
+            best = None
             for path in sorted(self.store.directory(key).glob("*.json")):
                 if path.stem != preferred and HEX.fullmatch(path.stem):
                     job = self._read(key, path.stem)
-                    if job["snapshot"] == snapshot:
-                        return job
+                    if job["snapshot"] == snapshot and (
+                        best is None or job["limits"]["max_bytes"] > best["limits"]["max_bytes"]
+                    ):
+                        best = job
+            if best is not None:
+                return best
         raise Problem("snapshot_mismatch", key, "reopen_under_snapshot")
 
     def submit(self, job):
@@ -157,8 +162,9 @@ class Jobs:
         with self.lock:
             return self.store.load(job)
 
-    def run(self, job):
-        return self._join(job, False)
+    def run(self, job, *, limits=None):
+        """Query budgets constrain this attempt, never the saved replay recipe."""
+        return self._join(job, False, limits)
 
     def verify(self, job):
         """Require a fresh byte-for-byte reproduction against the pinned result."""
@@ -171,7 +177,13 @@ class Jobs:
             return check
         return result
 
-    def _join(self, job, verify):
+    def _join(self, job, verify, limits=None):
+        attempt = job
+        if limits is not None:
+            attempt = dict(job, limits=dict(limits))
+            self.validate(attempt)
+            if any(n > job["limits"][k] for k, n in limits.items()):
+                raise Problem("invalid_request", "limits", "reduce_input")
         with self.lock:
             state = self.submit(job)
             key = state["key"]
@@ -180,14 +192,11 @@ class Jobs:
                 self.pending[key] = Future(), threading.Event()
             done, stop = self.pending[key]
         if not owner:
-            result = done.result()
-            if result["state"] == "complete":
-                manifest = self.load(job)
-                return dict(result, cache_hit=True, envelope_sha256=digest(job), manifest=manifest)
-            return result.copy()
+            return self._attached(done.result(), job, attempt)
         try:
             with self.slots:
-                result = self._execute(job, state, stop, verify)
+                state["envelope_sha256"] = digest(job)
+                result = self._execute(attempt, state, stop, verify)
         except BaseException as exc:
             with self.lock:
                 del self.pending[key]
@@ -197,6 +206,30 @@ class Jobs:
             del self.pending[key]
             done.set_result(result)
         return result
+
+    def _attached(self, result, job, attempt):
+        if result["state"] != "complete":
+            if result.get("error") != "job_byte_budget":
+                return result.copy()
+            retained = self.state(job["key"])
+            if retained["state"] != "complete":
+                return result.copy()
+            result = retained
+        try:
+            manifest = self.load(attempt)
+        except Problem as exc:
+            if exc.code != "job_byte_budget":
+                raise
+            return dict(
+                key=job["key"],
+                envelope_sha256=digest(job),
+                state="failed",
+                attempts=result["attempts"],
+                issues=result["issues"],
+                error=exc.code,
+                cache_hit=False,
+            )
+        return dict(result, cache_hit=True, envelope_sha256=digest(job), manifest=manifest)
 
     def _complete(self, state, manifest, hit, **extra):
         saved = self._save(state, "complete", manifest_sha256=digest(manifest))
@@ -223,7 +256,6 @@ class Jobs:
 
     def _execute(self, job, state, stop, verify):
         key = job["key"]
-        state["envelope_sha256"] = digest(job)
         original = None
         with self.lock:
             if stop.is_set():
@@ -233,6 +265,8 @@ class Jobs:
             except Problem as exc:
                 if exc.code == "cache_entry_corrupt":
                     state["issues"] = [exc.code]
+                elif exc.code == "job_byte_budget":
+                    return dict(state, state="failed", error=exc.code, cache_hit=False)
                 elif exc.code != "cache_entry_missing":
                     return self._failed(state, exc.code)
             if original is not None:

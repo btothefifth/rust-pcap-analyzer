@@ -163,7 +163,7 @@ def observations(name, data, result, clocks):
                     physical_effect_verified=False,
                     raw_words=[items[k] for k in model["field_references"]],
                 )
-            yield event, overlay
+            yield event, overlay, r["request_time_ns"]
     seen = set()
     scopes = {
         int(flow["id"]): dict({"tunnel_path": []}, **flow["scope"]) for flow in analysis["flows"]
@@ -174,4 +174,4 @@ def observations(name, data, result, clocks):
                 continue
             seen.add(region["reference"])
             base = context(bundle, scopes[int(bundle["flow"])], None, None)
-            yield _marker(bundle, region, clocks, base), None
+            yield _marker(bundle, region, clocks, base), None, None

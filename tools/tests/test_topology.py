@@ -37,8 +37,34 @@ class Topology(unittest.TestCase):
         )
         return self.call("annotate", dict(snapshot=pin, labels=[label], assets=[asset]))["snapshot"]
 
+    def test_bit_replay_identifies_modbus_without_registers_and_reuses_opening(self):
+        from unittest.mock import patch
+
+        ws = Workspace(self.root / "bits", ROOT / "fixtures/semantics", binary().parent)
+        ws.call("import", dict(path="modbus_bits_valid.pcap", capture_point="local"))
+        pin = ws.call("refresh", {})["snapshot"]
+        result = ws.call("search-transactions", dict(snapshot=pin, mode="complete"))
+        self.assertEqual(result["rows"], [])
+        with (
+            patch.object(
+                ws.replays, "read_verified", wraps=ws.replays.read_verified
+            ) as read_verified,
+            patch.object(
+                type(ws.native), "__call__", autospec=True, side_effect=type(ws.native).__call__
+            ) as native,
+        ):
+            for _ in range(2):
+                (edge,) = ws.call("topology", dict(snapshot=pin))["edges"]
+                self.assertEqual(edge["protocol"], "modbus")
+                self.assertEqual(edge["initiator_basis"], "opening_syn")
+            self.assertEqual(read_verified.call_count, 2)
+            self.assertEqual(
+                sum(c.args[1:3] == ("pcap-history", "opening") for c in native.call_args_list), 1
+            )
+
     def test_labels_and_joins_do_not_change_addresses(self):
         old = self.rename(self.pin, "Earlier station")
+        self.assertEqual(self.call("refresh", {})["snapshot"], old)
         view = self.call("topology", dict(snapshot=old))
         self.assertIn("Earlier station", json.dumps(view))
         self.assertEqual(

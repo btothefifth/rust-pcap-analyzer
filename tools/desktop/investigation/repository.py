@@ -97,12 +97,24 @@ class Repository:
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         return snapshot, datasets
 
-    def refresh(self, manifest, native, profile, maps=()):
+    def refresh(self, manifest, native, profile, maps=None):
         data = [self.dataset(v) for v in manifest["inputs"].values()]
         if not data:
             raise Problem("no_inputs", "workspace", "import_capture")
+        from . import replay, topology
+
+        annotations = None
+        if current := manifest["current_snapshot"]:
+            previous = self.record("snapshots", current)
+            annotations = topology.load(self, previous)
+            if maps is None:
+                replay.model(self, previous)
+                maps = previous["analysis"]["maps"]
         analysis = snapshots.analysis(
-            snapshots.executable_hashes(native.paths), digest(profile), maps
+            snapshots.executable_hashes(native.paths),
+            digest(profile),
+            maps or (),
+            annotation_revision=annotations["revision"] if annotations else "0",
         )
         projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
         if any(p != projections[0] for p in projections):
@@ -120,6 +132,8 @@ class Repository:
                 "timeline": timeline.identity(),
             },
         )
+        if annotations:
+            snapshot["projections"]["derived"]["annotations"] = topology.binding(annotations)
         key = digest(snapshot)
         if manifest["current_snapshot"] != key:
             seal(self.path / "snapshots" / key, snapshot)

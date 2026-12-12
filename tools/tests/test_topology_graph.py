@@ -217,6 +217,22 @@ class NativeGraph(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
             self.render(edge=dict(edge["link"], snapshot="0" * 64))
 
+    def test_single_vlan_filter_matches_the_same_stack_as_search(self):
+        single = next(fixture._packets("udp", *fixture.FLOWS["udp"]))
+        stacked = single[:16] + pack("!HH", 0x8100, 20) + single[16:]
+        (self.root / "tags.pcap").write_bytes(build.pcap([single, stacked], lambda i: (i, 0)))
+        ws = Workspace(self.root / "tags", self.root, binary().parent, max_bytes=224 << 20)
+        ws.call("import", dict(path="tags.pcap", capture_point="lab"))
+        request = dict(snapshot=ws.call("refresh", {})["snapshot"])
+        all_tags = ws.call("topology", request)
+        self.assertCountEqual(
+            [n["scope"]["vlans"] for n in all_tags["nodes"]], [[10], [10], [10, 20], [10, 20]]
+        )
+        filtered = ws.call("topology", dict(request, vlan=10))
+        self.assertEqual([n["scope"]["vlans"] for n in filtered["nodes"]], [[10], [10]])
+        with self.assertRaisesRegex(Problem, "invalid_request"):
+            self.render(vlan=4096)
+
     def test_operator_intervals_and_filters(self):
         self.assertEqual(len(self.render(protocol="udp")["edges"]), 2)
         scope = self.by_port[fixture.port("other_vlan")]["scope"]
