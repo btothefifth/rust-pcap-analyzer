@@ -147,6 +147,18 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
             require(name == "attachments/" + sha, name, "derived")
             attachments.add(sha)
             allowed.add(name)
+    if "baseline" in claim["dependencies"] and "baseline" not in claim["extensions"]:
+        closure._unsupported({"baseline"})
+    if "baseline" in claim["extensions"]:
+        from . import baseline
+
+        baseline.verify_citation(files, claim, snapshot)
+    if "correlation" in claim["dependencies"] and "correlation" not in claim["extensions"]:
+        closure._unsupported({"correlation"})
+    if "correlation" in claim["extensions"]:
+        from . import sensors
+
+        sensors.verify_citation(files, claim, snapshot)
     require(
         attachments <= {sha for rows in claim["extensions"].values() for sha in rows}, "attachments"
     )
@@ -268,10 +280,13 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
         identity, manifest, files = casefile.unpack(raw, expected)
         snapshot = document(files, "snapshot.json")
         require(digest(snapshot) == manifest["snapshot"], "snapshot.json")
+        extra = {}
+        if "notes" in manifest:
+            extra["notes"] = manifest["notes"]
+            files.pop("answer.json")
         findings = []
         remaining = set(files) - {"snapshot.json", "note.txt"}
         claims = manifest["findings"]
-        extra = {}
         if "timeline.json" in files:
             from . import timeline_cases
 
@@ -309,6 +324,22 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
             **extra,
         )
     except Problem as exc:
+        if (
+            exc.code == "case_mismatch"
+            and exc.details.get("layer") == "inventory"
+            and "/attachments/" in str(exc.artifact)
+        ):
+            from . import archive
+
+            manifest = document(archive.decode(raw), "manifest.json")
+            for i, item in enumerate(manifest.get("findings", [])):
+                if isinstance(item, dict) and isinstance(item.get("extensions"), dict):
+                    for kind in ("correlation", "baseline"):
+                        ids = item["extensions"].get(kind)
+                        if isinstance(ids, list) and any(
+                            exc.artifact == f"findings/{i}/attachments/{sha}" for sha in ids
+                        ):
+                            closure._unsupported({kind})
         if (
             exc.code == "case_mismatch"
             and exc.details.get("layer") == "inventory"

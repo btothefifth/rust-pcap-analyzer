@@ -1,0 +1,135 @@
+# Run an offline investigation and rehearse a migration
+
+Use Linux x86-64. Windows and macOS are untested. The gate uses POSIX
+locking. The demo and rehearsal also need GNU `du` and a private temporary
+directory. Neither contacts a service, uses an account or needs a secret.
+
+## Prepare a machine
+
+Install the toolchain in [rust-toolchain.toml](../../rust-toolchain.toml)
+(Rust 1.85.1, clippy and rustfmt), Python 3.11 or later, Git, Node.js,
+a C compiler available as `cc`, and GNU time at `/usr/bin/time`.
+The demo uses only the built workspace binaries and standard library Python.
+For the full gate, seed the [fuzz dependencies](../../fuzz/README.md) in
+Cargo's cache and install the pinned development requirements. These setup
+commands may use the network once, or use equivalent pre-seeded caches.
+
+```sh
+cargo fetch --locked --manifest-path fuzz/Cargo.toml
+python3 -m venv .local-tooling/venv
+.local-tooling/venv/bin/python -m pip install -r scripts/requirements-dev.txt
+```
+
+Ruff is for lint and formatting. PyYAML checks the hosted workflow files.
+The main workspace has no registry dependencies. Before building, count
+the checkout, ignored files, external build trees and other project storage
+and budget for the build under the [disk ceiling](../../AGENTS.md).
+Build from the checkout root with `cargo build --locked --offline --workspace --bins`.
+
+## Profile A demo
+
+```sh
+python3 -B -m scripts.demo
+```
+
+The default binary directory is `$CARGO_TARGET_DIR/debug` or `target/debug`.
+Use `--bin DIR` to select another build. Both scripts measure the checkout
+and an external Cargo target tree. Pass `--external-bytes N` for other
+project data outside those trees. They reserve 2 GiB of headroom below
+200,000,000,000 bytes and require that much free space in the temporary
+filesystem. Workspace admission, native limits and retained byte checks
+bound the exercise. They do not provide a filesystem quota or measure
+transient disk peaks.
+
+The demo imports a [rotation](ROTATED_SESSION.md) with a missing member,
+pins a replay, restores the member, refreshes the [workspace](INVESTIGATOR.md)
+and opens the earlier snapshot again. It checks the [replay diff](replay-jobs.md)
+for newly decoded fields, verifies the Modbus read address 43981 and DNP3
+IIN 2192 across original records, then exports a [case](../cases/PACKAGES.md).
+A second workspace receives just the package. Expect one JSON line with
+`reproduced` equal to 2 and digests for the case, snapshots and diff.
+Executable changes can change these digests. All fixture copies are temporary.
+
+Each rotation has a 64 KiB source allowance and a 128 KiB expected-answer
+allowance. Workspace limits include 320 MiB per workspace, a 16 MiB index
+work limit, 512 KiB sort memory, 4,096 sessions and 16,384 search documents.
+Replay jobs have an 8 MiB limit and a 30 second deadline. Native calls time
+out after 30 seconds. A Python audit hook denies socket connects, address
+lookups and datagram sends. It does not sandbox child executables. The test
+runs with only PATH, HOME and TMPDIR in the environment and a new home
+directory. A fresh operating system account has not been qualified.
+
+The first local release requires native acceptance of the rotated session,
+workspace, portable case and pinned replay path. Run
+`python3 scripts/check.py full` locally for acceptance. The demo invokes
+no semantic transaction query, quality view, assistant, correlation,
+baseline or live capture operation. The current workspace still imports
+derived view modules when building snapshots. Removing those modules is
+untested.
+
+## Separate local qualification
+
+```sh
+python3 -B -m scripts.qualify
+python3 -B -m unittest tools.tests.test_portable_migration
+```
+
+Qualification owns a new temporary directory and accepts no existing
+workspace as input. It exercises the following sequence on synthetic data.
+
+1. Add a standalone capture without a declared capture point, a register
+   map, an annotation revision and retention pins including a replay job.
+   Export the case after committing the workspace revision it identifies.
+2. Inventory every generation outside the disposable catalogs. The
+   [migration manifest](../schemas/migration-manifest.v1.schema.json)
+   uses workspace-relative paths at both ends, lengths, digests and original
+   identities. Check the journal and package inventories independently.
+   The exercise allows 2,048 files and 16 MiB of retained workspace data
+   per copy.
+3. Copy create-only to a fresh backup. Recheck all bytes and bindings.
+   Rebuild the search catalogs with `pcap-search sync` from the copied
+   ledger. Use [native migration](../search/CONTRACT.md) to register the
+   chain objects under new keys and versions. Separately re-index the
+   standalone copy under a changed probe profile, preserving the original
+   object and the receipt's optional capture point. Compare session IDs
+   and capture point digests before activation.
+4. Seal the [locator rows](../schemas/locator-mapping.v1.schema.json) with
+   their local generation guards. Atomically select the verified copy
+   using a pointer outside the workspace. On opening a selected backend
+   the rehearsal checks the seals and file generations before reading the
+   mapped copies. Native search exports use the versioned registration
+   and native validator. Workspace case exports use the verified copies
+   at the original relative paths.
+5. Compact, compare pinned session and unassigned frame pages and native
+   export bytes, verify the pin closure, and re-export the case under the
+   same digest. Repeat to restore into another fresh directory. Roll back
+   the selector and compare every original file with its starting digest.
+
+This single-owner exercise assumes trusted, quiescent fixture directories.
+Its file generation check precedes the native reads. It does not protect
+against racing writers or establish HTTP conditional read semantics.
+The selector is local to the rehearsal. It provides no general migration
+or recovery command for user workspaces, released pins or concurrent users.
+
+For additional capability and failure probes, build the search library
+tests with `cargo test --offline --locked -p pcap-evidence-search --lib --no-run`.
+Pass the printed test executable as `--native-tests PATH` to
+`scripts.qualify`. The tool records its digest and runs named tests for
+create-only writes, conditional writes and reads, stale publishers, alias
+removal, publication interruption, process recovery, reconciliation,
+compaction and quarantine. A missing probe fails the run. Each has a
+60 second timeout. The report distinguishes whole test durations from
+the elapsed times of backup, restore and rollback including verification.
+A failed step exits nonzero with its error and retry count. No step is
+automatically retried by the harness.
+
+Use `--bench-jsonl FILE` to attach at most 64 KiB of results from
+`scripts.bench run` filtered to `pcap-index` and `pcap-session`.
+The report retains numeric fields and a digest of the supplied file.
+Those samples have separate provenance. The rehearsal runs no scale
+benchmark. See [measured results](../STATUS.md#measured) for local limits.
+
+Profile B requires real local services and recorded image digests. Profile C
+requires a deployed endpoint. Both remain unqualified. A native fixture
+pass establishes neither service behavior nor capacity, third-party parity
+or physical endpoint state.

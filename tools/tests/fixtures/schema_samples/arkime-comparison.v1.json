@@ -1,0 +1,85 @@
+{
+  "schema": "pcap-evidence.arkime-comparison.v1",
+  "api_version": "7",
+  "settings": {
+    "tcpTimeout": 480,
+    "udpTimeout": 60,
+    "tcpSaveTimeout": 480,
+    "maxPackets": 10000,
+    "freeSpaceG": "5%",
+    "s3ExpireDays": null,
+    "metadataOnly": false,
+    "rules": []
+  },
+  "measurements": null,
+  "queries": [
+    {
+      "parameters": {
+        "expression": "",
+        "fields": [
+          "id",
+          "source.ip",
+          "source.port",
+          "destination.ip",
+          "destination.port",
+          "ipProtocol",
+          "firstPacket",
+          "lastPacket",
+          "modbus.unit",
+          "dnp3.src"
+        ],
+        "bounding": "last",
+        "strictly": false,
+        "length": 100,
+        "startTime": 1700000000,
+        "stopTime": 1700000100
+      },
+      "capture_point": "local",
+      "native_window": "overlap_half_open",
+      "sessions": [
+        {
+          "root": "a",
+          "documents": [
+            "a"
+          ],
+          "candidates": [
+            "55aaeae0d8bc983d534789fa09ec28ceb59b50731358e3337f13157b2916a5e5"
+          ],
+          "arkime_first_ms": 1700000000000,
+          "status": "matched",
+          "native_first_ns": "1700000000000000000",
+          "members": [
+            1,
+            2
+          ],
+          "fields": [
+            {
+              "field": "dnp3.src",
+              "status": "different",
+              "native": 8,
+              "arkime": [
+                7
+              ]
+            },
+            {
+              "field": "modbus.unit",
+              "status": "matched",
+              "native": 1,
+              "arkime": [
+                1
+              ]
+            }
+          ],
+          "packets": {
+            "manifest_sha256": "1ba8a011dcbbd20e6eabb0003a3b60ae769de020d06f21cf43a11606a7cc6826",
+            "positions": null,
+            "native_packets": 10,
+            "arkime_packets": 10,
+            "precision_seconds": "1/1000000",
+            "status": "matched"
+          }
+        }
+      ]
+    }
+  ]
+}

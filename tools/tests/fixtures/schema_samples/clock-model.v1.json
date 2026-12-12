@@ -1,0 +1,1 @@
+{"capture_point":"A","intervals":[{"basis":"operator synthetic fixture","end_ns":"9999999999","offset_ns":"0","start_ns":"0","uncertainty_ns":"2"}],"reference":"A","schema":"pcap-evidence.clock-model.v1"}

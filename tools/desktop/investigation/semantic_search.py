@@ -1,6 +1,8 @@
 """Search committed register items under one investigation snapshot."""
 
 import time
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
@@ -200,7 +202,21 @@ def _page(hits, limit, pin, manifest, query, cursor):
     )
 
 
-def search(workspace, request):
+def _committed(workspace, data, job, manifests):
+    """Rebuild from verified default results without opening SQLite or submitting a job."""
+    if not (workspace.repo.path / "results" / job["key"]).is_dir():
+        return "pending", None, None
+    try:
+        manifest, result = workspace.replays.read_verified(job)
+    except Problem as error:
+        if error.code != "cache_entry_corrupt":
+            raise
+        return "unavailable", None, "replay_failed"
+    manifests.append((job["key"], digest(manifest)))
+    return "projected", transaction_rows.build(result, data), None
+
+
+def search(workspace, request, *, read_only=False):
     _need(
         not request.keys()
         - {
@@ -218,6 +234,7 @@ def search(workspace, request):
     budget = Budget(request.get("limits", {}))
     mode = request.get("mode", "available")
     _need(mode in ("available", "complete"), "mode")
+    _need(not read_only or mode == "available", "mode")
     limit = request.get("page_size", 100)
     _need(type(limit) is int and 1 <= limit <= 200, "page_size")
     pin = checked(request["snapshot"])
@@ -230,22 +247,34 @@ def search(workspace, request):
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     selected = candidates(inputs, selector)
-    if workspace.replays is None:
+    if read_only:
+        workspace = SimpleNamespace(
+            repo=repo, native=workspace.native, replays=replay.Replay(workspace, read_only=True)
+        )
+    elif workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
-    store = transaction_store.Store(repo.path, snapshot, OPTIONS)
+    manifests = []
+    batch = (
+        nullcontext()
+        if read_only
+        else transaction_store.Store(repo.path, snapshot, OPTIONS).batch()
+    )
     details = []
     detail_bytes = 0
     hits = []
-    with store.batch() as tx:
+    with batch as tx:
         for session, key, unknown_time in selected:
             check_cancel(workspace.native.flag)
             data = inputs[key]
             job = job_key.envelope(snapshot, data, session)
             status, projection, reason = "pending", None, None
             if budget.charge("candidates") and budget.within_time():
-                status, projection, reason = project(
-                    workspace.replays, tx, job, data, budget, mode == "complete"
-                )
+                if read_only:
+                    status, projection, reason = _committed(workspace, data, job, manifests)
+                else:
+                    status, projection, reason = project(
+                        workspace.replays, tx, job, data, budget, mode == "complete"
+                    )
             found, unknown = _match(projection, match) if projection is not None else ([], 0)
             for hit in found:
                 if budget.charge("rows"):
@@ -266,7 +295,7 @@ def search(workspace, request):
             if detail_bytes > MAX_DOC:
                 raise Problem("view_limit", "coverage", "reduce_input")
         budget.within_time()
-        manifest = digest(tx.manifest())
+        manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
         page_manifest = digest(
             [

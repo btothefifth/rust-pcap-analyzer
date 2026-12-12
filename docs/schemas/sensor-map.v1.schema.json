@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.sensor-map.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "bindings"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.sensor-map.v1"
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "capture_point"
+        ],
+        "properties": {
+          "capture_point": {
+            "type": "string"
+          },
+          "epoch": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "interfaces": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

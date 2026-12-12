@@ -56,6 +56,7 @@ PAGE_FILES = (
     "investigator.css",
     "investigator.mjs",
     "quality.mjs",
+    "questions.mjs",
     "topology.mjs",
     "transactions.mjs",
     "witnesses.mjs",

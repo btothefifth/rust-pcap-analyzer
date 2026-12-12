@@ -1,3 +1,4 @@
+import {questionPanel} from './questions.mjs';
 import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
 // Only Refresh adopts a new snapshot while this view is open.
@@ -135,7 +136,7 @@ export async function investigator(main, binding) {
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [qualityPanel, topologyPanel, timelinePanel].map(create => create({
+  const snapshotPanels = [qualityPanel, topologyPanel, timelinePanel, questionPanel].map(create => create({
     current,
     request: (op, args, guard) => workspaceRequest(binding, op, args, guard),
     openSession(link) {

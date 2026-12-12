@@ -63,8 +63,12 @@ def unpack(raw, expected=None):
         for row in actual:
             require(expected_rows.pop(row["path"], None) == row, row["path"], "inventory")
         require(False, next(iter(expected_rows), MANIFEST), "inventory")
+    if "notes" in manifest:
+        from .question_notes import verify
+
+        verify(manifest, files)
     require(
-        manifest.keys()
+        manifest.keys() - {"notes"}
         == {
             "schema",
             "snapshot",

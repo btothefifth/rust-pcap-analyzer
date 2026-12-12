@@ -171,7 +171,14 @@ impl Stage {
             return Err(Error::limit("source_bytes"));
         }
         refuse_compressed(source)?;
-        let (_, bytes, digest) = pass(source, &self.work.path, config, &mut |_| Ok(()), Some(r))?;
+        let (_, bytes, digest) = pass(
+            source,
+            &self.work.path,
+            config,
+            &mut |_| Ok(()),
+            Some(r),
+            DiskBudget::new(config.max_work_bytes),
+        )?;
         if r.member.expected_sha256.is_some_and(|h| h != digest) {
             return Err(Error::new(
                 ErrorCode::SourceMismatch,

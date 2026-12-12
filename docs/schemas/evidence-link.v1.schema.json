@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.evidence-link.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "workspace",
+    "snapshot",
+    "input",
+    "session",
+    "entry",
+    "record_sha256",
+    "basis",
+    "target",
+    "identifier",
+    "analysis_manifest_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.evidence-link.v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "workspace": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "input": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "entry": {
+      "type": "object"
+    },
+    "record_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "basis": {
+      "type": "object"
+    },
+    "target": {
+      "enum": [
+        "session",
+        "transaction",
+        "reference"
+      ]
+    },
+    "identifier": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "const": null
+        }
+      ]
+    },
+    "analysis_manifest_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "const": null
+        }
+      ]
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "target": {
+            "const": "session"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "identifier": {
+            "const": null
+          },
+          "analysis_manifest_sha256": {
+            "const": null
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "identifier": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "analysis_manifest_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  ]
+}

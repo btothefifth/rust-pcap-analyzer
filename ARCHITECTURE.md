@@ -8,6 +8,9 @@ Sinks and command-line tools sit on top. Cargo's dependency graph enforces the
 layers, and the `deps` gate of `scripts/check.py` holds the graph to the table
 below.
 
+The [product roadmap](docs/product/product-strategy-and-local-first-roadmap.pdf)
+describes the investigation workflow. The boundaries below describe the implementation.
+
 ## Local investigation
 
 The CLI and loopback server both call `tools/desktop/workspace.py`. The

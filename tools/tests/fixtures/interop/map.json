@@ -1,0 +1,1 @@
+{"schema":"pcap-evidence.sensor-map.v1","bindings":{"tap":{"capture_point":"local","interfaces":{"port7":7}}}}

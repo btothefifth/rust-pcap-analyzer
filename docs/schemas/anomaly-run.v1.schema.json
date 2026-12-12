@@ -1,0 +1,685 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.anomaly-run.v1",
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]{1,64}$"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "feature": {
+          "enum": [
+            "new_peer",
+            "new_function_code",
+            "write_rate",
+            "process_range"
+          ]
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "capture_point": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "protocol": {
+              "const": "modbus"
+            }
+          },
+          "required": [
+            "capture_point",
+            "protocol"
+          ],
+          "additionalProperties": false
+        },
+        "baseline": {
+          "$ref": "#/$defs/window"
+        },
+        "held_out": {
+          "$ref": "#/$defs/window"
+        },
+        "bin_ns": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "denominator": {
+          "const": "covered_bins"
+        },
+        "threshold": {
+          "anyOf": [
+            {
+              "enum": [
+                "absent",
+                "outside_range"
+              ]
+            },
+            {
+              "$ref": "#/$defs/fraction"
+            }
+          ]
+        },
+        "exclusions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/exclusion"
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "minimum_coverage": {
+          "$ref": "#/$defs/fraction"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "feature",
+        "scope",
+        "baseline",
+        "held_out",
+        "bin_ns",
+        "denominator",
+        "threshold",
+        "exclusions"
+      ],
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "fraction": {
+      "type": "object",
+      "properties": {
+        "numerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "additionalProperties": false
+    },
+    "exclusion": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "peer": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "required": [
+            "peer"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "function": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 127
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "interval": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "required": [
+            "interval"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "covered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uncovered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "start_ns": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+              },
+              "end_ns": {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+              },
+              "status": {
+                "enum": [
+                  "partial",
+                  "unknown"
+                ]
+              }
+            },
+            "required": [
+              "start_ns",
+              "end_ns",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 4096
+        }
+      },
+      "required": [
+        "covered",
+        "partial",
+        "unknown",
+        "uncovered"
+      ],
+      "additionalProperties": false
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/sha"
+            },
+            "input": {
+              "$ref": "#/$defs/sha"
+            },
+            "session": {
+              "$ref": "#/$defs/sha"
+            }
+          },
+          "required": [
+            "snapshot",
+            "input",
+            "session"
+          ],
+          "additionalProperties": false
+        },
+        "edge": {
+          "type": "object"
+        },
+        "transaction_row_id": {
+          "$ref": "#/$defs/sha"
+        },
+        "transaction_id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flow": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "transaction": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "analysis_key": {
+          "$ref": "#/$defs/sha"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sha"
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "pairing_status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "bundle_sha256": {
+          "$ref": "#/$defs/sha"
+        }
+      },
+      "required": [
+        "link",
+        "edge",
+        "transaction_row_id",
+        "transaction_id",
+        "flow",
+        "transaction",
+        "analysis_key",
+        "references",
+        "pairing_status",
+        "bundle_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "stat": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "type": "object",
+          "properties": {
+            "minimum": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "maximum": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          "required": [
+            "minimum",
+            "maximum"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "rule": {
+          "$ref": "#/$defs/rule"
+        },
+        "feature_key": {
+          "type": "object"
+        },
+        "coverage": {
+          "type": "object",
+          "properties": {
+            "baseline": {
+              "$ref": "#/$defs/counts"
+            },
+            "held_out": {
+              "$ref": "#/$defs/counts"
+            }
+          },
+          "required": [
+            "baseline",
+            "held_out"
+          ],
+          "additionalProperties": false
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline_bins": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline": {
+          "$ref": "#/$defs/stat"
+        },
+        "unknown_time": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "exclusion": {
+                "$ref": "#/$defs/exclusion"
+              },
+              "removed": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "exclusion",
+              "removed"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 32
+        },
+        "start_ns": {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]{0,37})$"
+        },
+        "observed": {
+          "$ref": "#/$defs/stat"
+        },
+        "outcome": {
+          "enum": [
+            "alert",
+            "no_alert",
+            "partial_scope",
+            "insufficient_data",
+            "uninterpreted"
+          ]
+        },
+        "reason": {
+          "enum": [
+            "peer_not_in_baseline",
+            "function_not_in_baseline",
+            "write_rate_above_threshold",
+            "outside_baseline_range",
+            "no_covered_baseline",
+            "held_out_gap",
+            "baseline_coverage",
+            "unknown_time",
+            "map_unavailable",
+            "no_comparable_value",
+            "condition_not_met"
+          ]
+        },
+        "alert": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/evidence"
+          },
+          "minItems": 0,
+          "maxItems": 128
+        },
+        "evidence_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "rule",
+        "feature_key",
+        "coverage",
+        "denominator",
+        "baseline_bins",
+        "baseline",
+        "unknown_time",
+        "excluded",
+        "start_ns",
+        "observed",
+        "outcome",
+        "reason",
+        "alert",
+        "evidence",
+        "evidence_count"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "alert"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "alert": {
+            "$ref": "#/$defs/sha"
+          },
+          "evidence": {
+            "minItems": 1
+          },
+          "evidence_count": {
+            "minimum": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "alert": {
+            "type": "null"
+          },
+          "evidence": {
+            "maxItems": 0
+          },
+          "evidence_count": {
+            "const": 0
+          }
+        }
+      }
+    }
+  },
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.anomaly-run.v1"
+    },
+    "basis": {
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/$defs/sha"
+        },
+        "inputs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "minItems": 1,
+          "maxItems": 8
+        },
+        "projections": {
+          "type": "object"
+        },
+        "rules_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "builder_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "feature_keys": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            },
+            "bins": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4096
+            },
+            "state_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4194304
+            },
+            "alerts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 256
+            },
+            "evidence_links": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 128
+            },
+            "time_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "output_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216
+            }
+          },
+          "required": [
+            "feature_keys",
+            "bins",
+            "state_bytes",
+            "alerts",
+            "evidence_links",
+            "time_ms",
+            "output_bytes"
+          ],
+          "additionalProperties": false
+        },
+        "timeline_sha256": {
+          "$ref": "#/$defs/sha"
+        },
+        "quality": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "$ref": "#/$defs/sha"
+              },
+              "bin_ns": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "view_sha256": {
+                "$ref": "#/$defs/sha"
+              }
+            },
+            "required": [
+              "input",
+              "bin_ns",
+              "view_sha256"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 128
+        },
+        "transactions_sha256": {
+          "$ref": "#/$defs/sha"
+        }
+      },
+      "required": [
+        "snapshot",
+        "inputs",
+        "projections",
+        "rules_sha256",
+        "builder_sha256",
+        "limits",
+        "timeline_sha256",
+        "quality",
+        "transactions_sha256"
+      ],
+      "additionalProperties": false
+    },
+    "key": {
+      "$ref": "#/$defs/sha"
+    },
+    "rules": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.baseline-rules.v1"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/rule"
+          },
+          "minItems": 1,
+          "maxItems": 16
+        }
+      },
+      "required": [
+        "schema",
+        "rules"
+      ],
+      "additionalProperties": false
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/result"
+      },
+      "minItems": 1,
+      "maxItems": 4096
+    },
+    "state_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "aggregates_sha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "run": {
+      "$ref": "#/$defs/sha"
+    }
+  },
+  "required": [
+    "schema",
+    "basis",
+    "key",
+    "rules",
+    "results",
+    "state_bytes",
+    "aggregates_sha256",
+    "run"
+  ],
+  "additionalProperties": false
+}

@@ -273,3 +273,31 @@ fn a_retransmission_cannot_extend_the_frontier_by_more_than_the_span() {
         [(9, "sequence_outside_known_generations".to_owned())]
     );
 }
+
+#[test]
+fn measuring_spills_preserves_sealed_artifacts_and_separates_reuse() {
+    use pcap_evidence_index::build;
+    use std::fs;
+    let root = scratch!("work-counters");
+    let capture = root.join("bulk.pcap");
+    fs::write(&capture, pcap(&bulk(1000, 4096, 20))).unwrap();
+    let mut cfg = config("v1");
+    cfg.sort_memory_bytes = 192 << 10;
+    let reference = build::build(&capture, &root.join("reference"), &cfg).unwrap();
+    let measured = root.join("measured");
+    let (run, work) = build::measure(&capture, &measured, &cfg).unwrap();
+    let mut published = 0;
+    for entry in fs::read_dir(&reference.directory).unwrap() {
+        let entry = entry.unwrap();
+        let actual = fs::read(run.directory.join(entry.file_name())).unwrap();
+        published += actual.len() as u64;
+        assert_eq!(fs::read(entry.path()).unwrap(), actual);
+    }
+    assert!(work.peak_bytes >= published && work.peak_bytes <= cfg.max_work_bytes);
+    for label in ["check", "rows"] {
+        assert!(work.spill_bytes[label] >= 20 * 4096);
+    }
+    let (_, cached) = build::measure(&capture, &measured, &cfg).unwrap();
+    assert_eq!(cached.peak_bytes, 0);
+    assert!(cached.spill_bytes.is_empty());
+}

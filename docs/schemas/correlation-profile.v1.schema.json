@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.correlation-profile.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "inputs",
+    "reference",
+    "basis",
+    "window_ns",
+    "candidates",
+    "scope_equivalences"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.correlation-profile.v1"
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "minItems": 2,
+      "maxItems": 8,
+      "uniqueItems": true
+    },
+    "reference": {
+      "type": "string"
+    },
+    "basis": {
+      "enum": [
+        "session",
+        "ip_packet_exact",
+        "transport_segment",
+        "transaction"
+      ]
+    },
+    "window_ns": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,13})$"
+    },
+    "candidates": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "scope_equivalences": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "maxItems": 256
+    }
+  },
+  "additionalProperties": false
+}

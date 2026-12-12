@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.clock-model.v1",
+  "type": "object",
+  "required": [
+    "schema",
+    "capture_point",
+    "reference",
+    "intervals"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.clock-model.v1"
+    },
+    "capture_point": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "intervals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_ns",
+          "end_ns",
+          "offset_ns",
+          "uncertainty_ns",
+          "basis"
+        ],
+        "properties": {
+          "start_ns": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+          },
+          "end_ns": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+          },
+          "offset_ns": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+          },
+          "uncertainty_ns": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+          },
+          "basis": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 256
+    }
+  },
+  "additionalProperties": false
+}

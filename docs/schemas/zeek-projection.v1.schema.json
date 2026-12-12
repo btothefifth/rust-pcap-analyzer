@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.zeek-projection.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "deployment_qualified",
+    "snapshot",
+    "contract_sha256",
+    "conn",
+    "modbus"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.zeek-projection.v1"
+    },
+    "deployment_qualified": {
+      "const": false
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "contract_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "conn": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "uid",
+          "input",
+          "session",
+          "capture_point",
+          "community_id",
+          "scope",
+          "first_timestamp_ns",
+          "last_timestamp_ns",
+          "packets_without_timestamp",
+          "proto",
+          "orig_pkts",
+          "resp_pkts",
+          "registers"
+        ],
+        "properties": {
+          "uid": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "input": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "session": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "capture_point": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "community_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "section",
+              "interface",
+              "link_interface",
+              "vlans",
+              "tunnel_path"
+            ],
+            "properties": {
+              "section": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "interface": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "link_interface": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "vlans": {
+                "type": "array",
+                "maxItems": 4096,
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              },
+              "tunnel_path": {
+                "type": "array",
+                "maxItems": 4096,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                }
+              }
+            }
+          },
+          "first_timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^-?[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "packets_without_timestamp": {
+            "type": "string",
+            "pattern": "^-?[0-9]+$"
+          },
+          "proto": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "orig_pkts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "resp_pkts": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "registers": {
+            "enum": [
+              "not_tcp",
+              "pending",
+              "undecoded_regions",
+              "projected"
+            ]
+          }
+        }
+      }
+    },
+    "modbus": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "uid",
+          "trans_id",
+          "unit_id",
+          "function",
+          "analysis_key",
+          "bundle_sha256",
+          "request_reference"
+        ],
+        "properties": {
+          "uid": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "trans_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "unit_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "function": {
+            "enum": [
+              6,
+              16,
+              23
+            ]
+          },
+          "analysis_key": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "bundle_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "request_reference": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

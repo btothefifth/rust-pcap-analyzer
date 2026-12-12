@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.zeek-comparison.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "deployment_qualified",
+    "snapshot",
+    "contract_sha256",
+    "projection_sha256",
+    "saved_run_sha256",
+    "checksum_mode",
+    "compared_fields",
+    "counts",
+    "rows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.zeek-comparison.v1"
+    },
+    "deployment_qualified": {
+      "const": false
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "contract_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "projection_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "saved_run_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "checksum_mode": {
+      "enum": [
+        "ignore_-C",
+        "validate"
+      ]
+    },
+    "compared_fields": {
+      "const": {
+        "conn": [
+          "orig_pkts",
+          "resp_pkts",
+          "proto"
+        ],
+        "modbus": [
+          "unit_id",
+          "function"
+        ]
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      }
+    },
+    "rows": {
+      "type": "array",
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "log",
+          "line",
+          "status",
+          "candidates"
+        ],
+        "properties": {
+          "log": {
+            "enum": [
+              "conn",
+              "modbus"
+            ]
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "agreement",
+              "disagreement",
+              "missing_native",
+              "missing_saved",
+              "ambiguous",
+              "unresolved_parent",
+              "coverage_unknown",
+              "insufficient_scope_or_time"
+            ]
+          },
+          "candidates": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          "uid": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "differences": {
+            "type": "array",
+            "maxItems": 4096,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "field",
+                "reason"
+              ],
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "reason": {
+                  "enum": [
+                    "missing_field",
+                    "different_value"
+                  ]
+                },
+                "native": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  ]
+                },
+                "saved": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

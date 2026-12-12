@@ -153,7 +153,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
     attachments = choice.get("attachments", {})
     if (
         not isinstance(attachments, dict)
-        or not attachments.keys() <= closure.EXTENSIONS - {"coverage"}
+        or not attachments.keys() <= closure.EXTENSIONS - {"coverage", "correlation", "baseline"}
         or (mode != "self_contained" and attachments)
     ):
         raise Problem("invalid_request", "attachments", "check_request")
@@ -165,6 +165,24 @@ def _finding(workspace, snapshot, data, choice, request, folder):
             sha = checksum(raw)
             extensions.setdefault(kind, []).append(sha)
             files["attachments/" + sha] = raw
+    if "baseline" in choice:
+        from . import baseline
+
+        if mode != "self_contained":
+            raise Problem("invalid_request", "baseline", "check_request")
+        docs = baseline.citation(workspace.repo, link, choice["baseline"], bundle)
+        extensions["baseline"] = sorted(docs)
+        files.update({"attachments/" + sha: raw for sha, raw in docs.items()})
+    if "correlation" in choice:
+        from . import sensors
+
+        if mode != "self_contained":
+            raise Problem("invalid_request", "correlation", "check_request")
+        docs = sensors.citation(
+            workspace.repo, link, choice["correlation"], bundle["bundle_sha256"]
+        )
+        extensions["correlation"] = sorted(docs)
+        files.update({"attachments/" + sha: raw for sha, raw in docs.items()})
     if "quality" in choice:
         from . import quality
 
@@ -250,6 +268,8 @@ def create(workspace, snapshot, inputs, request):
             "bundle_sha256",
             "register_map",
             "citations",
+            "correlation",
+            "baseline",
             "quality",
             "attachments",
         }:

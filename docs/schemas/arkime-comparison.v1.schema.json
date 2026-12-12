@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.arkime-comparison.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "api_version", "settings", "measurements", "queries"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.arkime-comparison.v1"},
+    "api_version": {"const": "7"},
+    "settings": {
+      "type": "object",
+      "required": ["tcpTimeout", "udpTimeout", "tcpSaveTimeout", "maxPackets", "freeSpaceG", "s3ExpireDays", "metadataOnly", "rules"]
+    },
+    "measurements": {"type": ["object", "null"]},
+    "queries": {
+      "type": "array", "minItems": 1, "maxItems": 100,
+      "items": {
+        "type": "object",
+        "required": ["parameters", "capture_point", "native_window", "sessions"],
+        "additionalProperties": false,
+        "properties": {
+          "parameters": {"type": "object", "required": ["expression", "fields", "length", "bounding", "strictly"]},
+          "capture_point": {"type": "string", "minLength": 1},
+          "native_window": {"const": "overlap_half_open"},
+          "sessions": {"type": "array", "items": {
+            "type": "object",
+            "required": ["status"],
+            "properties": {
+              "status": {"enum": ["matched", "only_in_arkime", "only_here", "unresolved", "split", "range_semantics", "outside_window", "missing_time", "unresolved_relative_time", "check_bounding"]},
+              "candidates": {"type": "array", "items": {"type":"string","pattern":"^[0-9a-f]{64}$"}},
+              "packets": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {"status": {"enum": ["matched", "matched_after_normalization", "different", "packets_unavailable", "failed_provenance"]}}
+              }
+            }
+          }}
+        }
+      }
+    }
+  }
+}

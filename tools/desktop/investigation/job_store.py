@@ -108,7 +108,8 @@ def finish(stage, job, details):
 
 
 class Store:
-    def __init__(self, root):
+    def __init__(self, root, *, read_only=False):
+        self.read_only = read_only
         self.root = Path(root)
         if self.root.is_symlink() or not self.root.is_dir():
             raise Problem("path_outside_root", "workspace", "inspect_workspace")
@@ -119,8 +120,10 @@ class Store:
         for path in (self.jobs, self.work, self.results, self.quarantine):
             if path.is_symlink():
                 raise Problem("path_outside_root", path.name, "inspect_workspace")
-            path.mkdir(exist_ok=True)
-        sync(self.root)
+            if not read_only:
+                path.mkdir(exist_ok=True)
+        if not read_only:
+            sync(self.root)
 
     def directory(self, key):
         directory = self.jobs / checked(key)
@@ -139,6 +142,7 @@ class Store:
         if path.exists():
             _require(read(path, 1024) == expected)
         else:
+            _require(not self.read_only)
             publish_state(path, expected)
 
     def load(self, job):
@@ -166,6 +170,8 @@ class Store:
             AttributeError,
             FileNotFoundError,
         ) as exc:
+            if self.read_only:
+                raise Problem("cache_entry_corrupt", key, "run_job") from exc
             target = self.quarantine / (key + "-" + uuid.uuid4().hex)
             path.rename(target)
             sync(self.quarantine)

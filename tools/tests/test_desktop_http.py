@@ -109,6 +109,49 @@ class HttpTests(unittest.TestCase):
         conn.close()
         return result
 
+    def test_offline_questions_enforce_workspace_boundary(self):
+        from tools.desktop.investigation.topology_graph import endpoint_id
+
+        endpoint = self.manager.investigation
+        endpoint.bin_dir = require_binary(self).parent
+        for op in ("question", "question-preview"):
+            path = "/api/workspace/" + op
+            for kwargs in (
+                {"auth": False},
+                {"headers": {"Host": "other.example"}},
+                {"headers": {"Origin": "https://other.example"}},
+            ):
+                self.assertEqual(self.request(path, {}, **kwargs)[0], 403)
+            _, error = self.request(path, {}, headers={"Content-Length": str((8 << 20) + 1)})
+            self.assertEqual(error["error"], "request_too_large")
+        stem = "modbus_setpoint_timeline"
+        for name in (stem + ".pcap", stem + ".map.json"):
+            (self.captures / name).write_bytes((ROOT / "fixtures/semantics" / name).read_bytes())
+        endpoint.call("import", dict(path=stem + ".pcap", capture_point="local"))
+        pin = endpoint.call("refresh", dict(register_map=stem + ".map.json"))["snapshot"]
+        scope = dict(section=0, interface=0, link_interface=None, vlans=[], tunnel_path=[])
+        server = endpoint_id("local", scope, "192.0.2.2")
+        label = dict(endpoint=server, name="pressure controller", aliases=[], roles=[])
+        pin = endpoint.service.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))[
+            "snapshot"
+        ]
+        args = dict(
+            snapshot=pin,
+            provider="fake",
+            unit_id=1,
+            shutdown_ns="1700000015000000000",
+            question="Writes to the pressure controller before the shutdown",
+        )
+        status, preview = self.request("/api/workspace/question-preview", args)
+        self.assertEqual(status, 200, preview)
+        status, result = self.request("/api/workspace/question", args)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["snapshot"], preview["snapshot"])
+        self.assertEqual(
+            result["context_sha256"], hashlib.sha256(preview["context"].encode()).hexdigest()
+        )
+        self.assertEqual(result["coverage"]["counts"]["pending"], 9)
+
     def test_timeline_matches_local_export(self):
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-history.exe" if os.name == "nt" else "pcap-history"

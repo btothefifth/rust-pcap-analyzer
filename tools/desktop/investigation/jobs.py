@@ -53,10 +53,11 @@ class Jobs:
         concurrency=1,
         clock=time.monotonic_ns,
         event=lambda stage: None,
+        read_only=False,
     ):
         if type(concurrency) is not int or not 1 <= concurrency <= 4:
             raise Problem("job_concurrency", "workers", "check_request")
-        self.store = job_store.Store(root)
+        self.store = job_store.Store(root, read_only=read_only)
         self.results = self.store.results
         self.worker = worker
         self.validate = validate
@@ -117,7 +118,12 @@ class Jobs:
                 return best
         raise Problem("snapshot_mismatch", key, "reopen_under_snapshot")
 
+    def _require_writer(self):
+        if self.store.read_only:
+            raise Problem("read_only", "replay", "use_workspace_owner")
+
     def submit(self, job):
+        self._require_writer()
         self.validate(job)
         key, sha = checked(job["key"]), digest(job)
         with self.lock:
@@ -141,6 +147,7 @@ class Jobs:
             return self._save(dict(key=key, attempts=0, envelope_sha256=sha, issues=[]), "queued")
 
     def cancel(self, key):
+        self._require_writer()
         with self.lock:
             state = self.state(key)
             if state["state"] in ("queued", "interrupted", "running", "cancelling"):
@@ -152,6 +159,7 @@ class Jobs:
             return state
 
     def evict(self, key):
+        self._require_writer()
         with self.lock:
             if checked(key) in self.pending:
                 raise Problem("job_busy", key, "retry")
@@ -343,6 +351,7 @@ class Jobs:
 
     def recover(self, retry=None):
         """At startup reconcile committed results and retry only unfinished work."""
+        self._require_writer()
         waiting = []
         recovered = []
         with self.lock:

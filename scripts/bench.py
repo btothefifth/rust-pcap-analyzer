@@ -9,12 +9,13 @@ figures describe this tool on this machine, not a deployment.
 prints one JSON line per command: wall seconds, MiB/s and peak resident memory.
 
 `check` is the gate step: it generates a small capture, runs every capture analyzer and
-fails if any exits abnormally, exceeds its peak-memory ceiling or writes less than it
-read. The ceilings are about twice what these commands use on that one capture size, so
+checks successful exit, peak memory and output size. Index runs check generator counts
+and a format-specific size ceiling. Replay times include export and analysis.
+The ceilings are about twice what these commands use on that one capture size, so
 they catch a large memory regression at that size, not noise. Growth with the input
 shows only in `run` figures across sizes (docs/STATUS.md).
 
-    python3 -m scripts.bench generate OUT.pcap --mib 256
+    python3 -m scripts.bench generate OUT.pcap --mib 16 --shape small
     python3 -m scripts.bench run --bin target/release --scratch DIR CAPTURE [--mrt FILE]...
     python3 -m scripts.bench check --bin target/release --scratch DIR
 """
@@ -30,6 +31,7 @@ import sys
 import time
 from pathlib import Path
 
+from scripts import bench_index
 from scripts.fixture_builder import (
     PROTOCOL_TCP,
     PROTOCOL_UDP,
@@ -170,8 +172,12 @@ def dns(number: int) -> bytes:
     return ethernet(ipv4(datagram, PROTOCOL_UDP, source, SERVER))
 
 
-def generate(path: Path, mib: int) -> dict:
+def generate(path: Path, mib: int, shape: str = "mixed") -> dict:
     """Write about `mib` MiB of interleaved sessions to a new file at `path`."""
+    if not 1 <= mib <= 1024:
+        raise ValueError("fixture size must be 1 to 1024 MiB")
+    if shape != "mixed":
+        return bench_index.generate(path, mib, shape)
     target = mib << 20
     if shutil.disk_usage(path.parent).free < 2 * target:
         raise OSError("not enough free space for the requested capture")
@@ -199,7 +205,14 @@ def generate(path: Path, mib: int) -> dict:
                     out.write(header + frame)
                     written += 16 + len(frame)
                     packets += 1
-    return {"capture": str(path), "bytes": written, "packets": packets, "sessions": started}
+    return {
+        "capture": str(path),
+        "bytes": written,
+        "packets": packets,
+        "sessions": started + 1,
+        "unassigned": 0,
+        "shape": shape,
+    }
 
 
 def measure(name: str, command: list[str], source: Path, scratch: Path, keep: bool) -> dict:
@@ -354,7 +367,8 @@ def main(argv: list[str]) -> int:
     g = sub.add_parser("generate")
     g.add_argument("capture", type=Path)
     g.add_argument("--mib", type=int, required=True)
-    for name in ("run", "check"):
+    g.add_argument("--shape", choices=("mixed", *bench_index.SHAPES), default="mixed")
+    for name in ("run", "check", "index-scale"):
         p = sub.add_parser(name)
         p.add_argument("--bin", type=Path, required=True)
         p.add_argument("--scratch", type=Path, required=True)
@@ -365,15 +379,19 @@ def main(argv: list[str]) -> int:
     arguments = parser.parse_args(argv)
 
     if arguments.action == "generate":
-        print(json.dumps(generate(arguments.capture, arguments.mib)))
+        print(json.dumps(generate(arguments.capture, arguments.mib, arguments.shape)))
         return 0
     if not Path(GNU_TIME).is_file():
         print(f"bench: {GNU_TIME} is required", file=sys.stderr)
         return 2
     arguments.scratch.mkdir(parents=True, exist_ok=False)
+    if arguments.action == "index-scale":
+        for result in bench_index.scale(arguments.bin, arguments.scratch):
+            print(json.dumps(result), flush=True)
+        return 0
     if arguments.action == "check":
         capture = arguments.scratch / "check.pcap"
-        generate(capture, CHECK_MIB)
+        mixed = generate(capture, CHECK_MIB)
         results = run_all(
             capture_commands(arguments.bin, capture, arguments.scratch), capture, arguments.scratch
         )
@@ -386,6 +404,18 @@ def main(argv: list[str]) -> int:
             or r["peak_rss_kib"] > CHECK_CEILING_KIB[r["command"]]
             or r["output_bytes"] < r["source_bytes"]
         ]
+        for shape in ("mixed", "small", "large"):
+            source = capture if shape == "mixed" else arguments.scratch / f"{shape}.pcap"
+            expected = mixed if shape == "mixed" else generate(source, 1, shape)
+            try:
+                for result in bench_index.measure(
+                    arguments.bin, source, arguments.scratch, expected=expected
+                ):
+                    print(json.dumps(result), flush=True)
+                    if result["peak_rss_kib"] > bench_index.RSS_KIB[result["command"]]:
+                        failed.append(result["command"])
+            finally:
+                source.unlink()
         if failed:
             print(
                 f"bench: over the exit, memory or work bound: {', '.join(failed)}", file=sys.stderr
@@ -395,10 +425,25 @@ def main(argv: list[str]) -> int:
     def chosen(commands: dict[str, list[str]]) -> dict[str, list[str]]:
         return {k: v for k, v in commands.items() if not arguments.only or k in arguments.only}
 
+    if not arguments.capture and not arguments.mrt:
+        parser.error("supply a capture or --mrt")
+    supported = set()
+    if arguments.capture:
+        supported.update(capture_commands(arguments.bin, arguments.capture, arguments.scratch))
+        supported.update(bench_index.RSS_KIB)
+    if arguments.mrt:
+        supported.update(mrt_commands(arguments.bin, arguments.mrt[0], arguments.scratch))
+    if set(arguments.only or []) - supported:
+        parser.error("unknown command or missing input for --only")
     results = []
     if arguments.capture:
         commands = capture_commands(arguments.bin, arguments.capture, arguments.scratch)
         results += run_all(chosen(commands), arguments.capture, arguments.scratch)
+        if not arguments.only or set(arguments.only).intersection(bench_index.RSS_KIB):
+            for item in bench_index.measure(
+                arguments.bin, arguments.capture, arguments.scratch, arguments.only
+            ):
+                print(json.dumps(item), flush=True)
     for index, mrt in enumerate(arguments.mrt):
         directory = arguments.scratch / f"mrt{index}"
         directory.mkdir()

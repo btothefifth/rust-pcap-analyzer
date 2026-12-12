@@ -171,6 +171,36 @@ pub fn build_expected(
     hook: &mut dyn FnMut(Step) -> Result<()>,
     expected: Option<[u8; 32]>,
 ) -> Result<Built> {
+    build_budgeted(
+        source,
+        root,
+        config,
+        hook,
+        expected,
+        DiskBudget::new(config.max_work_bytes),
+    )
+}
+
+/// Run the normal build with work counters outside the sealed result.
+/// A cache hit performs no new sorting and charges no work files.
+pub fn measure(
+    source: &Path,
+    root: &Path,
+    config: &IndexConfig,
+) -> Result<(Built, crate::sort::DiskUsage)> {
+    let budget = DiskBudget::measured(config.max_work_bytes);
+    let result = build_budgeted(source, root, config, &mut |_| Ok(()), None, budget.clone())?;
+    Ok((result, budget.usage()))
+}
+
+fn build_budgeted(
+    source: &Path,
+    root: &Path,
+    config: &IndexConfig,
+    hook: &mut dyn FnMut(Step) -> Result<()>,
+    expected: Option<[u8; 32]>,
+    budget: DiskBudget,
+) -> Result<Built> {
     config.validate()?;
     // Refused before reading when the length is known; the read stops at the
     // budget too, for a source that grows while it is read.
@@ -188,7 +218,8 @@ pub fn build_expected(
         return reuse(&directory, source, root, config, expected);
     }
     let work = Work::create(root)?;
-    let (outputs, source_bytes, source_sha256) = pass(source, &work.path, config, hook, None)?;
+    let (outputs, source_bytes, source_sha256) =
+        pass(source, &work.path, config, hook, None, budget)?;
     if expected.is_some_and(|d| d != source_sha256) {
         return Err(Error::new(
             ErrorCode::SourceMismatch,
@@ -743,10 +774,10 @@ fn pass(
     config: &IndexConfig,
     hook: &mut dyn FnMut(Step) -> Result<()>,
     mut rotation: Option<&mut Rotation<'_>>,
+    budget: DiskBudget,
 ) -> Result<(PathBuf, u64, [u8; 32])> {
     let out = work.join("out");
     let sort = work.join("sort");
-    let budget = DiskBudget::new(config.max_work_bytes);
     let memory = config.sort_memory_bytes / 3;
     let mut range =
         RangeWriter::create(&out.join(RANGE_INDEX), &budget, config.max_metadata_records)?;

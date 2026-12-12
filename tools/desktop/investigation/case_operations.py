@@ -65,14 +65,29 @@ def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
         dict(kind=kind, key=key, sha256=sha) for kind, key, sha, _ in dependencies(repo, snapshot)
     ]
     deps.extend(results)
-    for finding in findings:
+    for index, finding in enumerate(findings):
         for category, ids in finding["extensions"].items():
             if category == "coverage":
                 # The package embeds the cited rows. Its inputs already have pins.
                 continue
             for sha in ids:
-                deps.append(dict(kind=EXTENSION_KINDS[category], key=sha, sha256=sha))
+                kind = EXTENSION_KINDS[category]
+                if category == "baseline":
+                    doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
+                    if doc.get("schema") == "pcap-evidence.baseline-rules.v1":
+                        kind = "rule_set"
+                if category == "correlation":
+                    from . import sensors
+
+                    doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
+                    if "schema" not in doc:
+                        continue
+                    kind = sensors.KINDS[doc["schema"]]
+                deps.append(dict(kind=kind, key=sha, sha256=sha))
     for path, raw in (files or {}).items():
+        if path == "answer.json":
+            sha = casefile.checksum(raw)
+            deps.append(dict(kind="case_note", key=sha, sha256=sha))
         if not path.startswith("findings/"):
             continue
         kind = {
@@ -140,10 +155,14 @@ def _impact(repo, pin_id, identity, snapshot, files):
             kind
             in (
                 "export_manifest",
+                "case_note",
                 "bundle",
                 "replay_result",
                 "map",
                 "export",
+                "clock_model",
+                "rule_set",
+                "correlation_profile",
                 *EXTENSION_KINDS.values(),
             )
             and key in included
@@ -252,7 +271,14 @@ def operate(workspace, op, request, current=None):
     if op == "case-import":
         return dict(result, stored=_store(workspace, raw, result["manifest_sha256"], False))
     if op == "case-revise":
-        updated, raw = casefile.revise(raw, identity, request["note"])
+        if "answer" in request:
+            from . import question_notes
+
+            if "note" in request:
+                raise Problem("invalid_request", "note", "check_request")
+            updated, raw = question_notes.revise(raw, identity, request["answer"])
+        else:
+            updated, raw = casefile.revise(raw, identity, request["note"])
         return _store(
             workspace,
             raw,

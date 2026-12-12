@@ -295,6 +295,8 @@ GATES: tuple[Gate, ...] = (
         cargo("build", "--workspace", "--all-targets", "--release", *CARGO_FLAGS)), timeout=2400),
     Gate("features", "full", feature_steps, timeout=2400),
     Gate("fuzz-replay", "full", fuzz_replay_steps, env=(("RUSTFLAGS", FUZZ_FLAGS),)),
+    Gate("demo", "full", lambda c: ok(
+        script("demo", "--bin", str(c.target / "debug"))), needs=("test",)),
     Gate("bench", "full", lambda c: ok(
         script("bench", "check", "--bin", str(c.target / "release"), "--scratch",
                str(c.out / "bench"))), needs=("build-release",)),

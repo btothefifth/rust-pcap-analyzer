@@ -94,11 +94,11 @@ def _request(snapshot, datasets, request):
 
 
 class Replay:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, read_only=False):
         self.workspace = workspace
         self.opening_proofs = {}
         self.repo = workspace.repo
-        self.jobs = jobs.Jobs(self.repo.path, self._worker)
+        self.jobs = jobs.Jobs(self.repo.path, self._worker, read_only=read_only)
 
     def selection(self, job):
         job_key.validate(job)

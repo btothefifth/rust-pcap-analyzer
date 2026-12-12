@@ -84,6 +84,7 @@
             "annotation_revision",
             "anomaly_run",
             "bundle",
+            "case_note",
             "case_revision",
             "checkpoint",
             "clock_model",

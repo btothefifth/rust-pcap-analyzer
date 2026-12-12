@@ -18,7 +18,7 @@ PIN = "pcap-evidence.retention-pin.v1"
 RELEASE = "pcap-evidence.retention-release.v1"
 KINDS = frozenset(
     """
-    case_revision snapshot object_version version_binding revision declaration receipt
+    case_revision case_note snapshot object_version version_binding revision declaration receipt
     range_index checkpoint history_page session_frames sessions unassigned export
     export_manifest scope_map bundle replay_result map annotation_revision
     correlation_result clock_model correlation_profile anomaly_run rule_set

@@ -52,6 +52,22 @@
     "note_sha256": {
       "$ref": "#/$defs/sha"
     },
+    "notes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "kind", "sha256", "authoritative"],
+        "properties": {
+          "path": {"const": "answer.json"},
+          "kind": {"const": "investigation_answer"},
+          "sha256": {"$ref": "#/$defs/sha"},
+          "authoritative": {"const": false}
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
