@@ -12,6 +12,7 @@ struct Shape {
     float: bool,
     time: usize,
     packed: usize,
+    time_interval: bool,
     status_last: bool,
 }
 /// This decoder's value layout for an object, projected from the root object
@@ -20,7 +21,7 @@ struct Shape {
 /// not times. Groups 0 (device attributes) and 34 (analog deadbands) are
 /// outside this decoder's subset and Group 12 CROBs are decoded before the
 /// table is consulted, so all three stay unknown here.
-fn shape(g: u8, v: u8) -> Option<Shape> {
+fn shape(g: u8, v: u8, function: u8) -> Option<Shape> {
     use super::objects::Shape as Root;
     let s = Shape {
         width: 0,
@@ -29,6 +30,7 @@ fn shape(g: u8, v: u8) -> Option<Shape> {
         float: false,
         time: 0,
         packed: 0,
+        time_interval: false,
         status_last: false,
     };
     if matches!(g, 0 | 34) {
@@ -68,7 +70,12 @@ fn shape(g: u8, v: u8) -> Option<Shape> {
         },
         Root::Time { width: 6 } => Shape { time: 6, ..s },
         Root::Time { width } | Root::Octets { width } => Shape { width, ..s },
-        Root::Attribute | Root::ControlRelayOutput => return None,
+        Root::TimeAndInterval if matches!(function, 0x81 | 0x82) => Shape {
+            width: super::objects::TIME_INTERVAL_WIDTH,
+            time_interval: true,
+            ..s
+        },
+        Root::TimeAndInterval | Root::Attribute | Root::ControlRelayOutput => return None,
     })
 }
 
@@ -286,7 +293,7 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
             }
             continue;
         }
-        let Some(s) = shape(g, v) else {
+        let Some(s) = shape(g, v, function) else {
             r.note(
                 Status::Unsupported,
                 "unknown_object_width_no_resynchronization",
@@ -346,7 +353,12 @@ pub fn objects(bytes: &EvidenceBytes, function: u8, l: &Limits) -> Result<Report
                 fields.push(("flags_or_command_status", b[at].into()));
                 at += 1;
             }
-            if g == 110 || g == 111 {
+            if s.time_interval {
+                let (time, interval, units) = super::objects::time_interval(&b[at..at + s.width]);
+                fields.push(("raw_time_ms48", time.to_string().into()));
+                fields.push(("interval", interval.to_string().into()));
+                fields.push(("interval_units", units.into()));
+            } else if g == 110 || g == 111 {
                 fields.push((
                     "octet_string_sha256",
                     pcap_evidence_core::sha256::hex(&pcap_evidence_core::sha256::digest(
@@ -644,6 +656,41 @@ impl ApplicationSequence {
 mod tests {
     use super::*;
     use pcap_evidence_core::provenance::PacketId;
+
+    #[test]
+    fn time_interval_is_scoped_to_responses_and_advances_to_the_next_header() {
+        let bytes = EvidenceBytes::from_packet(
+            &[
+                50, 4, 7, 1, 1, 2, 0, 0, 0, 0, 4, 3, 0, 0, 5, 52, 1, 7, 1, 8, 0,
+            ],
+            PacketId {
+                capture: [1; 32],
+                frame: 1,
+                record_offset: 0,
+            },
+            0,
+        );
+        for function in [0x81, 0x82] {
+            let text = objects(&bytes, function, &Limits::default())
+                .unwrap()
+                .json()
+                .encode();
+            for member in [
+                r#""raw_time_ms48":"513""#,
+                r#""interval":"772""#,
+                r#""interval_units":5"#,
+                r#""value":"8""#,
+            ] {
+                assert!(text.contains(member), "{member} in {text}");
+            }
+        }
+        let write = objects(&bytes, 2, &Limits::default())
+            .unwrap()
+            .json()
+            .encode();
+        assert!(write.contains("unknown_object_width_no_resynchronization"));
+        assert!(!write.contains("interval_units"));
+    }
 
     #[test]
     fn a_control_relay_output_block_renders_numbers_and_its_claim_from_the_table() {

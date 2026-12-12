@@ -112,7 +112,8 @@ def check_origins(manifest, packets):
 
 
 class Consumer:
-    def __init__(self, root, binary):
+    def __init__(self, root, binary, *, incremental=False):
+        self.incremental = incremental
         self.root = root
         self.binary = binary
         self.sources = root / "sources"
@@ -144,6 +145,8 @@ class Consumer:
             return json.load(output)
 
     def search(self, cmd, *args):
+        if self.incremental and cmd == "ingest":
+            args = (*args, "--batch-members", "4")
         return self.run(
             "pcap-search", cmd, *self.chain, self.root / "catalog", *args, *INDEX, *SEARCH
         )
@@ -205,7 +208,7 @@ def batches(sealed, seals, count, profile):
         seals.append(sealed.get(timeout=10))
         if profile != "steady" and len(seals) == 8:
             seals.append(sealed.get(timeout=10))
-        if profile == "batched":
+        if profile in ("batched", "incremental"):
             while len(seals) - start < 4 and len(seals) not in (2, 5, 7, 9, 13, 14):
                 try:
                     seals.append(sealed.get_nowait())
@@ -215,7 +218,7 @@ def batches(sealed, seals, count, profile):
 
 
 def trial(root, binary, files, profile):
-    consumer = Consumer(root, binary)
+    consumer = Consumer(root, binary, incremental=profile == "incremental")
     spool = root / "spool"
     spool.mkdir()
     stressed = profile != "steady"
@@ -293,7 +296,7 @@ def main():
     binaries = executable_digests(args.bin)
     files = captures()
     results = {}
-    for profile in ("steady", "stressed", "batched"):
+    for profile in ("steady", "stressed", "batched", "incremental"):
         with tempfile.TemporaryDirectory(dir=args.scratch) as root:
             results[profile] = trial(Path(root), args.bin, files, profile)
     if executable_digests(args.bin) != binaries:

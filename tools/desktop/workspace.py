@@ -61,6 +61,7 @@ class Workspace:
         self.control = threading.Lock()
         self.active = False
         self.replays = None
+        self.session_index = None
         self.pending = None
 
     @contextmanager
@@ -242,8 +243,21 @@ class Workspace:
         if op in case_operations.OPERATIONS - {"case-export", "pin"}:
             with self.reserve(case_operations.PEAK):
                 return case_operations.operate(self, op, request)
-        if op not in ("query", "unassigned", "open", "evidence", "replay", "case-export", "pin"):
+        if op not in (
+            "search-sessions",
+            "query",
+            "unassigned",
+            "open",
+            "evidence",
+            "replay",
+            "case-export",
+            "pin",
+        ):
             raise Problem("invalid_operation", "request", "check_request")
+        if op == "search-sessions":
+            from .investigation import session_index, session_query
+
+            plan = session_query.Plan.parse(request)
         snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
         current = snapshots.analysis(
             snapshots.executable_hashes(self.native.paths),
@@ -262,6 +276,8 @@ class Workspace:
                     if snapshot["analysis"]["executables"].get(k) != v
                 ],
             )
+        if op == "search-sessions":
+            return session_index.search(self, inputs, plan)
         if op in ("case-export", "pin"):
             with self.reserve(case_operations.PEAK):
                 return case_operations.operate(self, op, request, (snapshot, inputs))

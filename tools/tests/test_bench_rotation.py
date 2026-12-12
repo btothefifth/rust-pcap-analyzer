@@ -64,3 +64,6 @@ class RotationBench(unittest.TestCase):
         self.assertTrue({2, 5, 7, 9, 13, 14}.issubset({group[-1] for group in groups}))
         self.assertIn([8, 9], groups)
         self.assertIn([14], groups)
+        for stamp in range(MEMBERS):
+            ready.put(stamp)
+        self.assertEqual(groups, [list(g) for g in batches(ready, [], MEMBERS, "incremental")])

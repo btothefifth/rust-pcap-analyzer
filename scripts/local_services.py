@@ -22,8 +22,28 @@ SEAWEED = (
     "docker.io/chrislusf/seaweedfs@sha256:"
     "565d076faa982b4bf170651ca9431c9d5a55340b557a195c36bb8f0540027580"
 )
-IMAGES = {"search": OPENSEARCH, "storage": SEAWEED}
+CLICKHOUSE = (
+    "docker.io/clickhouse/clickhouse-server@sha256:"
+    "1125b99564da6051e46bc235567d4dd45951ac18958a2d8cf57ee8d656ccf73d"
+)
+IMAGES = {"search": OPENSEARCH, "storage": SEAWEED, "column": CLICKHOUSE}
 SERVICE_OPTIONS = {
+    "column": (
+        8123,
+        [
+            "--memory=1600m",
+            "--cpus=2",
+            "--tmpfs=/var/log/clickhouse-server:size=32m,mode=1777",
+            "-e",
+            "CLICKHOUSE_SKIP_USER_SETUP=1",
+            CLICKHOUSE,
+            "--",
+            "--send_crash_reports.enabled=false",
+            "--background_schedule_pool_size=16",
+            "--background_distributed_schedule_pool_size=4",
+            "--background_message_broker_schedule_pool_size=4",
+        ],
+    ),
     "search": (
         9200,
         [
@@ -78,19 +98,21 @@ class Loopback:
         self.port = int(port)
         require(1024 <= self.port <= 65535, "invalid_port", "port")
         # The parent pauses while the publisher subprocess uses these counters.
-        self.totals = multiprocessing.RawArray("Q", 3)
+        self.totals = multiprocessing.Array("Q", 3)
 
     def send(self, method, path, body=b"", headers=None, allow=(200,)):
         require(len(body) <= BODY_LIMIT, "service_size", "request")
-        require(self.totals[0] < REQUEST_LIMIT, "service_work", "requests")
-        self.totals[0] += 1
-        self.totals[1] += len(body)
+        with self.totals.get_lock():
+            require(self.totals[0] < REQUEST_LIMIT, "service_work", "requests")
+            self.totals[0] += 1
+            self.totals[1] += len(body)
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
             conn.request(method, path, body, headers or {})
             response = conn.getresponse()
             data = response.read(BODY_LIMIT + 1)
-            self.totals[2] += len(data)
+            with self.totals.get_lock():
+                self.totals[2] += len(data)
             require(len(data) <= BODY_LIMIT, "service_size", "response")
             require(response.status in allow, f"service_http_{response.status}", method)
             return response.status, response.headers, data
@@ -127,6 +149,7 @@ def service(name, volume=None):
     directory, options = {
         "search": ("/usr/share/opensearch/data", "size=380m,mode=1777"),
         "storage": ("/data", "size=250m"),
+        "column": ("/var/lib/clickhouse", "size=380m,mode=1777"),
     }[name]
     mount = (
         f"--tmpfs={directory}:{options}"
@@ -164,6 +187,7 @@ def service(name, volume=None):
             time.sleep(0.4)
         else:
             raise TimeoutError(name)
+        client.container = container
         yield client
     finally:
         podman("rm", "--force", "--ignore", "--time=0", container)

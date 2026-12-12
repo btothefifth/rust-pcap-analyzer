@@ -48,8 +48,10 @@ process. The following schedules use identical input bytes.
 - **Batched.** Use the same delays and faults. Drain up to four ready
   notifications together without waiting for a full batch. Stop at each
   recovery checkpoint to exercise the same checks.
+- **Incremental.** Use the batched schedule with `ingest --batch-members 4`.
+  Import starting at the cursor and leave files beyond a hole alone.
 
-Both stressed schedules stop at member 14 after `pcap-index chain`
+All three stressed schedules stop at member 14 after `pcap-index chain`
 commits evidence. A separate reader must still see the prior publication.
 After a 200 ms pause a new `pcap-search sync` process recovers the committed
 prefix. This models a restart at a known boundary. It does not measure
@@ -60,7 +62,7 @@ cumulative packet count. After the queue drains, reopen the member-2
 pin and export and replay its split read. Check the ten original packets,
 address 43981, quantity 2 and both message references. Verify all chain
 members against their sources and require identical final session rows
-under all three schedules.
+under all four schedules.
 
 ## Local measurements
 
@@ -89,6 +91,13 @@ replay passed. The stressed serial run took 3.82 to 5.82 seconds to
 drain, compared with 3.17 to 4.34 seconds when batching. Batching
 reduced drain time in each repetition but left the peak queue at 22 or
 23 files. Even steady p95 varied from 175 to 1,187 ms.
+
+An additional four-schedule run checked the incremental path. It made ten
+publications, reached 22 pending files and drained 3.15 seconds after the last
+seal. Batched and stressed drained in 3.35 and 3.90 seconds in the same run.
+The incremental restart took 104 ms. All four final session digests agreed.
+One run establishes the handoff and recovery checks. The differences in lag
+need repeated measurements at representative arrival rates.
 
 Use a bounded spool, measure the oldest pending seal and stop claiming
 freshness when the writer pulls ahead. Size retention from a local

@@ -58,8 +58,18 @@ impl<'a> Catalog<'a> {
 
     /// Notifications are hints. Select work using only the chain's cursor.
     pub fn ingest_available(&self) -> Result<u32> {
+        self.ingest_prefix(None, u32::MAX)
+    }
+
+    /// Consume a bounded prefix of a recorder spool. Each N.pcap is immutable
+    /// once renamed into place. Never register a later file across a hole.
+    pub fn ingest_batch(&self, spool: &Path, maximum: std::num::NonZeroU32) -> Result<u32> {
+        self.ingest_prefix(Some(spool), maximum.get())
+    }
+
+    fn ingest_prefix(&self, spool: Option<&Path>, maximum: u32) -> Result<u32> {
         let mut count = 0;
-        loop {
+        while count < maximum {
             let snapshot = self.chain.snapshot()?;
             if snapshot.pending().is_some_and(|p| p.switch_pending) {
                 break;
@@ -68,10 +78,20 @@ impl<'a> Catalog<'a> {
             let Some(member) = d.members.get(snapshot.next_member() as usize - 1) else {
                 break;
             };
-            if !self.objects.registered(&member.object)? {
+            if let Some(root) = spool {
+                let path = root.join(format!("{}.pcap", member.sequence));
+                if !path.try_exists()? {
+                    break;
+                }
+                if member.sequence > self.limits().max_members {
+                    return Err(Error::limit("projection_members"));
+                }
+                self.objects
+                    .import(&member.object, &path, Some(&d.header.capture_point))?;
+            } else if !self.objects.registered(&member.object)? {
                 break;
             }
-            self.prepare_next(None, &mut |_| Ok(()))?;
+            self.prepare_member(member.sequence, None, &mut |_| Ok(()))?;
             count += 1;
         }
         self.reconcile()?;
@@ -89,7 +109,9 @@ impl<'a> Catalog<'a> {
         self.publish(None, hook)?.ok_or_else(|| bad("cursor_empty"))
     }
     fn prepare_next(&self, gap: Option<(u64, u64)>, hook: &mut Hook<'_>) -> Result<()> {
-        let n = self.chain.snapshot()?.next_member();
+        self.prepare_member(self.chain.snapshot()?.next_member(), gap, hook)
+    }
+    fn prepare_member(&self, n: u32, gap: Option<(u64, u64)>, hook: &mut Hook<'_>) -> Result<()> {
         if n > self.limits().max_members {
             return Err(Error::limit("projection_members"));
         }

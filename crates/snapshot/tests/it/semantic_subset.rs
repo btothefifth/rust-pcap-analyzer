@@ -142,6 +142,46 @@ fn dnp_absolute_time_preserves_48_bit_quantity() {
     );
 }
 #[test]
+fn dnp_time_and_interval_keeps_wire_units_and_complete_values_only() {
+    let raw = [50, 4, 0x17, 1, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xfe, 0xff];
+    let b = ev(&raw);
+    let report = dn(&b);
+    assert_eq!(report.status(), Status::DecodedSubset);
+    let fields = report.records()[1].fields();
+    for (name, expected, range) in [
+        ("time", Value::Milliseconds48(0x060504030201), 5..11),
+        ("interval", Value::Unsigned(0xfe090807), 11..15),
+        ("interval_units", Value::Unsigned(0xff), 15..16),
+    ] {
+        let f = fields.iter().find(|f| f.name() == name).unwrap();
+        assert_eq!(f.value(), &expected);
+        assert_eq!(f.range(), range);
+    }
+    for end in 4..raw.len() {
+        let prefix = ev(&raw[..end]);
+        let partial = dn(&prefix);
+        assert_eq!(partial.status(), Status::Incomplete, "cut at {end}");
+        assert!(values(&partial, "time").is_empty());
+    }
+    let limited = Limits {
+        max_records: 1,
+        ..Limits::default()
+    };
+    let partial = dnp3::decode(&b, dnp3::Context::ResponseValues, limited).unwrap();
+    assert_eq!(partial.status(), Status::Limited);
+    assert!(values(&partial, "time").is_empty());
+    let read = ev(&[50, 4, 6]);
+    let read = dnp3::decode(&read, dnp3::Context::ReadHeaders, Limits::default()).unwrap();
+    assert_eq!(read.status(), Status::DecodedSubset);
+    assert!(values(&read, "time").is_empty());
+    let mut write = vec![50, 4, 7, 1];
+    write.extend_from_slice(&raw[5..]);
+    let write = ev(&write);
+    let denied = dnp3::decode(&write, dnp3::Context::TimeWriteValues, Limits::default()).unwrap();
+    assert_eq!(denied.status(), Status::Unsupported);
+    assert_eq!(dn(&ev(&[50, 5, 7, 1])).status(), Status::Unsupported);
+}
+#[test]
 fn dnp_unknown_width_stops_without_magic_resync() {
     let b = ev(&[20, 6, 7, 1, 10, 0, 99, 99, 7, 1, 1, 2, 0, 0, 0, 0x81]);
     let r = dn(&b);

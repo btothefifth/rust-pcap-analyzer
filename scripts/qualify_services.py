@@ -349,7 +349,7 @@ def main():
         profile="loopback",
         restart=args.restart,
         step="preflight",
-        images=IMAGES,
+        images={k: IMAGES[k] for k in ("storage", "search")},
         retries=0,
         cloud="not_run",
         copy_limit=COPY_LIMIT,

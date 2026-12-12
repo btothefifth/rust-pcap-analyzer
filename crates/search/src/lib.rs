@@ -61,4 +61,6 @@ pub mod native;
 pub mod source;
 pub use manifest::Manifest;
 mod catalog;
+mod prepared;
 pub use catalog::{Catalog, Pin, View};
+pub use prepared::Prepared;

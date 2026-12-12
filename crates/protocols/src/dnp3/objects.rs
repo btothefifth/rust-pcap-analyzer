@@ -52,6 +52,12 @@ impl Context {
         }
     }
 }
+pub(super) const TIME_INTERVAL_WIDTH: usize = 11;
+
+pub(super) fn time_interval(value: &[u8]) -> (u64, u64, u8) {
+    (uint(value, 0, 6, true), uint(value, 6, 4, true), value[10])
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Shape {
     Packed {
@@ -77,6 +83,7 @@ pub(crate) enum Shape {
     Time {
         width: usize,
     },
+    TimeAndInterval,
     Octets {
         width: usize,
     },
@@ -304,6 +311,7 @@ pub(crate) fn shape(group: u8, variation: u8) -> Option<Shape> {
             status_last: true,
         },
         (50, 1 | 3) | (51, 1 | 2) => Shape::Time { width: 6 },
+        (50, 4) => Shape::TimeAndInterval,
         (52, 1 | 2) => Shape::Time { width: 2 },
         (102, 1) => Shape::Counter {
             width: 1,
@@ -922,6 +930,7 @@ fn objects(b: &[u8], p: &mut usize, h: &Header, out: &mut Report<'_>) -> Result<
             ..
         } => width + usize::from(flags) + time + usize::from(status_last),
         Shape::Time { width } => width,
+        Shape::TimeAndInterval => TIME_INTERVAL_WIDTH,
         Shape::Octets { width } => width,
         Shape::Attribute => unreachable!(),
         Shape::ControlRelayOutput => 11,
@@ -1045,6 +1054,24 @@ fn objects(b: &[u8], p: &mut usize, h: &Header, out: &mut Report<'_>) -> Result<
                 },
                 data..data + width,
             )),
+            Shape::TimeAndInterval => {
+                let (time, interval, units) = time_interval(&b[data..data + width]);
+                fields.push(Field::new(
+                    "time",
+                    Value::Milliseconds48(time),
+                    data..data + 6,
+                ));
+                fields.push(Field::new(
+                    "interval",
+                    Value::Unsigned(interval),
+                    data + 6..data + 10,
+                ));
+                fields.push(Field::new(
+                    "interval_units",
+                    Value::Unsigned(units.into()),
+                    data + 10..data + 11,
+                ));
+            }
             Shape::Octets { width } => fields.push(Field::new(
                 "value",
                 Value::OctetsSha256 {

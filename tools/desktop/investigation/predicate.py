@@ -233,7 +233,7 @@ def _negate(child):
     return evaluate
 
 
-def compile_query(filters):
+def compile_expression(filters, compare, combine, negate):
     """Compile before planning, including branches that can never match this data."""
     remaining = 64
 
@@ -248,24 +248,28 @@ def compile_query(filters):
             if name in ("and", "or"):
                 _need(isinstance(value, list) and 1 <= len(value) <= 64)
                 children.append(
-                    _combine([parse(term, depth + 1) for term in value], either=name == "or")
+                    combine([parse(term, depth + 1) for term in value], either=name == "or")
                 )
             elif name == "not":
-                children.append(_negate(parse(value, depth + 1)))
+                children.append(negate(parse(value, depth + 1)))
             else:
                 field, _, op = name.rpartition("_")
                 if op not in _OPS or not field:
                     field, op = name, "eq"
-                children.append(_compare(field, op, value))
-        return _combine(children, either=False)
+                children.append(compare(field, op, value))
+        return combine(children, either=False)
 
     try:
         _need(len(canonical(filters)) <= 16384)
-        expression = parse(copy.deepcopy(filters), 0)
+        return parse(copy.deepcopy(filters), 0)
     except Problem:
         raise
     except (TypeError, ValueError, RecursionError) as exc:
         raise Problem("invalid_query", "predicate", "check_request") from exc
+
+
+def compile_query(filters):
+    expression = compile_expression(filters, _compare, _combine, _negate)
 
     def match(row, maps=()):
         if isinstance(maps, dict):

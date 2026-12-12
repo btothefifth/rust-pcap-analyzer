@@ -252,4 +252,14 @@ class WorkspaceHttpTests(unittest.TestCase):
         rows = first["sessions"] + second["sessions"]
         self.assertEqual(len({row["identity"] for row in rows}), 101)
         self.assertEqual({row["link"]["snapshot"] for row in rows}, {snap})
+        request = dict(snapshot=snap, where=dict(transport="udp"))
+        start = self.ok("search-sessions", request)
+        end = self.ok("search-sessions", dict(request, cursor=start["next_cursor"]))
+        self.assertEqual(
+            [r["session"] for r in start["rows"] + end["rows"]], sorted(r["identity"] for r in rows)
+        )
+        self.assertEqual(
+            self.ok("search-sessions", dict(request, group_by="transport"))["rows"],
+            [dict(value="udp", sessions=101)],
+        )
         self.assertFalse(self.manager.budget.reservations)
