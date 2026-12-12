@@ -77,15 +77,28 @@ through 256. This runs the pinned streaming producer on verified exported
 sessions. Its physical interfaces can differ from the logical interfaces
 used in session replay. Its resource boundaries describe that run.
 
-A page defaults to 200 rows and cannot exceed 200. Default `bin_ns` is
-1000000000. The optional `limits` object accepts `source_bytes` (default
-16777216), `bins`, `scopes` and `links` (each default 4096). The link limit
-applies to a page. A refusal identifies the field. Select a smaller page
-or adjust the limit. No view is stored on failure.
+A page returns up to 200 rows. The optional `limits` object accepts
+`source_bytes` (default 16777216), `bins`, `scopes` and `links` (each default
+4096). Automatic bins start at one second. If the frame pass reaches its
+bin or document budget, it retries with one minute and then one hour.
+All attempts share the source byte limit. Check `receipt.bin_ns` for the actual width. Setting `bin_ns` or `limits.bins`
+disables this adjustment. The view, page and revision comparison each
+have a 16 MiB limit. A refusal identifies the field.
+
+Counts cover the entire row. Dense time and disposition rows show the
+first four links and bind all their ordered links in `links_sha256`.
+The page link limit can also shorten a page or its first row. When
+`link_count` exceeds the displayed length, use **More links** or repeat
+the request without `cursor`, adding `link_page` with the view's
+`view_sha256`, `row` set to `link_row` and zero-based `offset` set to the
+number of links already read. Advance by the number returned until
+`link_count` is reached. This reads the sealed source again. A changed
+view requires a restart.
 
 To cite a diagnosis in a self-contained [case](../cases/PACKAGES.md), add
 `quality` to the session selection. Give it the default view's
 `view_sha256` and a `rows` list of SHA-256 digests of canonical row JSON.
+Use `row_sha256` where supplied on a partial row or a link page.
 The writer checks the session and packet scope before embedding those
 rows in the coverage dependency. The receiver can verify that attachment
 without the sender's view. The package preserves the cited context. It

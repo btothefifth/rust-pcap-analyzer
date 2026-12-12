@@ -38,7 +38,8 @@ class TimelineWorkspace(unittest.TestCase):
         with self.assertRaises(Problem) as exc:
             ws.call("timeline-page", dict(req, cursor=cursor, bin_ns=123))
         self.assertEqual(exc.exception.code, "projection_changed")
-        second = ws.call("refresh", {})["snapshot"]
+        self.assertEqual(ws.call("refresh", {})["snapshot"], req["snapshot"])
+        second = ws.call("refresh", {"register_map": None})["snapshot"]
         self.assertNotEqual(second, req["snapshot"])
         for op, args in [
             ("timeline-page", dict(cursor=cursor)),

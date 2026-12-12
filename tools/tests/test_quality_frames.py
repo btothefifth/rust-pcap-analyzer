@@ -92,6 +92,32 @@ class QualityFramesTests(unittest.TestCase):
             self.assertEqual(row["additive"], row["metric"] == "disposition")
         return view
 
+    def test_automatic_bins_and_bounded_dense_packet_summaries(self):
+        packet = handshake(502)[-1]
+        data = self.single(build.pcap([packet] * 4100, lambda i: (i, 0)))
+        pin = self.ws.call("status", {})["snapshot"]
+        with self.assertRaisesRegex(Problem, "quality_limit"):
+            self.ws.call("quality", dict(snapshot=pin, bin_ns=10**9))
+        page = self.ws.call("quality", dict(snapshot=pin))
+        self.assertEqual(page["receipt"]["bin_ns"], 60 * 10**9)
+        self.assertEqual(page["receipt"]["totals"]["packets"], 4100)
+        cost = page["receipt"]["pass_cost"]
+        self.assertGreater(cost["records_visited"], 4100)
+        with self.assertRaisesRegex(Problem, "quality_limit"):
+            self.ws.call(
+                "quality", dict(snapshot=pin, limits=dict(source_bytes=cost["bytes_read"] - 1))
+            )
+        self.assertEqual(len(quality_frames.build(data, bin_ns=60 * 10**9)["frame_times"][0]), 4100)
+        rows = quality_frames._Rows(1, 4096, 4096)
+        for frame in range(25000):
+            link = dict(member=0, session="a" * 64, frame=str(frame + 1))
+            rows.add("time", "timed", link, {}, at="0")
+            rows.add("disposition", "assigned", link, {})
+        self.assertEqual(len(rows.rows), 8)
+        for row in rows.rows.values():
+            self.assertEqual(row["count"], 25000)
+            self.assertEqual(len(row["links"]), quality_frames.PREVIEW)
+
     def test_clock_reversals_and_exact_header_and_view_budgets(self):
         raw = build.pcap(handshake(502), lambda i: (3 - i, 0), endian=">", nanos=True)
         data = self.single(raw)

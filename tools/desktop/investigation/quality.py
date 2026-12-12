@@ -29,7 +29,17 @@ def _require(ok, field):
         raise Problem("invalid_request", field, "check_request")
 
 
-def build(workspace, snapshot, data, *, limits=None, bin_ns=1_000_000_000, active_flows=None):
+def build(
+    workspace,
+    snapshot,
+    data,
+    *,
+    limits=None,
+    bin_ns=None,
+    active_flows=None,
+    page=None,
+    on_replay=None,
+):
     limits = {} if limits is None else limits
     _require(
         isinstance(limits, dict)
@@ -38,6 +48,8 @@ def build(workspace, snapshot, data, *, limits=None, bin_ns=1_000_000_000, activ
     )
     for key, n in limits.items():
         _require(type(n) is int and 0 <= n <= (MAX_BYTES if key == "source_bytes" else 65536), key)
+    automatic = bin_ns is None and "bins" not in limits
+    bin_ns = 1_000_000_000 if bin_ns is None else bin_ns
     _require(type(bin_ns) is int and 0 < bin_ns < 1 << 63, "bin_ns")
     spec = identity()
     if snapshot["projections"]["derived"].get("quality") != spec:
@@ -49,12 +61,22 @@ def build(workspace, snapshot, data, *, limits=None, bin_ns=1_000_000_000, activ
         bin_ns=bin_ns,
         max_bins=limits.get("bins", 4096),
         max_scopes=limits.get("scopes", 4096),
+        page=page,
+        automatic=automatic,
+        flag=workspace.native.flag,
     )
+    bin_ns = frames["bin_ns"]
     check_cancel(workspace.native.flag)
-    replay = quality_replay.build(workspace, snapshot, data, frames, active_flows=active_flows)
+    replay = quality_replay.build(
+        workspace, snapshot, data, frames, active_flows=active_flows, on_replay=on_replay
+    )
     receipt_key = digest(dict(entry=data["entry"], projection=spec, bin_ns=bin_ns))
     rows = frames.pop("rows") + replay.pop("rows")
+    for index, row in enumerate(rows):
+        if "link_count" in row:
+            row["link_row"] = index
     frames.pop("sessions")
+    frames.pop("frame_times")
     result = dict(
         schema=SCHEMA,
         entry=data["entry"],
@@ -78,6 +100,27 @@ def _selection(workspace, pin, name):
     return snapshot, inputs[name], name
 
 
+def _witness_row(rows, link_page):
+    allowed = link_page.size
+    row = dict(rows).get(link_page.row)
+    _require(row is not None, "link_page")
+    start = link_page.offset
+    total = row.get("link_count", len(row["links"]))
+    _require(start < total, "link_page")
+    if not allowed:
+        quality_headers.limit("links", allowed)
+    links = link_page.links if "link_count" in row else row["links"][start : start + allowed]
+    _require(len(links) == min(allowed, total - start), "link_page")
+    return dict(
+        row,
+        links=links,
+        link_offset=start,
+        link_count=total,
+        link_row=link_page.row,
+        row_sha256=digest(row),
+    )
+
+
 def page(workspace, request):
     _require(
         not request.keys()
@@ -88,6 +131,7 @@ def page(workspace, request):
             "bin_ns",
             "active_flows",
             "cursor",
+            "link_page",
             "page_size",
             "scope",
             "session",
@@ -96,10 +140,27 @@ def page(workspace, request):
     )
     pin = checked(request["snapshot"])
     snapshot, data, name = _selection(workspace, pin, request.get("input"))
+    limits = request.get("limits", {})
+    _require(isinstance(limits, dict), "limits")
+    allowed = limits.get("links", LINKS)
+    link_page = None
+    if "link_page" in request:
+        spec = request["link_page"]
+        _require(
+            isinstance(spec, dict)
+            and spec.keys() == {"view_sha256", "row", "offset"}
+            and "cursor" not in request
+            and all(type(spec[k]) is int and spec[k] >= 0 for k in ("offset", "row")),
+            "link_page",
+        )
+        link_page = quality_frames.LinkPage(spec["row"], spec["offset"], allowed)
+    if "bin_ns" in request:
+        _require(type(request["bin_ns"]) is int, "bin_ns")
     view = build(
         workspace,
         snapshot,
         data,
+        page=link_page,
         **{k: request[k] for k in ("limits", "bin_ns", "active_flows") if k in request},
     )
     key = digest(view)
@@ -107,10 +168,25 @@ def page(workspace, request):
     _require(type(limit) is int and 1 <= limit <= 200, "page_size")
     selector = {k: request[k] for k in ("scope", "session") if k in request}
     rows = [
-        row
-        for row in view["rows"]
+        (i, row)
+        for i, row in enumerate(view["rows"])
         if all(row["packet_scope" if k == "scope" else k] == v for k, v in selector.items())
     ]
+    if link_page:
+        if spec["view_sha256"] != key:
+            raise Problem("quality_view_changed", "link_page", "restart_query")
+        witness = _witness_row(rows, link_page)
+        return _bounded(
+            dict(
+                view,
+                rows=[witness],
+                snapshot=pin,
+                input=name,
+                view_sha256=key,
+                total_rows=1,
+                next_cursor=None,
+            )
+        )
     token = digest([pin, name, key, selector])
     start = 0
     if "cursor" in request:
@@ -119,20 +195,41 @@ def page(workspace, request):
             raise Problem("quality_view_changed", "cursor", "restart_query")
         start = cursor.get("offset")
         _require(type(start) is int and 0 <= start < len(rows), "cursor")
-    part = rows[start : start + limit]
-    allowed = request.get("limits", {}).get("links", LINKS)
-    if sum(len(row["links"]) for row in part) > allowed:
-        quality_headers.limit("links", allowed)
+    part = []
+    for i, row in rows[start : start + limit]:
+        if len(row["links"]) > allowed:
+            if part:
+                break
+            if not allowed:
+                quality_headers.limit("links", allowed)
+        if len(row["links"]) > allowed:
+            row = dict(
+                row,
+                link_count=row.get("link_count", len(row["links"])),
+                links=row["links"][:allowed],
+                link_row=i,
+                row_sha256=digest(row),
+            )
+        part.append(row)
+        allowed -= len(row["links"])
     end = start + len(part)
-    return dict(
-        view,
-        rows=part,
-        snapshot=pin,
-        input=name,
-        view_sha256=key,
-        total_rows=len(rows),
-        next_cursor=dict(offset=end, view=token) if end < len(rows) else None,
+    return _bounded(
+        dict(
+            view,
+            rows=part,
+            snapshot=pin,
+            input=name,
+            view_sha256=key,
+            total_rows=len(rows),
+            next_cursor=dict(offset=end, view=token) if end < len(rows) else None,
+        )
     )
+
+
+def _bounded(result):
+    if len(canonical(result)) > MAX_DOC:
+        quality_headers.limit("document_bytes", MAX_DOC)
+    return result
 
 
 def compare(workspace, request):
@@ -146,18 +243,24 @@ def compare(workspace, request):
     if any(a["entry"][k] != b["entry"][k] for k in ("epoch", "capture_point")):
         raise Problem("snapshot_mismatch", "epoch", "select_same_chain")
 
+    def content(row):
+        # A witness page location can move when a different observation was added.
+        return digest({k: v for k, v in row.items() if k != "link_row"})
+
     def difference(x, y):
-        remaining = Counter(map(digest, y["rows"]))
+        remaining = Counter(map(content, y["rows"]))
         result = []
         for row in x["rows"]:
-            key = digest(row)
+            key = content(row)
             if remaining[key]:
                 remaining[key] -= 1
             else:
                 result.append(row)
         return result
 
-    return dict(old=digest(a), new=digest(b), removed=difference(a, b), added=difference(b, a))
+    return _bounded(
+        dict(old=digest(a), new=digest(b), removed=difference(a, b), added=difference(b, a))
+    )
 
 
 def context(workspace, snapshot, inputs, rows, selector):

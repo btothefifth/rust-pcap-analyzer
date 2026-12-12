@@ -45,6 +45,38 @@ class ReplayEndToEnd(unittest.TestCase):
         ref = dict(key=result["key"], snapshot=result["snapshot"])
         return ref, result
 
+    def test_cached_budget_refusal_keeps_verified_result_and_recipe(self):
+        self.call("import", self.chain)
+        selection = self.select()
+        ref, _ = self.run_job(selection)
+        original = self.call("job-status", ref)
+        denied = self.call(
+            "run-job", dict(selection, limits=dict(max_bytes=1000, timeout_ms=30000))
+        )
+        self.assertEqual(denied["error"], "job_byte_budget")
+        self.assertEqual(self.call("job-status", ref), original)
+        self.assertEqual(self.call("open-job", ref)["state"], "complete")
+        self.assertEqual(self.call("verify-job", ref)["reproduction"], "reproduced")
+
+    def test_rotated_session_ends_on_last_packet(self):
+        self.call("import", self.chain)
+        pin = self.select()["snapshot"]
+        timeline = self.call("timeline", dict(snapshot=pin))
+        view = self.call("quality", dict(snapshot=pin))
+        ends = [r for r in view["rows"] if r["reason"] == "unclosed_end" and r["session"]]
+        self.assertTrue(ends)
+        for item in ends:
+            if item["metric"] == "extent":
+                self.assertIn(
+                    (item["session"], item["links"][0]["frame"]),
+                    [
+                        (r["session"], r["links"][0]["frame"])
+                        for r in ends
+                        if r["metric"] == "boundary"
+                    ],
+                )
+        self.assertNotIn("not_replayed", {r["reason"] for r in timeline["bands"]})
+
     def test_cold_warm_hit_and_snapshot_independence(self):
         self.call("import", self.chain)
         first = self.select()

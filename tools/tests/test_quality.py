@@ -64,11 +64,35 @@ class Quality(unittest.TestCase):
         self.assertEqual(seen, view["rows"])
         links = sum(len(r["links"]) for r in after["rows"])
         self.assertEqual(after, self.call("quality", dict(snapshot=pin, limits={"links": links})))
+        shorter = self.call("quality", dict(snapshot=pin, limits={"links": links - 1}))
+        self.assertIsNotNone(shorter["next_cursor"])
+        self.assertLessEqual(sum(len(r["links"]) for r in shorter["rows"]), links - 1)
         with self.assertRaises(Problem) as failure:
-            self.call("quality", dict(snapshot=pin, limits={"links": links - 1}))
+            self.call("quality", dict(snapshot=pin, limits={"links": 0}, session=link["session"]))
         self.assertEqual(failure.exception.details["field"], "links")
         with self.assertRaises(Problem):
             self.call("quality", dict(snapshot=pin, page_size=201))
+
+    def test_dense_witnesses_page_without_cutting_counts_or_crossing_views(self):
+        pin = self.single()
+        query = dict(snapshot=pin, limits={"links": 50})
+        view = self.call("quality", query)
+        row = next(
+            r for r in view["rows"] if r["metric"] == "disposition" and r["scope"] == "member"
+        )
+        self.assertEqual(row["link_count"], 111)
+        self.assertEqual(row["count"], 111)
+        links = row["links"].copy()
+        while len(links) < row["count"]:
+            page = dict(view_sha256=view["view_sha256"], row=row["link_row"], offset=len(links))
+            more = self.call("quality", dict(query, link_page=page))["rows"][0]
+            self.assertLessEqual(len(more["links"]), 50)
+            self.assertEqual(more["link_offset"], len(links))
+            self.assertEqual(more["row_sha256"], digest(row))
+            links.extend(more["links"])
+        self.assertEqual([int(link["frame"]) for link in links], list(range(1, 112)))
+        with self.assertRaisesRegex(Problem, "quality_view_changed"):
+            self.call("quality", dict(query, link_page=dict(page, view_sha256="0" * 64)))
 
     def test_scoped_findings_survive_cache_eviction(self):
         pin = self.single()

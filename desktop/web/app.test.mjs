@@ -979,7 +979,7 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   const ui = await qualityUI(data, args => qualitySample(data, args));
   assert.ok(!ui.calls.some(([op]) => op === 'quality'));
   await ui.action('Show quality');
-  const args = {snapshot: data.snapshot, input: data.link.input, bin_ns: 1000000000, page_size: 25};
+  const args = {snapshot: data.snapshot, input: data.link.input, page_size: 25};
   assert.deepEqual(ui.calls.at(-1), ['quality', args]);
   const text = ui.quality();
   for (const label of ['Chain · Revision 2', 'Missing members · 2 · Packet counts unknown',
@@ -1006,6 +1006,25 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   assert.doesNotMatch(ui.quality(), /chain_gap/);
   await ui.action('Show quality');
   assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
+});
+
+test('dense quality rows load the next packet witnesses under the same view', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await qualityUI(data, args => {
+    const page = qualitySample(data, args);
+    const assigned = page.rows[2];
+    const start = args.link_page?.offset ?? 0;
+    page.rows = [{...assigned, links: assigned.links.slice(start, start + 4),
+      link_offset: start, link_row: 2, link_count: 6}];
+    return page;
+  });
+  await ui.action('Show quality');
+  assert.doesNotMatch(ui.quality(), /Frame 6/);
+  await ui.action('More links');
+  assert.deepEqual(ui.calls.at(-1)[1].link_page, {view_sha256: 'f'.repeat(64), row: 2, offset: 4});
+  assert.match(ui.quality(), /Frame 6/);
+  await ui.action('Previous links');
+  assert.match(ui.quality(), /Frame 1/);
 });
 
 test('quality rejects changed pages or input and drops stale responses and errors', async () => {

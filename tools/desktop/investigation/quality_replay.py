@@ -164,13 +164,10 @@ class _Rows:
     def __init__(self, frames):
         self.rows = []
         self.remaining = MAX_DOC
-        self.times, self.cuts = {}, {}
+        self.times, self.cuts = frames["frame_times"], {}
         for sample in frames["rows"]:
             if sample["scope"] != "session":
                 continue
-            if sample["metric"] == "time":
-                for link in sample["links"]:
-                    self.times[_id(link)] = sample["bin_start_ns"]
             if sample["reason"] == "snaplen_truncated_packet":
                 for link in sample["links"]:
                     self.cuts[_id(link)] = link["cut_bytes"]
@@ -196,7 +193,7 @@ class _Rows:
             base["member"] = member
         ids = sorted(set(map(_id, packets)), key=lambda p: (p[0], int(p[1])))
         links = [dict(base, member=n, frame=f) for n, f in ids] or [base]
-        at = self.times.get(ids[0], "unknown_time") if ids else None
+        at = self.times[ids[0][0]][int(ids[0][1]) - 1] if ids else None
         item = row(
             "session",
             metric,
@@ -339,7 +336,7 @@ class _Rows:
             )
 
 
-def build(workspace, snapshot, data, frames, *, active_flows=None, streams=None):
+def build(workspace, snapshot, data, frames, *, active_flows=None, streams=None, on_replay=None):
     """Build the replay half; streams may hold precomputed internal run_stream outputs."""
     if active_flows is not None:
         _active(active_flows)
@@ -358,8 +355,9 @@ def build(workspace, snapshot, data, frames, *, active_flows=None, streams=None)
                 rows.emit(metric, "not_replayed", quantity="extent_unknown", count="unknown")
             continue
         service = service or replay.Replay(workspace)
-        manifest = service.jobs.load(job)
-        result = service.read_result(job)
+        manifest, result = service.read_verified(job)
+        if on_replay:
+            on_replay(result, data)
         rows.key = job["key"]
         manifests.append(
             dict(session=session, analysis_key=rows.key, manifest_sha256=digest(manifest))

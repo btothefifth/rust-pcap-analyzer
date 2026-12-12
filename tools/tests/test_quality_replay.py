@@ -236,7 +236,7 @@ class QualityReplayTests(unittest.TestCase):
         replay = dict(applied_boundaries=[edge], analysis=analysis)
 
         def project():
-            sink = quality_replay._Rows(dict(rows=[time, cut]))
+            sink = quality_replay._Rows(dict(rows=[time, cut], frame_times={0: ["unknown_time"]}))
             sink.session, sink.scope, sink.key = digest("session"), {}, digest("key")
             sink.project(dict(bundles=[], replay=replay))
             return dict(rows=sink.rows)
@@ -256,6 +256,6 @@ class QualityReplayTests(unittest.TestCase):
     def test_fabricated_prefix_is_refused(self):
         gap = dict(start="0", end="12", reason="missing_capture_bytes")
         stream = dict(gaps=[gap], chunks=[], conflicts=[], anchored_by_syn=False)
-        sink = quality_replay._Rows(dict(rows=[]))
+        sink = quality_replay._Rows(dict(rows=[], frame_times={}))
         with self.assertRaisesRegex(Problem, "quality_replay_mismatch"):
             sink.stream("0", 1, stream, {})

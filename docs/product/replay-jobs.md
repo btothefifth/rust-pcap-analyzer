@@ -69,6 +69,9 @@ result. A completed result stays available if cancellation arrives later.
 A worker exit or a transient I/O error permits two retries, each in fresh
 staging under the original key. A record verification error, quarantined
 source, malformed input or exhausted budget ends the request as `failed`.
+A cache read refused by the caller's byte budget leaves the verified result
+and saved replay settings intact. Search and timeline budgets apply only
+to the current attempt.
 
 Recovery runs under the workspace owner before new workers start. It removes
 abandoned private attempts and reconciles the durable state.

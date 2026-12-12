@@ -34,6 +34,10 @@ observed sender. Only consistent [opening evidence](../history/OPENING.md)
 can upgrade that to an opening SYN. Opposite initiators leave the aggregate
 direction unknown. Neither direction proves a device role.
 
+An observed Modbus function identifies the protocol even for exchanges
+without register values. As in transaction search, `vlan` matches exactly
+one tag (0–4095). Use `scope` to match a stacked VLAN.
+
 Filter by `time_ns` (half-open), `scope`, `capture_point`, `vlan`,
 `protocol` or `device`. Use `list_unknown` for untimed sessions. Edges
 sort by descending session count and then ID. Check the overflow counts
@@ -51,8 +55,8 @@ A label attaches names, roles and aliases to an observed endpoint. An
 asset candidate lists endpoints and an explicit half-open validity interval
 in nanoseconds. A shared address alone cannot identify a device behind NAT.
 
-Read `annotations` under the returned snapshot. To roll back or to reapply
-labels after a refresh, use `select-annotations` with the current snapshot
+Read `annotations` under the returned snapshot. Refresh keeps this selection.
+To change it, use `select-annotations` with the current snapshot
 and a revision string. Revision `"0"` selects no labels. Each selection
 preserves prior snapshot identities. A case can pin a revision and its
 digest. The `delete-annotations` operation refuses pinned and current

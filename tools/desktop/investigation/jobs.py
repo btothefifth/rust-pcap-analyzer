@@ -157,8 +157,9 @@ class Jobs:
         with self.lock:
             return self.store.load(job)
 
-    def run(self, job):
-        return self._join(job, False)
+    def run(self, job, *, limits=None):
+        """Query budgets constrain this attempt, never the saved replay recipe."""
+        return self._join(job, False, limits)
 
     def verify(self, job):
         """Require a fresh byte-for-byte reproduction against the pinned result."""
@@ -171,7 +172,13 @@ class Jobs:
             return check
         return result
 
-    def _join(self, job, verify):
+    def _join(self, job, verify, limits=None):
+        attempt = job
+        if limits is not None:
+            attempt = dict(job, limits=dict(limits))
+            self.validate(attempt)
+            if any(n > job["limits"][k] for k, n in limits.items()):
+                raise Problem("invalid_request", "limits", "reduce_input")
         with self.lock:
             state = self.submit(job)
             key = state["key"]
@@ -182,12 +189,13 @@ class Jobs:
         if not owner:
             result = done.result()
             if result["state"] == "complete":
-                manifest = self.load(job)
+                manifest = self.load(attempt)
                 return dict(result, cache_hit=True, envelope_sha256=digest(job), manifest=manifest)
             return result.copy()
         try:
             with self.slots:
-                result = self._execute(job, state, stop, verify)
+                state["envelope_sha256"] = digest(job)
+                result = self._execute(attempt, state, stop, verify)
         except BaseException as exc:
             with self.lock:
                 del self.pending[key]
@@ -223,7 +231,6 @@ class Jobs:
 
     def _execute(self, job, state, stop, verify):
         key = job["key"]
-        state["envelope_sha256"] = digest(job)
         original = None
         with self.lock:
             if stop.is_set():
@@ -233,6 +240,9 @@ class Jobs:
             except Problem as exc:
                 if exc.code == "cache_entry_corrupt":
                     state["issues"] = [exc.code]
+                elif exc.code == "job_byte_budget":
+                    # Store.load verified the committed bytes. Only this caller failed.
+                    return dict(state, state="failed", error=exc.code, cache_hit=False)
                 elif exc.code != "cache_entry_missing":
                     return self._failed(state, exc.code)
             if original is not None:

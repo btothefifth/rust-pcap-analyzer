@@ -141,17 +141,26 @@ def graph(workspace, snapshot, inputs, request):
     if snapshot["projections"]["derived"].get("topology") != topology_graph.identity():
         raise Problem("projection_mismatch", "topology", "refresh")
     annotations = load(workspace.repo, snapshot)
-    context = {k: quality.build(workspace, snapshot, d) for k, d in inputs.items()}
     if workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
-    report = topology_graph.Graph(
-        snapshot, inputs, service=workspace.replays, quality=context, annotations=annotations
-    ).render(request)
+    graph = topology_graph.Graph(
+        snapshot, inputs, service=workspace.replays, annotations=annotations
+    )
+    link = request.get("link")
+    selected = link.get("session") if isinstance(link, dict) else None
+
+    def remember(result, data):
+        graph.remember(result, data, selected)
+
+    graph.quality = {
+        k: quality.build(workspace, snapshot, d, on_replay=remember) for k, d in inputs.items()
+    }
+    report = graph.render(request)
     report.update(
         annotation_revision=snapshot["analysis"]["annotation_revision"],
         annotation_sha256=digest(annotations) if annotations else None,
         projection=topology_graph.identity(),
-        quality={k: digest(v) for k, v in context.items()},
+        quality={k: digest(v) for k, v in graph.quality.items()},
     )
     if len(canonical(report)) > MAX_DOC:
         raise Problem("view_limit", "topology", "reduce_input")

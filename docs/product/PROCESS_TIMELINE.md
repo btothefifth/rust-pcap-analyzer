@@ -3,8 +3,10 @@
 A change in a reported value establishes what the capture shows. It
 cannot establish who changed a setting, whether a device applied a write,
 or whether a physical process changed. A request, acknowledgement and
-subsequent readback have separate observations and times. A readback can
-differ. A response to a combined read/write reports the response and its
+subsequent readback have separate observations and times. A readback
+requires a read requested strictly after the write and answered at or
+after that read request, with exact timestamps. An earlier outstanding
+poll cannot consume the next readback. A readback can differ. A response to a combined read/write reports the response and its
 read values. It does not independently echo the written value.
 
 ## Reproduce a setpoint change

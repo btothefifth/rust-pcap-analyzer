@@ -168,6 +168,7 @@ def build(
     observed = []
     models = {}
     markers = []
+    read_requests = {}
     remaining = MAX_DOC
     for name, result in results:
         snapshots.require_snapshot(pin, result["snapshot"], "timeline")
@@ -176,7 +177,7 @@ def build(
         if result["key"] != expected["key"] or result["inputs"] != expected["inputs"]:
             raise Problem("snapshot_mismatch", "timeline", "select_default_job")
         jobs.add(result["key"])
-        for row, model in timeline_observations.observations(
+        for row, model, requested_at in timeline_observations.observations(
             name, inputs[name], result, stamps[name]
         ):
             row["id"] = digest([pin, row["id"]])
@@ -189,6 +190,8 @@ def build(
                 _limit("document_bytes", MAX_DOC)
             if _match(row, selector, window, {}):
                 observed.append(row)
+                if row["kind"] == "value_reported":
+                    read_requests[row["id"]] = requested_at
                 if model is not None:
                     models[row["id"]] = model
     bands = []
@@ -206,7 +209,7 @@ def build(
     observed.sort(key=_sort)
     history = []
     changes = []
-    for item in timeline_series.derive(observed, models, bands):
+    for item in timeline_series.derive(observed, models, bands, read_requests):
         remaining -= len(canonical(item))
         if remaining < 0:
             _limit("document_bytes", MAX_DOC)

@@ -30,7 +30,7 @@ def _jobs(workspace, snapshot, inputs, selector):
     for session, name, _ in selected:
         check_cancel(workspace.native.flag)
         job = job_key.envelope(snapshot, inputs[name], session)
-        limits = job["limits"]
+        limits = job["limits"].copy()
         millis = (deadline - time.monotonic_ns()) // 1_000_000
         if millis <= 0:
             timeline._limit("replay_ms", 60000)
@@ -38,7 +38,7 @@ def _jobs(workspace, snapshot, inputs, selector):
             timeline._limit("replay_bytes", 8 * MAX_BYTES)
         limits["timeout_ms"] = min(millis, limits["timeout_ms"])
         limits["max_bytes"] = min(remaining, limits["max_bytes"])
-        state = service.jobs.run(job)
+        state = service.jobs.run(job, limits=limits)
         if state["state"] != "complete":
             raise Problem("replay_unavailable", session, "inspect_job", reason=state.get("error"))
         manifest = service.jobs.load(job)

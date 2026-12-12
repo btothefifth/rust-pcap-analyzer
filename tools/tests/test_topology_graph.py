@@ -217,6 +217,13 @@ class NativeGraph(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
             self.render(edge=dict(edge["link"], snapshot="0" * 64))
 
+    def test_single_vlan_filter_matches_the_same_stack_as_search(self):
+        query = graph._Request(self.pin, dict(snapshot=self.pin, vlan=10))
+        self.assertTrue(query.in_scope("alpha", {"vlans": [10]}))
+        self.assertFalse(query.in_scope("alpha", {"vlans": [10, 20]}))
+        with self.assertRaisesRegex(Problem, "invalid_request"):
+            self.render(vlan=4096)
+
     def test_operator_intervals_and_filters(self):
         self.assertEqual(len(self.render(protocol="udp")["edges"]), 2)
         scope = self.by_port[fixture.port("other_vlan")]["scope"]

@@ -13,6 +13,7 @@ from .transaction_rows import SCHEMA as ROW_SCHEMA
 SCHEMA = "pcap-evidence.transaction-projection-manifest.v1"
 MAX_BYTES = 64 << 20
 MAX_SESSIONS = 16384
+MAX_VIEWS = 8
 
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
@@ -103,6 +104,14 @@ class Store:
         self.builder = checked(self.spec["builder_sha256"])
         self.view = digest([self.pin, self.options])
 
+    def _prune(self, db, keep):
+        # Delete children first. Free pages can be reused without copying the database.
+        others = db.execute(
+            "SELECT view_id FROM manifests WHERE view_id != ? ORDER BY rowid DESC", (self.view,)
+        ).fetchall()
+        for table in ("interpretations", "wire", "coverage", "manifests"):
+            db.executemany(f"DELETE FROM {table} WHERE view_id=?", others[keep:])
+
     @contextmanager
     def batch(self):
         if self.path.is_symlink():
@@ -119,6 +128,11 @@ class Store:
                 _bound(pages * page_size, MAX_BYTES)
                 db.executescript(_BEGIN)
                 tx = _Batch(db, self)
+                used = (
+                    db.execute("PRAGMA page_count").fetchone()[0]
+                    - db.execute("PRAGMA freelist_count").fetchone()[0]
+                )
+                self._prune(db, 0 if used * 2 >= pages else MAX_VIEWS - 1)
                 yield tx
                 if tx.dirty:
                     db.execute(
@@ -128,7 +142,20 @@ class Store:
                 db.commit()
         except sqlite3.Error as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
-                raise Problem("view_limit", "search.v1", "reduce_input") from exc
+                # SQLITE_FULL may roll back the transaction, including its pruning.
+                # Preserve the current projection and clear other disposable views
+                # separately. The caller can retry without replaying committed jobs.
+                with closing(sqlite3.connect(self.path, isolation_level=None)) as cleanup:
+                    cleanup.execute("BEGIN IMMEDIATE")
+                    removable = cleanup.execute(
+                        "SELECT 1 FROM manifests WHERE view_id != ?", (self.view,)
+                    ).fetchone()
+                    if removable:
+                        self._prune(cleanup, 0)
+                    cleanup.commit()
+                raise Problem(
+                    "view_limit", "search.v1", "retry" if removable else "reduce_input"
+                ) from exc
             raise _invalid() from exc
 
 
