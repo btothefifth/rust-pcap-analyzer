@@ -38,6 +38,8 @@ fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         let length = datagram.length_word;
         let size = datagram.data.len();
         let end = datagram.end;
+        let mut address = Vec::with_capacity(3);
+        super::address_fields(cmd, b, p, |key, value, _| address.push((key, value)));
         r.add(
             format!("datagram[{count}]"),
             Json::object(
@@ -45,7 +47,6 @@ fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                     ("command", cmd.into()),
                     ("index", b[p + 1].into()),
                     ("address_hex", hex(&b[p + 2..p + 6])),
-                    ("logical_address", le32(b, p + 2)?.into()),
                     ("irq", le16(b, p + 8)?.into()),
                     ("circulating", (length & 0x4000 != 0).into()),
                     ("more", (length & 0x8000 != 0).into()),
@@ -53,6 +54,7 @@ fn ethercat(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                     ("working_counter", le16(b, p + 10 + size)?.into()),
                 ]
                 .into_iter()
+                .chain(address)
                 .chain(crate::claims::members(crate::claims::PROCESS_STATE)),
             ),
             p..end,
@@ -106,73 +108,8 @@ fn profinet(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let id = be16(b, 0)?;
     let mut r = Report::new("profinet", bytes, l)?;
     r.u("frame_id", u64::from(id), 0..2)?;
-    if (0xfefc..=0xfeff).contains(&id) {
-        need(b, 12, "dcp_header")?;
-        let n = 12 + usize::from(be16(b, 10)?);
-        need(b, n, "dcp_data")?;
-        r.u("dcp_service_id", u64::from(b[2]), 2..3)?;
-        r.u("dcp_service_type", u64::from(b[3]), 3..4)?;
-        r.u("transaction_id", u64::from(be32(b, 4)?), 4..8)?;
-        r.u("response_delay", u64::from(be16(b, 8)?), 8..10)?;
-        let mut p = 12;
-        let mut count = 0;
-        while p < n {
-            count += 1;
-            if count > l.elements {
-                return Err(Error::limit("dcp_blocks"));
-            }
-            need(&b[..n], p + 4, "dcp_block")?;
-            let (option, sub) = (b[p], b[p + 1]);
-            let len = usize::from(be16(b, p + 2)?);
-            need(&b[..n], p + 4 + len, "dcp_block")?;
-            let raw = &b[p + 4..p + 4 + len];
-            let mut v = vec![
-                ("option", option.into()),
-                ("suboption", sub.into()),
-                ("raw", hex(raw)),
-            ];
-            if option == 1 && sub == 2 && len >= 14 {
-                v.extend([
-                    ("block_info", be16(raw, 0)?.into()),
-                    (
-                        "ip_address",
-                        format!("{}.{}.{}.{}", raw[2], raw[3], raw[4], raw[5]).into(),
-                    ),
-                    (
-                        "subnet",
-                        format!("{}.{}.{}.{}", raw[6], raw[7], raw[8], raw[9]).into(),
-                    ),
-                    (
-                        "gateway",
-                        format!("{}.{}.{}.{}", raw[10], raw[11], raw[12], raw[13]).into(),
-                    ),
-                ]);
-            } else if option == 2 && sub == 3 && len >= 6 {
-                v.extend([
-                    ("vendor_id", be16(raw, 2)?.into()),
-                    ("device_id", be16(raw, 4)?.into()),
-                ]);
-            } else if option == 2 && sub == 2 && len >= 2 {
-                v.push(("station_name_bytes", hex(&raw[2..])));
-            }
-            r.add(
-                format!("dcp_block[{count}]"),
-                Json::Object(v),
-                p..p + 4 + len,
-                "dcp_block_not_device_configuration_proof",
-            )?;
-            p += 4 + len;
-            if len % 2 != 0 {
-                need(&b[..n], p + 1, "dcp_padding")?;
-                if b[p] != 0 {
-                    r.note(Status::Ambiguous, "nonzero_dcp_alignment", p, p + 1)?;
-                }
-                p += 1;
-            }
-        }
-        if n < b.len() {
-            r.note(Status::Unsupported, "ethernet_tail_outside_dcp", n, b.len())?;
-        }
+    if super::dcp::FRAME_IDS.contains(&id) {
+        super::dcp::depth(b, &mut r, l)?;
     } else if (0x0100..=0xfbff).contains(&id) {
         need(b, 6, "pnio_rt")?;
         let n = b.len();

@@ -27,7 +27,7 @@ pub fn registry(c: &StreamConfig, profile: &str) -> Result<Registry> {
             "ics-core" => p.feature() != "industrial-full" && p.feature() != "extensions",
             _ => true,
         };
-        if include && p.compiled() && p.transport() != "link" {
+        if include && p.compiled() && !p.transports().is_empty() {
             r.register(Box::new(FramingPlugin(p)))?;
         }
     }
@@ -40,26 +40,18 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
     match p {
         Protocol::Bgp => b.len() >= 16 && b[..16].iter().all(|x| *x == 0xff),
         Protocol::Netflow9 => b.starts_with(&[0, 9]),
+        Protocol::Ipfix => b.starts_with(&[0, 10]),
+        Protocol::Mqtt => pcap_evidence_protocols::mqtt::connect_prefix(b),
         Protocol::Snmp => b[0] == 0x30,
         Protocol::BacnetIp => b[0] == 0x81,
-        Protocol::Enip => {
-            b.len() >= 2
-                && [0x63, 0x64, 0x65, 0x66, 0x6f, 0x70, 0x72, 0x73]
-                    .contains(&u16::from_le_bytes([b[0], b[1]]))
-        }
+        Protocol::Enip => pcap_evidence_protocols::cip::frame::command_prefix(b),
         Protocol::Mms => (0xa0..=0xad).contains(&b[0]),
         Protocol::S7 => b.starts_with(&[3, 0]),
-        Protocol::HartIp => b.len() >= 2 && b[0] == 1 && b[1] <= 2,
+        Protocol::HartIp => pcap_evidence_protocols::industrial::hart_signature(b),
         Protocol::FinsTcp => b.starts_with(b"FINS"),
         Protocol::FinsUdp => b.len() >= 3 && b[0] & 0x80 != 0 && b[1] == 0 && b[2] <= 7,
         Protocol::Ads => b.starts_with(&[0, 0]),
-        Protocol::OpcUa => {
-            b.len() >= 3
-                && matches!(
-                    &b[..3],
-                    b"HEL" | b"ACK" | b"ERR" | b"RHE" | b"OPN" | b"MSG" | b"CLO"
-                )
-        }
+        Protocol::OpcUa => pcap_evidence_protocols::opcua::frame::message_prefix(b),
         Protocol::Melsec => b.starts_with(&[0x50, 0]) || b.starts_with(&[0xd0, 0]),
         Protocol::Synchrophasor => b[0] == 0xaa,
         Protocol::Rtp => b[0] >> 6 == 2,
@@ -67,21 +59,65 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
         Protocol::Pptp => b.len() >= 8 && b[4..8] == [0x1a, 0x2b, 0x3c, 0x4d],
         // Escaped IAC alone is also a BGP marker; initial detection needs a command.
         Protocol::Telnet => b[0] == 0xff && b.get(1).is_some_and(|v| (240..=254).contains(v)),
-        // A completed command/status line or SIP header must validate before matching.
-        Protocol::Ftp | Protocol::Pop3 | Protocol::Imap | Protocol::Sip => true,
+        // A completed command/status line must validate before matching.
+        Protocol::Ftp | Protocol::Pop3 | Protocol::Imap => true,
+        Protocol::Sip => pcap_evidence_protocols::it::sip_signature(b),
         _ => false,
     }
 }
 pub struct FramingPlugin(pub Protocol);
+impl FramingPlugin {
+    fn supports(&self, transport: ProbeTransport) -> bool {
+        self.0.compiled() && self.0.transports().contains(&transport)
+    }
+}
 impl ProtocolDetector for FramingPlugin {
     fn protocol(&self) -> &'static str {
         self.0.name()
     }
     fn detect(&self, i: &ProbeInput<'_>) -> ProbeResult {
-        if (self.0.transport() == "tcp") != (i.transport == ProbeTransport::Tcp)
-            || !signature(self.0, i.prefix)
-        {
+        use pcap_evidence_protocols::{cip, industrial, it, mqtt, opcua};
+        if !self.supports(i.transport) {
             return ProbeResult::NoMatch;
+        }
+        let ports = [i.source_port, i.destination_port];
+        let b = i.prefix;
+        let early = match self.0 {
+            Protocol::Snmp => return it::snmp_probe(i),
+            Protocol::Sip => return it::sip_probe(i),
+            Protocol::Rtp => return it::rtp_probe(i),
+            Protocol::Netflow9 | Protocol::Ipfix => {
+                return it::flow_probe(i, self.0 == Protocol::Ipfix)
+            }
+            Protocol::Enip
+                if i.transport == ProbeTransport::Udp && !cip::frame::discovery_header(b) =>
+            {
+                return ProbeResult::NoMatch
+            }
+            Protocol::FinsUdp if !ports.contains(&9600) && !industrial::fins_command(b) => {
+                return ProbeResult::NoMatch
+            }
+            Protocol::Mqtt if mqtt::connect_prefix(b) => {
+                Some(("mqtt_named_connect_prefix", b.len().min(12)))
+            }
+            Protocol::Mqtt if ports.contains(&1883) && mqtt::publish_prefix(b) => {
+                Some(("mqtt_publish_prefix", b.len()))
+            }
+            Protocol::OpcUa if opcua::frame::chunk_prefix(b) => {
+                Some(("ua_tcp_chunk_header", b.len().min(32)))
+            }
+            Protocol::Mqtt if ports.contains(&1883) => None,
+            Protocol::Mqtt => return ProbeResult::NoMatch,
+            _ if !signature(self.0, b) => return ProbeResult::NoMatch,
+            _ => None,
+        };
+        if let Some((reason, examined_bytes)) = early {
+            return ProbeResult::Match {
+                protocol: self.0.name(),
+                strength: ProbeStrength::HeaderStructure,
+                examined_bytes,
+                reason,
+            };
         }
         match self.0.decode(i.prefix) {
             Ok(d) => ProbeResult::Match {
@@ -100,8 +136,17 @@ impl ProtocolDetector for FramingPlugin {
     }
 }
 impl AnalyzerPlugin for FramingPlugin {
+    fn detect_datagram(&self, input: &ProbeInput<'_>) -> ProbeResult {
+        if input.transport != ProbeTransport::Udp || !self.supports(input.transport) {
+            return ProbeResult::NoMatch;
+        }
+        if self.0 == Protocol::Rtp {
+            return pcap_evidence_protocols::it::rtp_datagram_probe(input);
+        }
+        self.detect(input)
+    }
     fn stream(&self, l: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
-        if self.0.transport() != "tcp" {
+        if !self.supports(ProbeTransport::Tcp) {
             None
         } else {
             Some(Box::new(Stream {
@@ -112,11 +157,13 @@ impl AnalyzerPlugin for FramingPlugin {
                 work: 0,
                 work_limit: l.max_work_bytes,
                 failed: false,
+                cotp: Default::default(),
+                mqtt: Default::default(),
             }))
         }
     }
     fn datagram(&self, l: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>> {
-        if self.0.transport() != "udp" {
+        if !self.supports(ProbeTransport::Udp) {
             None
         } else {
             Some(Box::new(Datagram {
@@ -134,6 +181,8 @@ struct Stream {
     work: usize,
     work_limit: usize,
     failed: bool,
+    cotp: pcap_evidence_protocols::iso::frame::SegmentState,
+    mqtt: pcap_evidence_protocols::mqtt::Direction,
 }
 impl Stream {
     fn drain(&mut self, out: &mut Output<'_>, final_input: bool) -> Result<()> {
@@ -144,24 +193,49 @@ impl Stream {
                     return Err(Error::limit("plugin_work"));
                 }
                 let remaining = &self.pending.data()[cursor..];
-                let decoded = self.p.decode(remaining);
+                let decoded = (|| {
+                    if self.p == Protocol::S7 {
+                        if let Some(length) = self.cotp.final_continuation(remaining)? {
+                            return Ok((length, None));
+                        }
+                    }
+                    let decoded = if self.p == Protocol::Mqtt {
+                        self.mqtt
+                            .decode(remaining)
+                            .and_then(|frame| self.p.checked(remaining, frame))
+                    } else {
+                        self.p.decode(remaining)
+                    };
+                    decoded.map(|d| (d.consumed, Some(d)))
+                })();
                 // Successful framers inspect their consumed prefix. An incomplete
                 // or rejected attempt may scan all available bytes; charge it too.
-                let attempted = decoded.as_ref().map_or(remaining.len(), |d| d.consumed);
+                let attempted = decoded.as_ref().map_or(remaining.len(), |(len, _)| *len);
                 self.work = self
                     .work
                     .checked_add(attempted)
                     .filter(|work| *work <= self.work_limit)
                     .ok_or_else(|| Error::limit("plugin_work"))?;
                 match decoded {
-                    Ok(d) => {
+                    Ok((length, decoded)) => {
                         let at = self.offset.unwrap_or(0);
                         let end = at
-                            .checked_add(d.consumed as i64)
+                            .checked_add(length as i64)
                             .ok_or_else(|| Error::limit("stream_offset"))?;
-                        let bytes = self.pending.slice(cursor..cursor + d.consumed)?;
-                        out.message(self.p.name(), &bytes, Some((at, end)), d.json(), None, true)?;
-                        cursor += d.consumed;
+                        let bytes = self.pending.slice(cursor..cursor + length)?;
+                        if let Some(d) = decoded {
+                            out.message(
+                                self.p.name(),
+                                &bytes,
+                                Some((at, end)),
+                                d.into_json(),
+                                None,
+                                true,
+                            )?;
+                        } else {
+                            out.issue(self.p.name(), "cotp_segmented_tsdu_end_opaque", &bytes)?;
+                        }
+                        cursor += length;
                         self.offset = Some(end);
                     }
                     Err(e) if e.code == ErrorCode::Truncated && !final_input => break,
@@ -236,6 +310,8 @@ impl StreamAnalyzer for Stream {
         self.pending = EvidenceBytes::default();
         self.offset = None;
         self.failed = false;
+        self.cotp = Default::default();
+        self.mqtt = Default::default();
         Ok(())
     }
     fn finish(&mut self, out: &mut Output<'_>) -> Result<()> {
@@ -258,14 +334,15 @@ impl DatagramAnalyzer for Datagram {
                 i.bytes,
             );
         }
-        let d = self.p.decode(i.bytes.data())?;
-        let bytes = i.bytes.slice(0..d.consumed)?;
-        out.message(self.p.name(), &bytes, None, d.json(), None, true)?;
-        if d.consumed != i.bytes.len() {
+        let d = self.p.decode_datagram(i.bytes.data())?;
+        let consumed = d.consumed;
+        let bytes = i.bytes.slice(0..consumed)?;
+        out.message(self.p.name(), &bytes, None, d.into_json(), None, true)?;
+        if consumed != i.bytes.len() {
             out.issue(
                 self.p.name(),
                 "trailing_datagram_bytes_not_interpreted",
-                &i.bytes.slice(d.consumed..i.bytes.len())?,
+                &i.bytes.slice(consumed..i.bytes.len())?,
             )?;
         }
         Ok(())

@@ -48,6 +48,7 @@ impl Options {
             || base.parse_mode != defaults.base.parse_mode
             || base.overlap_policy != defaults.base.overlap_policy
             || base.checksum_policy != defaults.base.checksum_policy
+            || base.idle_timeout_ns != defaults.base.idle_timeout_ns
             || base.modbus_ports != defaults.base.modbus_ports
             || base.dnp3_ports != defaults.base.dnp3_ports
             || base.iec104_ports != defaults.base.iec104_ports

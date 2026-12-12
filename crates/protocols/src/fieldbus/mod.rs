@@ -1,10 +1,38 @@
 //! EtherCAT, PROFINET RT/DCP and POWERLINK. The EtherCAT frame-header and
 //! datagram readers serve the envelope framer ([`frame`]) and the depth
 //! decoder ([`depth`]).
+mod dcp;
 pub mod depth;
 pub mod frame;
+mod item;
 
 use std::ops::Range;
+
+fn address_fields(
+    command: u8,
+    b: &[u8],
+    at: usize,
+    mut emit: impl FnMut(&'static str, crate::json::Json, Range<usize>),
+) {
+    use crate::framing::{le16, le32};
+    match command {
+        1..=9 | 13 | 14 => {
+            let (mode, word) = match command {
+                1..=3 | 13 => ("auto_increment", "position"),
+                7..=9 => ("broadcast", "position"),
+                _ => ("configured", "station_address"),
+            };
+            emit("address_mode", mode.into(), at..at + 1);
+            emit(word, le16(b, at + 2).into(), at + 2..at + 4);
+            emit("address_offset", le16(b, at + 4).into(), at + 4..at + 6);
+        }
+        10..=12 => {
+            emit("address_mode", "logical".into(), at..at + 1);
+            emit("logical_address", le32(b, at + 2).into(), at + 2..at + 6);
+        }
+        _ => {}
+    }
+}
 
 /// The two-octet EtherCAT frame header.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

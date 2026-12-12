@@ -65,6 +65,8 @@ fn product(source: &[u8]) -> Tap {
 fn link_decoders_see_the_packet_bytes_the_stream_read() {
     for (name, protocol) in [
         ("goose.pcap", "goose"),
+        #[cfg(feature = "standard")]
+        ("lldp.pcap", "lldp"),
         ("bacnet_mstp.pcap", "bacnet_mstp"),
         ("sampled_values.pcap", "sampled_values"),
     ] {

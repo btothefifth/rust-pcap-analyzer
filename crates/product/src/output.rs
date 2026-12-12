@@ -98,39 +98,6 @@ impl ProductSink<'_> {
             .ok_or_else(|| Error::limit("product_event_count"))?;
         Ok(())
     }
-    /// The event as this sink passes it on, once the packet budget admits it.
-    fn admit(&mut self, e: &Event) -> Result<Event> {
-        if e.kind() == EventKind::Packet {
-            if self.packets >= self.maximum {
-                return Err(Error::limit("product_packet_count"));
-            }
-            self.packets = self
-                .packets
-                .checked_add(1)
-                .ok_or_else(|| Error::limit("product_packet_count"))?;
-        }
-        let mut own = e.clone();
-        if own.kind() == EventKind::CaptureStart {
-            extend(&mut own, "product_profile", self.profile.clone().into())?;
-            extend(
-                &mut own,
-                "product_implementation",
-                "pcap-evidence-product/0.2.0".into(),
-            )?;
-        }
-        if own.kind() == EventKind::CaptureComplete {
-            // The run's events include the supplementary ones. A plugin-built
-            // (open) completion keeps its own count.
-            if let Payload::CaptureComplete(complete) = &mut own.data {
-                complete.events = self
-                    .emitted
-                    .checked_add(1)
-                    .ok_or_else(|| Error::limit("product_event_count"))?;
-            }
-            extend(&mut own, "product_supplementary_events", true.into())?;
-        }
-        Ok(own)
-    }
     /// Runs the product link decoders over the packet whose event is `id`.
     fn link(&mut self, id: u64, packet: &CapturedPacket<'_>) -> Result<()> {
         let bytes = packet.data();
@@ -140,8 +107,9 @@ impl ProductSink<'_> {
         match layer::decode(packet.link_type(), bytes) {
             Ok(Some((at, d))) => {
                 let raw = EvidenceBytes::from_packet(&bytes[at..at + d.consumed], packet.id(), at);
-                let mut ev = Event::new(EvidenceStatus::Candidate, Network::Link(d.json()));
-                ev.protocol = Some(d.protocol.name().into());
+                let name = d.protocol.name();
+                let mut ev = Event::new(EvidenceStatus::Candidate, Network::Link(d.into_json()));
+                ev.protocol = Some(name.into());
                 ev.related_events.push(id);
                 ev.evidence = Evidence::bytes(&raw);
                 self.send(&ev)?;
@@ -182,13 +150,41 @@ impl EventSink for ProductSink<'_> {
                 "packet event without its captured bytes",
             ));
         }
-        let own = self.admit(e)?;
+        if !matches!(
+            e.kind(),
+            EventKind::CaptureStart | EventKind::CaptureComplete
+        ) {
+            return self.send(e);
+        }
+        let mut own = e.clone();
+        if own.kind() == EventKind::CaptureStart {
+            extend(&mut own, "product_profile", self.profile.clone().into())?;
+            extend(
+                &mut own,
+                "product_implementation",
+                "pcap-evidence-product/0.2.0".into(),
+            )?;
+        }
+        if own.kind() == EventKind::CaptureComplete {
+            // The run's events include the supplementary ones. A plugin-built
+            // (open) completion keeps its own count.
+            if let Payload::CaptureComplete(complete) = &mut own.data {
+                complete.events = self
+                    .emitted
+                    .checked_add(1)
+                    .ok_or_else(|| Error::limit("product_event_count"))?;
+            }
+            extend(&mut own, "product_supplementary_events", true.into())?;
+        }
         self.send(&own)
     }
     fn emit_packet(&mut self, e: &Event, packet: &CapturedPacket<'_>) -> Result<u64> {
         packet.check(e)?;
-        let own = self.admit(e)?;
-        let id = self.inner.emit_packet(&own, packet)?;
+        if self.packets >= self.maximum {
+            return Err(Error::limit("product_packet_count"));
+        }
+        self.packets += 1;
+        let id = self.inner.emit_packet(e, packet)?;
         self.count()?;
         self.link(id, packet)?;
         Ok(id)

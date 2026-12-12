@@ -4,6 +4,7 @@
 pub mod depth;
 pub mod frame;
 pub mod service;
+mod value;
 
 use std::ops::Range;
 

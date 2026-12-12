@@ -11,6 +11,18 @@ below.
 The [product roadmap](docs/product/product-strategy-and-local-first-roadmap.pdf)
 describes the investigation workflow. The boundaries below describe the implementation.
 
+## Live input
+
+The [live CLI](docs/product/LIVE_CAPTURE.md) keeps interface ownership in a
+supervised dumpcap process. Its PCAPNG output enters the stream driver
+through `analyze_with_records`. An observer writes the original records and
+reads cumulative interface statistics. The same registry and product sink
+process files and pipes. The provider must exit successfully before the
+reader accepts EOF. The last file published is the receipt.
+[Live directory imports](docs/product/LIVE_IMPORT.md) verify its source
+and event chain before indexing a private copy. Ordinary file tools take
+a raw capture path and have no receipt requirement. Give them sealed files.
+
 ## Local investigation
 
 The [storage and query decision](docs/adr/0005-query-storage.md) separates
@@ -156,7 +168,8 @@ validated them.
   [ADR 0001](docs/adr/0001-evidence-policy.md) hold: immutable source bytes, exact
   time, no synthesized bytes, explicit gaps and conflicts, no overwrite,
   explicit budget failure.
-- **No external runtime dependencies;** `unsafe` only in `pcap-evidence-ffi`.
+- **Offline Rust tools** have no external runtime dependencies. Only the live
+  CLI starts dumpcap. `unsafe` stays in `pcap-evidence-ffi`.
 
 ## Validation
 
@@ -165,7 +178,7 @@ gate table (`--list` prints it: formatting, dependency graph, clippy, tests,
 fixtures, Python lint and tests, web tests, goldens, schemas, docs, hosted
 workflow syntax, doctests and rustdoc, release builds, feature sets, fuzz corpus
 replay, benchmark memory bounds, CLI, semantic cases, output parity, the linked
-ABI, live-capture denial, mutation, and the research tier). Receipts go to the ignored `out/check/`
+ABI, offline capture-provider tests, live-capture denial, mutation, and the research tier). Receipts go to the ignored `out/check/`
 directory. Acceptance is a local `full` pass. Hosted CI mirrors the entrypoint
 when its limited quota allows; it is never the acceptance signal, and a run
 skipped for quota is ignored.

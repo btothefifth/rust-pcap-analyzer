@@ -33,7 +33,7 @@ pub fn cotp(b: &[u8]) -> Result<Cotp> {
     let kind = b[5] & 0xf0;
     let eot = match kind {
         0xf0 | 0x10 => {
-            if b[4] != 2 {
+            if b[4] != 2 || b[5] != kind {
                 return Err(bad("cotp_dt", 4, "class zero DT requires two-byte header"));
             }
             b[6] & 128 != 0
@@ -74,7 +74,14 @@ pub fn tpkt(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 c.payload.start,
                 c.payload.end,
             )?;
-        } else if b.get(c.payload.start) == Some(&0x32) {
+        } else if c.kind == 0x10 {
+            r.note(
+                Status::Unsupported,
+                "cotp_expedited_payload_opaque",
+                c.payload.start,
+                c.payload.end,
+            )?;
+        } else if b[c.payload.clone()].first() == Some(&0x32) {
             let app = bytes.slice(c.payload.clone())?;
             let s = s7(&app, l)?;
             r.add(
@@ -414,142 +421,17 @@ pub fn s7(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         Err(S7Defect::Short { .. }) => return Err(truncated(b, "s7_header")),
         Err(S7Defect::ProtocolId) => return Err(bad("s7", 0, "protocol ID")),
     };
-    let (ros, header, plen) = (h.rosctr, h.length, h.parameter_length);
-    let end = h.total();
-    if end != b.len() {
+    if h.total() != b.len() {
         return Err(bad("s7_length", 6, "lengths do not match TSDU"));
     }
     let mut r = Report::new("s7", bytes, l)?;
-    r.u("rosctr", u64::from(ros), 1..2)?;
+    r.u("rosctr", u64::from(h.rosctr), 1..2)?;
     r.u("pdu_reference", u64::from(h.reference), 4..6)?;
-    if header == 12 {
+    if h.length == 12 {
         r.u("error_class", u64::from(b[10]), 10..11)?;
         r.u("error_code", u64::from(b[11]), 11..12)?;
     }
-    if plen == 0 {
-        r.note(Status::Unsupported, "s7_empty_parameters", header, header)?;
-        return Ok(r);
-    }
-    let f = b[header];
-    r.u("function", u64::from(f), header..header + 1)?;
-    if f == 0xf0 {
-        need(&b[..header + plen], header + 8, "s7_setup")?;
-        r.u(
-            "max_amq_calling",
-            u64::from(be16(b, header + 2)?),
-            header + 2..header + 4,
-        )?;
-        r.u(
-            "max_amq_called",
-            u64::from(be16(b, header + 4)?),
-            header + 4..header + 6,
-        )?;
-        r.u(
-            "negotiated_pdu_length",
-            u64::from(be16(b, header + 6)?),
-            header + 6..header + 8,
-        )?;
-        return Ok(r);
-    }
-    if !matches!(f, 4 | 5) || plen < 2 {
-        r.note(
-            Status::Unsupported,
-            "s7_service_not_read_write_var",
-            header,
-            end,
-        )?;
-        return Ok(r);
-    }
-    let count = usize::from(b[header + 1]);
-    if count > l.elements {
-        return Err(Error::limit("s7_items"));
-    }
-    let mut at = header + 2;
-    if ros == 1 {
-        for i in 0..count {
-            need(&b[..header + plen], at + 12, "s7_varspec")?;
-            if b[at] != 0x12 || b[at + 1] != 10 || b[at + 2] != 0x10 {
-                r.note(
-                    Status::Unsupported,
-                    "s7_variable_specification_outside_s7any",
-                    at,
-                    header + plen,
-                )?;
-                return Ok(r);
-            }
-            r.add(
-                format!("item[{i}].address"),
-                Json::object([
-                    ("transport_size", b[at + 3].into()),
-                    ("elements", be16(b, at + 4)?.into()),
-                    ("db_number", be16(b, at + 6)?.into()),
-                    ("area", b[at + 8].into()),
-                    (
-                        "bit_address",
-                        uint(&b[at + 9..at + 12], false)?.to_string().into(),
-                    ),
-                ]),
-                at..at + 12,
-                "s7any_wire_address_not_device_map",
-            )?;
-            at += 12;
-        }
-        if at != header + plen {
-            return Err(bad("s7_parameters", at, "unconsumed parameter bytes"));
-        }
-    }
-    at = header + plen;
-    if (ros == 3 && f == 4) || (ros == 1 && f == 5) {
-        for i in 0..count {
-            need(b, at + 4, "s7_data")?;
-            let code = b[at];
-            let ty = b[at + 1];
-            let declared = be16(b, at + 2)?;
-            let len = usize::from(declared);
-            let size = match ty {
-                3..=5 => len.div_ceil(8),
-                9 => len,
-                0 if len == 0 => 0,
-                _ => {
-                    r.note(Status::Unsupported, "s7_data_transport_size", at, end)?;
-                    return Ok(r);
-                }
-            };
-            need(b, at + 4 + size, "s7_data")?;
-            r.add(
-                format!("item[{i}].data"),
-                Json::object([
-                    ("return_code", code.into()),
-                    ("transport_size", ty.into()),
-                    ("declared_length", declared.into()),
-                    ("raw", hex(&b[at + 4..at + 4 + size])),
-                ]),
-                at..at + 4 + size,
-                "s7_data_unit",
-            )?;
-            at += 4 + size;
-            if size % 2 == 1 && i + 1 < count {
-                need(b, at + 1, "s7_fill")?;
-                if b[at] != 0 {
-                    r.note(Status::Ambiguous, "nonzero_s7_alignment_byte", at, at + 1)?;
-                }
-                at += 1;
-            }
-        }
-    } else if ros == 3 && f == 5 {
-        need(b, at + count, "s7_write_results")?;
-        for i in 0..count {
-            r.u(
-                format!("item[{i}].return_code"),
-                u64::from(b[at + i]),
-                at + i..at + i + 1,
-            )?;
-        }
-        at += count;
-    }
-    if at < end {
-        r.note(Status::Unsupported, "s7_uninterpreted_data_tail", at, end)?;
-    }
+    super::service::depth(&mut r, b, h, l.elements)?;
     Ok(r)
 }
 

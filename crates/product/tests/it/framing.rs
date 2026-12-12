@@ -54,7 +54,7 @@ fn snmp_framing_known_answer() {
         .fields
         .iter()
         .all(|f| f.start <= f.end && f.end <= d.consumed));
-    assert_eq!(d.support, "metadata-only");
+    assert_eq!(d.support, "implemented-partial");
     for end in 0..2 {
         assert!(Protocol::Snmp.decode(&bytes[..end]).is_err());
     }
@@ -180,7 +180,7 @@ fn rtp_framing_known_answer() {
         .fields
         .iter()
         .all(|f| f.start <= f.end && f.end <= d.consumed));
-    assert_eq!(d.support, "metadata-only");
+    assert_eq!(d.support, "implemented-partial");
     for end in 0..2 {
         assert!(Protocol::Rtp.decode(&bytes[..end]).is_err());
     }
@@ -461,5 +461,49 @@ fn sip_header_separator_whitespace_preserves_length_checks() {
         let raw =
             format!("OPTIONS sip:a@example.test SIP/2.0\r\n{header}\r\nContent-Length: 0\r\n\r\n");
         assert!(Protocol::Sip.decode(raw.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn custom_plugins_respect_the_compiled_feature_set() {
+    use pcap_evidence::protocol::{ProbeInput, ProbeResult, ProbeTransport};
+    use pcap_evidence_product::{protocols::Protocol, registry::FramingPlugin};
+    use pcap_evidence_stream::plugin::{AnalyzerLimits, AnalyzerPlugin, ProtocolDetector};
+    use ProbeTransport::{Tcp, Udp};
+    let limits = || AnalyzerLimits::from_config(&Default::default());
+    for (p, transport, prefix) in [
+        (
+            Protocol::Sip,
+            Tcp,
+            b"OPTIONS sip:lab.invalid SIP/2.0\r\nContent-Length: 0\r\n\r\n".as_slice(),
+        ),
+        (
+            Protocol::Rtp,
+            Udp,
+            b"\x80\x60\0\x01\x01\x02\x03\x04\x05\x06\x07\x08abc".as_slice(),
+        ),
+    ] {
+        let input = ProbeInput {
+            source_port: 5060,
+            destination_port: 5060,
+            transport,
+            prefix,
+        };
+        let plugin = FramingPlugin(p);
+        assert_eq!(
+            matches!(plugin.detect(&input), ProbeResult::Match { .. }),
+            p.compiled()
+        );
+        if transport == Udp {
+            assert_eq!(
+                matches!(plugin.detect_datagram(&input), ProbeResult::Match { .. }),
+                p.compiled()
+            );
+        }
+        assert_eq!(
+            plugin.stream(limits()).is_some(),
+            p.compiled() && transport == Tcp
+        );
+        assert_eq!(plugin.datagram(limits()).is_some(), p.compiled());
     }
 }

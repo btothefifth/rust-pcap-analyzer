@@ -91,8 +91,9 @@ The per-version digest covers the normalized declaration.
 
 The product and depth commands keep the wire event stream unchanged and
 run a separate bounded snapshot over the same verified capture (up to
-64 MiB). They require default decoding policies and ports and refuse a
-sidecar across stream cuts. The sidecar omits packet hex and shares the
+64 MiB). They require default ports and decoding policies, including the
+120-second TCP idle timeout. The product refuses a sidecar across stream
+cuts. The sidecar omits packet hex and shares the
 output budget. Choose a new path for `--interpretations`. If publication
 fails, completed wire output can remain. Depth puts `interpretations.json`
 in the new workspace before publishing its receipt. Without a map, the

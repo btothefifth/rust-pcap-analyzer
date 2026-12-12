@@ -6,6 +6,12 @@
     "feature": "standard"
   },
   {
+    "protocol": "ipfix",
+    "variant": "Ipfix",
+    "transport": "udp",
+    "feature": "standard"
+  },
+  {
     "protocol": "bgp",
     "variant": "Bgp",
     "transport": "tcp",
@@ -15,6 +21,12 @@
     "protocol": "snmp",
     "variant": "Snmp",
     "transport": "udp",
+    "feature": "extensions"
+  },
+  {
+    "protocol": "mqtt",
+    "variant": "Mqtt",
+    "transport": "tcp",
     "feature": "extensions"
   },
   {

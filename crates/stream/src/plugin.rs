@@ -448,6 +448,10 @@ pub trait DatagramAnalyzer: Send {
     fn retained_bytes(&self) -> usize;
 }
 pub trait AnalyzerPlugin: ProtocolDetector {
+    /// Called only when an entire UDP payload fits the configured probe budget.
+    fn detect_datagram(&self, input: &ProbeInput<'_>) -> ProbeResult {
+        self.detect(input)
+    }
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>>;
     fn datagram(&self, limits: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>>;
     /// The key under which a protocol issue of this plugin is [`Retained`] as
@@ -522,6 +526,7 @@ impl Registry {
             Kind::Dhcp,
             Kind::Dhcpv6,
             Kind::Smb,
+            Kind::Ntp,
         ] {
             r.register(Box::new(Builtin(k)))?;
         }
@@ -602,7 +607,15 @@ impl Registry {
         };
         let mut selected = Vec::new();
         let mut observations = Vec::new();
-        for (i, (p, result)) in self.plugins.detect(&input).enumerate() {
+        let complete_udp = ctx.transport == ProbeTransport::Udp && bytes.len() == prefix.len();
+        let observations_for_input = self.plugins.detect_with(&input, |plugin, probe| {
+            if complete_udp {
+                plugin.detect_datagram(probe)
+            } else {
+                plugin.detect(probe)
+            }
+        });
+        for (i, (p, result)) in observations_for_input.enumerate() {
             let result = match result {
                 Err(Violation::NeedMoreWithinPrefix) => {
                     return Err(malformed("detector", "invalid NeedMore contract"));

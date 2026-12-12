@@ -4,6 +4,7 @@
 pub(crate) mod continuation;
 pub mod depth;
 pub mod frame;
+mod service;
 
 use crate::{Framer, Framing};
 

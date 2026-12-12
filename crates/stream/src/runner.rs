@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
 };
 use pcap_evidence_core::{
-    capture::{CaptureReader, HashReader, RecordKind},
+    capture::{CaptureReader, HashReader, Record, RecordKind},
     layers::TcpWitness,
     pipeline::{
         Arrival, Contexts, Decoder, Diagnostic, DiagnosticKind, EvictionPolicy, LayerWalk, Layered,
@@ -1182,6 +1182,18 @@ pub fn analyze_reader<R: Read>(
     registry: &Registry,
     sink: &mut dyn EventSink,
 ) -> Result<Summary> {
+    analyze_with_records(input, config, registry, sink, |_| Ok(()))
+}
+
+/// Observe each complete container record in source order before its analysis.
+/// This includes the raw, unredacted source. Returning an error aborts the run.
+pub fn analyze_with_records<R: Read>(
+    input: R,
+    config: StreamConfig,
+    registry: &Registry,
+    sink: &mut dyn EventSink,
+    mut record_observer: impl FnMut(&Record<'_>) -> Result<()>,
+) -> Result<Summary> {
     config.validate()?;
     let namespace =
         sha256::digest(format!("pcap-evidence/unbound-run/v1:{}", sink.run_id()).as_bytes());
@@ -1207,6 +1219,7 @@ pub fn analyze_reader<R: Read>(
     let mut summary = Summary::default();
     let result = (|| -> Result<()> {
         while let Some(record) = reader.next_record()? {
+            record_observer(&record)?;
             summary.records = summary
                 .records
                 .checked_add(1)

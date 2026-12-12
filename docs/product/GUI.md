@@ -74,6 +74,18 @@ select its application message to inspect object fields.
   highlight its source bytes in this frame, or select a byte to find its
   field. Split values highlight only their local contribution. **Copy hex**
   copies the displayed page of up to 256 bytes. Treat that data as sensitive.
+- For product messages and link observations such as LLDP, **Decoded
+  fields** shows the decoder's support level, up to eight notes and values
+  with bytes in this frame. Select a field to jump to its first page.
+  If several fields share a byte, clicking it keeps the selected field
+  when possible and otherwise picks the first match. Select the protocol
+  name to restore all bytes contributed by this frame.
+- The product field preview uses the complete event evidence. It checks up
+  to 512 reported field ranges and displays up to 128 fields and 2,048
+  intersections with this frame. Above 1,024 message spans in the same
+  frame, byte selection for that message is unavailable. The inspector
+  marks truncated values with an ellipsis. Expand **Structured event**
+  for a larger JSON preview.
 - **Follow session** replaces the filter with the session number.
   **Events** opens all related observations for the frame. The preview
   selects one network observation, up to eight messages and 128 fields per

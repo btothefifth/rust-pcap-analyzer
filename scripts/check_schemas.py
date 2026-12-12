@@ -15,8 +15,8 @@ without one, the object must carry an id of its own.
 
 The samples Rust and Python tests pin under tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
-at least one golden instance. The ids of SAMPLE_ONLY files (library outputs no
-CLI writes) need a pinned sample instead, and
+at least one golden instance. The ids of SAMPLE_ONLY files (library outputs and the opt-in live
+receipt) need a pinned sample instead, and
 the files in VECTOR_ONLY, which no Rust output produces, are covered by their
 tools/tests vectors.
 Schema ids in the outputs without a schema file are listed, not failed.
@@ -50,6 +50,7 @@ SAMPLES = [
 
 # Schema id -> schema file. An object carrying the id validates against the file.
 BY_ID = {
+    "pcap-evidence.live.v1": "live.v1.schema.json",
     "pcap-evidence.arkime-comparison.v1": "arkime-comparison.v1.schema.json",
     "pcap-evidence.evidence-export.v1": "evidence-export.v1.schema.json",
     "pcap-evidence.sensor-map.v1": "sensor-map.v1.schema.json",
@@ -194,6 +195,7 @@ BY_ID = {
 }
 # Library outputs no CLI writes -> the test that pins their samples.
 SAMPLE_ONLY = {
+    "live.v1.schema.json": "tools/tests/test_live.py",
     "arkime-comparison.v1.schema.json": "tools/tests/test_compare_arkime.py",
     "evidence-export.v1.schema.json": "tools/tests/test_interop.py",
     "sensor-map.v1.schema.json": "tools/tests/test_interop.py",
@@ -235,7 +237,10 @@ SAMPLE_ONLY = {
     "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
 }
 # decoder_version -> schema file, for objects without a schema member.
-BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
+BY_DECODER = {
+    "product-framing/2": "product-framing.v2.schema.json",
+    "product-framing/3": "product-framing.v3.schema.json",
+}
 # Files no golden case produces; tools/tests validates them against vectors.
 VECTOR_ONLY = {
     "container-inspection.v1.schema.json": "tools/tests/test_product_schemas.py",

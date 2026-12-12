@@ -76,6 +76,19 @@ async function exercise(browser, {origin, token}) {
     await contains(page.locator('#title'), 'Packets & events');
     assert.equal(await page.locator('#inspector').textContent(), '');
     await click(page, 'Open capture');
+    for (const [capture, label, parts] of [
+      ['split.pcap', 'keep alive seconds', [[4, ['00']], [5, ['3c']]]],
+      ['lldp.pcap', 'ttl seconds', [[1, ['00', '78']]]]
+    ]) {
+      await page.getByTitle('Analyze ' + capture, {exact: true}).click();
+      for (const [frame, bytes] of parts) {
+        await page.locator('tr[data-frame="' + frame + '"]').click();
+        await contains(page.locator('.wire-tree'), 'Frame ' + frame);
+        await page.locator('.wire-field').filter({hasText: label}).click();
+        assert.deepEqual(await page.locator('.hex-words .hit').allTextContents(), bytes);
+      }
+      await click(page, 'Open capture');
+    }
     await page.locator('#mode').selectOption('container');
     await page.getByTitle('Analyze sample.pcapng', {exact: true}).click();
     await page.locator('tr[data-frame="1"]').waitFor();

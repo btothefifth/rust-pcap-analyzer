@@ -2,8 +2,11 @@
 //! continuation parser, the envelope framer ([`frame`]) and the depth decoder
 //! ([`depth`]).
 pub(crate) mod continuation;
+pub use continuation::Session;
 pub mod depth;
 pub mod frame;
+mod names;
+mod transport;
 
 use crate::{Framer, Framing};
 

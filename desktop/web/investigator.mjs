@@ -129,8 +129,8 @@ export async function investigator(main, binding) {
   const workspace = el('div', {id: 'investigator'});
   main.append(workspace);
   const inspector = $('#inspector');
-  const source = investigationInput('path', 'Capture or chain declaration', 'folder/chain.json', {list: 'captures'});
-  const point = investigationInput('point', 'Capture point · single file', 'Optional name');
+  const source = investigationInput('path', 'Capture, chain or live directory', 'folder/chain.json', {list: 'captures'});
+  const point = investigationInput('point', 'Capture point · file or live directory', 'Optional name');
   const map = investigationInput('map', 'Register map · on refresh', 'Keep current map');
   const gaps = investigationInput('gaps', 'Commit gaps · member numbers', 'None');
   const inputs = el('div');

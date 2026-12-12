@@ -4,6 +4,7 @@
 //! fields ([`service`]).
 pub mod depth;
 pub mod frame;
+mod message;
 pub mod service;
 
 use crate::{Framer, Framing};

@@ -2,8 +2,12 @@
 //! assembly per (channel, request) and one sequence per channel across MSG,
 //! OPN and CLO.
 use crate::depth::{continuation::admit_retained, model::*};
-use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, Error, Result};
+use pcap_evidence_core::{provenance::EvidenceBytes, Error, Result};
 use std::collections::BTreeMap;
+
+type Stream = (u64, u8);
+type Channel = (Stream, u32);
+const LOCAL: Stream = (0, 0);
 
 struct Assembly {
     token: u32,
@@ -12,15 +16,18 @@ struct Assembly {
 /// Open chunk assemblies and the last sequence number per channel.
 #[derive(Default)]
 pub(crate) struct Channels {
-    assemblies: BTreeMap<(u32, u32), Assembly>,
-    last: BTreeMap<u32, u32>,
+    assemblies: BTreeMap<(Channel, u32), Assembly>,
+    last: BTreeMap<Channel, u32>,
 }
 impl Channels {
     /// One MSG chunk. `None` while the message continues.
     pub(crate) fn message(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+        self.chunk(LOCAL, raw, l)
+    }
+    fn chunk(&mut self, stream: Stream, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
         let b = raw.data();
         need(b, 24, "ua_message")?;
-        let key = (le32(b, 8)?, le32(b, 20)?);
+        let key = ((stream, le32(b, 8)?), le32(b, 20)?);
         if !matches!(b[3], b'A' | b'C' | b'F') {
             return Err(bad("ua_chunk", 3, "unknown chunk flag"));
         }
@@ -57,36 +64,27 @@ impl Channels {
             .assemblies
             .remove(&key)
             .ok_or_else(|| bad("ua_chunks", 0, "missing body"))?;
-        Ok(Some(super::depth::service(&body.pending, l)?))
+        Ok(Some(super::depth::service_in(
+            &body.pending,
+            l,
+            Some(b"MSG"),
+        )?))
     }
     /// One OPN or CLO chunk.
     pub(crate) fn control(&mut self, raw: &EvidenceBytes, l: &Limits) -> Result<Option<Report>> {
+        self.control_in(LOCAL, raw, l).map(Some)
+    }
+    fn control_in(&mut self, stream: Stream, raw: &EvidenceBytes, l: &Limits) -> Result<Report> {
         let b = raw.data();
-        // OPN has three variable-length asymmetric header fields. Use
-        // the same bounded Binary reader as the stateless decoder and
-        // never interpret a non-None policy's payload as a sequence.
-        need(b, 12, "ua_channel")?;
-        let sequence_at = if b.starts_with(b"OPN") {
-            let mut header = super::depth::Binary::new(&b[12..], l)?;
-            let policy = header.string(true)?;
-            header.string(false)?; // SenderCertificate
-            header.string(false)?; // ReceiverCertificateThumbprint
-            if policy != Json::String("http://opcfoundation.org/UA/SecurityPolicy#None".into()) {
-                return Ok(Some(super::depth::decode(raw, true, l)?));
-            }
-            12 + header.at
-        } else {
-            16 // CLO uses the symmetric TokenId header, like MSG.
-        };
-        let report = super::depth::decode(raw, true, l)?;
-        self.advance(le32(b, 8)?, b, sequence_at, l)?;
-        // Channel chronology is shared; MSG body assembly remains
-        // keyed separately by channel/request and is not changed here.
-        Ok(Some(report))
+        let (report, sequence_at) = super::depth::decode_chunk(raw, true, l)?;
+        if let Some(at) = sequence_at {
+            self.advance((stream, le32(b, 8)?), b, at, l)?;
+        }
+        Ok(report)
     }
     /// Part 6 section 6.7.2.4 assigns one sequence to every MessageChunk,
     /// including OPN renewal and CLO; a new TokenId does not reset it.
-    fn advance(&mut self, channel: u32, bytes: &[u8], at: usize, l: &Limits) -> Result<()> {
+    fn advance(&mut self, channel: Channel, bytes: &[u8], at: usize, l: &Limits) -> Result<()> {
         let sequence = le32(bytes, at)?;
         if self.last.len() >= l.active && !self.last.contains_key(&channel) {
             return Err(Error::limit("ua_channels"));
@@ -127,5 +125,100 @@ impl Channels {
             .into_values()
             .map(|a| a.pending)
             .collect()
+    }
+}
+
+/// UA TCP chunks delivered in capture order. The caller must explicitly
+/// establish SecurityPolicy None. Each direction starts at stream offset zero.
+/// A final service spans all contributing chunks, excluding their headers.
+#[derive(Default)]
+pub struct Session {
+    channels: Channels,
+    positions: BTreeMap<Stream, Option<i64>>,
+}
+impl Session {
+    /// End all channel and request state for this session at a transport cut.
+    pub fn forget(&mut self, session: u64) {
+        for direction in 0..=1 {
+            let stream = (session, direction);
+            if self.positions.remove(&stream).is_some() {
+                self.discard(stream);
+            }
+        }
+    }
+
+    fn discard(&mut self, stream: Stream) {
+        self.channels
+            .assemblies
+            .retain(|((s, _), _), _| *s != stream);
+        self.channels.last.retain(|(s, _), _| *s != stream);
+    }
+
+    /// Decoder for a single already-framed chunk. Out-of-order delivery
+    /// cannot safely establish whether a final chunk started a service.
+    pub fn observe_plaintext(
+        &mut self,
+        session: u64,
+        direction: u8,
+        offset: i64,
+        raw: &EvidenceBytes,
+        l: &Limits,
+    ) -> Result<Report> {
+        use crate::{Framer, Framing};
+        l.validate()?;
+        let b = raw.data();
+        let stream = (session, direction);
+        if direction > 1
+            || !matches!(super::ChunkFramer.frame(b), Framing::Unit {length} if length == b.len())
+        {
+            return Err(bad("ua_chunk", 0, "expected one complete UA TCP chunk"));
+        }
+        if self.positions.len() >= l.active && !self.positions.contains_key(&stream) {
+            return Err(Error::limit("ua_streams"));
+        }
+        let next = self.positions.entry(stream).or_insert(Some(0));
+        if *next != Some(offset) {
+            if next.take().is_some() {
+                self.discard(stream);
+            }
+            let mut r = Report::new("opcua_tcp", raw, l)?;
+            r.note(Status::Incomplete, "ua_stream_discontinuity", 0, raw.len())?;
+            return Ok(r);
+        }
+        *next = offset.checked_add(raw.len() as i64);
+        let result = self.observe_ordered(stream, raw, l);
+        if result.is_err() {
+            self.positions.insert(stream, None);
+            self.discard(stream);
+        }
+        result
+    }
+
+    fn observe_ordered(
+        &mut self,
+        stream: Stream,
+        raw: &EvidenceBytes,
+        l: &Limits,
+    ) -> Result<Report> {
+        let b = raw.data();
+        match &b[..3] {
+            b"MSG" => {
+                need(b, 24, "ua_message")?;
+                let channel = (stream, le32(b, 8)?);
+                if b[3] == b'F'
+                    && !self
+                        .channels
+                        .assemblies
+                        .contains_key(&(channel, le32(b, 20)?))
+                {
+                    self.channels.advance(channel, b, 16, l)?;
+                } else if let Some(r) = self.channels.chunk(stream, raw, l)? {
+                    return Ok(r);
+                }
+            }
+            b"OPN" | b"CLO" => return self.channels.control_in(stream, raw, l),
+            _ => {}
+        }
+        super::depth::decode(raw, true, l)
     }
 }

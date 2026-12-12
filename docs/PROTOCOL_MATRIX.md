@@ -35,20 +35,23 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `dhcp` | stream | udp | no | no | always |
 | `dhcpv6` | stream | udp | no | no | always |
 | `smb2` | stream | tcp | no | no | always |
+| `ntp` | stream | udp | no | no | always |
 | `netflow9` | product | udp | no | no | `standard` |
+| `ipfix` | product | udp | no | no | `standard` |
 | `bgp` | product | tcp | no | no | `extensions` |
 | `snmp` | product | udp | no | no | `extensions` |
+| `mqtt` | product | tcp | no | no | `extensions` |
 | `ftp` | product | tcp | no | no | `extensions` |
 | `tftp` | product | udp | no | no | `extensions` |
 | `pop3` | product | tcp | no | no | `extensions` |
 | `imap` | product | tcp | no | no | `extensions` |
 | `telnet` | product | tcp | no | no | `extensions` |
-| `sip` | product | tcp | no | no | `extensions` |
+| `sip` | product | tcp, udp | no | no | `extensions` |
 | `rtp` | product | udp | no | no | `extensions` |
 | `pptp` | product | tcp | no | no | `extensions` |
 | `bacnet_ip` | product | udp | `bacnet_ip` | no | `industrial` |
 | `bacnet_mstp` | product | link | no | no | `industrial` |
-| `enip_cip` | product | tcp | `enip_cip` | yes | `industrial` |
+| `enip_cip` | product | tcp, udp | `enip_cip` | yes | `industrial` |
 | `goose` | product | link | `goose` | no | `industrial` |
 | `sampled_values` | product | link | `sampled_values` | no | `industrial` |
 | `mms` | product | tcp | `mms` | no | `industrial` |
@@ -64,6 +67,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `profinet_rt` | product | link | `profinet_rt` | no | `industrial-full` |
 | `powerlink` | product | link | `powerlink` | no | `industrial-full` |
 | `stp` | product | link | `stp` | no | `standard` |
+| `lldp` | product | link | no | no | `standard` |
 | `iso_cotp` | depth, history | tcp | `iso_cotp` | yes | always |
 | `zigbee` | depth | framed unit | `zigbee` | no | always |
 | `ieee802154` | depth | framed unit | `ieee802154` | no | always |

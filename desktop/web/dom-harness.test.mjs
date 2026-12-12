@@ -13,6 +13,9 @@ class Element {
   get textContent(){return this._text+this.children.map(n=>n.textContent).join('');}
   set textContent(v){this.children=[];this._text=String(v);}
   get firstElementChild(){return this.children[0];}
+  querySelector(selector){return walk(this).find(n=>selector.startsWith('.')?n.className===selector.slice(1):n.tag===selector)??null;}
+  closest(tag){for(let n=this;n;n=n.parent)if(n.tag===tag)return n;return null;}
+  scrollIntoView(){}
   querySelectorAll(selector){return walk(this).filter(n=>n.tag===selector);}
   get options(){return this.children.filter(n=>n.tag==='option');}
   get value(){return this._value||(this.tag==='select'?this.options[0]?.value??'':'');}

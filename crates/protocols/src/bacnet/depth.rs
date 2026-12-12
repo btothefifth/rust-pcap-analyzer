@@ -1,6 +1,6 @@
 //! BACnet/IP NPDU/APDU, service tags and bounded segmentation observations.
 //! No serial acquisition, fabricated object catalog or unobserved property values.
-use super::{NpduDefect, NpduPart};
+use super::{service, value, NpduDefect, NpduPart};
 use crate::depth::{
     model::*,
     reassembly::{Outcome, Segment, Segments},
@@ -12,19 +12,26 @@ pub struct Tag {
     pub number: u32,
     pub context: bool,
     pub range: Range<usize>,
+    /// For a constructed tag, the full interval between its two delimiters.
     pub value: Range<usize>,
     pub children: Vec<Tag>,
     pub boolean: Option<bool>,
 }
 impl Tag {
+    pub(super) fn constructed(&self) -> bool {
+        self.value.end < self.range.end
+    }
+
+    /// Context tags can carry arbitrary private bytes. Only the service grammar
+    /// may give them a more specific interpretation.
     pub fn json(&self, b: &[u8]) -> Json {
         let raw = &b[self.value.clone()];
-        let value = if !self.children.is_empty() {
+        let value = if self.constructed() {
             Json::array(self.children.iter().map(|c| c.json(b)))
         } else if let Some(v) = self.boolean {
             v.into()
         } else if self.context {
-            hex(raw)
+            value::redacted(raw)
         } else {
             match self.number {
                 0 => Json::Null,
@@ -41,7 +48,7 @@ impl Tag {
                         ("instance", (n & 0x3fffff).into()),
                     ])
                 }
-                _ => hex(raw),
+                _ => value::redacted(raw),
             }
         };
         Json::object([
@@ -54,6 +61,10 @@ impl Tag {
     }
 }
 pub fn tags(b: &[u8], start: usize, l: &Limits) -> Result<Vec<Tag>> {
+    l.validate()?;
+    if b.len() > l.input_bytes {
+        return Err(Error::limit("depth_input"));
+    }
     let (mut at, mut count) = (start, 0);
     let out = tag_list(b, &mut at, None, 0, &mut count, l)?;
     if at != b.len() {
@@ -101,11 +112,12 @@ fn tag_list(
         if context && lvt == 6 {
             let value_start = *at;
             let children = tag_list(b, at, Some(number), depth + 1, count, l)?;
+            let value_end = children.last().map_or(value_start, |t| t.range.end);
             out.push(Tag {
                 number,
                 context,
                 range: begin..*at,
-                value: value_start..value_start,
+                value: value_start..value_end,
                 children,
                 boolean: None,
             });
@@ -156,7 +168,8 @@ fn tag_list(
                 2 | 3 | 9 => (1..=4).contains(&length),
                 4 => length == 4,
                 5 => length == 8,
-                8 => length >= 1,
+                7 => length >= 1, // character-set identifier
+                8 => length >= 1 && b[*at] <= 7 && (length > 1 || b[*at] == 0),
                 10..=12 => length == 4,
                 _ => true,
             };
@@ -197,6 +210,11 @@ pub struct Apdu {
     pub payload: Range<usize>,
 }
 pub fn apdu(b: &[u8]) -> Result<Apdu> {
+    application(b)?.ok_or_else(|| bad("npdu", 1, "management message outside APDU path"))
+}
+
+/// BVLC and network management are valid envelopes outside this service subset.
+pub(super) fn application(b: &[u8]) -> Result<Option<Apdu>> {
     need(b, 4, "bvlc")?;
     if b[0] != 0x81 {
         return Err(bad("bvlc", 0, "not BACnet IPv4"));
@@ -208,7 +226,8 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
     let mut at = match b[1] {
         4 => 10,
         9..=11 => 4,
-        _ => return Err(bad("bvlc", 1, "management BVLC outside APDU path")),
+        0..=8 => return Ok(None),
+        _ => return Err(bad("bvlc", 1, "unknown BVLC function")),
     };
     let net = super::npdu(b, at).map_err(|defect| match defect {
         NpduDefect::Short { part, .. } => truncated(
@@ -224,6 +243,13 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
         NpduDefect::ReservedBits { at } => bad("npdu", at, "reserved control bits"),
         NpduDefect::EmptySource { at } => bad("npdu_source", at, "empty source address"),
     })?;
+    if net.network_message() {
+        need(b, net.payload + 1, "npdu_payload")?;
+        if b[net.payload] >= 0x80 {
+            need(b, net.payload + 3, "npdu_vendor")?;
+        }
+        return Ok(None);
+    }
     let mut routing = vec![u8::from(b[1] == 4)];
     if b[1] == 4 {
         routing.extend_from_slice(&b[4..10]);
@@ -235,9 +261,6 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
         }
     }
     at = net.payload;
-    if net.network_message() {
-        return Err(bad("npdu", at, "network management not APDU"));
-    }
     need(b, at + 1, "apdu")?;
     let kind = b[at] >> 4;
     let segmented = b[at] & 8 != 0;
@@ -245,9 +268,32 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
     let Some(n) = super::apdu_header_len(b[at]) else {
         return Err(bad("apdu", at, "unknown PDU type"));
     };
+    let reserved = match kind {
+        0 => 0x01,
+        3 => 0x03,
+        4 => 0x0c,
+        7 => 0x0e,
+        _ => 0x0f,
+    };
+    if b[at] & reserved != 0 || more && !segmented {
+        return Err(bad(
+            "apdu_flags",
+            at,
+            "reserved flags or more without segmentation",
+        ));
+    }
     let (header, invoke, service, sequence, window) = match kind {
         0 => {
             need(b, at + n, "confirmed_request")?;
+            // ASHRAE 135-2016 addendum bj, section 5. Code 5 also
+            // covers larger APDUs, so keep the code without guessing a size.
+            if b[at + 1] & 0x80 != 0 || b[at + 1] & 15 > 5 {
+                return Err(bad(
+                    "apdu_flags",
+                    at + 1,
+                    "reserved response capability encoding",
+                ));
+            }
             (
                 n,
                 Some(b[at + 2]),
@@ -283,10 +329,20 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
             (n, Some(b[at + 1]), None, None, None)
         }
     };
+    if matches!((kind, service), (2, Some(12 | 14)) | (3, Some(15))) {
+        return Err(bad(
+            "bacnet_ack",
+            at,
+            "incompatible service acknowledgment type",
+        ));
+    }
     if window.is_some_and(|w| w == 0 || w > 127) {
         return Err(bad("bacnet_segment_window", at, "window outside 1..127"));
     }
-    Ok(Apdu {
+    if matches!(kind, 2 | 4 | 6 | 7) && at + header != end {
+        return Err(bad("apdu", at + header, "trailing fixed-PDU data"));
+    }
+    Ok(Some(Apdu {
         at,
         routing_identity: sha256::digest(&routing),
         kind,
@@ -296,171 +352,46 @@ pub fn apdu(b: &[u8]) -> Result<Apdu> {
         window,
         more,
         payload: at + header..end,
-    })
+    }))
 }
 pub fn decode(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     let b = bytes.data();
-    let a = apdu(b)?;
     let mut r = Report::new("bacnet_ip", bytes, l)?;
+    let Some(a) = application(b)? else {
+        r.note(
+            Status::Unsupported,
+            "management_message_outside_apdu_subset",
+            1,
+            b.len(),
+        )?;
+        return Ok(r);
+    };
     r.u("apdu_type", u64::from(a.kind), a.at..a.at + 1)?;
-    if let Some(id) = a.invoke {
-        r.u(
-            "invoke_id",
-            u64::from(id),
-            if a.kind == 0 {
-                a.at + 2..a.at + 3
-            } else {
-                a.at + 1..a.at + 2
-            },
-        )?;
+    r.charge(a.payload.len())?;
+    let observation = service::observe(b, &a, l)?;
+    for f in observation.fields {
+        let name = match (a.kind, f.name) {
+            (1, "object_instance") => "device_instance",
+            (_, "device_instance_low") => "device_low",
+            (_, "device_instance_high") => "device_high",
+            (_, "maximum_apdu") => "max_apdu",
+            (_, "property_identifier") => "property_id",
+            (_, "property_array_index") => "array_index",
+            (_, "write_priority") => "priority",
+            _ => f.name,
+        };
+        r.add(name, f.value, f.range, f.basis)?;
     }
-    if let Some(service) = a.service {
-        r.u(
-            "service_choice",
-            u64::from(service),
-            a.payload.start - 1..a.payload.start,
-        )?;
-    }
-    if a.sequence.is_some() {
+    if let Some(tree) = observation.tags {
         r.add(
-            "segment",
-            Json::object([
-                ("sequence", a.sequence.map_or(Json::Null, Json::from)),
-                ("window", a.window.map_or(Json::Null, Json::from)),
-                ("more", a.more.into()),
-            ]),
-            a.at..a.payload.start,
-            "apdu_segmentation_header",
+            "service_tags",
+            Json::array(tree.iter().map(|t| t.json(b))),
+            a.payload.clone(),
+            "bacnet_service_tag_structure",
         )?;
-        if a.kind != 4 {
-            r.note(
-                Status::Incomplete,
-                "segmented_service_requires_scoped_reassembly",
-                a.payload.start,
-                a.payload.end,
-            )?;
-        }
-        return Ok(r);
     }
-    if a.kind == 6 || a.kind == 7 {
-        r.u(
-            "reject_or_abort_reason",
-            u64::from(b[a.at + 2]),
-            a.at + 2..a.at + 3,
-        )?;
-        return Ok(r);
-    }
-    if a.kind == 2 {
-        return Ok(r);
-    }
-    let tree = tags(b, a.payload.start, l)?;
-    r.add(
-        "service_tags",
-        Json::array(tree.iter().map(|t| t.json(b))),
-        a.payload.clone(),
-        "bacnet_service_tag_structure",
-    )?;
-    let service = a.service.unwrap_or(255);
-    if a.kind == 1 && service == 8 {
-        if !tree.is_empty() {
-            if tree.len() != 2
-                || !tree[0].context
-                || tree[0].number != 0
-                || !tree[1].context
-                || tree[1].number != 1
-            {
-                return Err(bad("who_is", a.payload.start, "invalid limits"));
-            }
-            let low = uint(&b[tree[0].value.clone()], false)?;
-            let high = uint(&b[tree[1].value.clone()], false)?;
-            if low > high || high > 0x3fffff {
-                return Err(bad("who_is", a.payload.start, "invalid device range"));
-            }
-            r.u("device_low", low, tree[0].value.clone())?;
-            r.u("device_high", high, tree[1].value.clone())?;
-        }
-    } else if a.kind == 1 && service == 0 {
-        if tree.len() != 4
-            || tree.iter().any(|t| t.context)
-            || tree.iter().map(|t| t.number).collect::<Vec<_>>() != [12, 2, 9, 2]
-        {
-            return Err(bad("i_am", a.payload.start, "invalid I-Am fields"));
-        }
-        let id = uint(&b[tree[0].value.clone()], false)?;
-        r.u("device_instance", id & 0x3fffff, tree[0].value.clone())?;
-        r.u(
-            "max_apdu",
-            uint(&b[tree[1].value.clone()], false)?,
-            tree[1].value.clone(),
-        )?;
-        r.u(
-            "segmentation_supported",
-            uint(&b[tree[2].value.clone()], false)?,
-            tree[2].value.clone(),
-        )?;
-        r.u(
-            "vendor_id",
-            uint(&b[tree[3].value.clone()], false)?,
-            tree[3].value.clone(),
-        )?;
-        if id >> 22 != 8 {
-            return Err(bad("i_am", tree[0].value.start, "object is not a device"));
-        }
-    } else if matches!(service, 12 | 15) && matches!(a.kind, 0 | 3) {
-        if tree.len() < 2
-            || !tree[0].context
-            || tree[0].number != 0
-            || tree[0].value.len() != 4
-            || !tree[1].context
-            || tree[1].number != 1
-        {
-            return Err(bad(
-                "property_service",
-                a.payload.start,
-                "missing object/property",
-            ));
-        }
-        let id = uint(&b[tree[0].value.clone()], false)?;
-        r.u("object_type", id >> 22, tree[0].value.clone())?;
-        r.u("object_instance", id & 0x3fffff, tree[0].value.clone())?;
-        r.u(
-            "property_id",
-            uint(&b[tree[1].value.clone()], false)?,
-            tree[1].value.clone(),
-        )?;
-        for t in tree.iter().skip(2) {
-            if t.context && t.number == 2 && !t.value.is_empty() {
-                r.u(
-                    "array_index",
-                    uint(&b[t.value.clone()], false)?,
-                    t.value.clone(),
-                )?;
-            } else if t.context && t.number == 4 && !t.value.is_empty() {
-                let p = uint(&b[t.value.clone()], false)?;
-                if !(1..=16).contains(&p) {
-                    return Err(bad(
-                        "write_priority",
-                        t.value.start,
-                        "priority outside 1..16",
-                    ));
-                }
-                r.u("priority", p, t.value.clone())?;
-            }
-        }
-    } else if matches!(service, 14 | 16 | 5 | 1 | 2) {
-        r.note(
-            Status::Unsupported,
-            "service_tags_decoded_schema_not_fully_implemented",
-            a.payload.start,
-            a.payload.end,
-        )?;
-    } else {
-        r.note(
-            Status::Unsupported,
-            "service_semantics_opaque",
-            a.payload.start,
-            a.payload.end,
-        )?;
+    if let Some(note) = observation.disposition.note() {
+        r.note(note.0, note.1, a.payload.start, a.payload.end)?;
     }
     Ok(r)
 }

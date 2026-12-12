@@ -1,10 +1,12 @@
 //! OPC UA Binary types and explicitly unsecured service observations.
 //! No encrypted bytes are offered to this decoder as plaintext. The optional
 //! external transform adapter emits a DIFFERENT derived-evidence artifact.
-use super::{ChunkDefect, ChunkFramer};
+use super::{names, transport, ChunkDefect, ChunkFramer};
 use crate::depth::model::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::{json::Json, provenance::EvidenceBytes, sha256, Error, Result};
+
+mod browse;
 
 pub struct Binary<'a> {
     b: &'a [u8],
@@ -57,24 +59,41 @@ impl<'a> Binary<'a> {
     pub fn i64(&mut self) -> Result<i64> {
         signed(self.take(8)?, true)
     }
-    pub fn string(&mut self, utf8: bool) -> Result<Json> {
+    fn bytestring(&mut self) -> Result<Option<&'a [u8]>> {
         let n = self.i32()?;
         if n == -1 {
-            return Ok(Json::Null);
+            return Ok(None);
         }
         if n < 0 || n as usize > self.l.input_bytes {
             return Err(bad("ua_string", self.at, "invalid string length"));
         }
-        let raw = self.take(n as usize)?;
-        if utf8 {
-            let value =
-                std::str::from_utf8(raw).map_err(|_| bad("ua_utf8", self.at, "invalid UTF-8"))?;
-            Ok(value.into())
+        self.take(n as usize).map(Some)
+    }
+    pub fn string(&mut self, utf8: bool) -> Result<Json> {
+        self.text(utf8, false)
+    }
+    fn text(&mut self, utf8: bool, redact: bool) -> Result<Json> {
+        let Some(raw) = self.bytestring()? else {
+            return Ok(Json::Null);
+        };
+        let value = if utf8 {
+            Some(std::str::from_utf8(raw).map_err(|_| bad("ua_utf8", self.at, "invalid UTF-8"))?)
         } else {
-            Ok(hex(raw))
+            None
+        };
+        if redact {
+            Ok(Json::object([
+                ("length", raw.len().to_string().into()),
+                ("sha256", sha256::hex(&sha256::digest(raw)).into()),
+            ]))
+        } else {
+            Ok(value.map_or_else(|| hex(raw), Json::from))
         }
     }
     pub fn node(&mut self, expanded: bool) -> Result<(Json, Option<(u16, u32)>)> {
+        self.node_id(expanded, false)
+    }
+    fn node_id(&mut self, expanded: bool, redact: bool) -> Result<(Json, Option<(u16, u32)>)> {
         self.charge()?;
         let encoding = self.u8()?;
         if !expanded && encoding & 0xc0 != 0 {
@@ -101,20 +120,30 @@ impl<'a> Binary<'a> {
             }
             3 => {
                 let ns = self.u16()?;
-                ("string", ns, self.string(true)?, None)
+                ("string", ns, self.text(true, redact)?, None)
             }
             4 => {
                 let ns = self.u16()?;
-                ("guid_raw_mixed_endian", ns, hex(self.take(16)?), None)
+                let raw = self.take(16)?;
+                if redact {
+                    (
+                        "guid_sha256",
+                        ns,
+                        sha256::hex(&sha256::digest(raw)).into(),
+                        None,
+                    )
+                } else {
+                    ("guid_raw_mixed_endian", ns, hex(raw), None)
+                }
             }
             5 => {
                 let ns = self.u16()?;
-                ("bytes", ns, self.string(false)?, None)
+                ("bytes", ns, self.text(false, redact)?, None)
             }
             _ => return Err(bad("ua_node_id", self.at - 1, "unknown NodeId encoding")),
         };
         let uri = if encoding & 128 != 0 {
-            self.string(true)?
+            self.text(true, redact)?
         } else {
             Json::Null
         };
@@ -134,23 +163,23 @@ impl<'a> Binary<'a> {
             id,
         ))
     }
-    fn qname(&mut self) -> Result<Json> {
+    fn qname(&mut self, redact: bool) -> Result<Json> {
         let ns = self.u16()?;
-        let name = self.string(true)?;
+        let name = self.text(true, redact)?;
         Ok(Json::object([("namespace", ns.into()), ("name", name)]))
     }
-    fn localized(&mut self) -> Result<Json> {
+    fn localized(&mut self, redact: bool) -> Result<Json> {
         let mask = self.u8()?;
         if mask & !3 != 0 {
             return Err(bad("ua_localized_text", self.at - 1, "reserved bits"));
         }
         let locale = if mask & 1 != 0 {
-            self.string(true)?
+            self.text(true, redact)?
         } else {
             Json::Null
         };
         let text = if mask & 2 != 0 {
-            self.string(true)?
+            self.text(true, redact)?
         } else {
             Json::Null
         };
@@ -306,8 +335,8 @@ impl<'a> Binary<'a> {
             15 | 16 | 26..=31 => self.string(false),
             17 => Ok(self.node(false)?.0),
             18 => Ok(self.node(true)?.0),
-            20 => self.qname(),
-            21 => self.localized(),
+            20 => self.qname(false),
+            21 => self.localized(false),
             22 => self.extension(),
             23 => self.data_value(depth + 1),
             24 => self.variant(depth + 1),
@@ -329,7 +358,12 @@ impl<'a> Binary<'a> {
             out.push(("value", self.variant(depth + 1)?));
         }
         if mask & 2 != 0 {
-            out.push(("status", self.u32()?.into()));
+            let code = self.u32()?;
+            out.push(("status", code.into()));
+            out.push(("status_severity", names::severity(code).into()));
+            if let Some(label) = names::status(code) {
+                out.push(("status_name", label.into()));
+            }
         }
         if mask & 4 != 0 {
             out.push((
@@ -351,6 +385,30 @@ impl<'a> Binary<'a> {
             out.push(("server_picoseconds_raw", self.u16()?.into()));
         }
         Ok(Json::Object(out))
+    }
+    fn count(&mut self, name: &'static str) -> Result<i32> {
+        let n = self.i32()?;
+        if n < -1 {
+            return Err(bad(name, self.at - 4, "invalid negative array length"));
+        }
+        if n > 0 && n as usize > self.l.elements {
+            return Err(Error::limit(name));
+        }
+        Ok(n)
+    }
+    fn diagnostics(&mut self, r: &mut Report) -> Result<()> {
+        let count = self.count("ua_diagnostics")?;
+        for i in 0..count {
+            let p = self.at;
+            let v = self.diagnostic(0)?;
+            r.add(
+                format!("diagnostic[{i}]"),
+                v,
+                p..self.at,
+                "service_result_diagnostic",
+            )?;
+        }
+        Ok(())
     }
     fn request_header(&mut self) -> Result<Json> {
         let token_start = self.at;
@@ -378,10 +436,7 @@ impl<'a> Binary<'a> {
         let handle = self.u32()?;
         let result = self.u32()?;
         let diagnostic = self.diagnostic(0)?;
-        let count = self.i32()?;
-        if count < -1 || count as i64 > self.l.elements as i64 {
-            return Err(Error::limit("ua_string_table"));
-        }
+        let count = self.count("ua_string_table")?;
         let mut strings = Vec::new();
         for _ in 0..count.max(0) {
             strings.push(self.string(true)?);
@@ -391,6 +446,11 @@ impl<'a> Binary<'a> {
             ("timestamp_100ns_since_1601", ts.to_string().into()),
             ("request_handle", handle.into()),
             ("service_result", result.into()),
+            ("service_result_severity", names::severity(result).into()),
+            (
+                "service_result_name",
+                names::status(result).map_or(Json::Null, Json::from),
+            ),
             ("diagnostic", diagnostic),
             ("string_table", Json::Array(strings)),
             ("additional_header", additional),
@@ -400,6 +460,14 @@ impl<'a> Binary<'a> {
 /// Input is a complete unsecured/reconstructed service body beginning with its
 /// encoding NodeId. Decrypted bodies use the separate transform provenance path.
 pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
+    service_in(bytes, l, None)
+}
+
+pub(super) fn service_in(
+    bytes: &EvidenceBytes,
+    l: &Limits,
+    enclosing: Option<&[u8]>,
+) -> Result<Report> {
     let b = bytes.data();
     let mut c = Binary::new(b, l)?;
     let (node, id) = c.node(false)?;
@@ -414,9 +482,7 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         )?;
         return Ok(r);
     };
-    let response = matches!(id, 397 | 449 | 455 | 464 | 470 | 530 | 634 | 676);
-    let request = matches!(id, 446 | 452 | 461 | 467 | 527 | 631 | 673);
-    if !response && !request {
+    let Some((name, response)) = names::service(id) else {
         r.note(
             Status::Unsupported,
             "service_schema_not_implemented",
@@ -424,7 +490,36 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             b.len(),
         )?;
         return Ok(r);
+    };
+    // A recognizable service encoding alone does not make its enclosing
+    // secure-conversation message type consistent. A ServiceFault can be
+    // returned in place of a service-specific response.
+    let expected: &[u8] = match id {
+        446 | 449 => b"OPN",
+        452 | 455 => b"CLO",
+        _ => b"MSG",
+    };
+    if id != 397 && enclosing.is_some_and(|ty| ty != expected) {
+        r.note(
+            Status::Unsupported,
+            "ua_service_message_type_mismatch",
+            0,
+            b.len(),
+        )?;
+        return Ok(r);
     }
+    r.add(
+        "service_name",
+        name.into(),
+        0..c.at,
+        "ua_default_binary_encoding",
+    )?;
+    r.add(
+        "is_response",
+        response.into(),
+        0..c.at,
+        "ua_default_binary_encoding",
+    )?;
     let start = c.at;
     let header = if response {
         c.response_header()?
@@ -437,19 +532,41 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
         start..c.at,
         "ua_request_or_response_header",
     )?;
-    if id == 631 {
+    if id == 527 {
+        c.browse_request(&mut r)?;
+    } else if id == 530 {
+        c.browse_response(&mut r)?;
+    } else if id == 631 {
         let p = c.at;
-        let age = hex(c.take(8)?);
+        let raw = c.take(8)?;
+        let age = f64::from_bits(uint(raw, true)?);
         let timestamps = c.u32()?;
-        let count = c.i32()?;
-        if count < 0 || count as usize > l.elements {
-            return Err(Error::limit("ua_read_nodes"));
-        }
+        let count = c.count("ua_read_nodes")?;
+        r.i("nodes_count", i64::from(count), c.at - 4..c.at)?;
         r.add(
             "read_options",
             Json::object([
-                ("max_age_double_bits_le", age),
+                ("max_age_double_bits_le", hex(raw)),
+                (
+                    "max_age_ms",
+                    if age.is_finite() {
+                        age.to_string().into()
+                    } else {
+                        Json::Null
+                    },
+                ),
                 ("timestamps_to_return", timestamps.into()),
+                (
+                    "timestamps_to_return_name",
+                    match timestamps {
+                        0 => "Source".into(),
+                        1 => "Server".into(),
+                        2 => "Both".into(),
+                        3 => "Neither".into(),
+                        4 => "Invalid".into(),
+                        _ => Json::Null,
+                    },
+                ),
             ]),
             p..p + 12,
             "read_request",
@@ -459,12 +576,16 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             let node = c.node(false)?.0;
             let attribute = c.u32()?;
             let index = c.string(true)?;
-            let encoding = c.qname()?;
+            let encoding = c.qname(false)?;
             r.add(
                 format!("read[{i}]"),
                 Json::object([
                     ("node", node),
                     ("attribute", attribute.into()),
+                    (
+                        "attribute_name",
+                        names::attribute(attribute).map_or(Json::Null, Json::from),
+                    ),
                     ("index_range", index),
                     ("data_encoding", encoding),
                 ]),
@@ -473,10 +594,8 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             )?;
         }
     } else if id == 673 {
-        let count = c.i32()?;
-        if count < 0 || count as usize > l.elements {
-            return Err(Error::limit("ua_write_nodes"));
-        }
+        let count = c.count("ua_write_nodes")?;
+        r.i("nodes_count", i64::from(count), c.at - 4..c.at)?;
         for i in 0..count {
             let p = c.at;
             let node = c.node(false)?.0;
@@ -485,22 +604,27 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
             let value = c.data_value(0)?;
             r.add(
                 format!("write[{i}]"),
-                Json::object([
-                    ("node", node),
-                    ("attribute", attribute.into()),
-                    ("index_range", index),
-                    ("value", value),
-                    ("physical_effect_verified", false.into()),
-                ]),
+                Json::object(
+                    [
+                        ("node", node),
+                        ("attribute", attribute.into()),
+                        (
+                            "attribute_name",
+                            names::attribute(attribute).map_or(Json::Null, Json::from),
+                        ),
+                        ("index_range", index),
+                        ("value", value),
+                    ]
+                    .into_iter()
+                    .chain(crate::claims::members(crate::claims::PHYSICAL_EFFECT)),
+                ),
                 p..c.at,
                 "write_value",
             )?;
         }
     } else if id == 634 {
-        let count = c.i32()?;
-        if count < -1 || count as i64 > l.elements as i64 {
-            return Err(Error::limit("ua_read_results"));
-        }
+        let count = c.count("ua_read_results")?;
+        r.i("results_count", i64::from(count), c.at - 4..c.at)?;
         for i in 0..count.max(0) {
             let p = c.at;
             let v = c.data_value(0)?;
@@ -511,45 +635,31 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
                 "read_response_datavalue",
             )?;
         }
-        let n = c.i32()?;
-        if n < -1 || n as i64 > l.elements as i64 {
-            return Err(Error::limit("ua_diagnostics"));
-        }
-        for i in 0..n.max(0) {
-            let p = c.at;
-            let v = c.diagnostic(0)?;
-            r.add(
-                format!("diagnostic[{i}]"),
-                v,
-                p..c.at,
-                "service_result_diagnostic",
-            )?;
-        }
+        c.diagnostics(&mut r)?;
     } else if id == 676 {
-        let count = c.i32()?;
-        if count < -1 || count as i64 > l.elements as i64 {
-            return Err(Error::limit("ua_write_results"));
-        }
+        let count = c.count("ua_write_results")?;
+        r.i("results_count", i64::from(count), c.at - 4..c.at)?;
         for i in 0..count.max(0) {
             let p = c.at;
             let v = c.u32()?;
             r.u(format!("result[{i}].status"), u64::from(v), p..c.at)?;
-        }
-        let n = c.i32()?;
-        if n < -1 || n as i64 > l.elements as i64 {
-            return Err(Error::limit("ua_diagnostics"));
-        }
-        for i in 0..n.max(0) {
-            let p = c.at;
-            let v = c.diagnostic(0)?;
             r.add(
-                format!("diagnostic[{i}]"),
-                v,
+                format!("result[{i}].status_severity"),
+                names::severity(v).into(),
                 p..c.at,
-                "service_result_diagnostic",
+                "ua_status_severity",
             )?;
+            if let Some(name) = names::status(v) {
+                r.add(
+                    format!("result[{i}].status_name"),
+                    name.into(),
+                    p..c.at,
+                    "ua_status_code",
+                )?;
+            }
         }
-    } else {
+        c.diagnostics(&mut r)?;
+    } else if !matches!(id, 397 | 452 | 455) {
         r.note(
             Status::Unsupported,
             "service_body_outside_read_write_subset",
@@ -569,6 +679,16 @@ pub fn service(bytes: &EvidenceBytes, l: &Limits) -> Result<Report> {
     Ok(r)
 }
 pub fn decode(bytes: &EvidenceBytes, security_none: bool, l: &Limits) -> Result<Report> {
+    decode_chunk(bytes, security_none, l).map(|(report, _)| report)
+}
+
+/// The continuation reader needs the sequence offset only when the payload
+/// is explicitly available as plaintext. Do not infer it from rendered fields.
+pub(super) fn decode_chunk(
+    bytes: &EvidenceBytes,
+    security_none: bool,
+    l: &Limits,
+) -> Result<(Report, Option<usize>)> {
     let b = bytes.data();
     need(b, 8, "ua_tcp")?;
     match ChunkFramer.frame(b) {
@@ -580,106 +700,47 @@ pub fn decode(bytes: &EvidenceBytes, security_none: bool, l: &Limits) -> Result<
     let mut r = Report::new("opcua_tcp", bytes, l)?;
     r.add("message_type", hex(ty), 0..3, "ua_tcp_header")?;
     r.u("chunk_type", u64::from(b[3]), 3..4)?;
-    if ty == b"HEL" || ty == b"ACK" {
-        need(b, 28, "ua_hello_ack")?;
-        for (name, p) in [
-            ("protocol_version", 8),
-            ("receive_buffer", 12),
-            ("send_buffer", 16),
-            ("max_message", 20),
-            ("max_chunks", 24),
-        ] {
-            r.u(name, u64::from(le32(b, p)?), p..p + 4)?;
-        }
-        if ty == b"HEL" {
-            let mut c = Binary::new(&b[28..], l)?;
-            r.add(
-                "endpoint_url",
-                c.string(true)?,
-                28..28 + c.at,
-                "hello_endpoint",
-            )?;
-            if 28 + c.at != b.len() {
-                return Err(bad("ua_hello", 28 + c.at, "trailing bytes"));
-            }
-        }
-        return Ok(r);
-    }
-    if ty == b"ERR" {
-        need(b, 12, "ua_error")?;
-        r.u("status", u64::from(le32(b, 8)?), 8..12)?;
-        let mut c = Binary::new(&b[12..], l)?;
-        r.add(
-            "reason",
-            c.string(true)?,
-            12..12 + c.at,
-            "ua_transport_error",
-        )?;
-        return Ok(r);
-    }
-    if !matches!(ty, b"OPN" | b"MSG" | b"CLO") {
+    if !transport::known(ty) {
         r.note(Status::Unsupported, "ua_message_type", 0, b.len())?;
-        return Ok(r);
+        return Ok((r, None));
     }
-    need(b, 12, "ua_channel")?;
-    r.u("channel_id", u64::from(le32(b, 8)?), 8..12)?;
-    let (mut at, unsecured) = if ty == b"OPN" {
-        let mut c = Binary::new(&b[12..], l)?;
-        let uri = c.string(true)?;
-        let uri_none =
-            uri == Json::String("http://opcfoundation.org/UA/SecurityPolicy#None".into());
-        r.add(
-            "security_policy_uri",
-            uri,
-            12..12 + c.at,
-            "asymmetric_security_header",
-        )?;
-        let cert_start = c.at;
-        let cert = c.string(false)?;
-        r.add(
-            "sender_certificate_present",
-            (!matches!(&cert, Json::Null) && cert != Json::String(String::new())).into(),
-            12 + cert_start..12 + c.at,
-            "certificate_is_not_trust_validation",
-        )?;
-        let thumb = c.string(false)?;
-        let _ = thumb;
-        (12 + c.at, uri_none && security_none)
-    } else {
-        need(b, 16, "ua_token")?;
-        r.u("token_id", u64::from(le32(b, 12)?), 12..16)?;
-        (16, security_none)
+    let header = transport::parse(b)?;
+    for field in header.fields {
+        let value = match field.value {
+            transport::Value::Text(v) => Json::String(v),
+            transport::Value::Flag(v) => Json::Bool(v),
+        };
+        r.add(field.name, value, field.range, field.basis)?;
+    }
+    let Some(channel) = header.channel else {
+        return Ok((r, None));
     };
-    if !unsecured {
+    let mut at = channel.start;
+    if !security_none || !channel.allows_none {
         r.note(
             Status::Unsupported,
             "secure_payload_requires_explicit_crypto_context",
             at,
             b.len(),
         )?;
-        return Ok(r);
+        return Ok((r, None));
     }
     need(b, at + 8, "ua_sequence")?;
     r.u("sequence_number", u64::from(le32(b, at)?), at..at + 4)?;
     r.u("request_id", u64::from(le32(b, at + 4)?), at + 4..at + 8)?;
     at += 8;
-    if b[3] == b'A' {
-        r.note(Status::Incomplete, "message_aborted", at, b.len())?;
-        return Ok(r);
-    }
-    if b[3] != b'F' {
-        if b[3] != b'C' {
-            return Err(bad("ua_chunk", 3, "unknown chunk type"));
+    match b[3] {
+        b'A' => r.note(Status::Incomplete, "message_aborted", at, b.len())?,
+        b'C' => r.note(Status::Incomplete, "message_continues", at, b.len())?,
+        _ => {
+            let body = bytes.slice(at..bytes.len())?;
+            r.add(
+                "service",
+                service_in(&body, l, Some(ty))?.json(),
+                at..bytes.len(),
+                "explicit_security_none_service_body",
+            )?;
         }
-        r.note(Status::Incomplete, "message_continues", at, b.len())?;
-        return Ok(r);
     }
-    let body = bytes.slice(at..bytes.len())?;
-    r.add(
-        "service",
-        service(&body, l)?.json(),
-        at..bytes.len(),
-        "explicit_security_none_service_body",
-    )?;
-    Ok(r)
+    Ok((r, Some(channel.start)))
 }

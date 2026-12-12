@@ -22,6 +22,37 @@ pub fn mms(b: &[u8]) -> Result<Frame> {
         .push("mms_service_and_iso_presentation_layers_not_decoded");
     Ok(d)
 }
+
+/// Per-direction product framing state. A final ordinary DT following
+/// non-final DTs is a continuation even when its payload resembles a PDU.
+/// Only the continuation parser reassembles TSDUs. No payload is kept here.
+#[derive(Default)]
+pub struct SegmentState {
+    pending: bool,
+}
+
+impl SegmentState {
+    /// Inspect the next TPKT. Return its extent only if it ends a known
+    /// segmented TSDU. Truncated input leaves the marker intact for retry.
+    pub fn final_continuation(&mut self, bytes: &[u8]) -> Result<Option<usize>> {
+        admit(bytes)?;
+        let c = super::depth::cotp(bytes)?;
+        match c.kind {
+            0xf0 => {
+                let last = self.pending && c.eot;
+                self.pending = !c.eot;
+                Ok(last.then_some(c.consumed))
+            }
+            // Expedited data is independent of an ordinary TSDU.
+            0x10 => Ok(None),
+            _ => {
+                self.pending = false;
+                Ok(None)
+            }
+        }
+    }
+}
+
 pub fn s7(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 7, "tpkt_cotp")?;
@@ -82,7 +113,7 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
         }
     }
     let eot = b[6] & 0x80 != 0;
-    if kind == 0xf0 && eot && b.get(at) == Some(&0x32) {
+    if kind == 0xf0 && eot && b[at..n].first() == Some(&0x32) {
         if n < 17 {
             return Err(bad("s7_length", "short TPKT"));
         }
@@ -93,13 +124,13 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
             Ok(h) if ![1, 2, 3, 7].contains(&h.rosctr) => {
                 return Err(bad("s7", "unknown S7 header"))
             }
-            Err(S7Defect::Short { need }) => return Err(short("s7_ack", at + need)),
+            Err(S7Defect::Short { .. }) => return Err(bad("s7_ack", "short ACK in complete TPKT")),
             Ok(h) => h,
         };
         if at + h.total() != n {
             return Err(bad("s7_lengths", "parameter/data lengths disagree"));
         }
-        let mut d = Frame::new(n)
+        let d = Frame::new(n)
             .num("rosctr", h.rosctr, at + 1, at + 2)
             .num("pdu_reference", h.reference, at + 4, at + 6)
             .num(
@@ -109,8 +140,7 @@ pub fn s7(b: &[u8]) -> Result<Frame> {
                 at + 8,
             )
             .num("data_length", h.data_length as u64, at + 8, at + 10);
-        d.issues.push("s7_function_parameters_opaque");
-        return Ok(d);
+        return super::service::frame(d, &b[at..n], h, at);
     }
     let mut d = Frame::new(n).num("tpdu_type", u64::from(kind), 5, 6).num(
         "end_of_tsdu",

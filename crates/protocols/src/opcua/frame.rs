@@ -1,17 +1,17 @@
 //! OPC UA TCP chunk framing.
-use super::{ChunkDefect, ChunkFramer};
+use super::{transport, ChunkDefect, ChunkFramer};
 use crate::framing::*;
 use crate::{Framer, Framing};
 use pcap_evidence_core::Result;
+
+pub fn message_prefix(b: &[u8]) -> bool {
+    b.get(..3).is_some_and(transport::known)
+}
 pub fn opc(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 8, "opcua_tcp")?;
-    if !matches!(
-        &b[..3],
-        b"HEL" | b"ACK" | b"ERR" | b"RHE" | b"OPN" | b"MSG" | b"CLO"
-    ) || ![b'F', b'C', b'A'].contains(&b[3])
-    {
-        return Err(bad("opcua_tcp", "message/chunk type outside subset"));
+    if !message_prefix(b) {
+        return Err(bad("opcua_tcp", "message type outside subset"));
     }
     let n = match ChunkFramer.frame(b) {
         Framing::Invalid(ChunkDefect::Unaddressable) => {
@@ -31,15 +31,47 @@ pub fn opc(b: &[u8]) -> Result<Frame> {
             3,
         )
         .num("chunk_type", b[3], 3, 4);
-    if &b[..3] == b"HEL" {
-        need(&b[..n], 32, "opcua_hello")?;
-        let url = le32(b, 28);
-        if url != u32::MAX && usize::try_from(url).ok().and_then(|x| x.checked_add(32)) != Some(n) {
-            return Err(bad("opcua_hello", "endpoint length mismatch"));
-        }
-        d = d.num("protocol_version", le32(b, 8), 8, 12);
+    let header = transport::parse(&b[..n])?;
+    for field in header.fields {
+        let value = match field.value {
+            transport::Value::Text(v) => v,
+            transport::Value::Flag(v) => v.to_string(),
+        };
+        d = d.text(field.name, value, field.range.start, field.range.end);
     }
-    d.issues
-        .push("no_secure_channel_decryption_or_message_assembly");
+    if header.channel.is_some() {
+        d.issues
+            .push("no_secure_channel_decryption_or_message_assembly");
+    } else if &b[..3] != b"ACK" {
+        d.support = "implemented-partial";
+    }
     Ok(d)
+}
+
+/// Select an oversized first chunk by its named UA TCP envelope. All
+/// transport fields and the declared extent still require full decoding.
+pub fn chunk_prefix(b: &[u8]) -> bool {
+    let Framing::NeedMore {
+        minimum_total: size,
+    } = ChunkFramer.frame(b)
+    else {
+        return false;
+    };
+    if b.len() < 8 || size > MAX_FRAME || (b[3] != b'F' && !matches!(&b[..4], b"MSGC" | b"MSGA")) {
+        return false;
+    }
+    match &b[..3] {
+        b"HEL" if b.len() >= 32 => {
+            let n = le32(b, 28) as usize;
+            n <= 4095 && size == 32 + n
+        }
+        b"MSG" | b"CLO" => b.len() >= 16 && size >= 24,
+        b"OPN" => b.len() >= 16 && size >= 32,
+        b"RHE" => b.len() >= 12 && size >= 16,
+        b"ERR" if b.len() >= 16 => {
+            let n = le32(b, 12) as usize;
+            n <= 4096 && size == 16 + n
+        }
+        _ => false,
+    }
 }

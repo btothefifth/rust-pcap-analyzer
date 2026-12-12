@@ -1,57 +1,76 @@
-# Service-field extension, decoder version product-framing/2
+# Product service fields and decoder versions
 
-The existing `Protocol::decode` facade invokes `semantic_fields::extend` before
-its normal extent and duplicate-field checks. Thus the native plugin, shared event
-model, existing JSON/TLV path and GUI receive the same field records. There is no
-external parser or consensus path. Existing field meanings are retained; added
-fields and more precise issue strings intentionally change these decoders' output.
-The decoder version changes to `product-framing/2`; event v1's meaning is unchanged.
+Read `decoder_version` on the actual event. The outer
+[stream contract](../streaming/CONTRACT.md) remains `pcap-evidence.event.v2`.
+The two nested carriers have distinct schemas so a reader never has to
+treat an object as a scalar.
 
-## BACnet/IP supported service subset
+- [product-framing/2](../schemas/product-framing.v2.schema.json) retains
+  the scalar field layout for the original families.
+- [product-framing/3](../schemas/product-framing.v3.schema.json) permits
+  structured fields for [BACnet](BACNET_FIELDS.md),
+  [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md),
+  [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
+  [EtherCAT and PROFINET](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
+  [MQTT and LLDP](MQTT_LLDP.md), [SIP](SIP.md), and [RTP and RTCP](RTP_FIELDS.md). For example, current CIP symbolic
+  segments report their lengths and digests. A reader expecting symbol
+  bytes must update its projection.
 
-The existing BVLC/NPDU/APDU framing remains responsible for lower-layer bounds.
-Unsegmented Who-Is decodes its optional device-instance interval. I-Am decodes its
-device object identifier, maximum APDU size, segmentation declaration and vendor.
-ReadProperty request/ack and WriteProperty request decode object type/instance,
-property identifier, optional array index and optional write priority. Property
-value containers retain an ordered bounded tag trace, source ranges and a value
-hash; device effects and complete value-type interpretation are not asserted.
+`pcap-product registry` reports the framing version under `framing_version`
+and the maximum support level for each compiled family. Each message
+reports its own `support` and `issues`. An opaque operation can yield only
+metadata even in a family with typed services. `field_ranges` point into
+the framed message, with zero-based starts and exclusive ends. Resolve
+those ranges through the event's evidence spans. NDJSON and TLV carry
+the same values.
 
-The tag reader bounds extended lengths, tag count and nesting, preserves sequence,
-and checks container pairing. Unexpected/duplicate known fields and trailing
-service bytes are errors rather than silently overwritten values. Segmented APDUs
-remain explicitly unsupported by this service extension until independent segmented
-service reconstruction exists. Other service bodies keep their existing opaque state.
+The parser is shared by the native plugin and the public Rust
+`Protocol::decode` facade. [Depth](DEPTH_CONTRACT.md) adds selected
+interpretations under explicit context. Direct decoding accepts a supplied
+protocol hypothesis. Stream detection additionally requires enough evidence
+inside the configured probe budget, 4,096 bytes by default. Some protocols
+identify a longer first unit by a structured prefix. Otherwise a unit must
+fit the probe for selection. The separate frame cap is 65,536 bytes.
 
-## EtherNet/IP / CIP supported path subset
+A datagram can match several protocols. For example, a DNS query with
+transaction ID 3 can also satisfy the TFTP DATA header format. The stream
+emits both candidates with `ambiguous` status. Match the protocol and
+status together before using a field.
 
-Within framed unconnected CPF data items (0x00B2), the decoder exposes request or
-response service, response general/additional status, logical class/instance/member/
-connection-point/attribute path segments, and ANSI extended symbols as bytes.
-8-, 16-, and 32-bit logical forms have checked extents and padding. Segment ordering
-and duplicates remain visible rather than collapsed into a map. Unknown path tails
-are hashed and marked unsupported. Service data is represented by extent/hash;
-object execution, value semantics and security authentication are not implemented.
+The [protocol matrix](../PROTOCOL_MATRIX.md) records decoder availability.
+Neither a registry entry nor a successful regression fixture certifies
+a protocol edition. Connected CIP still needs a binding, and BACnet segment
+assembly does not establish a complete device model.
 
-Connected 0x00B1 data is not assumed to be a message-router payload without observed
-connection semantics. No implicit I/O, secure-authentication or endpoint-state claim
-is introduced. All observations retain message-relative offsets used by the existing
-provenance mapping. Unknown paths do not become fully supported paths.
+## Compare decoded fields
 
-## Evidence and tests
+Build the workspace and run the comparison from the repository root.
+The optional reference reader is TShark. The comparison was exercised
+with version 4.6.4 on Linux.
 
-`crates/product/tests/it/service_fields.rs` provides 11 native selectors with independent
-byte constructions, positive neighbors, malformed extents, duplicated fields,
-invalid priorities/padding, ordered duplicate paths and truncation checks.
-These are project regression vectors, not a licensed conformance suite.
+```sh
+cargo build --offline --locked --workspace --bins
+mkdir -p out
+python3 -B -m scripts.compare_protocols --product target/debug/pcap-product --scratch out
+```
 
-Reference targets for additional normative review: ASHRAE 135 BACnet application
-services/encoding and ODVA CIP/Encapsulation editions. The public ODVA document
-library is https://www.odva.org/technology-standards/document-library/ . A public
-BACnet implementation's ReadProperty layout was consulted as a research input, not
-copied or treated as the oracle. Exact normative editions and clause-level approval
-remain NOT REVIEWED; do not advertise standards certification from these tests.
+Each test gives the same generated capture to both readers. The harness
+verifies the product event chain, packet count and source digest, checks
+the expected message frames and compares the selected fields. One field
+in one frame counts once, including a repeated list in wire order or a
+string represented by its length and digest. A missing expected value
+fails the run. Binary hashes, capture hashes and any forced TShark dispatch
+rules appear in the JSON result. Forcing dispatch checks the values only,
+leaving automatic detection in the reference reader untested.
 
-The existing family catalog is not promoted from registered to qualified by this
-extension. DNP3 object/security depth, segmented BACnet services, connected CIP and
-complete MMS transport/presentation semantics remain separate open work.
+| Profile group | Compared frame and field pairs |
+| --- | ---: |
+| NTP, DHCPv4, DHCPv6, QUIC | 26 |
+| BACnet/IP, EtherNet/IP with CIP, OPC UA TCP | 174 |
+| SIP, MQTT, SMB2, RTP with RTCP, LLDP | 47 |
+| GOOSE, sampled values, PROFINET DCP, EtherCAT | 32 |
+
+The [source of the comparisons](../../scripts/compare_protocols.py) lists
+the profiles. It runs separately from the portable acceptance suite, which
+exercises the same product projections without requiring TShark. Decoder
+agreement on these fields cannot establish full standards conformance.

@@ -398,10 +398,7 @@ impl<'a> Report<'a> {
             ("status", self.status.as_str().into()),
             ("support", "implemented-partial".into()),
             ("input_length", self.source.len().to_string().into()),
-            (
-                "input_sha256",
-                sha256::hex(&sha256::digest(self.source.data())).into(),
-            ),
+            ("input_sha256", digest(self.source.data())),
             ("consumed", self.consumed.to_string().into()),
             (
                 "all_input_consumed",
@@ -474,17 +471,30 @@ impl<'a> Report<'a> {
                 .chain(crate::claims::members(crate::claims::REPORT))
                 .chain(tail),
         );
-        // Exact-size guard without allocating or rendering a discarded String.
         value.encoded_len_bounded(self.limits.max_json_bytes)?;
         Ok(value)
     }
 }
-fn range_json(r: &Range<usize>) -> Json {
-    Json::object([
-        ("start", r.start.to_string().into()),
-        ("end", r.end.to_string().into()),
-    ])
+
+pub(crate) fn range_json(r: &Range<usize>) -> Json {
+    Json::object([("start", Json::int(r.start)), ("end", Json::int(r.end))])
 }
+
+pub(crate) fn digest(bytes: &[u8]) -> Json {
+    sha256::hex(&sha256::digest(bytes)).into()
+}
+
+pub(crate) fn text_or_hex_field(bytes: &[u8]) -> (&'static str, Json) {
+    match std::str::from_utf8(bytes) {
+        Ok(s) if !s.chars().any(char::is_control) => ("text", s.into()),
+        _ => ("hex", pcap_evidence_core::hex::encode(bytes).into()),
+    }
+}
+
+pub(crate) fn text_or_hex(bytes: &[u8]) -> Json {
+    Json::object([text_or_hex_field(bytes)])
+}
+
 /// The evidence of `range` of `source` in the one evidence encoding
 /// ([`pcap_evidence_core::provenance::Evidence`]), its spans relative to the
 /// range. `with_spans` false (the report's span budget is spent) lists no
@@ -500,10 +510,12 @@ fn witness_cached(
             let s = &source.spans()[0];
             let a = range.start.max(s.start);
             let b = range.end.min(s.end);
-            let digest = sha256::digest(&source.data()[range.clone()]);
             return Json::object([
                 ("byte_length", Json::int(range.len())),
-                ("reconstructed_sha256", sha256::hex(&digest).into()),
+                (
+                    "reconstructed_sha256",
+                    digest(&source.data()[range.clone()]),
+                ),
                 (
                     "packets",
                     Json::Array(vec![Json::object([

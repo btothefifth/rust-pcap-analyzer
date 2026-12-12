@@ -107,6 +107,8 @@ fn mapped_sidecars_agree_and_leave_both_wire_streams_unchanged() {
     product(&[
         "-o",
         wire.to_str().unwrap(),
+        "--idle-ns",
+        "120000000000",
         "--register-map",
         MAP,
         "--interpretations",
@@ -166,6 +168,7 @@ fn refusal_of_policy_mismatches_and_missing_or_duplicate_arguments() {
         &["--modbus-port", "5502"],
         &["--evidence"],
         &["--strict-checksums"],
+        &["--idle-ns", "180000000000"],
         &["--allow-port-hints"],
         &["--register-map", MAP],
         &["--capture-point", ""],

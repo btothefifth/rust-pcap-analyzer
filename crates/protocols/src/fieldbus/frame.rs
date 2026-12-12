@@ -1,7 +1,35 @@
-//! EtherCAT, PROFINET RT and POWERLINK envelope framing.
-use super::{ethercat_datagram, ethercat_header, DatagramDefect};
-use crate::framing::*;
-use pcap_evidence_core::{Error, ErrorCode, Result};
+//! EtherCAT, PROFINET RT/DCP and POWERLINK framing.
+use super::{dcp, ethercat_datagram, ethercat_header, item::Item, Datagram, DatagramDefect};
+use crate::framing::{service::add, *};
+use pcap_evidence_core::{json::Json, Error, ErrorCode, Result};
+
+const MAX_DATAGRAMS: usize = 128;
+
+fn describe_datagram(b: &[u8], at: usize, d: &Datagram) -> Json {
+    // Beckhoff ESC datasheet, section I, tables 3–7. The position word
+    // may already have been incremented in transit.
+    const COMMANDS: [&str; 15] = [
+        "NOP", "APRD", "APWR", "APRW", "FPRD", "FPWR", "FPRW", "BRD", "BWR", "BRW", "LRD", "LWR",
+        "LRW", "ARMW", "FRMW",
+    ];
+    let mut item = Item::default();
+    item.add("command", d.command, at..at + 1);
+    if let Some(name) = COMMANDS.get(usize::from(d.command)) {
+        item.add("command_name", *name, at..at + 1);
+    }
+    item.add("index", b[at + 1], at + 1..at + 2);
+    super::address_fields(d.command, b, at, |key, value, range| {
+        item.add(key, value, range)
+    });
+    item.add("data_length", d.length_word & 0x7ff, at + 6..at + 8);
+    item.add("reserved_bits", (d.length_word >> 11) & 7, at + 7..at + 8);
+    item.add("circulating", d.length_word & 0x4000 != 0, at + 7..at + 8);
+    item.add("more", d.more(), at + 7..at + 8);
+    item.add("irq", le16(b, at + 8), at + 8..at + 10);
+    item.add("working_counter", le16(b, d.data.end), d.data.end..d.end);
+    item.finish(at..d.end, crate::claims::PROCESS_STATE)
+}
+
 pub fn ethercat(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     let Some(h) = ethercat_header(b) else {
@@ -13,10 +41,11 @@ pub fn ethercat(b: &[u8]) -> Result<Frame> {
     let n = h.length;
     need(b, n, "ethercat_frame")?;
     let mut at = 2;
-    let mut count = 0u64;
+    let mut items = Vec::new();
+    let mut frame = Frame::new(n);
     while at < n {
-        if count >= 128 {
-            return Err(Error::limit("ethercat_datagrams"));
+        if items.len() >= MAX_DATAGRAMS {
+            return Err(over_bound("ethercat_datagrams", MAX_DATAGRAMS));
         }
         let datagram = ethercat_datagram(&b[..n], at).map_err(|defect| match defect {
             DatagramDefect::ShortHeader => shortfall("ethercat_datagram", at + 10),
@@ -29,17 +58,40 @@ pub fn ethercat(b: &[u8]) -> Result<Frame> {
                 "continuation disagrees with frame boundary",
             ));
         }
-        count += 1;
+        if datagram.command > 14 && !frame.issues.contains(&"ethercat_command_outside_subset") {
+            frame.issues.push("ethercat_command_outside_subset");
+        }
+        if datagram.length_word & 0x3800 != 0
+            && !frame.issues.contains(&"ethercat_reserved_length_bits")
+        {
+            frame.issues.push("ethercat_reserved_length_bits");
+        }
+        items.push(describe_datagram(b, at, &datagram));
         at = end;
     }
-    Ok(Frame::new(n)
-        .num("datagrams", count, 2, n)
-        .num("frame_length", (n - 2) as u64, 0, 2))
+    frame = frame
+        .num("datagrams", items.len() as u64, 2, n)
+        .num("frame_length", (n - 2) as u64, 0, 2)
+        .num("frame_type", h.frame_type, 1, 2);
+    if !(1..=15).contains(&items.len()) {
+        frame.issues.push("ethercat_datagram_count_outside_subset");
+    }
+    if frame.issues.is_empty() {
+        frame.support = "implemented-partial";
+    }
+    if !items.is_empty() {
+        add(&mut frame, "ethercat_datagrams", Json::Array(items), 2, n);
+    }
+    Ok(frame)
 }
+
 pub fn profinet(b: &[u8]) -> Result<Frame> {
     crate::framing::admit(b)?;
     need(b, 6, "profinet_rt")?;
     let id = be16(b, 0);
+    if dcp::FRAME_IDS.contains(&id) {
+        return dcp::frame(b);
+    }
     if !(0x8000..=0xfbff).contains(&id) {
         return Err(Error::new(
             ErrorCode::UnsupportedTransport,

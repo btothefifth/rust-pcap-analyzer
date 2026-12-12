@@ -24,6 +24,8 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `session-record.v1.schema.json` | `pcap-evidence.session-record.v1` | `pcap-index build` `sessions.ndjson` lines |
 | `unassigned-frame.v1.schema.json` | `pcap-evidence.unassigned-frame.v1` | `pcap-index build` `unassigned-frames.ndjson` lines |
 | `range-index.v1.schema.json` | `pcap-evidence.range-index.v1` | `pcap-index inspect` |
+| `live.v1.schema.json` | `pcap-evidence.live.v1` | `pcap-product live` capture and event receipt |
+| `product-framing.v3.schema.json` | `decoder_version` `product-framing/3` | [Structured protocol fields](../product/SERVICE_FIELDS.md) |
 | `product-framing.v2.schema.json` | `decoder_version` `product-framing/2` (no `schema` member) | product framing in `network.observed` data |
 | `bgp.association.schema.json` | `pcap-evidence.bgp.association.v5`, `.v6` | BGP association reports (v5: no route-evidence internal input; v6: route evidence on both sides) |
 | `bgp.association.v7.schema.json` | `pcap-evidence.bgp.association.v7` | BGP association evidence reports |

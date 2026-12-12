@@ -226,7 +226,8 @@ class ReplayDiff(unittest.TestCase):
         for old, new, outcome in ((light, full, "added"), (full, light, "removed")):
             result = diff.compare(old, new)
             self.assertEqual(
-                Counter(r["outcome"] for r in result["rows"]), Counter({"unchanged": 7, outcome: 3})
+                Counter(r["outcome"] for r in result["rows"]),
+                Counter({"unchanged": 13, outcome: 3}),
             )
             self.assertEqual(
                 {r["identity"]["path"] for r in result["rows"] if r["outcome"] == outcome},

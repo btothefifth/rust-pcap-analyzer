@@ -20,6 +20,7 @@ __all__ = ["checksum", "crc", "examples", "generated", "links", "packet", "pcap"
 
 DIRECTORY = ROOT / "crates" / "product" / "tests" / "fixtures"
 DONT_FRAGMENT = 0x4000
+NTP_REQUEST = bytes.fromhex("23 00 06 ec") + bytes(36) + bytes.fromhex("e9621a11 45670001")
 
 
 def packet(
@@ -65,6 +66,10 @@ def tcp_capture(payload):
 
 
 def conversation(exchanges, server_port, close=True):
+    return pcap(conversation_packets(exchanges, server_port, close))
+
+
+def conversation_packets(exchanges, server_port, close=True):
     """One TCP flow: handshake, then each (from_client, payload) in order, then both FINs."""
     client, server = 1001, 5001
 
@@ -89,7 +94,7 @@ def conversation(exchanges, server_port, close=True):
             segment(b"", server, client + 1, 0x11, True),
             segment(b"", client + 1, server + 1, 0x10),
         ]
-    return pcap(packets)
+    return packets
 
 
 def enip_cip_connection():
@@ -247,6 +252,13 @@ def examples():
         struct.pack("!HHIIII", 9, 1, 0, 7, 1, 1) + struct.pack("!HHHHHH", 0, 12, 256, 1, 8, 4),
         "standard",
     )
+    put(
+        "ipfix",
+        "Ipfix",
+        "udp",
+        bytes.fromhex("000a 001c 00000007 00000001 00000001 0002 000c 0100 0001 0008 0004"),
+        "standard",
+    )
     put("bgp", "Bgp", "tcp", bytes([255]) * 16 + struct.pack("!HB", 19, 4))
     binding = ber(0x30, ber(6, bytes.fromhex("2b06010201010100")) + ber(5, b""))
     snmp = ber(
@@ -256,6 +268,7 @@ def examples():
         + ber(0xA0, ber(2, b"\1") + ber(2, b"\0") + ber(2, b"\0") + ber(0x30, binding)),
     )
     put("snmp", "Snmp", "udp", snmp)
+    put("mqtt", "Mqtt", "tcp", bytes.fromhex("10 10 0004 4d515454 04 02 003c 0004 74657374"))
     for name, variant, body in [
         ("ftp", "Ftp", b"NOOP\r\n"),
         ("pop3", "Pop3", b"+OK ready\r\n"),
@@ -358,6 +371,15 @@ def links():
     # EtherCAT NOP with zero data and explicit WKC.
     ethercat = struct.pack("<H", 0x100C) + bytes(12)
     return {
+        "lldp": (
+            bytes.fromhex(
+                "0180c200000e 020000000001 88cc"
+                "0207 04 020000000001 0405 05 65746830 0602 0078"
+                "0a06 737769746368 0e04 0014 0004 100c 05 01c0000211 02 00000007 00 0000"
+            ),
+            1,
+            "standard",
+        ),
         "bacnet_mstp": (mstp, 165, "industrial"),
         "goose": (iec(0x88B8, goose), 1, "industrial"),
         "sampled_values": (iec(0x88BA, sv), 1, "industrial"),

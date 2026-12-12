@@ -2,6 +2,18 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
+  retaining PCAPNG, provisional events and a final replay receipt.
+  Verify recordings with `python3 -m tools.product.live verify DIRECTORY`
+  or [import them into Investigator](docs/product/LIVE_IMPORT.md).
+- Added NTP, LLDP, IPFIX and MQTT, expanded DNS, HTTP/1, TLS, DHCP and QUIC
+  and added typed industrial, SNMP and NetFlow fields. See the
+  [versioned field carriers](docs/product/SERVICE_FIELDS.md) and
+  [protocol profiles](docs/product/PROTOCOLS.md).
+- Added SIP over UDP and expanded SIP streams, MQTT 5, RTP and RTCP,
+  [SMB2](docs/streaming/SMB2.md), GOOSE, sampled values, EtherCAT and
+  PROFINET. The [field guide](docs/product/SERVICE_FIELDS.md) explains
+  the updated registry, nested schemas and offline TShark comparison.
 - Combined range index verification during pinned selection and reduced
   resident sort slot sizes while retaining spill thresholds.
 - Added [host question adapters](docs/product/QUESTIONS.md), a

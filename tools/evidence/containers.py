@@ -31,6 +31,14 @@ class Interface:
     offset: int = 0
 
 
+def unix_ns(ticks: int | None, resolution: int, offset: int) -> str | None:
+    if ticks is None:
+        return None
+    denominator = 2 ** (resolution & 127) if resolution & 128 else 10**resolution
+    ns, remainder = divmod(ticks * 1_000_000_000, denominator)
+    return None if remainder else str(ns + offset * 1_000_000_000)
+
+
 @dataclass(frozen=True)
 class Packet:
     frame: int
@@ -46,14 +54,6 @@ class Packet:
     offset: int
 
     def row(self) -> dict:
-        ns = None
-        if self.ticks is not None:
-            denominator = (
-                2 ** (self.resolution & 127) if self.resolution & 128 else 10**self.resolution
-            )
-            numerator = self.ticks * 1_000_000_000
-            if numerator % denominator == 0:
-                ns = str(numerator // denominator + self.offset * 1_000_000_000)
         return dict(
             frame=str(self.frame),
             record_offset=str(self.record_offset),
@@ -63,7 +63,7 @@ class Packet:
             section=self.section,
             interface=self.interface,
             link_type=self.link,
-            timestamp_ns=ns,
+            timestamp_ns=unix_ns(self.ticks, self.resolution, self.offset),
             ticks=None if self.ticks is None else str(self.ticks),
             resolution=self.resolution,
             offset_seconds=str(self.offset),
@@ -78,6 +78,7 @@ class Record:
     kind: int | str
     endian: str
     packet: Packet | None = None
+    interface: Interface | None = None
 
 
 class Reader:
@@ -90,11 +91,13 @@ class Reader:
         interface_limit: int = 1024,
         option_limit: int = 4096,
         evidence: bool = False,
+        allow_option_tail: bool = False,
     ):
         self.file, self.block_limit, self.packet_limit = file, block_limit, packet_limit
         self.interface_limit, self.option_limit = interface_limit, option_limit
         self.position = 0
         self.evidence = evidence
+        self.allow_option_tail = allow_option_tail
         self.finished = False
 
     def exact(self, count: int, *, eof: bool = False) -> bytes:
@@ -199,7 +202,12 @@ class Reader:
                     link, _reserved, snaplen = struct.unpack_from(endian + "HHI", raw, 8)
                     opts = self.options(raw, 16, length - 4, endian)
                     resolution, offset = 6, 0
+                    seen = set()
                     for code, value in opts:
+                        if code in (9, 14):
+                            if code in seen:
+                                raise InvalidEvidence("duplicate interface clock option")
+                            seen.add(code)
                         if code == 9:
                             if len(value) != 1:
                                 raise InvalidEvidence("bad if_tsresol")
@@ -260,20 +268,24 @@ class Reader:
                         interface.resolution,
                         interface.offset,
                     )
-                yield Record(at, raw, kind, endian, packet)
+                yield Record(at, raw, kind, endian, packet, interfaces[-1] if kind == 1 else None)
 
     def options(self, raw: bytes, start: int, end: int, endian: str) -> list[tuple[int, bytes]]:
         result = []
         p = start
         while p < end:
-            if end - p < 4 or len(result) >= self.option_limit:
+            if end - p < 4:
                 raise InvalidEvidence("invalid/excessive options")
             code, length = struct.unpack_from(endian + "HH", raw, p)
             p += 4
             if code == 0:
-                if length != 0 or any(raw[p:end]):
+                if length != 0 or (not self.allow_option_tail and any(raw[p:end])):
                     raise InvalidEvidence("bad end-of-options")
                 return result
+            if len(result) >= self.option_limit:
+                raise InvalidEvidence("excessive options")
+            if code in (2988, 2989, 19372, 19373) and length < 4:
+                raise InvalidEvidence("missing enterprise number in custom option")
             if p + ((length + 3) & ~3) > end:
                 raise InvalidEvidence("option extends outside block")
             result.append((code, raw[p : p + length]))
