@@ -16,8 +16,7 @@ without one, the object must carry an id of its own.
 The samples Rust and Python tests pin under tests/fixtures/schema_samples are
 checked the same way. Coverage is per id: every id a schema file holds must have
 at least one golden instance. The ids of SAMPLE_ONLY files (library outputs no
-CLI writes) and the ids in SAMPLE_ONLY_IDS (outputs no golden case reaches) need
-a pinned sample instead;
+CLI writes) need a pinned sample instead, and
 the files in VECTOR_ONLY, which no Rust output produces, are covered by their
 tools/tests vectors.
 Schema ids in the outputs without a schema file are listed, not failed.
@@ -234,12 +233,6 @@ SAMPLE_ONLY = {
     "bgp.replay-feed.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "bgp.replay-receipt.v2.schema.json": "crates/product/tests/it/bgp_replay.rs",
     "register-model.v1.schema.json": "crates/protocols/tests/it/modbus_register_map.rs",
-}
-# Ids no golden case reaches, in a file whose other ids the goldens carry -> the
-# test that pins their samples. `bgp associate` writes the flow report
-# (association.v5) only when the other store yields no internal evidence.
-SAMPLE_ONLY_IDS = {
-    "pcap-evidence.bgp.association.v5": "crates/product/tests/it/bgp_association.rs",
 }
 # decoder_version -> schema file, for objects without a schema member.
 BY_DECODER = {"product-framing/2": "product-framing.v2.schema.json"}
@@ -491,7 +484,7 @@ def main() -> int:
     for sid, name in BY_ID.items():
         if name in VECTOR_ONLY:
             continue
-        if name in SAMPLE_ONLY or sid in SAMPLE_ONLY_IDS:
+        if name in SAMPLE_ONLY:
             if not by_id_samples[sid]:
                 failures.append(f"no pinned sample carries {sid} ({name})")
         elif not by_id[sid]:

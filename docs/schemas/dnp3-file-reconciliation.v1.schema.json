@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.dnp3-file-reconciliation.v1",
   "title": "DNP3 file reconciliation, v1",
-  "$comment": "The id is named in crates/protocols/src/dnp3/file.rs. Derived from every golden output carrying this id and from every output the CLI binaries wrote under the test suites, then corrected from the writers for members no output showed. Objects are closed; a member is required when every observed instance carries it, so variants of one id (for example accepted and rejected records) share one object whose variant-only members are optional. A nested object with its own `schema` id is checked here only by that id and against its own file where one exists. Integer rule: a value typed 32 bits or narrower is a JSON number (`u32`); a 64-bit or wider value is a decimal string (`dec`). Structural only: hashes, cross-field ranges, ordering and source identity are checked by code.",
+  "$comment": "crates/protocols/src/dnp3/file.rs emits either a diagnostic with a reason or a transfer with its current coverage and witnesses. Both can report incomplete or ambiguous. Byte totals, ordering, and witness identity require source checks.",
   "type": "object",
   "required": [
     "schema",
@@ -23,50 +23,53 @@
       "const": false
     },
     "session": {
-      "anyOf": [
-        {
-          "type": "null"
-        },
-        {
-          "$ref": "#/$defs/dec"
-        }
-      ]
+      "$ref": "#/$defs/dec"
     },
     "endpoint_low": {
-      "$ref": "#/$defs/u32"
+      "$ref": "#/$defs/u16"
     },
     "endpoint_high": {
-      "$ref": "#/$defs/u32"
+      "$ref": "#/$defs/u16"
     },
     "file_handle": {
       "$ref": "#/$defs/u32"
     },
     "last_function": {
-      "$ref": "#/$defs/u32"
+      "$ref": "#/$defs/u8"
     },
     "request_ids": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/u32"
-      }
+        "$ref": "#/$defs/u16"
+      },
+      "uniqueItems": true
     },
     "variations": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/u32"
-      }
+        "enum": [
+          4,
+          5,
+          6
+        ]
+      },
+      "minItems": 1,
+      "uniqueItems": true
     },
     "directions": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/u32"
-      }
+        "$ref": "#/$defs/u8"
+      },
+      "minItems": 1,
+      "uniqueItems": true
     },
     "status_codes": {
       "type": "array",
       "items": {
-        "$ref": "#/$defs/u32"
-      }
+        "$ref": "#/$defs/u8"
+      },
+      "uniqueItems": true
     },
     "declared_file_size": {
       "anyOf": [
@@ -84,7 +87,7 @@
           "type": "null"
         },
         {
-          "$ref": "#/$defs/u32"
+          "$ref": "#/$defs/u16"
         }
       ]
     },
@@ -118,19 +121,22 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/u32"
-      }
+      },
+      "uniqueItems": true
     },
     "conflicting_blocks": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/u32"
-      }
+      },
+      "uniqueItems": true
     },
     "status_without_content_blocks": {
       "type": "array",
       "items": {
         "$ref": "#/$defs/u32"
-      }
+      },
+      "uniqueItems": true
     },
     "metadata_conflict": {
       "type": "boolean"
@@ -138,8 +144,9 @@
     "missing_blocks": {
       "type": "array",
       "items": {
-        "type": "string"
-      }
+        "$ref": "#/$defs/dec"
+      },
+      "uniqueItems": true
     },
     "witnesses": {
       "type": "array",
@@ -217,17 +224,190 @@
           }
         },
         "additionalProperties": false
-      }
+      },
+      "minItems": 1
     },
     "source_binding": {
-      "type": "string"
+      "const": "current_event_and_retained_capture_witnesses"
     }
   },
   "additionalProperties": false,
+  "if": {
+    "required": [
+      "reason"
+    ]
+  },
+  "then": {
+    "properties": {
+      "schema": true,
+      "status": true,
+      "device_effect_established": true,
+      "reason": true
+    },
+    "additionalProperties": false,
+    "oneOf": [
+      {
+        "properties": {
+          "status": {
+            "const": "unsupported"
+          },
+          "reason": {
+            "enum": [
+              "mixed_file_and_non_file_objects",
+              "file_authentication_credentials_not_reconciled"
+            ]
+          }
+        }
+      },
+      {
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          },
+          "reason": {
+            "enum": [
+              "file_object_header_truncated",
+              "file_object_length_truncated",
+              "file_object_truncated"
+            ]
+          }
+        }
+      },
+      {
+        "properties": {
+          "status": {
+            "const": "ambiguous"
+          },
+          "reason": {
+            "const": "one_application_message_contains_multiple_file_handles"
+          }
+        }
+      }
+    ]
+  },
+  "else": {
+    "required": [
+      "session",
+      "endpoint_low",
+      "endpoint_high",
+      "file_handle",
+      "last_function",
+      "request_ids",
+      "variations",
+      "directions",
+      "status_codes",
+      "declared_file_size",
+      "maximum_block_size",
+      "content_bytes_observed",
+      "observed_blocks",
+      "duplicate_blocks",
+      "conflicting_blocks",
+      "status_without_content_blocks",
+      "metadata_conflict",
+      "missing_blocks",
+      "witnesses",
+      "source_binding"
+    ],
+    "allOf": [
+      {
+        "if": {
+          "properties": {
+            "variations": {
+              "contains": {
+                "const": 4
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "declared_file_size": {
+              "type": "integer"
+            },
+            "maximum_block_size": {
+              "type": "integer"
+            },
+            "request_ids": {
+              "minItems": 1
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "declared_file_size": {
+              "type": "null"
+            },
+            "maximum_block_size": {
+              "type": "null"
+            },
+            "request_ids": {
+              "maxItems": 0
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "anyOf": [
+            {
+              "properties": {
+                "metadata_conflict": {
+                  "const": true
+                }
+              }
+            },
+            {
+              "properties": {
+                "conflicting_blocks": {
+                  "minItems": 1
+                }
+              }
+            }
+          ]
+        },
+        "then": {
+          "properties": {
+            "status": {
+              "const": "ambiguous"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "status": {
+              "enum": [
+                "incomplete",
+                "candidate_complete_source_coverage"
+              ]
+            }
+          }
+        }
+      },
+      {
+        "if": {
+          "properties": {
+            "status": {
+              "const": "candidate_complete_source_coverage"
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "missing_blocks": {
+              "maxItems": 0
+            },
+            "declared_file_size": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    ]
+  },
   "$defs": {
     "dec": {
       "type": "string",
-      "pattern": "^-?[0-9]+$"
+      "pattern": "^(0|[1-9][0-9]*)$"
     },
     "sha256": {
       "type": "string",
@@ -237,6 +417,16 @@
       "type": "integer",
       "minimum": 0,
       "maximum": 4294967295
+    },
+    "u8": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
     }
   }
 }

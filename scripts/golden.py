@@ -86,7 +86,7 @@ def _update(as_width: int) -> bytes:
     return _bgp(2, body)
 
 
-def mrt_source() -> bytes:
+def mrt_source(*, with_update=True) -> bytes:
     def record(subtype: int, payload: bytes) -> bytes:
         body = bytes([0xFD, 0xE9, 0xFD, 0xE8, 0, 7, 0, 1, 192, 0, 2, 1, 192, 0, 2, 254]) + payload
         return struct.pack(">IHHI", 100, 16, subtype, len(body)) + body
@@ -98,7 +98,7 @@ def mrt_source() -> bytes:
             record(6, _open(65000, 254)),
             record(0, bytes([0, 4, 0, 5])),
             record(0, bytes([0, 5, 0, 6])),
-            record(1, _update(2)),
+            record(1, _update(2)) if with_update else b"",
         ]
     )
 
@@ -881,51 +881,52 @@ def collect() -> dict[str, dict]:
                 ["bgp", "expectations", str(stores["bmp"]), "--profile", str(profile)],
                 bgp / "bmp-expectations.json",
             )
-        if stores["mrt"].exists() and stores["bmp"].exists():
-            with_output(
-                "bgp/associate/mrt-bmp",
-                [
-                    "bgp",
-                    "associate",
-                    str(stores["mrt"]),
-                    "--with-store",
-                    str(stores["bmp"]),
-                    "--comparison-namespace",
-                    "golden",
-                    "--clock-policy",
-                    "ignore",
-                    "--clock-basis",
-                    "synthetic-spatial-only",
-                    "--peer-relationship",
-                    "external",
-                    "--other-peer-relationship",
-                    "external",
-                ],
-                bgp / "associate.json",
-            )
-            with_output(
-                "bgp/associate-full/mrt-bmp",
-                [
-                    "bgp",
-                    "associate",
-                    str(stores["mrt"]),
-                    "--with-store",
-                    str(stores["bmp"]),
-                    "--comparison-namespace",
-                    "golden",
-                    "--clock-policy",
-                    "ignore",
-                    "--clock-basis",
-                    "synthetic-spatial-only",
-                    "--peer-relationship",
-                    "external",
-                    "--other-peer-relationship",
-                    "external",
-                    "--evidence",
-                    "full",
-                ],
-                bgp / "associate-full.json",
-            )
+        (bgp / "no-routes.mrt").write_bytes(mrt_source(with_update=False))
+        other = bgp / "no-routes-workspace"
+        cases["bgp/import-mrt-no-routes"] = run(
+            "pcap-depth",
+            [
+                "bgp",
+                "import-mrt",
+                str(bgp / "no-routes.mrt"),
+                "--workspace",
+                str(other),
+                "--source-id",
+                "golden-no-routes",
+                "--checkpoint",
+                "golden",
+            ],
+            scrub,
+            other,
+        )
+        for label, store, evidence in (
+            ("associate/mrt-bmp", stores["bmp"], []),
+            ("associate-full/mrt-bmp", stores["bmp"], ["--evidence", "full"]),
+            ("associate/mrt-no-routes", other / "bgp.mrt", []),
+        ):
+            if stores["mrt"].exists() and store.exists():
+                with_output(
+                    f"bgp/{label}",
+                    [
+                        "bgp",
+                        "associate",
+                        str(stores["mrt"]),
+                        "--with-store",
+                        str(store),
+                        "--comparison-namespace",
+                        "golden",
+                        "--clock-policy",
+                        "ignore",
+                        "--clock-basis",
+                        "synthetic-spatial-only",
+                        "--peer-relationship",
+                        "external",
+                        "--other-peer-relationship",
+                        "external",
+                        *evidence,
+                    ],
+                    bgp / (label.replace("/", "-") + ".json"),
+                )
         stream_store = stream_workspace / "bgp.mrt-stream"
         if stream_store.exists():
             chronology = bgp / "chronology-workspace"

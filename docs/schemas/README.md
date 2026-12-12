@@ -131,9 +131,11 @@ evidence rows).
 
 Each object is closed. A member is required when every observed instance
 carries it, so the variants of one id share one object whose variant-only
-members are optional. `semantic-route-identity.v2` is the exception: it has two
-explicit alternatives, the identity and the opaque-only status of an
-unsupported MRT RIB entry. `decoded` values are open data (`data` def).
+members are usually optional. Three schemas distinguish alternatives.
+`semantic-route-identity.v2` separates a route identity from an opaque MRT
+entry. `bgp.pipeline-receipt.v2` checks the fields for each disposition.
+`dnp3-file-reconciliation.v1` distinguishes diagnostics from transfers and
+requires the evidence for coverage and conflicts. `decoded` values are open data (`data` def).
 
 An object that carries its own `schema` id is checked here only by that id; the
 gate validates it against its own file. The enclosing file names, by `const` or
@@ -157,11 +159,10 @@ outputs whole, and validates every object whose id has a file here with
 files use; any other keyword is refused. It also validates the samples Rust
 tests pin under `crates/*/tests/fixtures/schema_samples`. Coverage is per id:
 every id a file holds needs at least one golden instance, with two exceptions.
-Some ids need a pinned sample instead. The first group is the ids of the five
-library-only files (`SAMPLE_ONLY` in the gate). The second is the flow report
-`bgp.association.v5` (`SAMPLE_ONLY_IDS`). `bgp associate` writes that report
-only when the other store yields no internal evidence, and no golden case
-reaches that. The two Python-tool files (`VECTOR_ONLY`) are validated by
+The library-only files (`SAMPLE_ONLY`) require pinned samples. The
+`bgp/associate/mrt-no-routes` golden exercises the v5 flow report with a
+second store containing session events but no route update.
+The two Python-tool files (`VECTOR_ONLY`) are validated by
 `tools/tests` against vectors. Ids in
 the outputs without a file here are listed by the gate, not failed; none is
 listed now.
