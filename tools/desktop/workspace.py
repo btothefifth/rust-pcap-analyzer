@@ -158,6 +158,12 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        from .investigation import topology
+
+        if op in topology.OPERATIONS:
+            with self.reserve(6 * MAX_BYTES):
+                repo.prepare()
+                return topology.operate(self, op, request)
         if op in ("quality", "quality-diff"):
             from .investigation import quality
 
@@ -190,6 +196,7 @@ class Workspace:
             snapshots.executable_hashes(self.native.paths),
             digest(PROFILE),
             snapshot["analysis"]["maps"],
+            snapshot["analysis"]["annotation_revision"],
         )
         if current != snapshot["analysis"]:
             raise Problem(

@@ -112,3 +112,8 @@ the desktop API, evidence links and incomplete results.
 
 Use [Capture quality and visibility](QUALITY.md) to inspect one input,
 page through diagnoses and follow links to the associated sessions.
+
+## Observed communication
+
+The [graph view](TOPOLOGY.md) lists the sessions behind each visible edge.
+A DOM harness checks selection and display limits. No real-browser test exists for the graph view.

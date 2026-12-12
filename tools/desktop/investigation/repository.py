@@ -107,13 +107,17 @@ class Repository:
         projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
         if any(p != projections[0] for p in projections):
             raise Problem("projection_mismatch", "session_search", "rebuild")
-        from . import quality, transaction_rows
+        from . import quality, topology_graph, transaction_rows
 
         snapshot = snapshots.build(
             [d["entry"] for d in data],
             analysis,
             projections[0] if projections else None,
-            derived={"transaction": transaction_rows.identity(), "quality": quality.identity()},
+            derived={
+                "transaction": transaction_rows.identity(),
+                "quality": quality.identity(),
+                "topology": topology_graph.identity(),
+            },
         )
         key = digest(snapshot)
         if manifest["current_snapshot"] != key:

@@ -143,6 +143,13 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         files["session.pcapng"] = _file(out / "session.pcapng")
         files["replay.json"] = canonical(replay(workspace.native, out, pin))
     extensions = {}
+    if snapshot["analysis"]["annotation_revision"] != "0" and mode == "self_contained":
+        from . import topology
+
+        doc = topology.load(workspace.repo, snapshot)
+        sha = digest(doc)
+        files["attachments/" + sha] = canonical(doc)
+        extensions["annotations"] = [sha]
     attachments = choice.get("attachments", {})
     if (
         not isinstance(attachments, dict)

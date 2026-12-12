@@ -1,0 +1,144 @@
+// DOM model only. There is no browser layout or screenshot assertion here.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {Element, page, walk} from './dom-harness.test.mjs';
+import {topologyPanel} from './topology.mjs';
+
+const pin = 'a'.repeat(64), input = 'b'.repeat(64), session = 'c'.repeat(64);
+const link = {snapshot: pin, input, session};
+
+function example(n = 2, m = 1) {
+  const nodes = Array.from({length: n}, (_, i) => ({
+    kind: 'observed_endpoint', id: i.toString(16).padStart(64, '0'),
+    address: '192.0.2.' + (i + 1), capture_point: 'alpha',
+    scope: {section: 0, interface: 7, vlans: [10], tunnel_path: [], link_interface: null},
+    services: [{transport: 'tcp', port: 502, unit_id: i + 1, id: 'e'.repeat(64)}],
+    coverage: 'observed', label: {name: '<pump>', aliases: ['P'], roles: ['display']}
+  }));
+  const edges = Array.from({length: m}, (_, i) => {
+    const id = (i + 1000).toString(16).padStart(64, '0');
+    return {id, input, a: nodes[i % n].id, b: nodes[(i + 1) % n].id, transport: 'tcp',
+      sessions: 2, packets: {a_to_b: 6, b_to_a: 4}, initiator: nodes[i % n].id,
+      initiator_basis: 'first_observed_sender', protocol: 'modbus', protocol_basis: 'decoded',
+      link: {snapshot: pin, edge: id, filters: {}, contributions_sha256: 'd'.repeat(64)}};
+  });
+  return {schema: 'pcap-evidence.topology-export.v1', snapshot: pin, nodes, edges,
+    sessions: [], rows: [], next_offset: null, page_size: 12, unknown_time: 1,
+    overflow: {nodes: 5000 - n, edges: 5000 - m, sessions: 50000 - 2 * m}};
+}
+
+function setup(t, reply) {
+  const {document} = page();
+  document.createElementNS = (ns, tag) => {
+    assert.equal(ns, 'http://www.w3.org/2000/svg');
+    return new Element(tag);
+  };
+  const original = {Node: globalThis.Node, document: globalThis.document};
+  Object.assign(globalThis, {Node: Element, document});
+  t.after(() => {
+    for (const [k, value] of Object.entries(original)) {
+      if (value === undefined) delete globalThis[k];
+      else globalThis[k] = value;
+    }
+  });
+  const calls = [], inspections = [];
+  const ui = topologyPanel({current() {}, openSession: item => inspections.push(item),
+    request(op, args, guard) { guard(); calls.push([op, args]); return reply(op, args); }});
+  ui.adopt(pin, [{input}]);
+  const all = () => walk(ui.root);
+  function find(text) {
+    const match = all().find(e => e.tag === 'button' && e.textContent === text);
+    assert.ok(match, 'Missing button ' + text);
+    return match.events.get('click')[0];
+  }
+  function edit(name, value) {
+    const control = all().find(e => e.attrs.id === 'ws-graph-' + name);
+    control.value = value;
+    for (const handler of control.events.get('input')) handler();
+  }
+  return {ui, all, edit, find, calls, inspections, click: text => find(text)()};
+}
+
+test('topology draws a deterministic bounded subset and reports the complete overflow', async t => {
+  let data = example(24, 32);
+  const x = setup(t, () => data);
+  await x.click('Show topology');
+  assert.deepEqual(x.calls[0], ['topology', {snapshot: pin, max_nodes: 24, max_edges: 32, page_size: 12}]);
+  const drawing = () => x.all().filter(e => e.tag === 'path' || e.tag === 'g').map(e => e.attrs);
+  const first = drawing();
+  assert.equal(first.filter(e => e['data-endpoint']).length, 24);
+  assert.equal(first.filter(e => e['data-edge']).length, 32);
+  assert.match(x.ui.root.textContent, /4968 more edges · 49936 sessions · 4976 more nodes/);
+  assert.equal(x.all().filter(e => e.tag === 'button' && e.textContent === '2 sessions').length, 6);
+  await x.click('Show topology');
+  assert.deepEqual(drawing(), first);
+  for (data of [example(25, 32), example(24, 33)]) {
+    await x.click('Show topology');
+    assert.match(x.ui.root.textContent, /Invalid topology page/);
+    assert.deepEqual(drawing(), []);
+  }
+});
+
+test('topology filters retain exact ns and drill through pinned sessions to checked rows', async t => {
+  const data = example(), analysis_key = '1'.repeat(64), reference = '2'.repeat(64);
+  const item = {session, analysis_key, bundle_sha256: '3'.repeat(64), value_reference: reference,
+    operation: 'write', space: 'holding_register', address: 5, unit_id: 1, value: 23};
+  const x = setup(t, (op, args) => {
+    if (op === 'evidence') return {snapshot: pin, link, results: [
+      {reference, basis: 'source_records', outcome: 'verified', reason: 'match'}
+    ]};
+    if (args.link) return {...data, rows: [item]};
+    if (args.edge || args.list_unknown) return {...data, sessions: [{link, analysis_key}]};
+    return data;
+  });
+  const bounds = ['1700000000000000000', '1700000000000000001'];
+  x.edit('start', bounds[0]);
+  x.edit('protocol', 'modbus');
+  await x.click('Show topology');
+  assert.equal(x.calls.length, 0);
+  x.edit('end', bounds[1]);
+  await x.click('Show topology');
+  assert.deepEqual(x.calls[0][1].time_ns, bounds);
+  assert.equal(x.calls[0][1].protocol, 'modbus');
+  assert.match(x.ui.root.textContent, /192\.0\.2\.1 · alpha · IF 7 · VLAN 10 · <pump>/);
+  assert.match(x.ui.root.textContent, /TCP · 502 · Unit 1/);
+  assert.equal(x.all().some(n => n.tag === 'pump'), false);
+  await x.click('Unknown time · 1');
+  assert.ok(x.calls.at(-1)[1].list_unknown);
+  await x.click('2 sessions');
+  assert.deepEqual(x.calls.at(-1)[1].edge, data.edges[0].link);
+  await x.click('Inspect session');
+  assert.deepEqual(x.inspections, [link]);
+  await x.click('Transaction rows');
+  assert.deepEqual(x.calls.at(-1)[1].link, link);
+  await x.click('Check value evidence');
+  assert.deepEqual(x.calls.at(-1), ['evidence', {snapshot: pin, link, analysis_key,
+    bundle_sha256: item.bundle_sha256, references: [reference],
+    bases: ['source_records', 'reproduced_derivation']}]);
+  assert.match(x.ui.root.textContent, /source_records · verified · match/);
+});
+
+test('topology distinguishes uncertain coverage and drops superseded replies and controls', async t => {
+  const data = example(3, 1);
+  data.nodes[2].coverage = 'not observed, coverage unknown';
+  let pending;
+  const x = setup(t, () => pending ?? data);
+  await x.click('Show topology');
+  assert.match(x.ui.root.textContent, /not observed, coverage unknown/);
+  assert.doesNotMatch(x.ui.root.textContent, /disconnected/);
+  const select = x.find('2 sessions');
+  let resume;
+  pending = new Promise(resolve => { resume = resolve; });
+  const old = select();
+  x.ui.adopt('d'.repeat(64), [{input}]);
+  resume({...data, sessions: [{link}]});
+  await old;
+  await select();
+  assert.equal(x.calls.length, 2);
+  assert.doesNotMatch(x.ui.root.textContent, /Contributing sessions|192\.0\.2\./);
+  pending = null;
+  await x.click('Show topology');
+  assert.match(x.ui.root.textContent, /snapshot_mismatch/);
+  x.ui.adopt(null, []);
+  assert.equal(x.ui.root.textContent, '');
+});

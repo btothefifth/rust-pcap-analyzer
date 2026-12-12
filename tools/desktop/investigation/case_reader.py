@@ -146,6 +146,26 @@ def _finding(snapshot, mode, claim, files, call, root, external):
     require(
         attachments <= {sha for rows in claim["extensions"].values() for sha in rows}, "attachments"
     )
+    if snapshot["analysis"]["annotation_revision"] != "0" and mode == "self_contained":
+        from . import topology
+
+        docs = [
+            document(files, "attachments/" + sha, "derived")
+            for sha in claim["extensions"].get("annotations", [])
+            if "attachments/" + sha in files
+        ]
+        require(
+            any(
+                doc.get("schema") == topology.SCHEMA
+                and doc.get("revision") == snapshot["analysis"]["annotation_revision"]
+                and topology.binding(topology.validate(doc))
+                == snapshot["projections"]["derived"].get("annotations")
+                for doc in docs
+                if isinstance(doc, dict)
+            ),
+            "annotations",
+            "derived",
+        )
     for sha in claim["extensions"].get("coverage", []):
         citation = document(files, "attachments/" + sha, "derived")
         require(

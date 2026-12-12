@@ -5,6 +5,7 @@
     "pcap-evidence.modbus-alternatives.v2",
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.asset-annotations.v1": [],
   "pcap-evidence.association-input.v3": [
     "pcap-evidence.bgp.bmp-source-store.v2",
     "pcap-evidence.bgp.mrt-source-store.v1",
@@ -276,6 +277,7 @@
     "pcap-evidence.depth.v2"
   ],
   "pcap-evidence.history-generations.v2": [],
+  "pcap-evidence.history-opening.v1": [],
   "pcap-evidence.history-range.v2": [],
   "pcap-evidence.history-summary.v2": [],
   "pcap-evidence.index-verification.v2": [],
@@ -315,6 +317,7 @@
   "pcap-evidence.session-replay.v1": [],
   "pcap-evidence.session-search.v1": [],
   "pcap-evidence.session-segment.v1": [],
+  "pcap-evidence.topology-export.v1": [],
   "pcap-evidence.transaction-evidence.v1": [
     "pcap-evidence.evidence-ref.v1"
   ],

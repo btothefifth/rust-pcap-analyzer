@@ -216,3 +216,37 @@
     grid-column: 2;
   }
 }
+
+/* Bounded SVG and accessible edge list in the snapshot panel. */
+.topology-scroll {
+  overflow: auto;
+  max-height: 420px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.topology-scroll svg {
+  display: block;
+  width: 100%;
+  min-width: 610px;
+  max-width: 920px;
+  margin: auto;
+}
+
+.topology-overflow {
+  color: var(--amber);
+}
+
+.topology-inventory,
+.topology-identity,
+.topology-detail {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.topology-detail {
+  border-left: 3px solid var(--accent);
+}

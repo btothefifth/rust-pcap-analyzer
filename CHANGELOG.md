@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Added [communication topology](docs/product/TOPOLOGY.md) with counts
+  by direction, replay evidence and versioned operator annotations.
 - Added [capture quality](docs/product/QUALITY.md) with reconciled frame
   counts, separate replay diagnostics and portable citations.
 - Added [transaction search](docs/search/TRANSACTIONS.md) over verified replay

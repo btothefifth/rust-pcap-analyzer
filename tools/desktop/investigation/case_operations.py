@@ -29,6 +29,12 @@ def dependencies(repo, snapshot_id):
     versions = repo.load()["snapshots"].get(snapshot_id)
     if not versions:
         raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
+    from . import topology
+
+    doc = topology.load(repo, repo.record("snapshots", snapshot_id))
+    if doc:
+        sha = digest(doc)
+        yield "annotation_revision", sha, sha, topology.revision_path(repo, doc["revision"])
     for version in versions.values():
         data = repo.dataset(version)
         folder = data["directory"]
