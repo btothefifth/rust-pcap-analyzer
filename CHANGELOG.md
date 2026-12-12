@@ -10,6 +10,10 @@
   and added typed industrial, SNMP and NetFlow fields. See the
   [versioned field carriers](docs/product/SERVICE_FIELDS.md) and
   [protocol profiles](docs/product/PROTOCOLS.md).
+- Added SIP over UDP and expanded SIP streams, MQTT 5, RTP and RTCP,
+  [SMB2](docs/streaming/SMB2.md), GOOSE, sampled values, EtherCAT and
+  PROFINET. The [field guide](docs/product/SERVICE_FIELDS.md) explains
+  the updated registry, nested schemas and offline TShark comparison.
 - Combined range index verification during pinned selection and reduced
   resident sort slot sizes while retaining spill thresholds.
 - Added [host question adapters](docs/product/QUESTIONS.md), a

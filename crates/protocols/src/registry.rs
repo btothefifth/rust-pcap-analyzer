@@ -158,8 +158,18 @@ impl<E: ?Sized + Entry> Registry<E> {
         &'a self,
         input: &'a ProbeInput<'a>,
     ) -> impl Iterator<Item = (&'a E, Result<ProbeResult, Violation>)> + 'a {
+        self.detect_with(input, Entry::detect)
+    }
+
+    /// Drivers can supply additional information such as a known datagram
+    /// boundary. Results still pass the same probe size and identity checks.
+    pub fn detect_with<'a>(
+        &'a self,
+        input: &'a ProbeInput<'a>,
+        detect: impl Fn(&E, &ProbeInput<'_>) -> ProbeResult + 'a,
+    ) -> impl Iterator<Item = (&'a E, Result<ProbeResult, Violation>)> + 'a {
         self.entries.iter().map(move |entry| {
-            let result = entry.detect(input);
+            let result = detect(&**entry, input);
             let checked = check(&result, input.prefix.len(), entry.protocol()).map(|()| result);
             (&**entry, checked)
         })

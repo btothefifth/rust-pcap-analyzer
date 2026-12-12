@@ -66,6 +66,10 @@ def tcp_capture(payload):
 
 
 def conversation(exchanges, server_port, close=True):
+    return pcap(conversation_packets(exchanges, server_port, close))
+
+
+def conversation_packets(exchanges, server_port, close=True):
     """One TCP flow: handshake, then each (from_client, payload) in order, then both FINs."""
     client, server = 1001, 5001
 
@@ -90,7 +94,7 @@ def conversation(exchanges, server_port, close=True):
             segment(b"", server, client + 1, 0x11, True),
             segment(b"", client + 1, server + 1, 0x10),
         ]
-    return pcap(packets)
+    return packets
 
 
 def enip_cip_connection():

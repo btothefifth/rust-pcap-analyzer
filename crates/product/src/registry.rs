@@ -59,25 +59,33 @@ pub fn signature(p: Protocol, b: &[u8]) -> bool {
         Protocol::Pptp => b.len() >= 8 && b[4..8] == [0x1a, 0x2b, 0x3c, 0x4d],
         // Escaped IAC alone is also a BGP marker; initial detection needs a command.
         Protocol::Telnet => b[0] == 0xff && b.get(1).is_some_and(|v| (240..=254).contains(v)),
-        // A completed command/status line or SIP header must validate before matching.
-        Protocol::Ftp | Protocol::Pop3 | Protocol::Imap | Protocol::Sip => true,
+        // A completed command/status line must validate before matching.
+        Protocol::Ftp | Protocol::Pop3 | Protocol::Imap => true,
+        Protocol::Sip => pcap_evidence_protocols::it::sip_signature(b),
         _ => false,
     }
 }
 pub struct FramingPlugin(pub Protocol);
+impl FramingPlugin {
+    fn supports(&self, transport: ProbeTransport) -> bool {
+        self.0.compiled() && self.0.transports().contains(&transport)
+    }
+}
 impl ProtocolDetector for FramingPlugin {
     fn protocol(&self) -> &'static str {
         self.0.name()
     }
     fn detect(&self, i: &ProbeInput<'_>) -> ProbeResult {
         use pcap_evidence_protocols::{cip, industrial, it, mqtt, opcua};
-        if !self.0.transports().contains(&i.transport) {
+        if !self.supports(i.transport) {
             return ProbeResult::NoMatch;
         }
         let ports = [i.source_port, i.destination_port];
         let b = i.prefix;
         let early = match self.0 {
             Protocol::Snmp => return it::snmp_probe(i),
+            Protocol::Sip => return it::sip_probe(i),
+            Protocol::Rtp => return it::rtp_probe(i),
             Protocol::Netflow9 | Protocol::Ipfix => {
                 return it::flow_probe(i, self.0 == Protocol::Ipfix)
             }
@@ -128,8 +136,17 @@ impl ProtocolDetector for FramingPlugin {
     }
 }
 impl AnalyzerPlugin for FramingPlugin {
+    fn detect_datagram(&self, input: &ProbeInput<'_>) -> ProbeResult {
+        if input.transport != ProbeTransport::Udp || !self.supports(input.transport) {
+            return ProbeResult::NoMatch;
+        }
+        if self.0 == Protocol::Rtp {
+            return pcap_evidence_protocols::it::rtp_datagram_probe(input);
+        }
+        self.detect(input)
+    }
     fn stream(&self, l: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
-        if !self.0.transports().contains(&ProbeTransport::Tcp) {
+        if !self.supports(ProbeTransport::Tcp) {
             None
         } else {
             Some(Box::new(Stream {
@@ -146,7 +163,7 @@ impl AnalyzerPlugin for FramingPlugin {
         }
     }
     fn datagram(&self, l: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>> {
-        if !self.0.transports().contains(&ProbeTransport::Udp) {
+        if !self.supports(ProbeTransport::Udp) {
             None
         } else {
             Some(Box::new(Datagram {
@@ -317,7 +334,7 @@ impl DatagramAnalyzer for Datagram {
                 i.bytes,
             );
         }
-        let d = self.p.decode(i.bytes.data())?;
+        let d = self.p.decode_datagram(i.bytes.data())?;
         let consumed = d.consumed;
         let bytes = i.bytes.slice(0..consumed)?;
         out.message(self.p.name(), &bytes, None, d.into_json(), None, true)?;

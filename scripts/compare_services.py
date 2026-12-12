@@ -1,9 +1,9 @@
 """Check selected public wire fields on a tiny synthetic capture with the product and TShark."""
 
 import argparse
+import hashlib
 import json
 import struct
-import subprocess
 import tempfile
 from pathlib import Path
 
@@ -11,6 +11,7 @@ from scripts import fixture_builder as build
 from scripts.demo import require
 from scripts.product_fixtures import NTP_REQUEST as REQUEST
 from scripts.product_fixtures import packet, pcap
+from scripts.wire_comparison import analyze, compare_field, reference
 
 ANSWER = (
     bytes.fromhex("24 02 06 ea 00010000 00000080 c0000201 e9621a00 00000000")
@@ -47,31 +48,13 @@ def fixtures():
     ]
 
 
-def analyze(binary, root, packets):
-    source = root / "services.pcap"
-    source.write_bytes(pcap(packets))
-    result = subprocess.check_output(
-        [
-            binary,
-            "analyze",
-            source,
-            "--max-source-bytes",
-            "65536",
-            "--max-output-bytes",
-            "1048576",
-            "--max-packets",
-            "16",
-            "--strict-checksums",
-        ],
-        timeout=10,
-    )
-    return [json.loads(line)["event"] for line in result.splitlines()]
-
-
 def fields(events):
     names = ("ntp", "ntp", "dhcp", "dhcpv6", "quic")
     messages = [r for r in events if r["kind"] == "protocol.message" and r["protocol"] in names]
     require(tuple(r["protocol"] for r in messages) == names, "services", "message order")
+    for frame, message in enumerate(messages, 1):
+        spans = message["evidence"]["spans"]
+        require(len(spans) == 1 and int(spans[0]["frame"]) == frame, "services", "message frame")
     request, answer, dhcp, dhcp6, quic = (r["data"] for r in messages)
     v4 = {item["code"]: item["value"] for item in dhcp["options"]}
     identity = dhcp6["options"][0]["value"]
@@ -116,41 +99,15 @@ def compare(binary, tshark, directory):
     packets = fixtures()
     rows = fields(analyze(binary, directory, packets))
     names = list(dict.fromkeys(k for row in rows for k in row))
-    selectors = [part for name in names for part in ("-e", name)]
-    output = subprocess.check_output(
-        [
-            tshark,
-            "-n",
-            "-r",
-            "-",
-            "-c",
-            "5",
-            "-d",
-            "udp.port==443,quic",
-            "-T",
-            "fields",
-            *selectors,
-        ],
-        input=pcap(packets),
-        timeout=15,
-    ).decode()
-    for frame, (line, expected) in enumerate(zip(output.splitlines(), rows, strict=True), 1):
-        actual = dict(zip(names, line.split("\t"), strict=True))
+    oracle = reference(tshark, pcap(packets), names, ["udp.port==443,quic"])
+    for frame, (actual, expected) in enumerate(zip(oracle, rows, strict=True), 1):
         for name, value in expected.items():
-            observed = actual[name]
-            if isinstance(value, int):
-                observed = int(observed, 0)
-            elif isinstance(value, list):
-                observed = [int(v, 0) for v in observed.split(",")]
-            require(
-                value == observed,
-                "comparison",
-                f"{frame} {name}: native {value!r}, tshark {observed!r}",
-            )
+            compare_field(frame, name, value, actual[name])
     return {
         "frames": len(rows),
         "fields_matched": sum(len(r) for r in rows),
         "quic_dispatch": "udp.port==443,quic",
+        "capture_sha256": hashlib.sha256(pcap(packets)).hexdigest(),
     }
 
 

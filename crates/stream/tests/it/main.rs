@@ -9,5 +9,6 @@ mod http_fields;
 mod network_services;
 mod parity;
 mod semantic_pipeline;
+mod smb2_fields;
 mod tls_fields;
 mod wire_scopes;

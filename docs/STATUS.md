@@ -17,6 +17,12 @@ subsets. A registry entry, a successful fixture or an external decoder
 comparison does not certify a complete standard. See the
 [protocol matrix](PROTOCOL_MATRIX.md) for which readers run on which path.
 
+The [offline decoder comparison](product/SERVICE_FIELDS.md#compare-decoded-fields)
+checks 279 frame and field pairs across 17 protocol profiles with TShark.
+It includes application, media and industrial link frames. The result covers
+the listed fixtures and field choices. It leaves interoperability with live
+endpoints and untested clauses of each standard open.
+
 ## What works
 
 Checked by `python3 scripts/check.py full` on the current tree (see

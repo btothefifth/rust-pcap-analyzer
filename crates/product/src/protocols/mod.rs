@@ -186,6 +186,12 @@ impl Protocol {
             | Self::S7
             | Self::Snmp
             | Self::Mqtt
+            | Self::Sip
+            | Self::Rtp
+            | Self::Ethercat
+            | Self::Profinet
+            | Self::Goose
+            | Self::SampledValues
             | Self::Lldp => "product-framing/3",
             _ => "product-framing/2",
         }
@@ -198,10 +204,16 @@ impl Protocol {
             | Self::S7
             | Self::Snmp
             | Self::Mqtt
+            | Self::Sip
+            | Self::Rtp
             | Self::OpcUa
             | Self::Netflow9
             | Self::Ipfix
             | Self::Lldp
+            | Self::Ethercat
+            | Self::Profinet
+            | Self::Goose
+            | Self::SampledValues
             | Self::HartIp
             | Self::FinsUdp
             | Self::FinsTcp
@@ -253,7 +265,7 @@ impl Protocol {
     pub(crate) fn transports(self) -> &'static [ProbeTransport] {
         use ProbeTransport::*;
         match self {
-            Self::Enip => &[Tcp, Udp],
+            Self::Enip | Self::Sip => &[Tcp, Udp],
             Self::Netflow9
             | Self::Ipfix
             | Self::Snmp
@@ -272,6 +284,22 @@ impl Protocol {
             _ => &[Tcp],
         }
     }
+    /// Decode one UDP payload. SIP may omit Content-Length on a datagram.
+    pub fn decode_datagram(self, bytes: &[u8]) -> Result<Decoded> {
+        if !self.transports().contains(&ProbeTransport::Udp) {
+            return Err(Error::new(
+                ErrorCode::UnsupportedTransport,
+                0,
+                "transport",
+                "not a datagram decoder",
+            ));
+        }
+        if self == Self::Sip && self.compiled() {
+            return self.checked(bytes, it::sip_datagram(bytes)?);
+        }
+        self.decode(bytes)
+    }
+
     pub fn decode(self, bytes: &[u8]) -> Result<Decoded> {
         if !self.compiled() {
             return Err(Error::new(

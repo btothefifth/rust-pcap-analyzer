@@ -50,7 +50,7 @@ is opt-in. Recognition can remain ambiguous.
 
 The inherited engine provides [Modbus/TCP](MODBUS_TCP.md), DNP3,
 [DNS](../streaming/DNS.md), [HTTP/1](../streaming/HTTP.md),
-[TLS](../streaming/TLS.md) and [NTP, DHCP and QUIC](../streaming/NETWORK_SERVICES.md).
+[TLS](../streaming/TLS.md), [SMB2](../streaming/SMB2.md), and [NTP, DHCP and QUIC](../streaming/NETWORK_SERVICES.md).
 
 The current DNP3 semantic subset covers CRC-validated framing, transport and
 application evidence plus direction/PRM/FCB/FCV/DFC link-control fields,
@@ -88,14 +88,14 @@ and normative all-variation conformance are not claimed.
 | pop3 | TCP | Command and status line metadata | No authentication/body export or multiline download state |
 | imap | TCP | Tagged/untagged line metadata | No literal body or complete IMAP state machine |
 | telnet | TCP | IAC command/option envelope | No NVT terminal/session simulation or plaintext export |
-| sip | TCP | Start line, bounded headers, explicit Content-Length framing | Folded headers unsupported; no SIP dialog, media or authorization interpretation |
-| rtp | UDP | v2 header/CSRC/extension/padding metadata | Structural candidate, not authenticated media or payload decoding |
+| [sip](SIP.md) | TCP, UDP | Start line, CSeq, Call-ID digest, Via transport, body length | No folded headers, dialog, media or authorization interpretation |
+| [rtp](RTP_FIELDS.md) | UDP | RTP v2 header, extensions and compound RTCP reports | Structural candidate only, no media content |
 | pptp | TCP | Control header, length, cookie and message type | Not every message body or GRE/PPP connection state |
 | [bacnet_ip](BACNET_FIELDS.md) | UDP | Discovery, property services and bounded tag values | Partial services and segmentation |
 | bacnet_mstp | Link type 165, offline | Legacy header/data CRC and frame envelope | No extended frame formats or live serial endpoint |
 | [enip_cip](CIP_FIELDS.md) | TCP, UDP discovery | Encapsulation, CPF, selected services, paths and nested messages | Connected payloads require a binding |
-| goose | EtherType 0x88b8 | Application header and constrained definite-BER fields | Not full IEC 61850 data models or endpoint behavior |
-| sampled_values | EtherType 0x88ba | Application header and bounded BER ASDU envelope | Not every ASDU value/time/quality semantics |
+| [goose](IEC61850_FIELDS.md) | EtherType 0x88b8 | Control metadata, counters, time and bounded data summaries | Not full IEC 61850 data models or endpoint behavior |
+| [sampled_values](IEC61850_FIELDS.md) | EtherType 0x88ba | ASDU timing, sample counters and synchronization metadata | Not every ASDU value/time/quality semantics |
 | mms | TCP, direct BER subset | MMS BER PDU envelope/invoke metadata | Not full ISO session/presentation/ACSE/COTP or MMS services |
 | iec104 | TCP (core: snapshot, stream, depth, history) | Full I/S/U APCI, 59 ASDU types with quality/CP24/CP56 semantic subset, U-frame and command activation/deactivation correlation (a repeated U-frame exchange in one flow is `identifier_reuse`: U-frames carry no identifier), stateful APCI depth session | Wire observations only; no controlled-station execution proof or TLS |
 | [s7](S7_FIELDS.md) | TCP | TPKT/COTP, setup and variable operations with item ranges | History continues segmented data |
@@ -106,8 +106,8 @@ and normative all-variation conformance are not claimed.
 | [opcua_tcp](OPCUA_FIELDS.md) | TCP | Transport, channel and selected unsecured services at depth | Explicit context required for services |
 | [melsec_3e](INDUSTRIAL_FIELDS.md) | TCP | Binary 3E batch and random access | No ASCII or 4E |
 | c37118 | TCP | Synchrophasor frame envelope, version and CRC | No complete configuration/data phasor interpretation |
-| ethercat | EtherType 0x88a4 | Datagram header/length and working-counter envelope | No process image/device state |
-| profinet_rt | EtherType 0x8892 | Constrained cyclic RT identifier/status metadata | No full DCP/acyclic/IRT/device model |
+| [ethercat](FIELDBUS_FIELDS.md) | EtherType 0x88a4 | Ordered commands, addressing, flags, IRQ and working counters | No process image or device state |
+| [profinet_rt](FIELDBUS_FIELDS.md) | EtherType 0x8892 | Cyclic status, DCP discovery, selectors, parameters and control responses | No complete IRT, configuration or device model |
 | powerlink | EtherType 0x88ab | Minimal message-type/node envelope | Metadata only; no complete cyclic/control payload validation |
 | [lldp](MQTT_LLDP.md) | EtherType 0x88cc | Mandatory TLVs, names, capabilities and management addresses | No topology inference |
 | stp | 802.3 LLC | Config/TCN/RSTP bounded BPDU fields | No MSTP or bridge topology/state simulation |

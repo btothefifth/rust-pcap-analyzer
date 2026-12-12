@@ -5,34 +5,10 @@ use pcap_evidence_core::json::Json;
 use pcap_evidence_protocols::dns;
 pub use pcap_evidence_protocols::dns::decode_name as dns_name;
 
-fn need(b: &[u8], n: usize, field: &'static str) -> Result<()> {
-    if b.len() < n {
-        Err(malformed(field, "truncated structure"))
-    } else {
-        Ok(())
-    }
-}
 pub(crate) fn be16(b: &[u8], p: usize) -> u16 {
     u16::from_be_bytes([b[p], b[p + 1]])
 }
-fn le16(b: &[u8], p: usize) -> u16 {
-    u16::from_le_bytes([b[p], b[p + 1]])
-}
-fn le32(b: &[u8], p: usize) -> u32 {
-    u32::from_le_bytes([b[p], b[p + 1], b[p + 2], b[p + 3]])
-}
-fn le64(b: &[u8], p: usize) -> u64 {
-    u64::from_le_bytes([
-        b[p],
-        b[p + 1],
-        b[p + 2],
-        b[p + 3],
-        b[p + 4],
-        b[p + 5],
-        b[p + 6],
-        b[p + 7],
-    ])
-}
+
 #[derive(Clone, Debug)]
 pub struct DnsQuestion {
     pub name: String,
@@ -123,29 +99,7 @@ pub fn tls_server_hello(b: &[u8]) -> Result<Json> {
     pcap_evidence_protocols::tls::server_hello(b).map(|hello| hello.json())
 }
 
+/// One Direct TCP payload, excluding its four-byte transport prefix.
 pub fn smb2(b: &[u8]) -> Result<Json> {
-    need(b, 4, "smb")?;
-    if b[..4] == [0xfd, b'S', b'M', b'B'] || b[..4] == [0xfc, b'S', b'M', b'B'] {
-        return Ok(Json::object([
-            ("scope", "transform_header_only".into()),
-            ("decrypted_or_decompressed", false.into()),
-        ]));
-    }
-    need(b, 64, "smb2_header")?;
-    if b[..4] != [0xfe, b'S', b'M', b'B'] || le16(b, 4) != 64 {
-        return Err(malformed("smb2", "bad signature/header size"));
-    }
-    let next = le32(b, 20) as usize;
-    if next != 0 && (next < 64 || next % 8 != 0 || next > b.len()) {
-        return Err(malformed("smb2", "invalid next-command offset"));
-    }
-    Ok(Json::object([
-        ("command", le16(b, 12).into()),
-        ("flags", le32(b, 16).into()),
-        ("message_id", le64(b, 24).to_string().into()),
-        ("session_id", le64(b, 40).to_string().into()),
-        ("next_command_offset", le32(b, 20).into()),
-        ("compound_tail_decoded", false.into()),
-        ("scope", "first_smb2_header_only".into()),
-    ]))
+    pcap_evidence_protocols::smb2::decode(b).map(|message| message.json())
 }

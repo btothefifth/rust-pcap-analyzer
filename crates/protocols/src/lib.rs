@@ -36,6 +36,7 @@ pub mod ntp;
 pub mod opcua;
 pub mod quic;
 pub mod registry;
+pub mod smb2;
 pub mod stp;
 pub mod tls;
 pub mod transaction;

@@ -18,9 +18,9 @@ use pcap_evidence_protocols::{
     dns, http,
     iec104::{self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Iec104Message},
     modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
-    tls,
+    smb2, tls,
     transaction::{self, Budget, Competitor, Input, Verdict},
-    Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProbeTransport, ProtocolId,
+    Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProtocolId,
 };
 use std::collections::BTreeMap;
 
@@ -66,8 +66,6 @@ impl ProtocolDetector for Builtin {
         self.name()
     }
     fn detect(&self, i: &ProbeInput<'_>) -> ProbeResult {
-        let b = i.prefix;
-        let tcp = i.transport == ProbeTransport::Tcp;
         match self.0 {
             Kind::Dnp3 => ProtocolId::Dnp3.detect(i),
             Kind::Modbus => ProtocolId::Modbus.detect(i),
@@ -79,16 +77,7 @@ impl ProtocolDetector for Builtin {
             Kind::Quic => pcap_evidence_protocols::quic::probe(i),
             Kind::Dhcp => pcap_evidence_protocols::dhcp::probe_v4(i),
             Kind::Dhcpv6 => pcap_evidence_protocols::dhcp::probe_v6(i),
-            Kind::Smb => {
-                if !tcp || b.len() < 8 || b[0] != 0 {
-                    return ProbeResult::NoMatch;
-                }
-                if [0xfe, 0xfd, 0xfc].contains(&b[4]) && b[5..8] == *b"SMB" {
-                    ProbeResult::structural("smb2", 8)
-                } else {
-                    ProbeResult::NoMatch
-                }
-            }
+            Kind::Smb => smb2::probe(i),
         }
     }
 }
@@ -629,19 +618,26 @@ impl Framer {
             let b = &self.buffer.data()[p..];
             let mut tls_header = None;
             let (header, n): (usize, usize) = match self.kind {
-                Kind::Dns => match dns::TcpFramer.frame(b) {
-                    Framing::NeedMore { .. } if b.len() < dns::TCP_PREFIX => break,
-                    Framing::Invalid(error) => {
-                        let tail = self.buffer.slice(p..self.buffer.len())?;
-                        out.error_issue("dns", &error, &tail)?;
-                        p = self.buffer.len();
-                        break;
+                Kind::Dns | Kind::Smb => {
+                    let (frame, prefix) = if matches!(self.kind, Kind::Dns) {
+                        (dns::TcpFramer.frame(b), dns::TCP_PREFIX)
+                    } else {
+                        (smb2::TcpFramer.frame(b), smb2::TCP_PREFIX)
+                    };
+                    match frame {
+                        Framing::NeedMore { .. } if b.len() < prefix => break,
+                        Framing::Invalid(error) => {
+                            let tail = self.buffer.slice(p..self.buffer.len())?;
+                            out.error_issue(self.kind.name(), &error, &tail)?;
+                            p = self.buffer.len();
+                            break;
+                        }
+                        Framing::NeedMore {
+                            minimum_total: length,
+                        }
+                        | Framing::Unit { length } => (prefix, length - prefix),
                     }
-                    Framing::NeedMore {
-                        minimum_total: length,
-                    }
-                    | Framing::Unit { length } => (dns::TCP_PREFIX, length - dns::TCP_PREFIX),
-                },
+                }
                 Kind::Modbus => match mbap::frame(b) {
                     Framing::NeedMore { .. } if b.len() < mbap::HEADER_LEN => break,
                     Framing::Invalid(_) => return Err(malformed("modbus", "invalid MBAP framing")),
@@ -673,17 +669,6 @@ impl Framer {
                             break;
                         }
                     }
-                }
-                Kind::Smb => {
-                    if b.len() < 4 {
-                        break;
-                    }
-                    if b[0] != 0 {
-                        return Err(malformed("smb", "non-session-message NBSS type"));
-                    }
-                    let n =
-                        (usize::from(b[1]) << 16) | (usize::from(b[2]) << 8) | usize::from(b[3]);
-                    (4, n)
                 }
                 _ => return Err(malformed("framer", "invalid kind")),
             };
@@ -733,16 +718,15 @@ impl Framer {
                         emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
                     }
                 }
-                (Kind::Smb, _) => {
-                    out.message(
-                        "smb2",
-                        &raw,
-                        range,
-                        protocols::smb2(raw.data())?,
-                        None,
-                        true,
-                    )?;
-                }
+                (Kind::Smb, _) => match protocols::smb2(raw.data()) {
+                    Ok(message) => {
+                        out.message("smb2", &raw, range, message, None, true)?;
+                    }
+                    Err(error) if error.code == crate::ErrorCode::ProtocolFraming => {
+                        out.error_issue("smb2", &error, &raw)?;
+                    }
+                    Err(error) => return Err(error),
+                },
                 (Kind::Tls, Some(record)) => {
                     out.message(
                         "tls",
@@ -1139,6 +1123,7 @@ fn iec104_close_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pcap_evidence_protocols::ProbeTransport;
 
     fn is_http(bytes: &[u8]) -> Option<bool> {
         match http::probe(&ProbeInput {

@@ -412,12 +412,51 @@ pub(crate) fn oid_bounded(b: &[u8], byte_limit: usize) -> Result<Vec<u64>> {
     out.extend(values);
     Ok(out)
 }
+/// A leading zero can carry the sign bit of an eight-octet unsigned value.
+pub(crate) fn mms_unsigned_bytes(raw: &[u8]) -> &[u8] {
+    match raw {
+        [0, value @ ..] if value.len() == 8 => value,
+        _ => raw,
+    }
+}
+
+/// Split an MMS bit string only when the count and trailing padding agree.
+pub(crate) fn mms_bit_string(raw: &[u8]) -> Option<(u8, &[u8])> {
+    let (&unused, bytes) = raw.split_first()?;
+    if unused > 7 || (unused != 0 && bytes.last().is_none_or(|v| v & ((1 << unused) - 1) != 0)) {
+        return None;
+    }
+    Some((unused, bytes))
+}
+
 /// Preserve a typed MMS Data tree. Context tags are interpreted only at this
 /// schema boundary; floats remain raw IEEE encodings, time quality stays raw.
 pub fn mms_data(e: &Element, b: &[u8], l: &Limits) -> Result<Json> {
-    fn visit(e: &Element, b: &[u8], depth: usize, l: &Limits) -> Result<Json> {
+    mms_data_at(e, b, l, 0, &|_| None)
+}
+
+/// Project body-relative BER elements in the enclosing APDU. A protocol may
+/// substitute an opaque observation for an unsupported choice at any depth.
+pub(crate) fn mms_data_at(
+    e: &Element,
+    b: &[u8],
+    l: &Limits,
+    origin: usize,
+    opaque: &dyn Fn(&Element) -> Option<Json>,
+) -> Result<Json> {
+    fn visit(
+        e: &Element,
+        b: &[u8],
+        depth: usize,
+        l: &Limits,
+        origin: usize,
+        opaque: &dyn Fn(&Element) -> Option<Json>,
+    ) -> Result<Json> {
         if depth >= l.depth {
             return Err(Error::limit("mms_data_depth"));
+        }
+        if let Some(summary) = opaque(e) {
+            return Ok(summary);
         }
         let raw = &b[e.content.clone()];
         let (kind, value) = if e.class != 2 {
@@ -429,39 +468,29 @@ pub fn mms_data(e: &Element, b: &[u8], l: &Limits) -> Result<Json> {
                     Json::array(
                         e.children
                             .iter()
-                            .map(|c| visit(c, b, depth + 1, l))
+                            .map(|c| visit(c, b, depth + 1, l, origin, opaque))
                             .collect::<Result<Vec<_>>>()?,
                     ),
                 ),
                 3 if !e.constructed && raw.len() == 1 => ("boolean", (raw[0] != 0).into()),
                 4 if !e.constructed && !raw.is_empty() => {
-                    let unused = raw[0];
-                    if unused > 7
-                        || (raw.len() == 1 && unused != 0)
-                        || raw
-                            .last()
-                            .is_some_and(|v| unused != 0 && v & ((1 << unused) - 1) != 0)
-                    {
-                        return Err(bad(
+                    let (unused, bytes) = mms_bit_string(raw).ok_or_else(|| {
+                        bad(
                             "mms_bit_string",
-                            e.content.start,
+                            origin + e.content.start,
                             "invalid unused bits",
-                        ));
-                    }
+                        )
+                    })?;
                     (
                         "bit_string",
-                        Json::object([("unused", unused.into()), ("hex", hex(&raw[1..]))]),
+                        Json::object([("unused", unused.into()), ("hex", hex(bytes))]),
                     )
                 }
                 5 if !e.constructed && raw.len() <= 8 && !raw.is_empty() => {
                     ("integer", signed(raw, false)?.to_string().into())
                 }
                 6 if !e.constructed && raw.len() <= 9 && !raw.is_empty() => {
-                    let value = if raw.len() == 9 && raw[0] == 0 {
-                        uint(&raw[1..], false)?
-                    } else {
-                        uint(raw, false)?
-                    };
+                    let value = uint(mms_unsigned_bytes(raw), false)?;
                     ("unsigned", value.to_string().into())
                 }
                 7 if !e.constructed => ("floating_point_encoding", hex(raw)),
@@ -475,9 +504,9 @@ pub fn mms_data(e: &Element, b: &[u8], l: &Limits) -> Result<Json> {
         Ok(Json::object([
             ("kind", kind.into()),
             ("value", value),
-            ("start", e.header.start.to_string().into()),
-            ("end", e.end.to_string().into()),
+            ("start", Json::int(origin + e.header.start)),
+            ("end", Json::int(origin + e.end)),
         ]))
     }
-    visit(e, b, 0, l)
+    visit(e, b, 0, l, origin, opaque)
 }

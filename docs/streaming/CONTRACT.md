@@ -321,7 +321,7 @@ in-process Rust; it is NOT a plugin sandbox.
 
 The stream engine has plugins the snapshot report lacks
 ([HTTP/1](HTTP.md), [TLS](TLS.md), [DNS](DNS.md),
-[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and SMB2); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
+[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
 plugin has no snapshot counterpart, and neither has a protocol issue it raises. The
 HTTP/1 detector accepts a status line or a request line that ends in `HTTP/1.0` or
 `HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP. A

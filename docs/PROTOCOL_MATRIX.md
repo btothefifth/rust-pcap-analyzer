@@ -46,7 +46,7 @@ registries disagree, and rewrites it with `UPDATE_PROTOCOL_MATRIX=1`.
 | `pop3` | product | tcp | no | no | `extensions` |
 | `imap` | product | tcp | no | no | `extensions` |
 | `telnet` | product | tcp | no | no | `extensions` |
-| `sip` | product | tcp | no | no | `extensions` |
+| `sip` | product | tcp, udp | no | no | `extensions` |
 | `rtp` | product | udp | no | no | `extensions` |
 | `pptp` | product | tcp | no | no | `extensions` |
 | `bacnet_ip` | product | udp | `bacnet_ip` | no | `industrial` |

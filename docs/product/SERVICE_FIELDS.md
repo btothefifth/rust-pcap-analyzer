@@ -11,7 +11,8 @@ treat an object as a scalar.
   structured fields for [BACnet](BACNET_FIELDS.md),
   [EtherNet/IP and CIP](CIP_FIELDS.md), [S7](S7_FIELDS.md),
   [SNMP](SNMP_FIELDS.md), [NetFlow v9 and IPFIX](FLOW_FIELDS.md),
-  and [MQTT and LLDP](MQTT_LLDP.md). For example, current CIP symbolic
+  [EtherCAT and PROFINET](FIELDBUS_FIELDS.md), [GOOSE and sampled values](IEC61850_FIELDS.md),
+  [MQTT and LLDP](MQTT_LLDP.md), [SIP](SIP.md), and [RTP and RTCP](RTP_FIELDS.md). For example, current CIP symbolic
   segments report their lengths and digests. A reader expecting symbol
   bytes must update its projection.
 
@@ -40,3 +41,36 @@ The [protocol matrix](../PROTOCOL_MATRIX.md) records decoder availability.
 Neither a registry entry nor a successful regression fixture certifies
 a protocol edition. Connected CIP still needs a binding, and BACnet segment
 assembly does not establish a complete device model.
+
+## Compare decoded fields
+
+Build the workspace and run the comparison from the repository root.
+The optional reference reader is TShark. The comparison was exercised
+with version 4.6.4 on Linux.
+
+```sh
+cargo build --offline --locked --workspace --bins
+mkdir -p out
+python3 -B -m scripts.compare_protocols --product target/debug/pcap-product --scratch out
+```
+
+Each test gives the same generated capture to both readers. The harness
+verifies the product event chain, packet count and source digest, checks
+the expected message frames and compares the selected fields. One field
+in one frame counts once, including a repeated list in wire order or a
+string represented by its length and digest. A missing expected value
+fails the run. Binary hashes, capture hashes and any forced TShark dispatch
+rules appear in the JSON result. Forcing dispatch checks the values only,
+leaving automatic detection in the reference reader untested.
+
+| Profile group | Compared frame and field pairs |
+| --- | ---: |
+| NTP, DHCPv4, DHCPv6, QUIC | 26 |
+| BACnet/IP, EtherNet/IP with CIP, OPC UA TCP | 174 |
+| SIP, MQTT, SMB2, RTP with RTCP, LLDP | 47 |
+| GOOSE, sampled values, PROFINET DCP, EtherCAT | 32 |
+
+The [source of the comparisons](../../scripts/compare_protocols.py) lists
+the profiles. It runs separately from the portable acceptance suite, which
+exercises the same product projections without requiring TShark. Decoder
+agreement on these fields cannot establish full standards conformance.

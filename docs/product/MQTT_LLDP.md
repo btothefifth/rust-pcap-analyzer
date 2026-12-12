@@ -14,19 +14,49 @@ On TCP 1883 a validated packet can also select the reader midstream. A
 PUBLISH crossing the probe budget can qualify by its fixed header, complete
 topic and any required packet identifier.
 
-Each direction tracks its own observed version from CONNECT or CONNACK.
-Without that evidence the reader retains the common fields and identifies
-version-dependent tails as opaque. It checks the fixed flags and minimal
-Remaining Length encoding and uses the declared end to separate coalesced
-packets. It reports packet types, keepalive, selected flags, QoS, identifiers,
-topic lengths and digests, subscription options and selected reply codes.
-A subscription list contains at most 128 entries. Application content,
-user names and passwords are omitted from these fields. The recording
-still contains all captured bytes.
+Each direction tracks its own version and sender role from CONNECT or
+CONNACK. A gap clears that evidence. Without a version, the reader leaves
+ambiguous PUBLISH and subscription tails opaque. It checks fixed flags and
+minimal Remaining Length encoding and uses the declared end to separate
+coalesced packets. It reports packet types, keepalive, selected flags, QoS,
+identifiers, topic lengths and digests, subscription options and selected
+reply codes. A subscription list contains at most 128 entries.
+When the sender is known, control packets and reason codes must agree
+with that direction. For AUTH, an omitted reason implies success and
+therefore a server sender. No field is invented for the omitted octet.
+An explicit AUTH property block must include Authentication Method.
+Shared subscription filters need a nonempty group without wildcards,
+a nonempty filter and No Local set to zero. Server Reference is checked
+against the redirect reasons in CONNACK and DISCONNECT.
 
-The parser bounds v5 property blocks by their encoded lengths. It does
-not resolve broker topic aliases, track deliveries or subscription state,
-interpret encrypted sessions or claim operational effects.
+### MQTT 5.0 properties
+
+The reader recognizes the 27 property identifiers in Table 2-4 of the
+[OASIS standard](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html).
+It checks each block against its declared length, packet context, wire types,
+integer ranges, UTF-8 rules and duplicate restrictions. A CONNECT packet
+can have a separate Will block after the client identifier. Each block
+admits at most 128 properties. User properties can repeat. Subscription
+identifiers can repeat only on server PUBLISH packets.
+
+`fields.mqtt_properties` and `fields.mqtt_will_properties` preserve wire
+order. Each entry gives the numeric `id`, property `name`, wire `type`,
+message-relative `start` and exclusive `end` of the identifier and value,
+and a numeric `value` for integers. Other values are null. The array range
+includes the length prefix. The `property_bytes` and `will_property_bytes`
+counts exclude it. An encoded zero length yields an empty array. A packet
+that omits the property block has no corresponding field.
+
+An empty PUBLISH topic needs an observed v5 layout and a nonzero Topic
+Alias in that packet. The issue `topic_alias_not_resolved` leaves the
+mapping open. The reader does not check negotiated limits across directions,
+verify authentication exchanges, validate payload formats, track deliveries
+or subscriptions, interpret encrypted sessions or establish device effects.
+
+The fields omit property text and binary contents, including authentication
+material, user property pairs and correlation data. They also omit client
+identifiers, user names, passwords and application content. Lengths and
+source ranges remain visible. The recording retains all captured bytes.
 
 ## LLDP
 

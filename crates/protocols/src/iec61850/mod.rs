@@ -28,3 +28,17 @@ pub fn header(b: &[u8]) -> Option<Header> {
         reserved: [be16(4), be16(6)],
     })
 }
+
+mod schema;
+#[cfg(test)]
+mod tests;
+
+impl Header {
+    fn simulated(self) -> bool {
+        self.reserved[0] & 0x8000 != 0
+    }
+
+    fn has_extension(self) -> bool {
+        self.reserved[0] & 0x7fff != 0 || self.reserved[1] != 0
+    }
+}

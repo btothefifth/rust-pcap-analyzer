@@ -32,7 +32,7 @@ the [BGP contracts](product/BGP_COMPLETION.md).
 | QUIC | https://www.rfc-editor.org/rfc/rfc9000 | Long invariant headers only |
 | DHCPv4, DHCPv6 | https://www.rfc-editor.org/rfc/rfc2131, https://www.rfc-editor.org/rfc/rfc8415 | Message metadata; the upstream Wireshark `dhcp.pcap` fixture is pinned by hash in `corpus/manifest.json` and not redistributed |
 | SCTP | https://www.rfc-editor.org/rfc/rfc9260 | No association or stream reassembly |
-| SMB2 | https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/ | First-header metadata only |
+| SMB2 | https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/ | Direct TCP, compound headers, NEGOTIATE metadata and opaque transforms |
 
 The per-family specification URLs of the product decoders are in
 `crates/product/research/catalog.json`.

@@ -33,6 +33,7 @@ fn framers() -> Vec<(&'static str, Framer)> {
         ("tftp", it::tftp),
         ("telnet", it::telnet),
         ("sip", it::sip),
+        ("sip_datagram", it::sip_datagram),
         ("rtp", it::rtp),
         ("pptp", it::pptp),
         ("bacnet_ip", bacnet::frame::bacnet_ip),

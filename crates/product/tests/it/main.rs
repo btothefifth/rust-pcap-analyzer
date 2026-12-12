@@ -41,6 +41,8 @@ mod dnp3_workflow;
 mod dns_fields;
 mod exit_status;
 mod extensions;
+#[cfg(feature = "industrial-full")]
+mod fieldbus_fields;
 #[cfg(feature = "standard")]
 mod flow_fields;
 mod framing;
@@ -52,6 +54,8 @@ mod link_hook;
 mod lldp_fields;
 #[cfg(feature = "extensions")]
 mod mqtt_fields;
+#[cfg(feature = "extensions")]
+mod mqtt_properties;
 #[cfg(feature = "industrial-full")]
 mod opcua_fields;
 #[cfg(feature = "industrial-full")]
@@ -62,9 +66,13 @@ mod protocol_matrix;
 mod refusal;
 mod rendered_claims;
 mod research_properties;
+#[cfg(feature = "extensions")]
+mod rtp_fields;
 #[cfg(feature = "industrial-full")]
 mod s7_fields;
 mod service_fields;
+#[cfg(feature = "extensions")]
+mod sip_fields;
 #[cfg(feature = "extensions")]
 mod snmp_fields;
 mod source_budget;

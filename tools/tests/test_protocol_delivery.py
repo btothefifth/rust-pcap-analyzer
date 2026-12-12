@@ -8,7 +8,10 @@ import unittest
 from pathlib import Path
 
 from scripts.check_schemas import BY_DECODER, SCHEMAS
+from scripts.compare_protocols import CASES
 from scripts.product_fixtures import packet, pcap
+from scripts.wire_comparison import compare_field
+from tools.desktop.investigation.common import Problem
 from tools.evidence.containers import Reader
 from tools.evidence.index import ChainReader
 from tools.product.tlv import events
@@ -31,6 +34,28 @@ NETWORK = {
     "icmpv6",
     "sctp",
 }
+
+
+class ReferenceValues(unittest.TestCase):
+    def test_repeated_values_need_all_occurrences_in_order(self):
+        field = "mqtt.prop_number"
+        compare_field(4, field, [60, 16], "60,0x10")
+        for actual, rendered in [
+            ([], ""),
+            ([60, 16], "60,,16"),
+            ([60, 16], "16,60"),
+            ([60, 16], "60"),
+        ]:
+            with self.subTest(rendered=rendered), self.assertRaises(Problem):
+                compare_field(4, field, actual, rendered)
+
+    def test_digest_and_utf8_octet_count_must_both_match(self):
+        text = "café"
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        compare_field(4, "name", (5, digest), text)
+        for value in [(4, digest), (5, "0" * 64)]:
+            with self.subTest(value=value), self.assertRaises(Problem):
+                compare_field(4, "name", value, text)
 
 
 class ProtocolDelivery(unittest.TestCase):
@@ -75,7 +100,7 @@ class ProtocolDelivery(unittest.TestCase):
             version = data.get("decoder_version")
             if version in self.validators:
                 self.assertEqual(self.validators[version].errors(data), [])
-            if event["kind"] == "protocol.message":
+            if event["kind"] == "protocol.message" or event["protocol"] in NETWORK:
                 self.witness(packets, event)
         return nd
 
@@ -116,6 +141,35 @@ class ProtocolDelivery(unittest.TestCase):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "frames.pcap"
         path.write_bytes(pcap(frames))
         return self.analyze(path)
+
+    def test_reference_capture_projections(self):
+        expected = {
+            "goose": (1, "goose.timeAllowedtoLive", 1000),
+            "sampled_values": (1, "sv.confRev", 1),
+            "ethercat": (1, "ecat.idx", 53),
+            "profinet_rt": (2, "pn_rt.frame_id", 65278),
+            "bacnet_ip": (6, "bacapp.property_identifier", [85, 85, 76]),
+            "enip_cip": (10, "cip.service", 14),
+            "opcua_tcp": (
+                4,
+                "opcua.transport.suri",
+                (
+                    len(b"urn:example.invalid:West"),
+                    hashlib.sha256(b"urn:example.invalid:West").hexdigest(),
+                ),
+            ),
+            "lldp": (1, "lldp.tlv.type", [1, 2, 3, 5, 7, 8, 0]),
+            "sip": (2, "sip.CSeq.method", "OPTIONS"),
+            "mqtt": (4, "mqtt.prop_number", [60, 16]),
+            "smb2": (4, "smb2.dialect", [0x0202, 0x0210]),
+            "rtp": (2, "rtcp.pt", [200, 202]),
+        }
+        self.assertEqual(set(expected), set(CASES))
+        for name, case in CASES.items():
+            with self.subTest(name=name):
+                rows = case.project_events(self.synthetic(case.packets()), name)
+                frame, key, value = expected[name]
+                self.assertEqual(rows[frame][key], value)
 
     def test_dns_same_answer_over_udp_and_reordered_tcp(self):
         answer = bytes.fromhex(
@@ -166,3 +220,37 @@ class ProtocolDelivery(unittest.TestCase):
         self.assertEqual({e["protocol"] for e in messages}, {"dns", "tftp"})
         for e in messages:
             self.assertEqual(e["status"], "ambiguous")
+
+    def test_full_datagram_padding_can_exclude_rtp_without_testing_a_clipped_tail(self):
+        question = bytes.fromhex(
+            "a001 0100 0001 0000 0000 0001 0161 00 0001 0001 00 0029 04d0 00000000 0000"
+        )
+        media = bytes.fromhex("a0 60 0011 00000001 12345678")
+        for wire, expected in [
+            (question, False),
+            (media + bytes(4512) + bytes([1]), True),
+            (media + bytes([1]), True),
+        ]:
+            result = self.synthetic([packet(wire, "udp")])
+            (detection,) = [e["data"] for e in result if e["kind"] == "protocol.detection"]
+            if not expected:
+                self.assertIn("dns", detection["selected"])
+            self.assertEqual("rtp" in detection["selected"], expected)
+            self.assertEqual(
+                any(e["kind"] == "protocol.message" and e["protocol"] == "rtp" for e in result),
+                expected,
+            )
+
+    def test_dcp_selectors_and_identify_blocks_have_typed_link_evidence(self):
+        ethernet = bytes.fromhex("010ecf000000 020000000001 8892")
+        get = bytes.fromhex("fefd 0300 01020304 0000 0006 0102 0202 0203")
+        identify = bytes.fromhex("fefe 0500 01020304 0020 0004 ffff 0000")
+        result = self.synthetic([ethernet + get, ethernet + identify])
+        records = [
+            e["data"]["fields"]
+            for e in result
+            if e["kind"] == "network.observed" and e["protocol"] == "profinet_rt"
+        ]
+        self.assertEqual(len(records), 2)
+        self.assertEqual(len(records[0]["dcp_selectors"]), 3)
+        self.assertEqual(records[1]["dcp_blocks"][0]["name"], "all")

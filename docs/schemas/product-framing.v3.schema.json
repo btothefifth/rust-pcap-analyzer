@@ -25,7 +25,13 @@
         "lldp",
         "mqtt",
         "ipfix",
-        "netflow9"
+        "netflow9",
+        "sip",
+        "rtp",
+        "ethercat",
+        "profinet_rt",
+        "goose",
+        "sampled_values"
       ]
     },
     "decoder_version": {
@@ -157,6 +163,264 @@
               "end"
             ]
           }
+        },
+        "mqtt_properties": {
+          "$ref": "#/$defs/mqtt_properties"
+        },
+        "mqtt_will_properties": {
+          "$ref": "#/$defs/mqtt_properties"
+        },
+        "rtp_csrcs": {
+          "type": "array",
+          "maxItems": 15,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "source_id"
+            ]
+          }
+        },
+        "rtp_extension_elements": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "value_start",
+              "end",
+              "id",
+              "length"
+            ]
+          }
+        },
+        "rtcp_packets": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "body_end",
+              "kind",
+              "packet_type",
+              "length_words_minus_one",
+              "padding_bytes"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "sr",
+                  "rr",
+                  "sdes",
+                  "bye",
+                  "app"
+                ]
+              },
+              "packet_type": {
+                "type": "integer",
+                "minimum": 200,
+                "maximum": 204
+              },
+              "report_blocks": {
+                "type": "array",
+                "maxItems": 31,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "source_ssrc",
+                    "fraction_lost",
+                    "cumulative_packets_lost",
+                    "extended_highest_sequence",
+                    "interarrival_jitter",
+                    "last_sr",
+                    "delay_since_last_sr"
+                  ],
+                  "properties": {
+                    "cumulative_packets_lost": {
+                      "$ref": "#/$defs/dec"
+                    },
+                    "fraction_lost": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                }
+              },
+              "chunks": {
+                "type": "array",
+                "maxItems": 31,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "source_id",
+                    "item_count",
+                    "cname_present"
+                  ]
+                }
+              },
+              "sources": {
+                "type": "array",
+                "maxItems": 31,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "start",
+                    "end",
+                    "source_id"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "ethercat_datagrams": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "command",
+              "index",
+              "data_length",
+              "working_counter",
+              "device_process_state_verified"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "device_process_state_verified": {
+                "const": false
+              }
+            }
+          }
+        },
+        "dcp_blocks": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "option",
+              "suboption",
+              "block_length",
+              "device_effect_established"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "device_effect_established": {
+                "const": false
+              }
+            }
+          }
+        },
+        "dcp_selectors": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "start",
+              "end",
+              "field_ranges",
+              "option",
+              "suboption",
+              "device_effect_established"
+            ],
+            "properties": {
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "field_ranges": {
+                "$ref": "#/$defs/frame_ranges"
+              },
+              "device_effect_established": {
+                "const": false
+              }
+            }
+          }
+        },
+        "iec61850_fields": {
+          "type": "array",
+          "maxItems": 1023,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "class",
+              "tag",
+              "constructed",
+              "start",
+              "end",
+              "value_start",
+              "value_end",
+              "value"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "class": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3
+              },
+              "tag": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 30
+              },
+              "constructed": {
+                "type": "boolean"
+              },
+              "start": {
+                "$ref": "#/$defs/dec"
+              },
+              "end": {
+                "$ref": "#/$defs/dec"
+              },
+              "value_start": {
+                "$ref": "#/$defs/dec"
+              },
+              "value_end": {
+                "$ref": "#/$defs/dec"
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": {
@@ -204,6 +468,105 @@
       "$comment": "A 64-bit or wider integer (u64, i64, usize, i128): a decimal string.",
       "type": "string",
       "pattern": "^-?[0-9]+$"
+    },
+    "mqtt_properties": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "start",
+          "end",
+          "value"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 42
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "byte",
+              "two_byte_integer",
+              "four_byte_integer",
+              "variable_byte_integer",
+              "utf8_string",
+              "binary_data",
+              "utf8_string_pair"
+            ]
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          },
+          "end": {
+            "$ref": "#/$defs/dec"
+          },
+          "value": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        },
+        "if": {
+          "properties": {
+            "type": {
+              "enum": [
+                "utf8_string",
+                "utf8_string_pair",
+                "binary_data"
+              ]
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "value": {
+              "type": "null"
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "value": {
+              "type": "integer"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "frame_ranges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "start": {
+            "$ref": "#/$defs/dec"
+          },
+          "end": {
+            "$ref": "#/$defs/dec"
+          }
+        },
+        "additionalProperties": false
+      }
     }
   }
 }
