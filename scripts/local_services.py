@@ -28,7 +28,6 @@ SERVICE_OPTIONS = {
         9200,
         [
             "--memory=1600m",
-            "--tmpfs=/usr/share/opensearch/data:size=380m,mode=1777",
             "-e",
             "discovery.type=single-node",
             "-e",
@@ -46,7 +45,6 @@ SERVICE_OPTIONS = {
         8333,
         [
             "--memory=700m",
-            "--tmpfs=/data:size=250m",
             "--entrypoint=weed",
             SEAWEED,
             "server",
@@ -111,8 +109,30 @@ class Loopback:
 
 
 @contextmanager
-def service(name):
+def data_volume(restart):
+    """Keep a private data directory across two disposable containers."""
+    if not restart:
+        yield None
+        return
+    volume = checked(podman("volume", "create"))
+    try:
+        yield volume
+    finally:
+        podman("volume", "rm", volume)
+
+
+@contextmanager
+def service(name, volume=None):
     port, command = SERVICE_OPTIONS[name]
+    directory, options = {
+        "search": ("/usr/share/opensearch/data", "size=380m,mode=1777"),
+        "storage": ("/data", "size=250m"),
+    }[name]
+    mount = (
+        f"--tmpfs={directory}:{options}"
+        if volume is None
+        else f"--volume={checked(volume)}:{directory}:U"
+    )
     image = IMAGES[name]
     actual = podman("image", "inspect", "--format", "{{.Digest}}", image)
     require(actual == image.split("@")[1], "image_digest", name)
@@ -128,6 +148,7 @@ def service(name):
         f"127.0.0.1::{port}",
         "--pids-limit=640",
         "--log-opt=max-size=5mb",
+        mount,
         *command,
     )
     checked(container)
