@@ -206,7 +206,7 @@ pub struct SessionFilter {
     pub transport: Option<String>,
 }
 impl SessionFilter {
-    fn matches(&self, s: &Session) -> bool {
+    pub(crate) fn matches(&self, s: &Session) -> bool {
         self.session.as_ref().is_none_or(|id| *id == s.identity)
             && self.member.is_none_or(|n| s.members.contains(&n))
             && (!self.open || s.open)

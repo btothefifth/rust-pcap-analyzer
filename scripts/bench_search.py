@@ -34,7 +34,7 @@ def generate(root, sources):
     return digest.hex(), path.stat().st_size
 
 
-def trial(root, sources, binaries, reverse):
+def trial(root, sources, binaries, reverse, batch_size=None):
     digest, size = generate(root, sources)
     args = [root / "chain.json", root / "ledger", root / "catalog"]
     view, _ = run(root, [binaries[0], "ingest", *args, root, *PROFILE])
@@ -50,7 +50,15 @@ def trial(root, sources, binaries, reverse):
         if int(hit["frame_count"]) != 9 or hit not in view["sessions"]:
             raise ValueError("incorrect pinned TCP result")
         samples[str(binaries[index])] = sample
-    if len({s["output_sha256"] for s in samples.values()}) != 1:
+    if batch_size:
+        command = [binaries[-1], "query", *args, *pin, *PROFILE, "--transport", "tcp"]
+        results, sample = run(
+            root, command + ["--next-query", "--transport", "tcp"] * (batch_size - 1), lines=True
+        )
+        if results != [query] * batch_size:
+            raise ValueError("prepared search differs from fresh search")
+        samples["batch"] = sample
+    if len({samples[str(bin_path)]["output_sha256"] for bin_path in binaries}) != 1:
         raise ValueError("search results disagree")
     return dict(source_sha256=digest, source_bytes=size, samples=samples)
 
@@ -59,6 +67,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--bin", type=Path, default=Path("target/release"))
+    parser.add_argument("--batch-size", type=int, choices=range(2, 65), metavar="2..64")
     parser.add_argument("--baseline", type=Path, help="optional comparison pcap-search executable")
     parser.add_argument("--external-bytes", type=int, required=True)
     args = parser.parse_args()
@@ -76,13 +85,13 @@ def main():
         trials = []
         for i in range(8):
             with tempfile.TemporaryDirectory(dir=args.scratch) as folder:
-                trials.append(trial(Path(folder), sources, binaries, bool(i % 2)))
+                trials.append(trial(Path(folder), sources, binaries, bool(i % 2), args.batch_size))
         medians = {
             name: {
                 key: statistics.median(t["samples"][name][key] for t in trials)
                 for key in ("elapsed_ns", "user_seconds", "system_seconds", "logical_bytes")
             }
-            for name in hashes
+            for name in trials[0]["samples"]
         }
         print(
             json.dumps(
@@ -91,6 +100,7 @@ def main():
                     packets=UDP_PACKETS + 9,
                     binaries=hashes,
                     profile=PROFILE,
+                    batch_size=args.batch_size,
                     medians=medians,
                     trials=trials,
                 )

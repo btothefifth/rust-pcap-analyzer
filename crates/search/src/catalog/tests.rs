@@ -501,6 +501,10 @@ fn one_matching_session_does_not_discount_other_members_or_documents() {
     for pin in [None, Some(view.pin), Some(compacted)] {
         let one = open(4).query_matching(pin, &filter).unwrap().unwrap();
         assert_eq!(one.sessions, view.sessions[1..]);
+        let prepared = open(4).prepare(pin).unwrap().unwrap();
+        assert!(prepared.matching(&filter).eq(one.sessions.iter()));
+        let error = open(3).prepare(pin).unwrap_err();
+        assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
         let error = open(3).query_matching(pin, &filter).unwrap_err();
         assert_eq!(error.code, pcap_evidence_core::ErrorCode::LimitExceeded);
     }

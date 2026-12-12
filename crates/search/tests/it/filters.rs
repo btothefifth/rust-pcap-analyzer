@@ -33,9 +33,14 @@ impl Case {
         }
     }
     fn run(&self, cmd: &str, extra: &[&str]) -> cli::Run {
+        self.with_bound(cmd, extra, "2097152")
+    }
+
+    fn with_bound(&self, cmd: &str, extra: &[&str], bound: &str) -> cli::Run {
         let declaration = self.sources.join("chain.json");
         let ledger = self.root.join("chain");
         let catalog = self.root.join("catalog");
+        let spool = self.root.join("spool");
         let mut args = vec![
             cmd,
             declaration.to_str().unwrap(),
@@ -43,7 +48,11 @@ impl Case {
             catalog.to_str().unwrap(),
         ];
         if cmd == "ingest" {
-            args.push(self.sources.to_str().unwrap());
+            args.push(if spool.is_dir() {
+                spool.to_str().unwrap()
+            } else {
+                self.sources.to_str().unwrap()
+            });
         }
         args.extend([
             "--source-bytes",
@@ -57,7 +66,7 @@ impl Case {
             "--max-sessions",
             "16",
             "--projection-bytes",
-            "2097152",
+            bound,
             "--documents",
             "32",
             "--members",
@@ -207,7 +216,11 @@ fn a_nonmatching_document_still_has_to_pass_both_integrity_checks() {
     bytes[at] = if bytes[at] == b'0' { b'1' } else { b'0' };
     for field in ["generation_seal", "projection_content"] {
         fs::write(&path, &bytes).unwrap();
-        for args in [&selected[..], &[selected.as_slice(), &pin].concat()] {
+        for args in [
+            &selected[..],
+            &[selected.as_slice(), &pin].concat(),
+            &[selected.as_slice(), &["--next-query", "--transport", "tcp"]].concat(),
+        ] {
             let run = case.run("query", args);
             run.expect_error(4, "invalid_index");
             assert!(run.stdout.is_empty());
@@ -216,5 +229,118 @@ fn a_nonmatching_document_still_has_to_pass_both_integrity_checks() {
         let n = bytes.len() - 32;
         let seal = sealed::digest(&[&domain, &1u64.to_le_bytes(), &bytes[..n]]);
         bytes[n..].copy_from_slice(&seal);
+    }
+}
+
+#[test]
+fn batch_reuses_one_pin_and_matches_independent_queries_including_misses() {
+    let case = Case::new("modbus");
+    let filters: &[&[&str]] = &[
+        &[],
+        &["--member", "2", "--transport", "tcp"],
+        &[
+            "--tuple",
+            "192.0.2.2:502",
+            "192.0.2.1:41000",
+            "--scope",
+            VLAN,
+        ],
+        &["--transport", "tcp", "--session", case.id("udp")],
+        &["--open", "--member", "2", "--session", case.id("udp")],
+        &["--time-ns", START, END],
+        &["--member", "999"],
+        &["--transport", "sctp"],
+    ];
+    let mut flags = vec![];
+    for (i, f) in filters.iter().enumerate() {
+        if i != 0 {
+            flags.push("--next-query");
+        }
+        flags.extend_from_slice(f);
+    }
+    assert_eq!(
+        case.run("query", &flags).stdout,
+        b"null\n".repeat(filters.len())
+    );
+    let ingest = case.run("ingest", &[]);
+    ingest.expect_success();
+    let pin = json::document(ingest.stdout);
+    flags.extend([
+        "--pin",
+        pin.str_at("visibility_sequence"),
+        pin.str_at("projection_manifest_sha256"),
+    ]);
+    let expected: Vec<u8> = filters
+        .iter()
+        .flat_map(|f| {
+            let r = case.run("query", f);
+            r.expect_success();
+            r.stdout
+        })
+        .collect();
+    let output = case.run("query", &flags);
+    output.expect_success();
+    assert_eq!(expected, output.stdout);
+    for bad in [
+        vec!["--next-query"; 64],
+        vec!["--open", "--next-query", "--open", "--open"],
+    ] {
+        let refused = case.run("query", &bad);
+        refused.expect_error(2, "usage");
+        assert!(refused.stdout.is_empty());
+    }
+}
+
+#[test]
+fn batch_checks_all_lines_and_newlines_before_writing() {
+    let case = Case::new("modbus");
+    case.run("ingest", &[]).expect_success();
+    let page = case.run("query", &[]);
+    page.expect_success();
+    let expected = page.stdout.repeat(64);
+    let flags = ["--next-query"; 63];
+    let ok = case.with_bound("query", &flags, &expected.len().to_string());
+    ok.expect_success();
+    assert_eq!(ok.stdout, expected);
+    let refused = case.with_bound("query", &flags, &(expected.len() - 1).to_string());
+    refused.expect_error(4, "limit_exceeded");
+    assert!(refused.stdout.is_empty());
+}
+
+#[test]
+fn spool_waits_at_holes_resumes_from_cursor_and_keeps_prior_pins() {
+    for fixture in ["modbus", "dnp3"] {
+        let case = Case::new(fixture);
+        let spool = case.root.join("spool");
+        fs::create_dir(&spool).unwrap();
+        let batch = ["--batch-members", "1"];
+        case.run("ingest", &["--batch-members", "0"])
+            .expect_error(2, "usage");
+        fs::copy(case.sources.join("1.pcap"), spool.join("1.partial")).unwrap();
+        fs::write(spool.join("2.pcap"), b"placeholder").unwrap();
+        assert_eq!(case.run("ingest", &batch).stdout, b"null\n");
+        fs::rename(spool.join("1.partial"), spool.join("1.pcap")).unwrap();
+        let first = case.run("ingest", &batch);
+        first.expect_success();
+        let view = json::document(&first.stdout);
+        assert_eq!(view.str_at("cursor_sequence"), "1");
+        let pin = [
+            "--pin",
+            view.str_at("visibility_sequence"),
+            view.str_at("projection_manifest_sha256"),
+        ];
+        fs::copy(case.sources.join("2.pcap"), spool.join("2.pcap")).unwrap();
+        fs::rename(spool.join("1.pcap"), spool.join("withheld")).unwrap();
+        let full = case.run("ingest", &batch);
+        full.expect_success();
+        fs::rename(spool.join("withheld"), spool.join("1.pcap")).unwrap();
+        assert_eq!(case.run("ingest", &batch).stdout, full.stdout);
+        assert_eq!(case.run("query", &pin).stdout, first.stdout);
+        let separate = Case::new(fixture).run("ingest", &[]);
+        separate.expect_success();
+        assert_eq!(
+            json::document(full.stdout).at("sessions"),
+            json::document(separate.stdout).at("sessions")
+        );
     }
 }

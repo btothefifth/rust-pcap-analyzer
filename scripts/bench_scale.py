@@ -74,7 +74,7 @@ def io_counts():
     return int(fields[b"rchar:"]), int(fields[b"syscr:"])
 
 
-def run(root, command):
+def run(root, command, *, lines=False):
     clock = root / "timing"
     output = root / "stdout"
     before_bytes, before_calls = io_counts()
@@ -108,7 +108,8 @@ def run(root, command):
     if output.stat().st_size > DOCUMENT:
         raise ValueError("output budget")
     raw = output.read_bytes()
-    return json.loads(raw), dict(
+    document = [json.loads(line) for line in raw.splitlines()] if lines else json.loads(raw)
+    return document, dict(
         elapsed_ns=elapsed,
         user_seconds=used.ru_utime - cpu.ru_utime,
         system_seconds=used.ru_stime - cpu.ru_stime,

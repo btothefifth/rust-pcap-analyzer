@@ -28,9 +28,11 @@ migrate         MEMBER STORE KEY VERSION COPY
                                      Verify the copy and switch the locator
 export-session  SESSION DIRECTORY    Export verified packets as PCAPNG
 
+ingest: --batch-members N  Only read the next N consecutive sealed files (stop at a hole)
 query: --session SHA256, --member N, --open, --scope JSON, --time-ns START END
        --tuple IP:PORT IP:PORT, --transport tcp|udp|sctp|icmp|icmpv6
        Use the complete session scope object. Time overlap is [START, END).
+       Separate up to 64 queries at one pin with --next-query (one output line each).
 query, manifest, export-session: --pin SEQUENCE MANIFEST_SHA256
 cleanup: --grace-seconds N (default 86400)
 Limits: --indices N, --shards N, --members N, --documents N, --projection-bytes N
@@ -55,7 +57,7 @@ fn digest(args: &mut ArgCursor) -> Result<String> {
     Ok(s)
 }
 
-fn result(view: &View) -> J {
+fn result<'a>(view: &View, sessions: impl Iterator<Item = &'a Session>) -> J {
     let m = &view.manifest;
     J::object([
         ("schema", "pcap-evidence.session-search.v1".into()),
@@ -68,10 +70,7 @@ fn result(view: &View) -> J {
         ("epoch", hex::encode(&m.epoch).into()),
         ("revision", J::int(m.revision)),
         ("cursor_sequence", J::int(m.cursor_sequence)),
-        (
-            "sessions",
-            J::array(view.sessions.iter().map(Session::json)),
-        ),
+        ("sessions", J::array(sessions.map(Session::json))),
     ])
 }
 fn run() -> Result<()> {
@@ -114,9 +113,25 @@ fn run() -> Result<()> {
     let mut limits = Limits::default();
     let mut pin = None;
     let mut filter = SessionFilter::default();
+    let mut batch_members = None;
+    let mut batch = Vec::new();
+    let mut selectors = BTreeSet::new();
     let mut seen = BTreeSet::new();
     while let Some(flag) = args.next_text("option")? {
-        if !seen.insert(flag.clone()) {
+        if flag == "--next-query" && matches!(cmd, Command::Query) {
+            if batch.len() == 63 {
+                return Err(usage("expected at most 64 queries"));
+            }
+            batch.push(std::mem::take(&mut filter));
+            selectors.clear();
+            continue;
+        }
+        let options = match flag.as_str() {
+            "--session" | "--member" | "--open" | "--scope" | "--time-ns" | "--tuple"
+            | "--transport" => &mut selectors,
+            _ => &mut seen,
+        };
+        if !options.insert(flag.clone()) {
             return Err(usage("duplicate option"));
         }
         match flag.as_str() {
@@ -168,6 +183,9 @@ fn run() -> Result<()> {
                 }
                 filter.transport = Some(transport);
             }
+            "--batch-members" if matches!(cmd, Command::Ingest(_)) => {
+                batch_members = Some(args.parse::<std::num::NonZeroU32>("batch members")?)
+            }
             "--grace-seconds" if matches!(cmd, Command::Cleanup) => {
                 limits.grace_seconds = args.parse("grace seconds")?
             }
@@ -184,6 +202,22 @@ fn run() -> Result<()> {
     let chain = Chain::open(&root, decl, cfg)?;
     let db = Catalog::open(&catalog, &chain, limits)?;
     let out = match cmd {
+        Command::Query if !batch.is_empty() => {
+            let index = db.prepare(pin)?;
+            let mut lines = String::new();
+            for f in batch.iter().chain([&filter]) {
+                let row = index
+                    .as_ref()
+                    .map_or(J::Null, |p| result(p.view(), p.matching(f)));
+                row.append_bounded(&mut lines, bound.saturating_sub(1))?;
+                lines
+                    .try_reserve(1)
+                    .map_err(|_| pcap_evidence_core::Error::limit("report_allocation"))?;
+                lines.push('\n');
+            }
+            std::io::stdout().lock().write_all(lines.as_bytes())?;
+            return Ok(());
+        }
         Command::Cleanup => J::object([("removed_indices", J::int(db.cleanup()? as u64))]),
         Command::Migrate(n, id, path) => {
             let m = chain
@@ -225,18 +259,25 @@ fn run() -> Result<()> {
         _ => {
             match &cmd {
                 Command::Ingest(sources) | Command::Sync(sources) => {
-                    let d = chain.declaration();
-                    for m in &d.members {
-                        let path = sources.join(format!("{}.pcap", m.sequence));
-                        if path.try_exists()? {
-                            db.objects()
-                                .import(&m.object, &path, Some(&d.header.capture_point))?;
-                        }
-                    }
-                    if matches!(cmd, Command::Ingest(_)) {
-                        db.ingest_available()?;
+                    if let Some(maximum) = batch_members {
+                        db.ingest_batch(sources, maximum)?;
                     } else {
-                        db.reconcile()?;
+                        let d = chain.declaration();
+                        for m in &d.members {
+                            let path = sources.join(format!("{}.pcap", m.sequence));
+                            if path.try_exists()? {
+                                db.objects().import(
+                                    &m.object,
+                                    &path,
+                                    Some(&d.header.capture_point),
+                                )?;
+                            }
+                        }
+                        if matches!(cmd, Command::Ingest(_)) {
+                            db.ingest_available()?;
+                        } else {
+                            db.reconcile()?;
+                        }
                     }
                 }
                 Command::Compact(horizon) => {
@@ -245,7 +286,8 @@ fn run() -> Result<()> {
                 _ => {}
             }
             let view = db.query_matching(pin, &filter)?;
-            view.as_ref().map_or(J::Null, result)
+            view.as_ref()
+                .map_or(J::Null, |v| result(v, v.sessions.iter()))
         }
     };
     std::io::stdout()
