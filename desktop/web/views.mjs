@@ -57,6 +57,7 @@ export function hideView(name) {
 // for an earlier render is dropped.
 export async function render() {
   S.renderRequest++;
+  S.updateEventCoverage = null;
   const binding = jobBinding(null, S.renderRequest);
   document
     .querySelectorAll('#nav button')

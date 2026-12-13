@@ -12,6 +12,7 @@ export function selectJob(job) {
   S.after = '0';
   S.history = [];
   S.status = null;
+  S.updateEventCoverage = null;
   S.unassigned = false;
   S.nativeSession = null;
   S.nativeList = false;

@@ -88,6 +88,7 @@ function followRunningJob() {
         !Number(before.events) && Number(S.status.events) > 0;
       if (published || before.state !== S.status.state || !before.preview !== !S.status.preview ||
           !!before.paused !== !!S.status.paused) await render();
+      else S.updateEventCoverage?.();
     });
   }
 }

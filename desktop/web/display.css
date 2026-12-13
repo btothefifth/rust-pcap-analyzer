@@ -1,4 +1,5 @@
 .display-form {border-bottom: 1px solid var(--line)}
+.event-coverage {display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px 12px}
 .display-form .filterbar {border-bottom: 0}
 .display-form .filterbar input {min-width: 72px; flex: 1 1 80px}
 .display-refine {padding: 0 16px 12px; font-size: 12px}

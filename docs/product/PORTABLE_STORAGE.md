@@ -63,7 +63,11 @@ uses its own deployment profiles and runs separately from the local UI.
    Live readers see a committed prefix. Their scan budget uses the original
    uncompressed event size. An uncommon field can still require reading
    up to 1,000 candidate events per request. Follow the continuation even
-   when the page has zero matches.
+   when the page has zero matches. During progressive analysis the event
+   table shows the sequence searched and the latest known committed count.
+   As new batches arrive, choose **Next** or **Find next match**. The latter
+   stops after 20 pages or four seconds between requests. **Stop search**
+   keeps the current page.
 5. The [compact archive](../../tools/desktop/compact.py) stores independent
    zlib level 1 blocks in SQLite. It avoids a second body table and the eager
    primitive fact index. Before removing the temporary log, the worker
@@ -72,6 +76,22 @@ uses its own deployment profiles and runs separately from the local UI.
    A failed checkpoint leaves a provisional run. Check the stage, error,
    committed counts and component peaks in the job status. The logical
    disk guard samples usage. It cannot enforce a filesystem quota.
+
+Each event batch also commits its event count, packet count and log byte
+position in SQLite. On restart, unexpected exit or forced cancellation,
+the manager recovers that cursor including any committed WAL frames.
+The last progress report can lag the committed prefix. A spool can include
+additional lines. Neither establishes completion. Keep the entire job
+directory together until verification and export finish.
+
+For new jobs and activated migrations, each completed desktop read hashes
+the checkpointed database against the job or selector proof. That covers
+secondary indexes, skipped rows and totals. This adds a sequential file read
+per request. Earlier compact jobs without a file digest require a full
+block, projection and SQLite integrity check against their published seal.
+A pending write journal blocks immutable reads. Verification of a completed
+job leaves its SQLite file inventory unchanged. Live and interrupted jobs
+still read the committed SQLite snapshot including the WAL.
 
 ## Backfill, verify and roll back
 
