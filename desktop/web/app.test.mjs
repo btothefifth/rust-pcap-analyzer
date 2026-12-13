@@ -1616,3 +1616,47 @@ test('progressive Next keeps exact positions and stops following on job cancella
   assert.doesNotMatch(ui.roots.get('main').textContent, /decoding pending/);
   assert.equal(ui.run('S.updateEventCoverage'), null);
 });
+
+test('provisional records give way to the native index while progressive decoding is still running', async () => {
+  let preview = {snapshot: 'prefix', provisional: true, packets: '1'};
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return {...status(), layout: 'progressive', events: '0', preview};
+    assert.equal(path, 'quick');
+    assert.equal(args.snapshot, preview.snapshot);
+    return {rows: [{frame: '1', bytes: 1, hex: '41', source_start: '40',
+      session: preview.provisional ? null : 'session', native: {}}]};
+  });
+  await ui.run("selectJob('A'); S.view='Packet inspector'; render()");
+  const main = ui.roots.get('main');
+  assert.match(main.textContent, /PROVISIONAL/);
+  assert.doesNotMatch(main.textContent, /Unassigned|Pause decoding/);
+  await ui.click(ui.button('main', '1'));
+  assert.match(ui.roots.get('inspector').textContent, /ORIGINAL RECORD VERIFIED/);
+  assert.doesNotMatch(ui.roots.get('inspector').textContent, /Decode this session/);
+  preview = {snapshot: 'native', packets: '123', sessions: '1', unassigned: '1'};
+  await ui.interval();
+  assert.match(main.textContent, /123 PACKETS · 1 SESSIONS/);
+  assert.match(ui.roots.get('inspector').textContent, /Decode this session/);
+  assert.match(main.textContent, /Pause decoding/);
+  assert.doesNotMatch(main.textContent, /PROVISIONAL/);
+});
+
+test('initial polling keeps watching a provisional page without drawing it twice', async () => {
+  let polls = 0;
+  const pages = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'start') return {id: 'A', mode: 'rust'};
+    if (path === 'jobs') return {jobs: []};
+    if (path === 'status') {
+      const provisional = ++polls < 5;
+      const preview = {snapshot: provisional ? 'early' : 'native', provisional, packets: '1'};
+      return {...status(), layout: 'quick', events: '0', preview};
+    }
+    assert.equal(path, 'quick');
+    pages.push(args.snapshot);
+    return {rows: []};
+  });
+  await ui.run('globalThis.setTimeout = resolve => resolve(); startJob()');
+  assert.deepEqual(pages, ['early', 'native']);
+  assert.equal(polls, 6);
+});

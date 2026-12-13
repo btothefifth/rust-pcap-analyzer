@@ -61,15 +61,14 @@ async function startJob() {
     await refreshJobs();
     runNotice(r.mode);
     await render();
-    if (['quick', 'progressive'].includes(S.status?.layout) && !S.status.preview) {
-      const selected = jobBinding(null, S.renderRequest);
+    if (['quick', 'progressive'].includes(S.status?.layout)) {
       for (let attempt = 0; attempt < 16; attempt++) {
+        const preview = S.status.preview;
+        if ((preview && !preview.provisional) || S.status.error) break;
+        const selected = jobBinding(null, S.renderRequest);
         await new Promise(resolve => setTimeout(resolve, 35));
         await poll(selected);
-        if (S.status.preview || S.status.error) {
-          await render();
-          break;
-        }
+        if (preview?.snapshot !== S.status.preview?.snapshot || S.status.error) await render();
       }
     }
   } finally {
@@ -86,7 +85,7 @@ function followRunningJob() {
       await poll(selected);
       const published = S.status.layout === 'progressive' &&
         !Number(before.events) && Number(S.status.events) > 0;
-      if (published || before.state !== S.status.state || !before.preview !== !S.status.preview ||
+      if (published || before.state !== S.status.state || before.preview?.snapshot !== S.status.preview?.snapshot ||
           !!before.paused !== !!S.status.paused) await render();
       else S.updateEventCoverage?.();
     });
