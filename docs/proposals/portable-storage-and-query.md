@@ -444,8 +444,12 @@ Profile [projection](../../tools/evidence/index.py) and [worker](../../tools/des
 time separately. Compare one change at a time against the current
 [64-event or 256 KiB batches](../product/GUI.md#desktop-indexing-and-failures).
 
-- Skip eager `facts` and `facts_lookup` construction in the compact desktop
-  path. Retain the independent analytics CLI's field queries and verification.
+- Remove duplicate JSON bodies from the compact desktop index and skip
+  eager `facts` and `facts_lookup` construction there. The [desktop field
+  filter](../../tools/desktop/store.py) evaluates the original event. The
+  [analytics CLI](../../tools/evidence/index.py) checks the exact schema and
+  uses these tables for metadata queries. Preserve its writer, reader and
+  verification tests. Measure the savings from each change independently.
 - Reuse validated wrapper bytes, batch inserts and measure SQL calls, JSON
   encoding, field extraction, sync and checkpoint costs. Vary batch size and
   checkpoint cadence under fixed memory, durability and visibility limits.
@@ -461,12 +465,20 @@ time separately. Compare one change at a time against the current
   the event chain, terminal count, source length and digest before completion.
   An uncommitted tail cannot become visible after a crash. Leave the
   [live import contract](../product/LIVE_IMPORT.md) intact.
-- Compare direct NDJSON byte offsets, independent zlib, Zstandard and LZ4
-  blocks and a columnar detail layout. For the block candidate, start with
-  64 KiB, 256 KiB and 1 MiB uncompressed targets at a fast and a moderate
-  compression level. These are experiment settings. Bound oversized records,
-  offsets, decompressed bytes, memory, cache size and outstanding I/O.
-  Prefer complete record boundaries. Define an explicit oversized-record rule.
+- Start with direct offsets into canonical NDJSON and independent Zstandard
+  frames targeting 256 KiB of whole, uncompressed lines. Compare zlib, LZ4
+  and Zstandard at 64 KiB, 256 KiB and 1 MiB with fast and moderate settings.
+  Record actual levels. Bound offsets, decompressed bytes, memory, cache size
+  and outstanding I/O. Isolate a larger allowed record in its own block and
+  refuse records beyond the existing line limit.
+- Separate serialization from compression. Hold the codec and block target
+  fixed when comparing canonical JSON with a structured binary candidate
+  such as MessagePack or Protocol Buffers. Charge any schema, dictionary or
+  side data needed to reconstruct the exact original lines. Compare columnar
+  detail separately. Test [SQLite JSONB](https://www.sqlite.org/json1.html#jsonb)
+  as an optional SQLite-local alternative to text bodies on supported builds.
+  Keep portable exports independent of that internal encoding. Reject any
+  replacement that changes ordered events, exported bytes or source spans.
 - Record generation, codec and format version, sequence bounds, object or file
   locator, compressed offset and length, uncompressed length, record offsets,
   checksums and cryptographic binding to the verified log. Keep record order,
@@ -474,11 +486,16 @@ time separately. Compare one change at a time against the current
   last, cross-block selections, truncation, reordered blocks and an incorrect
   directory entry. Verify the exported log against the original digest.
 - Retain narrow typed columns, links to packets and sessions, spans, relations
-  and detail locators. Update all body consumers, including the event page,
-  event detail, packet views, exports and [protocol statistics](../../tools/desktop/observed_protocols.py).
+  and detail locators. Bind a local row ID to its generation and original
+  sequence. Store the block ID, offset, record length and original body byte
+  charge separately. Rebuild with different local IDs and verify that saved
+  links, reverse byte lookups and page boundaries still agree. Update event
+  pages, detail, packet views, exports and [protocol statistics](../../tools/desktop/observed_protocols.py).
   Project the selected protocol list and transport where required. Preserve
   distinct frame counting, work limits and partial indicators. Keep the
-  independent evidence CLI compatible.
+  independent evidence CLI compatible. Count detail reads and decompressed
+  bytes. A packet list or summary served entirely by projected fields should
+  read zero detail blocks.
 - Add typed indexes for measured hot paths. Try `(protocol,seq_sort)`,
   `(session,seq_sort)` and a small set of `(path,type,value,sequence)`
   lookups. Check existing indexes before adding any. Preserve array indices
@@ -508,6 +525,41 @@ into opt-in adapters for the capabilities they actually pass. Keep them
 individually selectable. Test the baseline plus one change at a time. For
 each layout, supply DDL or writer settings, migration, plan evidence and the
 incremental cost of each index. Record failures as results.
+
+### SQLite event layout
+
+Compare ordinary [rowid and WITHOUT ROWID tables](https://www.sqlite.org/withoutrowid.html#when_to_use_without_rowid)
+one table at a time, starting with `events`. Test wide bodies and compact
+locators independently. Preserve key uniqueness and explicit `NOT NULL`
+constraints when changing layouts. Check null and duplicate key refusal.
+Hold page size, insertion order, transaction boundaries and secondary indexes
+fixed. Include the cost of implicit indexes and compare ordered logical rows,
+build time and random reads after reopening.
+
+Record the SQLite version, page size, page count and freelist. Where
+[`dbstat`](https://www.sqlite.org/dbstat.html) is available, run this query on
+each control and candidate after the same checkpoint. Otherwise record the
+missing breakdown and retain whole-file measurements.
+
+```sql
+SELECT name, pagetype, count(*) AS pages, sum(pgsize) AS allocated_bytes,
+       sum(payload) AS payload_bytes, sum(unused) AS unused_bytes
+FROM dbstat
+GROUP BY name, pagetype
+ORDER BY allocated_bytes DESC, name, pagetype;
+```
+
+Report overflow pages and unused bytes by table and index. Unused space is
+already included in allocated bytes. Reconcile totals with the database file
+and account for WAL and temporary space separately.
+
+Benchmark each encoding independently before combining winners.
+
+| Candidate | Required invariant |
+| --- | --- |
+| 32-byte digests where needed, dictionary IDs for repeated names, statuses and paths | Recover exact public values across rebuilds. Count dictionary storage and lookup cost. |
+| Native integers or order-preserving binary keys for sequences, counters, clocks and measurements | Preserve unsigned 64-bit and signed 128-bit domains, ticks, resolution, offset, nulls and ordering. Check both sides of the signed 64-bit boundary. |
+| Packed IPv4 and IPv6 addresses | Retain family and scope. Compare results against canonical text ordering, including ties and deep pages. |
 
 ### SQLite and native views
 
@@ -758,12 +810,28 @@ standalone index build, in-memory allocation study and actual desktop job
 as separate controls. Record any change in event count or encoding.
 
 The standalone run produced 44,406 events, 89.73 MB of NDJSON and a 240.46 MB
-SQLite index. A separate in-memory replay used a run ID of 32 lowercase
-`b` characters and accounted for 90.80 MB of log bytes and 240.89 MB of
-database pages. The event table occupied 128.41 MB and the two field structures
-96.67 MB. Level 1 zlib compression of independent 256 KiB groups produced
-9.16 MB before directory and integrity metadata. Recheck these figures with
-per-table page accounting and charge the complete layout in each comparison.
+SQLite index. A separate in-memory comparison used SQLite 3.46.1, 4 KiB
+pages, a run ID of 32 lowercase `b` characters and commits every 64 events.
+For each producer, feed the same validated lines through [`ChainReader` and
+`_project`](../../tools/evidence/index.py) into two databases. Change only
+the `events` table to ordinary rowid storage in the second. Compare all
+projected rows in `TABLE_KEYS` order. The valid input rows matched in both
+trials. The experiment did not exercise the legacy schema check, which
+requires the original table definitions.
+
+| Producer | Events | Fact rows | NDJSON MB | SQLite MB, current → rowid | Event overflow pages, current → rowid | Combined log and database saving |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [Container inspection](../../tools/desktop/worker.py) | 13,155 | 0 | 13.04 | 35.62 → 21.21 | 3,724 → 0 | 29.6% |
+| Rust `ics-full` | 44,406 | 691,728 | 90.80 | 240.89 → 217.41 | 21,457 → 10,272 | 7.1% |
+
+The full control used 128.41 MB for `events` and 96.67 MB for the two field
+structures. Log plus database totaled 331.69 MB, about 303× the input.
+The rowid variant alone still exceeded the worker's SQLite allowance.
+Independent 256 KiB groups compressed with zlib level 1 reproduced both
+log digests after decompression. Their payloads totaled 1.83 MB and 9.16 MB
+respectively, excluding directories and integrity metadata. These in-memory
+figures exclude WAL, staging and recovery. Repeat with the actual writer,
+complete layout and [page accounting](#sqlite-event-layout).
 
 The browser trial timed out waiting for success. With a 768 MiB workspace,
 the worker's quarter-share formula allows at most 201,293,824 bytes for
@@ -773,9 +841,9 @@ terminal reason. Confirm it through the actual worker and
 [browser test](../../scripts/test_browser.cjs) before attributing the timeout.
 Wait for **any** terminal state, capture the reason and committed counts,
 and fail the success case immediately on refusal or cancellation. Run the
-compact candidate under the same workspace allowance, then force a smaller
-budget to prove the failure path. Raising the allowance or the timeout
-alone does not pass this regression.
+compact candidate with full Rust `ics-full` decoding under the same 768 MiB
+allowance, then force a smaller budget to prove the failure path. Raising
+the allowance or the timeout alone does not pass this regression.
 
 Use these initial engineering targets for this fixture only. Record decimal
 MB, measure end-to-end completion separately from index construction and
@@ -784,18 +852,24 @@ query, output obligations and cache conditions for paired comparisons.
 
 | Measure | Reference observation | Candidate target |
 | --- | --- | --- |
-| Detailed derived storage after sealing | 331.69 MB of log and database in the allocation study | ≤50 MB including detail, directories and indexes |
-| Quick inspection storage | 1.16 MB for the principal native index files alone | ≤5 MB for all derived quick inspection files |
+| Quick inspection before decoding | 1.16 MB for the principal native index files alone | ≤5 MB total derived storage (about 4.6× input) |
+| Selective decoding of the session containing frame 1 | Unmeasured | ≤10 MB including quick inspection and retained replay (about 9.1× input) |
+| Full analysis after sealing | 331.69 MB of log and database in the allocation study | ≤50 MB including detail, directories and indexes (about 45.7× input) |
 | Full event index build from an existing log | 9.85 s standalone | ≤3 s with the same verification scope |
 | Open to first selectable packet in the browser | Unmeasured | ≤500 ms |
 | First API page for a missing field | 7 ms for `no_such_name` with `exists` | ≤50 ms and no unexplained regression against the paired control |
 | Completed statistics | Legacy scan stopped at 20,000 events | Exact committed totals after completion, visible coverage while pending |
 | Browser and evidence | Browser timed out | Successful completion, identical ordered events, spans and exported bytes |
 
-Count the original capture separately. Publish any costs for retaining
-mandatory extra copies. Repeat on larger, less repetitive, fragmented and
-high-session-count inputs before choosing defaults. Keep the production
-workload decision separate from these fixture targets.
+Use the same source denominator for all three storage targets. Measure
+selective decoding with background work paused, first on a cache miss and
+then on a hit. Verify the 66 frames of the selected session and original
+bytes. The provisional 10 MB allowance budgets up to 5 MB for quick
+inspection and another 5 MB for this single replay. Report both
+total derived storage and the increment over quick inspection. Count the
+original capture separately and include mandatory extra copies. Repeat on
+larger, less repetitive, fragmented and high-session-count inputs before
+choosing defaults. Even 50 MB is a first milestone for this fixture.
 
 ### Measurement discipline
 
@@ -870,6 +944,25 @@ provisioned server becomes cheaper. For example, an optional index costing
 12 illustrative units per month and saving 0.003 per eligible query needs
 4,000 such queries per month to break even, before any one-time build cost.
 Check this arithmetic in a unit test. Also report latency and write overhead.
+
+#### Retain decoded detail or regenerate it
+
+Compare keeping verified detail, caching selected sessions and replaying on
+demand over the same retention period. First exclude any option that cannot
+honor a receipt, case, pinned reader or reproduction requirement. Demonstrate
+replay from retained source bytes, settings and the required producer version
+after cache eviction. Charge for preserving those dependencies.
+
+For each access pattern, measure the fixed cost of retaining detail and the
+per-access cost of reading it versus regenerating it. Include verification,
+compute, object requests, bytes transferred, cache misses and time to the
+first verified result. For constant marginal costs, divide the extra fixed
+cost of retention by the per-access saving and round up to whole accesses.
+Report no cost crossover for positive extra cost and nonpositive savings.
+For varying cache hit rates, replay the request trace and compare total cost
+and latency at each frequency. A cost estimate alone never authorizes deletion.
+
+#### Choose a layout for each profile
 
 Before running comparisons, freeze a workload manifest containing maximum
 acceptable latency per critical query, minimum ingest throughput, maximum
@@ -1000,6 +1093,12 @@ schema and golden updates together.
 - [ ] Quick, progressive and full modes exercise packet access during decoding,
   partial coverage, cancellation and restart. Incremental summaries agree
   with the independent scan. The compact writer preserves exact log export.
+- [ ] Quick, selective and full runs report amplification, temporary overlap,
+  mandatory copies, latency and recovery. Show when retaining detail pays
+  for itself relative to verified replay.
+- [ ] Compare SQLite layouts per table, report page utilization where available
+  and isolate encoding costs. Demonstrate that the compact desktop omits
+  duplicate bodies and eager facts while legacy CLI queries still verify.
 - [ ] The offline demo, CLI, desktop, live-import fixtures, old workspace
   reader and cross-file evidence reproduction still pass without a server.
 - [ ] A real profile swap changes the session engine and a second independent
