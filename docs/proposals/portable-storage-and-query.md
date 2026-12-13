@@ -18,7 +18,30 @@ Protect evidence fidelity, bounded execution and reproducibility as hard
 constraints. Prefer the smallest set of services that passes the measured
 workload. Produce a decision for each deployment profile.
 
+**Opening a capture must remain practical while detailed decoding is pending
+or unavailable.** Local packet and session inspection must also work without
+historical analytics or shared services. Show exactly what has been examined.
+
 ## Implementation sequence
+
+Deliver the seven work packages in the following nine reviewable slices.
+Test correctness, limits, recovery and compatibility in each slice. Start the
+portable session work alongside the desktop work once both have a baseline.
+Keep optional service qualification independent of local delivery.
+
+| Slice | Observable result | Work packages |
+| --- | --- | --- |
+| 1 | Reproduce the [mixed capture](#mixed-capture-regression), expose terminal failures and establish independent reference results. | 1, 6 |
+| 2 | Write compact event batches within the workspace reservation, including during ingestion. | 2, 3 |
+| 3 | Browse packets and sessions during analysis and request detail on demand. | 2, 3, 6 |
+| 4 | Switch between SQLite and DuckDB for the same session request from CLI and browser through verified packet export. | 1, 4 |
+| 5 | Compare sealed blocks, Parquet and hybrid layouts and publish verified generations. | 2, 3, 4 |
+| 6 | Exercise PostgreSQL workspace state and versioned object storage together locally. | 2, 4 |
+| 7 | Qualify ClickHouse and OpenSearch separately for workloads that could justify them. | 4, 6 |
+| 8 | Reuse scoped graph relationships and verify each contributing observation. | 5 |
+| 9 | Rehearse migration, restart and rollback with the selected providers and report costs and limits. | 6, 7 |
+
+### Work package reference
 
 1. [Establish a common contract and independent oracle](#work-package-1--establish-a-common-contract-and-independent-oracle)
 2. [Publish verified generations and control storage growth](#work-package-2--publish-verified-generations-and-control-storage-growth)
@@ -45,10 +68,9 @@ workload. Produce a decision for each deployment profile.
    verified, materialized and retained. Use existing synthetic fixtures and
    the local demo. Use recorded or test-provider inputs for live-path tests.
 3. Establish correctness fixtures and baseline receipts before changing defaults.
-   Implement session search from both the CLI and the browser through a
-   typed plan, two real engines and verified packet export. Build the
-   remaining roles on the same conformance harness. Exercise the complete
-   user workflow in addition to isolated benchmarks.
+   Use session search as the first cross-engine contract. Build the remaining
+   roles on the same conformance harness. Exercise the complete user workflow
+   in addition to isolated benchmarks.
 4. Keep the Rust workspace dependency-free under the existing gate. Keep
    optional clients, database drivers, codecs and service I/O outside the
    analyzer crates. Package optional Python dependencies, extensions or worker
@@ -83,6 +105,13 @@ session view is in memory. Do not extrapolate the percentage to total disk,
 cloud bills, a protocol mix or a live feed. Rerun the control.
 
 ## Deployment profiles and local equivalence
+
+Separate qualification from installation. Keep the offline baseline on the
+native tools, Python and SQLite. Evaluate DuckDB and Parquet for historical reads.
+Start shared operation with versioned objects and PostgreSQL. Add a dedicated
+analytics, search or graph service only when the [selection rule](#cost-model-and-selection-rule)
+justifies its cost. An unavailable candidate leaves that comparison open
+without blocking a separately verified offline improvement.
 
 Ship configuration for these profiles. Give each one an executable local
 launcher, a teardown that removes only its disposable resources, a readiness
@@ -358,20 +387,82 @@ reclaimable, when and why. An expired search generation may return
 `projection_unavailable` while original exports remain reproducible. Never let
 automatic expiration of a derived view expire referenced evidence.
 
+### Progressive inspection
+
+Offer three explicit modes in the desktop. Evaluate progressive analysis as
+the default after compatibility, recovery and performance checks pass.
+
+| Mode | Available work |
+| --- | --- |
+| Quick inspection | Browse native packet and session indexes, basic counts and unassigned frames. Decode a selected session on demand. |
+| Progressive analysis | Open the same views, prioritize selected evidence and publish background decoding progress in committed batches. |
+| Full evidence analysis | Process the entire requested scope and verify the final bindings. Report gaps, unsupported inputs and limits separately. |
+
+Keep the native session identity and replay scope explicit. A port hint or
+an undecoded session cannot satisfy a decoded-field query. Show coverage,
+pending work, cancellation and the last committed position. Keep unresolved
+matches distinct from an empty result. Reuse [verified replay jobs](../product/replay-jobs.md)
+where their input, producer and scope match.
+
+Pause the decoder with unrelated sessions pending. In the browser, select
+an indexed packet, scroll, follow its session and open its original bytes.
+Resume, cancel and reopen in separate trials. Confirm that published evidence
+stays readable and that a provisional result never acquires a complete label
+on cancellation, restart or a snapshot switch.
+
 ## Work package 3 — Reduce event duplication and speed up field queries
 
 The [event projection](../../tools/evidence/index.py) stores canonical event
 bodies in SQLite. The desktop worker also appends canonical wrappers to
 `events.ndjson`. Preserve existing schemas, live recording, watcher semantics,
-receipts, export and verification. Begin with a **separate, versioned sealed
-desktop representation**. Keep the legacy reader and writer during evaluation.
+receipts, export and verification. Build a **separate, versioned desktop
+representation** with an incremental writer and a verified seal. Keep the
+legacy reader and writer during evaluation.
+
+### Bound the write path before sealing
+
+The worker can exhaust its SQLite allowance before it reaches the seal.
+Start with a narrow provisional index over verified offsets in the append
+log. Compare writing independently readable compressed blocks as batches
+arrive. Keep one authoritative source of canonical lines for each committed
+range. Reserve space for any required original log, WAL, checkpoint, block
+directory, pending batch and overlapping representations before admitting
+work. Track each component's peak and the simultaneous workspace peak.
+Test a tight reservation with concurrent readers. A final file that fits
+after compaction does not establish that ingestion fits.
+
+Extend the [worker lifecycle tests](../../tools/tests/test_next_lifecycle.py)
+around the log flush, index commit, checkpoint and seal. On interruption,
+read only the last consistent committed prefix. Inject a short write, an
+exhausted page allowance and a busy checkpoint. Preserve the source, prior
+published generation and exact committed counts. Expose the failed stage,
+limiting resource and actionable error through job status and the browser.
+Test cancellation independently of failure. Keep the existing workspace
+ceiling and account for concurrent reservations.
+
+Profile [projection](../../tools/evidence/index.py) and [worker](../../tools/desktop/worker.py)
+time separately. Compare one change at a time against the current
+[64-event or 256 KiB batches](../product/GUI.md#desktop-indexing-and-failures).
+
+- Skip eager `facts` and `facts_lookup` construction in the compact desktop
+  path. Retain the independent analytics CLI's field queries and verification.
+- Reuse validated wrapper bytes, batch inserts and measure SQL calls, JSON
+  encoding, field extraction, sync and checkpoint costs. Vary batch size and
+  checkpoint cadence under fixed memory, durability and visibility limits.
+  Consider moving projection work into Rust only for a measured residual cost.
+- Maintain packet and protocol summaries incrementally with committed data.
+  Compare distinct frame counts and byte totals with a full scan. Keep the
+  bounded legacy overview and its partial indicators available. Test reads,
+  scrolling and cancellation during writes, including cross-batch references.
+
+### Compare detail and query layouts
 
 - Keep the provisional append log and current batch visibility rules. Verify
   the event chain, terminal count, source length and digest before completion.
   An uncommitted tail cannot become visible after a crash. Leave the
   [live import contract](../product/LIVE_IMPORT.md) intact.
-- Compare direct NDJSON byte offsets, independently compressed Zstandard
-  frames and a columnar detail layout. For the block candidate, start with
+- Compare direct NDJSON byte offsets, independent zlib, Zstandard and LZ4
+  blocks and a columnar detail layout. For the block candidate, start with
   64 KiB, 256 KiB and 1 MiB uncompressed targets at a fast and a moderate
   compression level. These are experiment settings. Bound oversized records,
   offsets, decompressed bytes, memory, cache size and outstanding I/O.
@@ -399,6 +490,10 @@ desktop representation**. Keep the legacy reader and writer during evaluation.
   advancement and lookahead. Avoid loading a body when an exact indexed test
   rules it out. Recheck uncovered or ambiguous candidates with the reference
   predicate. A faster page contract needs a new version and parity tests.
+- Let the UI continue a sparse search across empty candidate pages under
+  explicit cumulative work and time limits. Stream matches as they arrive,
+  allow cancellation and preserve the continuation on a budget stop. Test
+  that switching filters discards late replies from the previous search.
 - Publish the compact form only after round-trip verification. Ensure exactly
   one retained copy of detailed decoded content where the contracts allow it.
   If an external receipt or case requires the original log, retain it and
@@ -650,6 +745,58 @@ all configuration that affects the measurement, excluding private values.
   Keep the [process timeline](../product/PROCESS_TIMELINE.md) distinctions
   among a request, acknowledgement and later readback.
 
+### Mixed capture regression
+
+After [disk preflight](#local-checks-and-reproducible-starting-commands),
+set `run` to a fresh scratch directory. Generate the
+[observer study input](../product/OBSERVERS.md) with
+`python3 -B -m scripts.bench generate "${run:?}/mixed.pcap" --mib 1 --shape mixed`.
+Check for 1,093,848 bytes, 13,152 packets and SHA-256
+`cd8f6858fe040e621938f2f316dae7634643bb3a056f544d7c567a62509f3b29`.
+Pin the release binary, `ics-full` profile, run ID and limits. Keep the
+standalone index build, in-memory allocation study and actual desktop job
+as separate controls. Record any change in event count or encoding.
+
+The standalone run produced 44,406 events, 89.73 MB of NDJSON and a 240.46 MB
+SQLite index. A separate in-memory replay used a run ID of 32 lowercase
+`b` characters and accounted for 90.80 MB of log bytes and 240.89 MB of
+database pages. The event table occupied 128.41 MB and the two field structures
+96.67 MB. Level 1 zlib compression of independent 256 KiB groups produced
+9.16 MB before directory and integrity metadata. Recheck these figures with
+per-table page accounting and charge the complete layout in each comparison.
+
+The browser trial timed out waiting for success. With a 768 MiB workspace,
+the worker's quarter-share formula allows at most 201,293,824 bytes for
+SQLite before page rounding. Applying that cap in memory reproduced
+`SQLITE_FULL` at event 40,475. The browser trial did not record the worker's
+terminal reason. Confirm it through the actual worker and
+[browser test](../../scripts/test_browser.cjs) before attributing the timeout.
+Wait for **any** terminal state, capture the reason and committed counts,
+and fail the success case immediately on refusal or cancellation. Run the
+compact candidate under the same workspace allowance, then force a smaller
+budget to prove the failure path. Raising the allowance or the timeout
+alone does not pass this regression.
+
+Use these initial engineering targets for this fixture only. Record decimal
+MB, measure end-to-end completion separately from index construction and
+report peak allocation alongside retained bytes. Use the same hardware,
+query, output obligations and cache conditions for paired comparisons.
+
+| Measure | Reference observation | Candidate target |
+| --- | --- | --- |
+| Detailed derived storage after sealing | 331.69 MB of log and database in the allocation study | ≤50 MB including detail, directories and indexes |
+| Quick inspection storage | 1.16 MB for the principal native index files alone | ≤5 MB for all derived quick inspection files |
+| Full event index build from an existing log | 9.85 s standalone | ≤3 s with the same verification scope |
+| Open to first selectable packet in the browser | Unmeasured | ≤500 ms |
+| First API page for a missing field | 7 ms for `no_such_name` with `exists` | ≤50 ms and no unexplained regression against the paired control |
+| Completed statistics | Legacy scan stopped at 20,000 events | Exact committed totals after completion, visible coverage while pending |
+| Browser and evidence | Browser timed out | Successful completion, identical ordered events, spans and exported bytes |
+
+Count the original capture separately. Publish any costs for retaining
+mandatory extra copies. Repeat on larger, less repetitive, fragmented and
+high-session-count inputs before choosing defaults. Keep the production
+workload decision separate from these fixture targets.
+
 ### Measurement discipline
 
 Record source, binary, schema and input digests, engine builds, host and
@@ -847,6 +994,12 @@ schema and golden updates together.
 
 ### Completion checklist for the implementing agent
 
+- [ ] The mixed capture completes under the original workspace allowance.
+  A forced refusal reaches the browser with its reason and committed prefix.
+  Report each fixture target, ingestion peak and retained size separately.
+- [ ] Quick, progressive and full modes exercise packet access during decoding,
+  partial coverage, cancellation and restart. Incremental summaries agree
+  with the independent scan. The compact writer preserves exact log export.
 - [ ] The offline demo, CLI, desktop, live-import fixtures, old workspace
   reader and cross-file evidence reproduction still pass without a server.
 - [ ] A real profile swap changes the session engine and a second independent
