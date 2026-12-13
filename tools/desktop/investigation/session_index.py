@@ -10,6 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
 
+from .. import snapshots
 from . import semantic_search, session_files, session_postgres
 from .common import HEX, Problem, check_cancel, checked, digest, read, seal, sync
 from .repository import file_hash
@@ -127,7 +128,7 @@ def directory(workspace, pin):
     return workspace.repo.path / "session-views" / workspace.session_provider / checked(pin)
 
 
-def inventory(provider, root):
+def inventory(provider, root, verified=None):
     expected = {"manifest.json"}
     if provider in FILES:
         expected.add(FILES[provider])
@@ -153,10 +154,11 @@ def inventory(provider, root):
     if provider in FILES:
         path = root / FILES[provider]
         size = path.stat().st_size
-        if size > session_files.MAX_FILE or metadata.get("file") != dict(
-            name=path.name, size=size, sha256=file_hash(path)
-        ):
+        if size > session_files.MAX_FILE:
             raise Problem("projection_mismatch", "sessions", "rebuild")
+        if verified is None or snapshots.identity(path) != verified:
+            if metadata.get("file") != dict(name=path.name, size=size, sha256=file_hash(path)):
+                raise Problem("projection_mismatch", "sessions", "rebuild")
     return metadata
 
 
@@ -256,9 +258,15 @@ class Index:
         self.reader = None
         self.metadata = None
         self.rows = None
+        self.point = None
+        self.stamp = None
         stack = ExitStack()
         self.close = weakref.finalize(self, stack.close)
         try:
+            if self.provider in FILES:
+                path = self.root / FILES[self.provider]
+                if path.exists():
+                    self.stamp = snapshots.identity(path)
             if self.provider != "sqlite":
                 self.metadata = inventory(self.provider, self.root)
             rows = sorted(observations(inputs, flag))
@@ -269,12 +277,21 @@ class Index:
             if self.provider == "sqlite":
                 adapter = _reader(self.workspace, self.root, None, rows)
             elif self.provider in FILES:
-                adapter = _reader(self.workspace, self.root, self.metadata["generation"])
+                adapter = session_files.reader(
+                    self.provider, path, flag, private=self.stamp is not None
+                )
             else:
                 self.rows = rows
+                if self.provider == "opensearch":
+                    from .session_services import PointInTime
+
+                    self.point = PointInTime(workspace.session_port)
+                    stack.callback(self.point.close)
                 return
             self.reader = stack.enter_context(adapter)
             verify(self.reader, rows)
+            if self.stamp is not None and snapshots.identity(path) != self.stamp:
+                raise Problem("projection_mismatch", "sessions", "rebuild")
         except BaseException:
             self.close()
             raise
@@ -282,15 +299,21 @@ class Index:
     def search(self, plan):
         if plan.snapshot != self.snapshot:
             raise Problem("snapshot_mismatch", "sessions", "reopen_under_snapshot")
-        if self.metadata and inventory(self.provider, self.root) != self.metadata:
+        if self.metadata and inventory(self.provider, self.root, self.stamp) != self.metadata:
             raise Problem("projection_mismatch", "sessions", "rebuild")
         if self.reader is not None:
             result = self.reader.run(plan)
         else:
             # One repeatable-read transaction or one immutable service generation.
             with _reader(self.workspace, self.root, checked(self.metadata["generation"])) as reader:
-                verify(reader, self.rows)
-                result = reader.run(plan)
+                if self.point is None:
+                    verify(reader, self.rows)
+                    result = reader.run(plan)
+                else:
+                    with self.point.bind(reader) as fresh:
+                        if fresh:
+                            verify(reader, self.rows)
+                        result = reader.run(plan)
         return plan.page(result, deepcopy(self.coverage))
 
 

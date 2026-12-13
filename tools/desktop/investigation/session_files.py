@@ -2,8 +2,10 @@
 
 import sqlite3
 from contextlib import closing, contextmanager
+from io import BytesIO
 from pathlib import Path
 
+from .. import snapshots
 from .common import Problem, check_cancel
 from .session_query import FIELDS, MAX_ROWS
 from .session_sql import compile_sql
@@ -134,7 +136,7 @@ def write(provider, path, rows, flag):
 
 
 @contextmanager
-def reader(provider, path, flag):
+def reader(provider, path, flag, *, private=False):
     if provider == "sqlite-file":
         with closing(
             sqlite3.connect(
@@ -147,10 +149,18 @@ def reader(provider, path, flag):
             db.execute("PRAGMA query_only=ON")
             if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                 raise Problem("projection_mismatch", "sessions", "rebuild")
-            yield SQLReader(db, path)
+            if not private:
+                yield SQLReader(db, path)
+                return
+            image = snapshots.copy_database(db)
+        with closing(image):
+            image.set_progress_handler(flag.is_set, 1000)
+            image.execute("PRAGMA temp_store=MEMORY")
+            yield SQLReader(image, path)
     else:
         # Keep the file and relation alive. A workspace path is never a DuckDB glob.
         with duck_connection() as db, path.open("rb") as stream:
-            source = db.read_parquet(stream, hive_partitioning=False)
+            data = BytesIO(stream.read(MAX_FILE + 1)) if private else stream
+            source = db.read_parquet(data, hive_partitioning=False)
             source.project(columns(text_column)).create_view("sessions")
             yield SQLReader(db, path)
