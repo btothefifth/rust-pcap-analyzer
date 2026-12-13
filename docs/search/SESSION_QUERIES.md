@@ -216,6 +216,9 @@ for engine in sqlite sqlite-file duckdb postgres clickhouse opensearch; do
   timeout 180 python3 -B -m scripts.qualify_sessions --browser --bin "$bin" \
     --external-bytes "$EXTERNAL_BYTES" --scratch "$run" "$engine" \
     > "$run/application-$engine.json" 2> "$run/application-$engine.log"
+  timeout 180 python3 -B -m scripts.bench_session_http --bin "$bin" --scale 6 \
+    --external-bytes "$EXTERNAL_BYTES" --scratch "$run" "$engine" \
+    > "$run/http-$engine.json" 2> "$run/http-$engine.log"
 done
 for scale in 1 6; do
   for engine in sqlite sqlite-scan sqlite-composite duckdb duckdb-native \
@@ -253,6 +256,50 @@ exports. The two scales had 2,453 and 14,668 observations, yielding 89 and
 The `workspace` section remains the in-memory SQLite control. Separate
 application receipts record CLI publication, HTTP first and subsequent
 pages, and snapshot switches.
+
+### Warm application searches at 14,668 sessions
+
+The [HTTP benchmark](../../scripts/bench_session_http.py) publishes the
+selected view, warms the desktop owner and alternates two requests. One
+looks up the rotated Modbus session. The other uses the first page's
+cursor to fetch rows 101 through 200 in default order. All six providers
+matched the independent reference, including links, coverage and cursors,
+on every request.
+
+Each cell gives the **exact / continuation** medians in milliseconds for
+eight calls each on one Linux host, with filesystem caches left intact.
+The HTTP time includes a new authenticated loopback connection, native
+dependency checks and response decoding. It contains the adapter time
+(`Index.search`), which in turn includes inventory checks, any ordered
+comparison and the query. The columns overlap. A dash means the warm
+path skipped that step.
+
+| Provider | HTTP | Adapter | Manifest and file checks | Ordered comparison |
+| --- | ---: | ---: | ---: | ---: |
+| In-memory SQLite | 25.40 / 28.85 | 0.10 / 1.94 | — | — |
+| SQLite file | 41.61 / 43.87 | 14.46 / 16.17 | 14.31 / 14.17 | — |
+| DuckDB over Parquet | 31.65 / 36.20 | 4.34 / 9.24 | 0.40 / 0.40 | — |
+| PostgreSQL | 68.70 / 71.82 | 38.61 / 41.02 | 0.11 / 0.13 | 34.52 / 36.59 |
+| ClickHouse | 99.93 / 102.70 | 72.38 / 74.20 | 0.12 / 0.11 | 63.70 / 64.39 |
+| OpenSearch | 556.95 / 542.47 | 529.49 / 514.37 | 0.11 / 0.11 | 521.18 / 502.01 |
+
+Each persistent local read hashed 26,284,032 SQLite bytes or 512,188
+Parquet bytes. Each service rechecked all 14,668 rows, comprising 5,009,854
+bytes of non-null ASCII field values. PostgreSQL used one SQL statement
+for that comparison and seven other explicit statements including setup
+and authorization. ClickHouse sent 641 bytes and received 5,816,566 in
+one verification request. OpenSearch sent 3,314 bytes and received
+12,918,323–12,918,324 across 15 verification requests. Both HTTP services
+also made a version request and a query. OpenSearch made one more request
+for the continuation boundary. HTTP byte counts cover service bodies only.
+PostgreSQL wire bytes and implicit transaction messages were unmeasured.
+
+OpenSearch exact HTTP calls ranged from 516 to 606 ms despite a single
+hit. Keep the complete comparison until a pinned generation can provide
+equivalent protection against omitted rows. PostgreSQL remains the first
+shared candidate for further trials. These serial, same-process samples
+include instrumentation overhead and cannot establish tail latency or
+performance during concurrent ingest.
 
 ### Measured layouts
 
@@ -303,6 +350,11 @@ until the interval and endpoint tradeoffs are justified for actual captures.
 The `duckdb` control includes CSV conversion into all-text Parquet. The
 `parquet` writer reduced the resulting file by 52.2% at scale 6. Adding
 a SQLite key-to-row lookup cost 667,648 bytes and increased reopen time.
+The scale 6 `parquet-lookup` rerun recorded both exact-query plans under
+`plans.exact`. SQLite used the `positions` primary key and DuckDB applied
+the resulting `file_row_number` list alongside the session predicate.
+The warm median was 2.164 ms across eight calls. Earlier receipts showed
+only the generic DuckDB plan for that lookup.
 Keep the single file for optional history trials. These inputs fit in one
 row group, so they cannot distinguish group sizes, day partition pruning
 or compaction policies. The PostgreSQL control generated 34,555,560 WAL

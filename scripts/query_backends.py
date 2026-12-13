@@ -86,23 +86,30 @@ class Lookup(Embedded):
                 raise ValueError("lookup mismatch")
 
     def run(self, plan):
+        return self._execute(plan, explain=False)
+
+    def explain(self, plan):
+        return self._execute(plan, explain=True)
+
+    def _execute(self, plan, *, explain):
         term = plan.expression
-        if isinstance(term, Atom) and term.field == "session" and term.op == "eq":
-            with closing(sqlite3.connect(self.uri, uri=True)) as side:
-                pos = [
-                    r[0]
-                    for r in side.execute(
-                        "SELECT pos FROM positions WHERE id=?", (bytes.fromhex(term.value),)
-                    )
-                ]
-            sql, params = compile_sql(plan)
-            sql = sql.replace(
-                "FROM sessions WHERE",
-                "FROM sessions WHERE file_row_number IN (SELECT unnest(?::BIGINT[])) AND",
-            )
-            with closing(self.db.cursor()) as cur:
-                return cur.execute(sql, [pos, *params]).fetchall()
-        return super().run(plan)
+        if not (isinstance(term, Atom) and term.field == "session" and term.op == "eq"):
+            return super().explain(plan) if explain else super().run(plan)
+        lookup = "SELECT pos FROM positions WHERE id=?"
+        key = (bytes.fromhex(term.value),)
+        with closing(sqlite3.connect(self.uri, uri=True)) as side:
+            if explain:
+                positions = side.execute("EXPLAIN QUERY PLAN " + lookup, key).fetchall()
+            pos = [r[0] for r in side.execute(lookup, key)]
+        sql, params = compile_sql(plan)
+        sql = sql.replace(
+            "FROM sessions WHERE",
+            "FROM sessions WHERE file_row_number IN (SELECT unnest(?::BIGINT[])) AND",
+        )
+        with closing(self.db.cursor()) as cur:
+            prefix = "EXPLAIN ANALYZE " if explain else ""
+            result = cur.execute(prefix + sql, [pos, *params]).fetchall()
+        return dict(sqlite=positions, duckdb=result) if explain else result
 
     def size(self):
         return super().size() + self.sidecar.stat().st_size
