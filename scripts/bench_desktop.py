@@ -150,46 +150,52 @@ def worker_trial(root, source, binary):
             manager.close()
 
 
+def prepare_control(run, source, binary):
+    log = run / "events.ndjson"
+    with log.open("xb") as out:
+        subprocess.run(
+            [
+                binary,
+                "analyze",
+                source,
+                "--profile",
+                "ics-full",
+                "--format",
+                "ndjson",
+                "--run-id",
+                RUN,
+                "--max-source-bytes",
+                str(2 * MIB),
+                "--max-packets",
+                str(WORKLOAD["packets"]),
+                "--max-output-bytes",
+                str(201293824),
+            ],
+            stdout=out,
+            timeout=90,
+            check=True,
+        )
+    legacy = run / "control.sqlite"
+    with log.open("rb") as file:
+        _, reference_ms = timed(
+            lambda: index.build(file, legacy, source=source, max_disk=512 * MIB)
+        )
+    # Independent SQL/JSON reference scan, with the whole finite fixture admitted.
+    with (
+        closing(index.connect_read(legacy, immutable=True)) as db,
+        patch.object(observed_protocols, "MAX_EVENTS", 44406),
+        patch.object(observed_protocols, "MAX_LINKS", 1_000_000),
+    ):
+        reference = observed_protocols.protocol_statistics(db)
+        require(not reference["partial"], "statistics oracle")
+    return log, legacy, reference_ms, reference
+
+
 def compare(root, source, binary):
     with tempfile.TemporaryDirectory(dir=root) as name:
         run = Path(name)
         path = run / "events.sqlite"
-        log = run / "events.ndjson"
-        with log.open("xb") as out:
-            subprocess.run(
-                [
-                    binary,
-                    "analyze",
-                    source,
-                    "--profile",
-                    "ics-full",
-                    "--format",
-                    "ndjson",
-                    "--run-id",
-                    RUN,
-                    "--max-source-bytes",
-                    str(2 * MIB),
-                    "--max-output-bytes",
-                    str(201293824),
-                ],
-                stdout=out,
-                timeout=90,
-                check=True,
-            )
-        legacy = run / "control.sqlite"
-        with log.open("rb") as file:
-            _, reference_ms = timed(
-                lambda: index.build(file, legacy, source=source, max_disk=512 * MIB)
-            )
-        # Independent SQL/JSON reference scan, with the whole finite fixture admitted.
-        with (
-            sqlite3.connect(legacy) as db,
-            patch.object(observed_protocols, "MAX_EVENTS", 44406),
-            patch.object(observed_protocols, "MAX_LINKS", 1_000_000),
-        ):
-            reference = observed_protocols.protocol_statistics(db)
-            require(not reference["partial"], "statistics oracle")
-        db.close()
+        log, legacy, reference_ms, reference = prepare_control(run, source, binary)
         profiles = []
         for batch, cadence in ((64, 1), (128, 1), (128, 4), (1000, 1), (4096, 1), (8192, 1)):
             result, elapsed = timed(

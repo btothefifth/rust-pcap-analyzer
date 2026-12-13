@@ -4,6 +4,7 @@ import argparse
 import json
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -31,9 +32,9 @@ def build(log, path, source, *, disk_bytes, batch=8192, checkpoint=1):
 def _write(log, path, source, batch, checkpoint, capacity):
     counters = dict(checkpoints=0, commits=0, projection_ns=0, flush_ns=0, checkpoint_ns=0)
 
-    def flush():
+    def flush(executor=None):
         start = time.perf_counter_ns()
-        writer.flush()
+        writer.flush(executor)
         counters["flush_ns"] += time.perf_counter_ns() - start
 
     def commit():
@@ -52,6 +53,7 @@ def _write(log, path, source, batch, checkpoint, capacity):
         closing(store.initialize(path, archive=True)) as db,
         source.open("rb") as capture,
         log.open("rb") as file,
+        ThreadPoolExecutor(max_workers=1) as compressor,
     ):
         page = db.execute("PRAGMA page_size").fetchone()[0]
         db.execute(f"PRAGMA max_page_count={capacity // page}")
@@ -65,7 +67,7 @@ def _write(log, path, source, batch, checkpoint, capacity):
             if chain.count > 1 and (chain.count - 1) % batch == 0:
                 commit()
             elif writer.records and len(writer.raw) + len(chain.line) > worker.BATCH_BYTES:
-                flush()
+                flush(compressor)
             start = time.perf_counter_ns()
             packets, _ = index._project(
                 db, wrapper, event, capture, size, packets, projection=writer

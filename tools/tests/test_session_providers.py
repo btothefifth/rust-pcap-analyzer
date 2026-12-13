@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import unittest
 from contextlib import closing
@@ -83,6 +85,22 @@ class Publication(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "projection_mismatch"):
                 ws.call("search-sessions", self.request)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux file identity")
+    def test_warm_reader_checks_marker_and_file_before_reusing_private_image(self):
+        self.publish()
+        db = self.path / "sessions.sqlite"
+        with patch.object(session_index, "file_hash", wraps=session_index.file_hash) as audit:
+            expected = self.reader.call("search-sessions", self.request)
+            self.assertEqual(expected, self.reader.call("search-sessions", self.request))
+            self.assertEqual(audit.call_count, 1)
+            old = db.stat()
+            with closing(sqlite3.connect(db)) as view, view:
+                view.execute("DELETE FROM sessions WHERE transport='udp'")
+            os.utime(db, ns=(old.st_atime_ns, old.st_mtime_ns))
+            with self.assertRaisesRegex(Problem, "projection_mismatch"):
+                self.reader.call("search-sessions", dict(self.request, where=dict(transport="tcp")))
+            self.assertEqual(audit.call_count, 2)
+
     def test_a_missing_unrequested_row_is_detected_even_if_file_digest_matches(self):
         stored = self.publish()
         db = self.path / "sessions.sqlite"
@@ -152,6 +170,41 @@ class Contracts(unittest.TestCase):
                 providers.load(p)
         with self.assertRaisesRegex(Problem, "provider_capability"):
             session_index.verify(Mock(spec=["run"]), [])
+
+    def test_pinned_search_renews_and_discards_failed_audits(self):
+        client = Mock()
+        point = session_services.PointInTime(12345)
+        shards = dict(total=1, successful=1, failed=0)
+        client.json.side_effect = [
+            (200, dict(_shards=shards, pit_id="first")),
+            (200, dict(_shards=shards, timed_out=False, pit_id="first")),
+            (200, dict(_shards=shards, pit_id="second")),
+            (200, dict(_shards=shards, pit_id="third")),
+            (200, dict(_shards=shards, timed_out=False, pit_id="different")),
+        ]
+        reader = session_services.OpenSearch(client)
+        with patch.object(session_services, "Loopback") as cleanup:
+            with point.bind(reader) as fresh:
+                self.assertTrue(fresh)
+                reader.search({})
+            method, path, body = client.json.call_args.args
+            self.assertEqual(method, "POST")
+            self.assertTrue(path.startswith("/_search?"))
+            self.assertEqual(body["pit"]["id"], "first")
+            with point.bind(reader) as fresh:
+                self.assertFalse(fresh)
+            point.renew_at = 0
+            with (
+                self.assertRaisesRegex(Problem, "projection_mismatch"),
+                point.bind(reader) as fresh,
+            ):
+                self.assertTrue(fresh)
+                raise Problem("projection_mismatch", "sessions", "rebuild")
+            with self.assertRaisesRegex(Problem, "incomplete_search"), point.bind(reader) as fresh:
+                self.assertTrue(fresh)
+                reader.search({})
+            self.assertIsNone(point.token)
+            self.assertEqual(cleanup.return_value.json.call_count, 3)
 
     def test_bulk_failures_and_partial_results_fail_closed(self):
         row = tuple(

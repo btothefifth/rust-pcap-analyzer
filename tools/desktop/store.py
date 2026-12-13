@@ -7,13 +7,15 @@ import json
 import operator
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 from tools.evidence.common import InvalidEvidence, signed, time_key
 from tools.evidence.index import SCHEMA
 
-from . import archive_pin, compact
+from . import archive_pin, compact, snapshots
 from .observed_protocols import protocol_statistics
 
 MAX_ROWS = 200
@@ -32,8 +34,11 @@ def initialize(path, *, archive=False):
     db.execute("PRAGMA cache_size=-8192")
     db.execute("PRAGMA mmap_size=0")
     db.execute("PRAGMA temp_store=FILE")
-    db.executescript(compact.SCHEMA if archive else SCHEMA)
-    db.commit()
+    try:
+        db.executescript("BEGIN;\n" + (compact.SCHEMA if archive else SCHEMA) + "\nCOMMIT;")
+    except sqlite3.Error:
+        db.close()
+        raise
     return db
 
 
@@ -61,10 +66,80 @@ def _limit_work(db):
     db.set_progress_handler(budget, 1000)
 
 
+class ArchiveReader:
+    """One verified private image per manager. Live prefixes still use the WAL."""
+
+    MAX_BYTES = 64 << 20
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.key = self.db = None
+
+    def close(self):
+        with self.lock:
+            self._discard()
+
+    def _discard(self):
+        if self.db is not None:
+            self.db.close()
+            self.key = self.db = None
+
+    @contextmanager
+    def open(self, path):
+        proof = archive_pin.completed(path)
+        stamp = snapshots.identity(path) if proof and proof.get("database_sha256") else None
+        if stamp is None or stamp.size > self.MAX_BYTES:
+            with _open_file(path, proof) as db:
+                yield db
+            return
+        with self.lock:
+            if snapshots.identity(path) != stamp or archive_pin.completed(path) != proof:
+                raise InvalidEvidence("archive changed while waiting for reader")
+            key = (path, stamp, proof)
+            if self.key != key:
+                self._discard()
+                with _open_file(path, proof) as source:
+                    source.set_progress_handler(None, 0)
+                    self.db = snapshots.copy_database(source)
+                self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 << 20)
+                try:
+                    if snapshots.identity(path) != stamp or archive_pin.completed(path) != proof:
+                        raise InvalidEvidence("archive changed during admission")
+                except BaseException:
+                    self._discard()
+                    raise
+                self.key = key
+            try:
+                if proof.get("archive") and compact.enabled(self.db):
+                    archive_pin.check_job(path.parent, proof["archive"])
+                _limit_work(self.db)
+                self.db.execute("BEGIN")
+                yield self.db
+            finally:
+                self.db.set_progress_handler(None, 0)
+                self.db.rollback()
+                self.db.text_factory = str
+
+
+@dataclass(frozen=True)
+class ArchiveTarget:
+    path: Path
+    reader: ArchiveReader
+
+
 @contextmanager
 def read_db(path):
+    if isinstance(path, ArchiveTarget):
+        with path.reader.open(path.path) as db:
+            yield db
+        return
     path = Path(path)
-    proof = archive_pin.completed(path)
+    with _open_file(path, archive_pin.completed(path)) as db:
+        yield db
+
+
+@contextmanager
+def _open_file(path, proof):
     db = connect(path) if proof is None else connect(path, immutable=True)
     try:
         db.execute("BEGIN")

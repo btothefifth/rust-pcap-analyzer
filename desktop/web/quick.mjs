@@ -11,6 +11,7 @@ export async function nativePreview(main, binding, redrawPreview) {
     return;
   }
   const snapshot = info.snapshot;
+  const prefix = info.provisional === true;
   const load = (key, action) => jobApi(key, 'quick', {snapshot, ...action});
   const navigate = async (after, back = false) => {
     requireBinding(binding);
@@ -19,7 +20,9 @@ export async function nativePreview(main, binding, redrawPreview) {
     S.after = after;
     await redrawPreview();
   };
-  const summary = panel('Native packet index', info.packets + ' PACKETS · ' + info.sessions + ' SESSIONS');
+  const summary = prefix
+    ? panel('First packets', info.packets + ' SHOWN · PROVISIONAL')
+    : panel('Native packet index', info.packets + ' PACKETS · ' + info.sessions + ' SESSIONS');
   const choose = (list = false, session = null, unassigned = false) => {
     requireBinding(binding);
     S.nativeList = list;
@@ -29,17 +32,19 @@ export async function nativePreview(main, binding, redrawPreview) {
     S.history = [];
     return redrawPreview();
   };
-  const controls = el('div', {class: 'pager'},
-    button(S.nativeList ? 'All packets' : 'Sessions', () => choose(!S.nativeList)),
-    button(S.unassigned || S.nativeSession ? 'All packets' : 'Unassigned (' + info.unassigned + ')',
-      () => choose(false, null, !S.unassigned && !S.nativeSession)));
+  const controls = prefix
+    ? el('p', {}, 'Only this initial page is available. Sessions require a complete index.')
+    : el('div', {class: 'pager'},
+      button(S.nativeList ? 'All packets' : 'Sessions', () => choose(!S.nativeList)),
+      button(S.unassigned || S.nativeSession ? 'All packets' : 'Unassigned (' + info.unassigned + ')',
+        () => choose(false, null, !S.unassigned && !S.nativeSession)));
   if (Number(status.events)) {
     controls.append(button('Decoded packets', () => {
       S.decoded = true;
       return choose();
     }));
   }
-  if (status.layout === 'progressive' && status.state === 'running') {
+  if (!prefix && status.layout === 'progressive' && status.state === 'running') {
     controls.append(button(status.paused ? 'Resume decoding' : 'Pause decoding', async () => {
       await jobApi(binding, 'pause', {paused: !status.paused}, true);
     }));
@@ -58,6 +63,7 @@ export async function nativePreview(main, binding, redrawPreview) {
     requireBinding(binding);
     beginInspection();
     const key = jobBinding(S.inspection, binding.render);
+    if (prefix) S.prefixPacket = {binding, frame, start};
     const [row] = (await load(key, {frame, start: String(start)})).rows;
     const side = $('#inspector');
     side.replaceChildren(panel('Frame ' + frame, 'ORIGINAL RECORD VERIFIED'),
@@ -86,13 +92,22 @@ export async function nativePreview(main, binding, redrawPreview) {
           previewEndpoint(row.responder), row.identity.slice(0, 12)].map(text => el('td', {}, text))));
       continue;
     }
-    body.append(el('tr', {'data-native-frame': row.frame},
+    const attrs = {'data-preview-frame': row.frame};
+    if (!prefix) attrs['data-native-frame'] = row.frame;
+    body.append(el('tr', attrs,
       el('td', {}, button(row.frame, () => showNativePacket(row.frame))),
       ...[row.bytes, row.transport ?? '—', previewEndpoint(row.initiator), previewEndpoint(row.responder),
-        row.session?.slice(0, 12) ?? 'Unassigned'].map(text => el('td', {}, text))));
+        prefix ? 'Pending' : row.session?.slice(0, 12) ?? 'Unassigned'].map(text => el('td', {}, text))));
   }
-  main.append(el('div', {class: 'grid-scroll'}, table),
-    el('div', {class: 'pager'}, el('span', {}, 'Protocol hints are unverified until replay.'),
+  main.append(el('div', {class: 'grid-scroll'}, table));
+  if (!prefix) main.append(el('div', {class: 'pager'}, el('span', {}, 'Protocol hints are unverified until replay.'),
       el('div', {}, button('Previous', () => navigate(S.history.at(-1), true), {disabled: !S.history.length}),
         button('Next', () => navigate(data.next), {disabled: !data.has_more}))));
+  // Carry a pending selection across publication, never across a job or view change.
+  const selected = S.prefixPacket;
+  if (!prefix && selected?.binding.generation === binding.generation &&
+      selected.binding.render + 1 === binding.render) {
+    S.prefixPacket = null;
+    await showNativePacket(selected.frame, selected.start);
+  }
 }

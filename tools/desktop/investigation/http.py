@@ -131,9 +131,11 @@ class Endpoint:
         # Manager.closing has already stopped admission. Do not release the
         # manager's owner marker while a service call can still publish data.
         with self.idle:
-            if not self.active:
-                return
-        self.service.shutdown()
+            active = self.active
+        if active:
+            self.service.shutdown()
         with self.idle:
             if not self.idle.wait_for(lambda: self.active == 0, timeout=10):
                 raise StorageDenied("workspace calls still active; owner marker retained")
+        if self.service and self.service.session_index is not None:
+            self.service.session_index.close()

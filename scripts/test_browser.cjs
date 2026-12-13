@@ -266,8 +266,10 @@ async function checkStorage(page, {layout, fail, packets, pause, cancel}, click,
   const observed = {layout};
   if (layout === 'progressive' || layout === 'quick') {
     const row = page.locator('[data-native-frame="1"] button');
-    await row.waitFor();
+    await page.locator('[data-preview-frame="1"] button:enabled').waitFor();
     observed.first_packet_ms = performance.now() - initial;
+    await row.waitFor();
+    observed.native_packet_ms = performance.now() - initial;
     await row.click();
     await contains(page.locator('#inspector'), 'ORIGINAL RECORD VERIFIED');
     const reply = () => page.waitForResponse(r => r.url().endsWith('/api/decode'));

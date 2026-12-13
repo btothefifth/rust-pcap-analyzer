@@ -25,6 +25,17 @@ class CheckWorkflowsTests(unittest.TestCase):
             text = (ROOT / name).read_text(encoding="utf-8")
             self.assertEqual(check_workflows.problems(name, text), [], name)
 
+    def test_clean_runner_seeds_the_separate_fuzz_lock_before_the_offline_gate(self):
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
+        steps = workflow["jobs"]["check"]["steps"]
+        commands = [step.get("run") for step in steps]
+        self.assertLess(
+            commands.index("cargo fetch --locked --manifest-path fuzz/Cargo.toml"),
+            commands.index("python scripts/check.py full"),
+        )
+
     def test_a_valid_workflow_passes(self):
         self.assertEqual(check_workflows.problems("w.yml", VALID), [])
 

@@ -153,6 +153,7 @@ class Manager:
         self.session_provider = session_provider
         self.shared = shared
         self.event_layout = event_layout
+        self.archives = store.ArchiveReader()
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.workspace = Path(workspace).resolve()
         if self.workspace == self.capture_root:
@@ -509,6 +510,7 @@ class Manager:
             if not self.replay_idle.wait_for(lambda: not self.replay_flags, timeout=10):
                 raise StorageDenied("session replay still active; owner marker retained")
         self.investigation.close()
+        self.archives.close()
         for job in list(self.children):
             self.cancel(job)
         self._reap()
@@ -956,8 +958,14 @@ class Handler(BaseHTTPRequestHandler):
                 return dict(requested=d["paused"])
         if path in ("/api/quick", "/api/decode"):
             status = m.status(job)
-            pin = status.get("preview", {}).get("snapshot")
-            if not pin or pin != d.get("snapshot"):
+            pin = d.get("snapshot")
+            # A first-page GET may still be in flight when the native index replaces it.
+            prefix = pin == status.get("prefix_snapshot")
+            if (
+                not pin
+                or (prefix and (post or path != "/api/quick"))
+                or (not prefix and pin != status.get("preview", {}).get("snapshot"))
+            ):
                 raise ValueError("preview unavailable or changed")
             if path == "/api/quick" and not post:
                 return quick.page(
@@ -973,21 +981,21 @@ class Handler(BaseHTTPRequestHandler):
                 )
             if path == "/api/decode" and post:
                 return quick.decode(m, job, pin, d["session"])
+
+        def archive():
+            return store.ArchiveTarget(event_archive.current(folder), m.archives)
+
         if path == "/api/overview" and not post:
-            return store.overview(event_archive.current(folder))
+            return store.overview(archive())
         if path == "/api/frames" and not post:
-            return frames.page(
-                event_archive.current(folder), {k: v for k, v in d.items() if k != "job"}
-            )
+            return frames.page(archive(), {k: v for k, v in d.items() if k != "job"})
         if path == "/api/query" and not post:
-            return store.query(
-                event_archive.current(folder), {k: v for k, v in d.items() if k != "job"}
-            )
+            return store.query(archive(), {k: v for k, v in d.items() if k != "job"})
         if path == "/api/event" and not post:
-            return store.detail(event_archive.current(folder), d["sequence"])
+            return store.detail(archive(), d["sequence"])
         if path == "/api/packet" and not post:
             return store.packet_bytes(
-                event_archive.current(folder),
+                archive(),
                 m.source(job),
                 d["frame"],
                 int(d.get("start", "0")),
@@ -995,14 +1003,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/reverse" and not post:
             return store.reverse(
-                event_archive.current(folder),
+                archive(),
                 d["frame"],
                 int(d["start"]),
                 int(d["end"]),
                 d.get("after", "0"),
             )
         if path == "/api/timeline" and not post:
-            return store.timeline(event_archive.current(folder), d.get("after", "0"))
+            return store.timeline(archive(), d.get("after", "0"))
         if path == "/api/research/list" and not post:
             return m.research_page(job, d.get("after", ""), d.get("limit", 100))
         if path == "/api/research/run" and post:

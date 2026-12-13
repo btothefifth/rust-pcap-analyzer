@@ -4,6 +4,8 @@ import http.client
 import json
 import os
 import re
+import time
+from contextlib import contextmanager
 from urllib.parse import urlencode
 
 from tools.research.contract import decode_json
@@ -184,11 +186,59 @@ def search_filter(node, inverted=False):
     return clause
 
 
+class PointInTime:
+    """Reuse the exact audited Lucene segments within a short, renewable lease."""
+
+    def __init__(self, port):
+        self.port = port
+        self.token = None
+        self.renew_at = 0
+
+    def close(self):
+        token, self.token = self.token, None
+        if token:
+            try:
+                Loopback(self.port).json("DELETE", "/_search/point_in_time", {"pit_id": [token]})
+            except (Problem, ValueError):
+                # A stopped service or an expired lease cannot prevent local shutdown.
+                pass
+
+    @contextmanager
+    def bind(self, reader):
+        now = time.monotonic()
+        fresh = self.token is None or now >= self.renew_at
+        try:
+            if fresh:
+                self.close()
+                _, result = reader.client.json(
+                    "POST",
+                    reader.base
+                    + "/_search/point_in_time?keep_alive=2m&allow_partial_pit_creation=false",
+                )
+                shards = result["_shards"]
+                self.token = result["pit_id"]
+                require(
+                    isinstance(self.token, str)
+                    and 0 < len(self.token) <= 16384
+                    and shards["successful"] == shards["total"] == 1
+                    and not shards["failed"],
+                    "incomplete_search",
+                    reader.name,
+                )
+                self.renew_at = now + 60
+            reader.pit = self.token
+            yield fresh
+        except BaseException:
+            self.close()
+            raise
+
+
 class OpenSearch:
     def __init__(self, client, name="sessions", *, tuned=False):
         require(re.fullmatch(r"sessions(?:_[a-f0-9]{64})?", name), "binding", "sessions")
         self.client, self.name, self.tuned = client, name, tuned
         self.base = "/" + name
+        self.pit = None
 
     def load(self, rows):
         settings = dict(
@@ -240,14 +290,19 @@ class OpenSearch:
         return row
 
     def search(self, req):
+        base = self.base
+        if self.pit is not None:
+            base = ""
+            req = dict(req, pit=dict(id=self.pit, keep_alive="2m"))
         _, data = self.client.json(
             "POST",
-            self.base + "/_search?allow_partial_search_results=false&request_cache=false",
+            base + "/_search?allow_partial_search_results=false&request_cache=false",
             req,
         )
         shards = data["_shards"]
         require(
-            not data["timed_out"]
+            data.get("pit_id", self.pit) == self.pit
+            and not data["timed_out"]
             and not data.get("terminated_early", False)
             and not shards["failed"]
             and shards["successful"] == shards["total"] == 1,

@@ -243,7 +243,16 @@ def run(
                     raise ValueError("preview requires Rust and at least 128 MiB")
                 current["stage"] = "native_index"
                 state(status_path, current)
-                preview = quick.build(directory, source, engine, guard)
+
+                def publish_prefix(preview):
+                    current.update(
+                        preview=preview,
+                        prefix_snapshot=preview["snapshot"],
+                        first_page_seconds=round(time.monotonic() - started, 4),
+                    )
+                    state(status_path, current)
+
+                preview = quick.build(directory, source, engine, guard, publish_prefix)
                 guard.sample()
                 guard.check()
                 current.update(
@@ -293,6 +302,15 @@ def run(
                     "--max-output-bytes",
                     str(data_budget),
                 ]
+                if layout == "progressive":
+                    command.extend(
+                        [
+                            "--max-source-bytes",
+                            current["source_bytes"],
+                            "--max-packets",
+                            str(max(1, int(preview["packets"]))),
+                        ]
+                    )
                 proc = subprocess.Popen(
                     command,
                     stdin=subprocess.DEVNULL,

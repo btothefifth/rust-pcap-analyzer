@@ -3,8 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
+
+_CANONICAL = json.JSONEncoder(ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 class InvalidEvidence(ValueError):
@@ -12,9 +16,7 @@ class InvalidEvidence(ValueError):
 
 
 def canonical(value: Any) -> bytes:
-    return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode(
-        "utf-8"
-    )
+    return _CANONICAL.encode(value).encode("utf-8")
 
 
 def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -78,11 +80,7 @@ def digest_file(path: Path, block: int = 1024 * 1024) -> str:
 
 
 def digest_hex(value: Any) -> bytes:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or any(c not in "0123456789abcdef" for c in value)
-    ):
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
         raise InvalidEvidence("invalid SHA-256 encoding")
     return bytes.fromhex(value)
 

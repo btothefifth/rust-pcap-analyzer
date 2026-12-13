@@ -49,10 +49,10 @@ timeout 340 python3 -B -m scripts.qualify_shared --restart \
 cat "$run/shared.json"
 ```
 
-Require a zero exit, `step=complete`, the `replacement` check and zero
-lag. Without `--restart`, PostgreSQL uses 384 MiB of tmpfs and SeaweedFS
-uses 250 MiB. Restart uses private volumes, which are planning allowances
-without filesystem quotas. The launcher checks image digests, uses
+Require a zero exit, `step=complete`, both `replacement` and `restore` in
+`checked`, and zero lag. Without `--restart`, PostgreSQL uses 384 MiB of
+tmpfs and SeaweedFS uses 250 MiB. Restart uses private volumes, which
+are planning allowances without filesystem quotas. The launcher checks image digests, uses
 `--pull=never`, allocates random loopback ports, waits for SQL and S3,
 and removes only its own containers and volumes on normal exit or an
 exception. A killed launcher may leave resources. Compare inventories
@@ -69,21 +69,59 @@ a reproduced case ZIP byte for byte. It races two annotation writers,
 retries an operation after losing its result, restarts an abandoned build
 and checks membership removal. After adding a capture it rejects an older
 source before and after rollback to the previous provider.
-Replacement reopens an older published version from the original volumes.
+The trial fills four reader slots, checks that a fifth reader gets
+`workspace_busy` and admits another after the connections close.
+
+With `--restart`, the runner takes a PostgreSQL custom-format dump in
+memory with a 16 MiB output limit. It stops the original services and
+replaces both from their private volumes. It then stops that pair, opens
+the same SeaweedFS volume and restores the dump in one transaction to
+an empty PostgreSQL cluster on tmpfs. The runner checks that PostgreSQL's
+system identifier survives replacement and changes on restore. Each
+recovery checks publication state, owner and editor access, reader
+revocation, annotation history, the latest session pages and a previous
+S3 publication. Selected evidence must still verify and the exported
+case must match the original ZIP byte for byte.
+
 The storage server may announce its bucket before serving data. Readiness
 checks a pinned object and retries only HTTP 500 or 503, at most 15 times.
 The local S3 socket timeout is 30 seconds. An integrity failure stops the run.
+The `backup`, `replacement` and `restore` receipt sections record elapsed
+seconds. Recovery timing includes container startup and verification.
+Both exercises depend on the original object versions and filesystem
+copies. The dump excludes PostgreSQL roles and grants. Managed replication,
+automatic failover, object recovery and point-in-time recovery need
+separate trials.
 
-One loopback replacement trial on the split-field fixture finished in
-50.6 seconds with PostgreSQL 16.15, UTF-8, C collation and UTC. The initial
-inventory had 128 files and 666,598 logical bytes. The S3 adapter counted
-1,890 requests, 1,723,448 submitted body bytes and 7,759,876 verified read
-bytes across the repeated audits, swaps and restores before replacement.
-These are application payloads. They exclude headers, database traffic,
-container initialization and setup requests. The two-byte range probe read
-18 bytes to verify the whole object. This sample measures correctness and
-the cost of repeated full restores. It gives no tail latency or production
-capacity estimate.
+## Price a trial offline
+
+Use a completed receipt and an operator's dated
+[rate card](../../scripts/example_rates.json). The example card is synthetic.
+Set `AS_OF` to the pricing date in ISO format.
+
+```bash
+python3 -B -m scripts.price_shared "$run/shared.json" "${RATE_CARD:?}" \
+  --as-of "${AS_OF:?}" > "$run/price.json"
+```
+
+The [calculator](../../scripts/price_shared.py) sums object adapter attempts
+across the trial and both recoveries when present. Supply `request` rates
+named `get`, `put`, `head` and `versioning`. Each rate's included allowance
+applies once. The subtotal assumes that every attempt is billable, including
+conditional write conflicts and readiness retries. Compare these counts with
+provider billing records. Submitted bodies and verified read bytes exclude
+headers, database traffic and container setup. They cannot establish billed
+egress. Unpriced methods and unmeasured compute, database, backup, network,
+retention and setup costs appear in `missing`. The full `total` stays null.
+
+One split-field trial on PostgreSQL 16.15 and SeaweedFS finished in
+68.0 seconds, including 17.9 seconds for replacement and 20.6 seconds
+for fresh restore. The initial 128 files held 666,598 logical bytes.
+The database dump took 106,925 bytes. Across all phases the adapter
+counted 2,151 attempts, 1,723,448 submitted bytes and 9,836,476 verified
+read bytes. The example card priced 1,712 GETs at 0.001712 TEST and
+left the remaining 439 requests unpriced. This small fixture gives no
+production capacity or tail latency estimate.
 
 ## Run an authorized worker
 
@@ -226,13 +264,17 @@ Verify the owner is gone before following the local recovery procedure.
 
 Run only against a separately authorized disposable database and versioned
 bucket with the same worker bundle and isolated service identities. The
-command writes synthetic data and leaves it for inspection. No resources
-are provisioned. Retire the entire disposable environment under its owner's
-retention policy. Keep service bindings and logs private.
+command checks that the database and bucket bindings are present before
+starting the SDK and checks bucket versioning before database migration.
+It writes synthetic data and leaves database and S3 entries for inspection.
+The local filesystem publications are temporary. No resources are provisioned.
+Retire the entire disposable environment under its owner's retention policy.
+Keep service bindings and logs private.
 
 ```bash
 timeout 340 python3 -B -m scripts.qualify_shared --disposable-deployment \
-  --bin "${CARGO_TARGET_DIR:-target}/release" --external-bytes "${EXTERNAL_BYTES:?}"
+  --bin "${CARGO_TARGET_DIR:-target}/release" --external-bytes "${EXTERNAL_BYTES:?}" \
+  > "$run/deployment.json" 2> "$run/deployment.log"
 ```
 
 This remote check is unrun. It cannot exercise provider replacement.

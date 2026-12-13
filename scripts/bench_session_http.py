@@ -32,10 +32,13 @@ def measure(provider):
         result, sample["adapter_ns"] = timed(search, index, plan)
         return result
 
-    def check_files(name, root):
-        metadata, elapsed = timed(inventory, name, root)
+    def hash_file(path):
+        sample["file_bytes_hashed"] += path.stat().st_size
+        return file_hash(path)
+
+    def check_files(*args):
+        metadata, elapsed = timed(inventory, *args)
         sample["inventory_ns"] += elapsed
-        sample["file_bytes_hashed"] += metadata.get("file", {}).get("size", 0)
         return metadata
 
     def check_rows(reader, rows):
@@ -58,6 +61,7 @@ def measure(provider):
     with ExitStack() as stack:
         stack.enter_context(patch.object(session_index.Index, "search", adapter))
         stack.enter_context(patch.object(session_index, "inventory", check_files))
+        stack.enter_context(patch.object(session_index, "file_hash", hash_file))
         stack.enter_context(patch.object(session_index, "verify", check_rows))
         stack.enter_context(patch.object(session_services.Loopback, "send", service_request))
         if provider == "postgres":
@@ -128,6 +132,7 @@ def run(root, binary, provider, scale):
                 Path(bench_queries.__file__),
                 Path(qualify_sessions.__file__),
                 Path(session_reference.__file__),
+                demo.ROOT / "tools/desktop/snapshots.py",
                 *sorted((demo.ROOT / "tools/desktop/investigation").glob("session*.py")),
             )
         },

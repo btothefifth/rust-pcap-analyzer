@@ -57,6 +57,10 @@ def enabled(db):
     return version == VERSION
 
 
+def _encode_block(first, records, raw, block):
+    return first, records, len(raw), hashlib.sha256(raw).digest(), zlib.compress(raw, 1), block
+
+
 class Writer:
     def __init__(self, db, chain):
         self.db = db
@@ -68,6 +72,7 @@ class Writer:
         self.digest = hashlib.sha256()
         self.counts = Counter()
         self.names = set()
+        self.pending = None
 
     def insert(self, e):
         data = e["data"]
@@ -168,20 +173,20 @@ class Writer:
                 ),
             )
 
-    def flush(self):
+    def flush(self, executor=None):
+        # Only private offline builds opt into one block of lookahead. SQLite
+        # stays on this thread and a plain flush drains all work before commit.
+        update = "UPDATE blocks SET first_seq=?,records=?,raw_size=?,digest=?,payload=? WHERE id=?"
+        if self.pending is not None:
+            self.db.execute(update, self.pending.result())
+            self.pending = None
         if not self.records:
             return
-        self.db.execute(
-            "UPDATE blocks SET first_seq=?,records=?,raw_size=?,digest=?,payload=? WHERE id=?",
-            (
-                self.first,
-                self.records,
-                len(self.raw),
-                hashlib.sha256(self.raw).digest(),
-                zlib.compress(self.raw, 1),
-                self.block,
-            ),
-        )
+        args = self.first, self.records, self.raw, self.block
+        if executor is None:
+            self.db.execute(update, _encode_block(*args))
+        else:
+            self.pending = executor.submit(_encode_block, *args)
         self.db.executemany(
             """INSERT INTO counts VALUES (?,?,?) ON CONFLICT DO UPDATE SET
             total=total+excluded.total""",
@@ -190,7 +195,7 @@ class Writer:
         self.counts.clear()
         self.first += self.records
         self.block += 1
-        self.raw.clear()
+        self.raw = bytearray()
         self.records = 0
 
     def seal(self, check):

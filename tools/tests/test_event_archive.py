@@ -4,9 +4,11 @@ import io
 import json
 import os
 import sqlite3
+import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -184,6 +186,56 @@ class Archive(unittest.TestCase):
                     store.query(path, {"field": "role"})
                 with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
                     store.overview(path)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux file identity")
+    def test_private_image_reuses_one_audit_and_rejects_changed_generation(self):
+        folder = self.generate("pinned", "compact")
+        path = event_archive.current(folder)
+        reader = store.ArchiveReader()
+        self.addCleanup(reader.close)
+        target = store.ArchiveTarget(path, reader)
+        expected = store.overview(path)
+        before = {p.name for p in folder.iterdir()}
+        with patch.object(
+            store.archive_pin, "verify_read", wraps=store.archive_pin.verify_read
+        ) as audit:
+            with ThreadPoolExecutor(4) as pool:
+                self.assertEqual(list(pool.map(store.overview, [target] * 8)), [expected] * 8)
+            self.assertTrue(store.query(target, {"field": "role"})["rows"])
+            self.assertEqual(store.overview(target), expected)
+            self.assertEqual(audit.call_count, 1)
+            self.assertEqual(before, {p.name for p in folder.iterdir()})
+            wal = path.with_name(path.name + "-wal")
+            wal.write_bytes(b"pending")
+            with self.assertRaisesRegex(InvalidEvidence, "checkpointed"):
+                store.overview(target)
+            wal.unlink()
+            replacement = folder / "replacement"
+            replacement.write_bytes(path.read_bytes())
+            replacement.replace(path)
+            self.assertEqual(store.overview(target), expected)
+            self.assertEqual(audit.call_count, 2)
+            old = path.stat()
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE counts SET total=total+1")
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+                store.overview(target)
+
+    def test_warm_reader_rechecks_job_and_never_caches_oversized_files(self):
+        folder = self.generate("limits", "compact")
+        reader = store.ArchiveReader()
+        self.addCleanup(reader.close)
+        target = store.ArchiveTarget(event_archive.current(folder), reader)
+        with patch.object(reader, "MAX_BYTES", 1):
+            store.overview(target)
+            self.assertIsNone(reader.db)
+        store.overview(target)
+        marker = folder / "state.json"
+        job = json.loads(marker.read_bytes())
+        marker.write_text(json.dumps(dict(job, events="99999")))
+        with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+            store.overview(target)
 
     def test_pre_digest_job_requires_full_verification_against_external_seal(self):
         folder = self.generate("before", "compact")
