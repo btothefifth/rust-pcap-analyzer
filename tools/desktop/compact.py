@@ -266,13 +266,18 @@ class Reader:
         return event
 
 
-def verify(db, *, check=lambda: None, output=None):
+def read_seal(db):
     record = db.execute("SELECT value FROM meta WHERE key='seal'").fetchone()
     if not record:
         raise InvalidEvidence("unsealed event archive")
     seal = json.loads(record[0])
     if seal["format"] != "desktop.events.v2" or seal["codec"] != "zlib-1":
         raise InvalidEvidence("unsupported event archive")
+    return seal
+
+
+def verify(db, *, check=lambda: None, output=None):
+    seal = read_seal(db)
     _verify_blocks(db, seal, check, output)
     if inventory(db, check) != seal["projection_sha256"]:
         raise InvalidEvidence("archive projection mismatch")

@@ -10,52 +10,27 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from tools.evidence.common import InvalidEvidence, canonical, load_json, publish_new
+from tools.evidence.common import InvalidEvidence, canonical, publish_new
 from tools.evidence.index import TABLE_KEYS, ChainReader, _project, connect_read
 from tools.research.contract import safe_file
 
 from . import compact, store
+from .archive_pin import NEW, OLD, POINTER, check_job, checkpointed, job_status, selection
+from .archive_pin import current as current
 from .quick import sha
 from .resources import publish_state
 from .storage import WorkspaceBudget
 from .worker import BATCH_BYTES, BATCH_EVENTS, _checkpoint
-
-NEW = "events.v2.sqlite"
-OLD = "events.sqlite"
-POINTER = "archive.json"
-
-
-def selection(folder):
-    pointer = folder / POINTER
-    if not pointer.exists() and not pointer.is_symlink():
-        return dict(active=OLD, previous=None, revision=0)
-    if pointer.is_symlink() or pointer.stat().st_size > 65536:
-        raise InvalidEvidence("archive pointer")
-    record = load_json(pointer.read_bytes())
-    if (
-        not isinstance(record, dict)
-        or set(record) != {"revision", "active", "previous", "proof"}
-        or type(record["revision"]) is not int
-        or record["revision"] < 1
-        or (record["active"], record["previous"])
-        != ((NEW, OLD) if record["revision"] % 2 else (OLD, NEW))
-        or not isinstance(record["proof"], dict)
-    ):
-        raise InvalidEvidence("archive pointer target")
-    return record
-
-
-def current(folder):
-    return folder / selection(folder)["active"]
 
 
 def _legacy_identity(folder):
     # A completed job checkpoints its entire WAL. The main file alone cannot
     # attest a later commit that still lives in an uncheckpointed sidecar.
     path = folder / OLD
-    wal = folder / (OLD + "-wal")
-    if path.is_symlink() or wal.is_symlink() or (wal.exists() and wal.stat().st_size):
-        raise InvalidEvidence("legacy rollback identity requires a checkpointed database")
+    try:
+        checkpointed(path)
+    except InvalidEvidence as exc:
+        raise InvalidEvidence("legacy rollback identity requires a checkpointed database") from exc
     return sha(path)
 
 
@@ -138,6 +113,7 @@ def backfill(folder, source, limit, *, batches=None):
         if not compact.enabled(db):
             raise InvalidEvidence("invalid staging file")
         if db.execute("SELECT 1 FROM meta WHERE key='seal'").fetchone():
+            _checkpoint(db)
             return shadow(folder, source)
         prior = db.execute("SELECT value FROM meta WHERE key='checkpoint'").fetchone()
         chain = ChainReader(stream)
@@ -199,26 +175,11 @@ def backfill(folder, source, limit, *, batches=None):
 
 
 def _open(path):
-    db = store.connect(path)
+    checkpointed(path)
+    db = store.connect(path, immutable=True)
     db.set_progress_handler(None, 0)
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 << 20)
     return db
-
-
-def _check_job(folder, seal):
-    with (folder / "state.json").open("rb") as stream:
-        raw = stream.read(65537)
-    if len(raw) > 65536:
-        raise InvalidEvidence("archive status size")
-    status = json.loads(raw)
-    if (
-        status["state"] != "complete"
-        or status["id"] != seal["generation"]
-        or status["source_sha256"] != seal["source_sha256"]
-        or status["events"] != str(seal["events"])
-        or (status.get("archive") is not None and status["archive"] != seal)
-    ):
-        raise InvalidEvidence("archive job mismatch")
 
 
 def _legacy(folder, source, old, *, output=None, max_bytes=None):
@@ -270,14 +231,19 @@ def _legacy(folder, source, old, *, output=None, max_bytes=None):
         source_sha256=terminal["source_sha256"],
         source_bytes=terminal["source_bytes"],
     )
-    _check_job(folder, seal)
+    check_job(folder, seal)
     return seal
 
 
 def shadow(folder, source):
     identity = _legacy_identity(folder)
-    with closing(_open(folder / NEW)) as db, closing(connect_read(folder / OLD)) as old:
+    with (
+        closing(_open(folder / NEW)) as db,
+        closing(connect_read(folder / OLD, immutable=True)) as old,
+    ):
         seal = compact.verify(db)
+        if db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+            raise InvalidEvidence("archive index mismatch")
         legacy = _legacy(folder, source, old)
         if any(seal[field] != value for field, value in legacy.items() if field != "format"):
             raise InvalidEvidence("shadow source mismatch")
@@ -303,7 +269,9 @@ def shadow(folder, source):
                 raise InvalidEvidence("shadow mismatch in " + table)
     if identity != _legacy_identity(folder):
         raise InvalidEvidence("legacy changed during verification")
-    return dict(state="verified", archive=seal, legacy_sha256=identity)
+    return dict(
+        state="verified", archive=seal, legacy_sha256=identity, database_sha256=sha(folder / NEW)
+    )
 
 
 def switch(folder, source, revision, *, rollback=False):
@@ -318,8 +286,10 @@ def switch(folder, source, revision, *, rollback=False):
     else:
         if _legacy_identity(folder) != prior["proof"]["legacy_sha256"]:
             raise InvalidEvidence("legacy rollback identity changed")
-        with closing(connect_read(folder / OLD)) as db:
-            proof = dict(archive=_legacy(folder, source, db))
+        with closing(connect_read(folder / OLD, immutable=True)) as db:
+            proof = dict(
+                archive=_legacy(folder, source, db), database_sha256=prior["proof"]["legacy_sha256"]
+            )
     record = dict(active=target, previous=prior["active"], revision=revision + 1, proof=proof)
     publish_state(folder / POINTER, record)
     return record
@@ -329,6 +299,8 @@ def export(folder, source, destination=None, *, max_bytes):
     """Recheck the wrapper chain and binding before publishing a new exact export."""
     pin = selection(folder)
     path = folder / pin["active"]
+    if job_status(folder)["state"] != "complete":
+        raise InvalidEvidence("requires a completed job")
     with closing(_open(path)) as db:
         is_archive = compact.enabled(db)
         if pin["revision"] and is_archive != (pin["active"] == NEW):
@@ -347,7 +319,7 @@ def export(folder, source, destination=None, *, max_bytes):
                 )
                 output.flush()
                 os.fsync(output.fileno())
-            _check_job(folder, seal)
+            check_job(folder, seal)
             if pin["revision"] and seal != pin["proof"]["archive"]:
                 raise InvalidEvidence("archive pin mismatch")
             with temp.open("rb") as stream:

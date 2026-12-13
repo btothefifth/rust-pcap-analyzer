@@ -213,6 +213,7 @@ def run(
     state(status_path, current)
     db = proc = log = error_thread = None
     count = events = committed_count = committed_events = 0
+    committed_bytes = 0
     terminal = None
     started = time.monotonic()
     with guard:
@@ -325,7 +326,6 @@ def run(
             current["stage"] = "read_events"
             log = (directory / "events.ndjson").open("xb")
             written = 0
-            committed_bytes = 0
             last = 0
 
             def commit_batch():
@@ -337,7 +337,13 @@ def run(
                 current["stage"] = "index_commit"
                 if projection:
                     projection.flush()
+                prefix = dict(events=events, packets=count, committed_log_bytes=written)
+                db.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('prefix',?)",
+                    (canonical(prefix).decode(),),
+                )
                 db.commit()
+                current["committed_log_bytes"] = str(written)
                 committed_count, committed_events, committed_bytes = count, events, written
                 current["stage"] = "checkpoint"
                 _checkpoint(db)
@@ -418,6 +424,7 @@ def run(
             _checkpoint(db)
             guard.sample()
             guard.check()
+            current["database_sha256"] = _source_digest(directory / "events.sqlite", guard)
             if projection:
                 (directory / "events.ndjson").unlink()
             current.update(
@@ -452,6 +459,7 @@ def run(
             current.update(
                 state="cancelled" if cancelled else "failed",
                 paused=False,
+                committed_log_bytes=str(committed_bytes),
                 packets=str(committed_count),
                 events=str(committed_events),
                 source_binding="provisional_prefix",

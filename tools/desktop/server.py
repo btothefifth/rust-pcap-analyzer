@@ -119,6 +119,21 @@ def read_workspace_state(path, *, attempts=25, retry_delay=0.004):
             time.sleep(retry_delay * (attempt + 1))
 
 
+def _stopped(folder, value, result):
+    value.update(
+        state=result,
+        source_binding="provisional_prefix",
+        paused=False,
+        log_tail_may_exceed_projection=True,
+    )
+    try:
+        value.update(store.recover_prefix(folder))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        # A worker can die while initializing the database. Never certify
+        # the last progress sample as a recovered cursor in that case.
+        value.update(error_code="prefix_unavailable", error=str(error)[:256])
+
+
 class Manager:
     def __init__(
         self,
@@ -178,7 +193,7 @@ class Manager:
                 value = read_json(p)
                 if value.get("state") in {"running", "queued", "cancelling"}:
                     self.interrupted.add(p.parent.name)
-                    value.update(state="interrupted", source_binding="provisional_prefix")
+                    _stopped(p.parent, value, "interrupted")
                     claim = self.budget.reserve(p.parent, 2 * 65536, entries=1)
                     try:
                         state(p, value)
@@ -235,7 +250,7 @@ class Manager:
             and job in self.interrupted
             and v.get("state") in {"queued", "running", "cancelling"}
         ):
-            v.update(state="interrupted", source_binding="provisional_prefix")
+            _stopped(p, v, "interrupted")
         if proc is not None and proc.poll() is not None and v.get("state") in {"queued", "running"}:
             error = p / "worker.stderr.txt"
             if error.is_file():
@@ -244,8 +259,6 @@ class Manager:
             else:
                 detail = ""
             v.update(
-                state="failed",
-                source_binding="provisional_prefix",
                 worker_exit_code=proc.returncode,
                 error=detail or "worker exited before completion",
             )
@@ -258,6 +271,7 @@ class Manager:
                         None if job in self.claims else self.budget.reserve(p, 2 * 65536, entries=1)
                     )
                     try:
+                        _stopped(p, v, "failed")
                         state(p / "state.json", v)
                     finally:
                         if claim:
@@ -475,7 +489,7 @@ class Manager:
                     proc.wait(timeout=2)
                 with self.lock:
                     value = read_workspace_state(p / "state.json")
-                    value.update(state="cancelled", source_binding="provisional_prefix")
+                    _stopped(p, value, "cancelled")
                     state(p / "state.json", value)
             finally:
                 with self.lock:
@@ -776,8 +790,12 @@ class Handler(BaseHTTPRequestHandler):
                 "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
             ),
         )
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            # A cancelled browser request cannot receive a second error response.
+            self.close_connection = True
 
     def do_GET(self):
         self.handle_request(False)

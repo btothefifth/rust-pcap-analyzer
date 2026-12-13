@@ -13,7 +13,7 @@ from pathlib import Path
 from tools.evidence.common import InvalidEvidence, signed, time_key
 from tools.evidence.index import SCHEMA
 
-from . import compact
+from . import archive_pin, compact
 from .observed_protocols import protocol_statistics
 
 MAX_ROWS = 200
@@ -37,9 +37,10 @@ def initialize(path, *, archive=False):
     return db
 
 
-def connect(path):
+def connect(path, *, immutable=False):
     path = Path(path).resolve(strict=True)
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+    flags = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    db = sqlite3.connect(path.as_uri() + flags, uri=True, timeout=1)
     db.execute("PRAGMA trusted_schema=OFF")
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 << 20)
     db.execute("PRAGMA query_only=ON")
@@ -62,12 +63,39 @@ def _limit_work(db):
 
 @contextmanager
 def read_db(path):
-    db = connect(path)
+    path = Path(path)
+    proof = archive_pin.completed(path)
+    db = connect(path, immutable=proof is not None)
     try:
         db.execute("BEGIN")
+        if proof is not None:
+            db.set_progress_handler(None, 0)
+            archive_pin.verify_read(db, path, proof)
+            _limit_work(db)
         yield db
     finally:
         db.close()
+
+
+def recover_prefix(folder):
+    """Read the last committed batch, including any prefix still in the WAL."""
+    path = folder / archive_pin.OLD
+    if not path.exists():
+        return {}
+    with read_db(path) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='prefix'").fetchone()
+        if row:
+            prefix = json.loads(row[0])
+            keys = ("events", "packets", "committed_log_bytes")
+            if any(type(prefix.get(k)) is not int or prefix[k] < 0 for k in keys):
+                raise InvalidEvidence("invalid committed prefix")
+            return {k: str(prefix[k]) for k in keys}
+        # Older jobs predate the transactional cursor. Their log may include
+        # uncommitted lines, so only the database can supply the counts.
+        events, packets = db.execute(
+            "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM packets)"
+        ).fetchone()
+        return dict(events=str(events), packets=str(packets))
 
 
 def decimal(value):

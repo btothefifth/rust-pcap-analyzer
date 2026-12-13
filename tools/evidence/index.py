@@ -180,8 +180,9 @@ def schema_rows(db: sqlite3.Connection) -> list[tuple]:
     )
 
 
-def connect_read(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+def connect_read(path: Path, *, immutable=False) -> sqlite3.Connection:
+    flags = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    db = sqlite3.connect(path.resolve().as_uri() + flags, uri=True)
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 * 1024 * 1024)
     db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 1024 * 1024)
     db.execute("PRAGMA query_only=ON")

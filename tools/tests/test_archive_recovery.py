@@ -8,10 +8,12 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.history_fixtures import capture, frame
 from tools.desktop import event_archive as archive
+from tools.desktop import store
+from tools.desktop.server import Manager
 from tools.desktop.worker import run
 from tools.evidence.common import InvalidEvidence
 
@@ -57,6 +59,76 @@ class ArchiveRecovery(unittest.TestCase):
         seal = archive.export(self.job, self.source, target, max_bytes=len(self.log))
         self.assertEqual(seal["format"], "desktop.events." + version)
         self.assertEqual(target.read_bytes(), self.log)
+
+    def test_completed_reads_verify_selected_projection_and_leave_no_sidecars(self):
+        self.cli("backfill")
+        self.cli("activate", "--revision", "0")
+        before = {p.name: p.read_bytes() for p in self.job.iterdir()}
+        self.assertEqual(self.cli("verify")["events"], 93)
+        path = archive.current(self.job)
+        self.assertEqual(len(store.query(path, {"kind": "packet.observed"})["rows"]), 90)
+        self.assertEqual(store.overview(path)["kinds"]["packet.observed"], 90)
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.job.iterdir()})
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("UPDATE events SET kind='other' WHERE seq='3'")
+            writer.commit()
+            with self.assertRaisesRegex(InvalidEvidence, "checkpoint"):
+                store.query(path)
+        with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+            store.query(path, {"kind": "packet.observed"})
+
+    def test_exit_after_worker_commit_recovers_provisional_prefix(self):
+        folder = self.ws / "runs" / ("c" * 32)
+        folder.mkdir()
+        failpoint = """
+import os, sys
+from pathlib import Path
+from tools.desktop import worker
+from types import SimpleNamespace
+worker.time = SimpleNamespace(monotonic=lambda: 100)
+checkpoint = worker._checkpoint
+def stop(db):
+    if db.execute("SELECT count(*) FROM events").fetchone()[0] == 65:
+        os._exit(73)
+    checkpoint(db)
+worker._checkpoint = stop
+worker.run(Path(sys.argv[1]), Path(sys.argv[2]), "container", layout="compact",
+           disk_budget=8 << 20, timeout_seconds=10)
+"""
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", failpoint, folder, self.source], timeout=20
+        )
+        self.assertEqual(child.returncode, 73)
+        stale = (folder / "state.json").read_bytes()
+        self.assertEqual(json.loads(stale)["events"], "1")
+        self.assertGreater((folder / "events.sqlite-wal").stat().st_size, 0)
+        manager = Manager(self.root, self.ws, disk_budget=16 << 20)
+        self.addCleanup(manager.close)
+        for expected in ("interrupted", "failed", "cancelled"):
+            if expected != "interrupted":
+                (folder / "state.json").write_bytes(stale)
+                proc = Mock(returncode=73)
+                manager.children[folder.name] = proc
+                if expected == "cancelled":
+                    proc.poll.return_value = None
+                    proc.wait.side_effect = lambda timeout, child=proc: setattr(
+                        child.poll, "return_value", 73
+                    )
+                    with patch("tools.desktop.server.os.killpg", create=True):
+                        manager.cancel(folder.name)
+            status = manager.status(folder.name)
+            self.assertEqual(status["state"], expected)
+            self.assertEqual(status["source_binding"], "provisional_prefix")
+            self.assertEqual((status["events"], status["packets"]), ("65", "63"))
+            log = (folder / "events.ndjson").read_bytes()
+            self.assertEqual(int(status["committed_log_bytes"]), len(log))
+            path = archive.current(folder)
+            self.assertEqual(len(store.query(path)["rows"]), 65)
+            self.assertEqual(store.overview(path)["kinds"]["packet.observed"], 63)
+            self.assertTrue(store.packet_bytes(path, self.source, "63")["packet_hash_checked"])
+            with self.assertRaisesRegex(ValueError, "not found"):
+                store.detail(path, "66")
+            manager.children.pop(folder.name, None)
 
     def test_selected_log_survives_interruption_and_rollback(self):
         self.exported("original", "v1")

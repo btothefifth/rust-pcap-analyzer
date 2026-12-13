@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -162,6 +163,43 @@ class Archive(unittest.TestCase):
             event_archive.switch(run, self.source, 1, rollback=True)
             self.assertEqual(old, event_archive.current(run))
         self.assertEqual(proof, event_archive.shadow(run, self.source))
+
+    def test_reopen_checks_skipped_rows_and_summary_before_serving(self):
+        for name, change in (
+            ("selector", "UPDATE events SET kind='changed' WHERE seq='3'"),
+            ("hot", "UPDATE events SET role=NULL WHERE role IS NOT NULL"),
+            ("summary", "UPDATE counts SET total=total+1"),
+        ):
+            with self.subTest(name=name):
+                folder = self.generate(name, "compact")
+                path = event_archive.current(folder)
+                before = {p.name: p.read_bytes() for p in folder.iterdir()}
+                event_archive.export(folder, self.source, max_bytes=1 << 20)
+                self.assertTrue(store.query(path, {"field": "role"})["rows"])
+                self.assertTrue(store.overview(path)["kinds"])
+                self.assertEqual(before, {p.name: p.read_bytes() for p in folder.iterdir()})
+                with closing(sqlite3.connect(path)) as db, db:
+                    self.assertGreater(db.execute(change).rowcount, 0)
+                with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+                    store.query(path, {"field": "role"})
+                with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+                    store.overview(path)
+
+    def test_pre_digest_job_requires_full_verification_against_external_seal(self):
+        folder = self.generate("before", "compact")
+        state = folder / "state.json"
+        job = json.loads(state.read_bytes())
+        del job["database_sha256"]
+        state.write_text(json.dumps(job))
+        path = event_archive.current(folder)
+        self.assertTrue(store.query(path)["rows"])
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE events SET kind='hidden' WHERE seq='3'")
+            seal = compact.read_seal(db)
+            seal["projection_sha256"] = compact.inventory(db)
+            db.execute("UPDATE meta SET value=? WHERE key='seal'", (json.dumps(seal),))
+        with self.assertRaisesRegex(InvalidEvidence, "pin mismatch"):
+            store.overview(path)
 
     def test_compact_is_self_contained_and_detects_damage(self):
         with patch.object(worker, "BATCH_EVENTS", 2):
