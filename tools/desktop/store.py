@@ -65,7 +65,7 @@ def _limit_work(db):
 def read_db(path):
     path = Path(path)
     proof = archive_pin.completed(path)
-    db = connect(path, immutable=proof is not None)
+    db = connect(path) if proof is None else connect(path, immutable=True)
     try:
         db.execute("BEGIN")
         if proof is not None:
