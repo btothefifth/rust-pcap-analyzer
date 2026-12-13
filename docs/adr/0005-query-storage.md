@@ -43,6 +43,12 @@ databases. Keep external identifiers alongside the producing tool and
 observation point. Neither a Community ID nor an endpoint pair uniquely
 identifies an observation.
 
+The [implementation and trial results](../product/PORTABLE_STORAGE.md)
+retain the offline default. A compact job uses a versioned block directory
+and a narrow local index. Exact event export stays available. Shared trials
+use PostgreSQL for state and session rows, plus an independently selected
+evidence store. Additional query services require workload evidence.
+
 ## Ingest and publication
 
 Consume completed files from an existing rotating recorder first. Preserve

@@ -31,6 +31,7 @@ export async function api(path, data = {}, post = false, blob = false) {
     const error = Error(err.error ?? response.statusText);
     if (err.artifact != null) error.artifact = err.artifact;
     if (err.action != null) error.action = err.action;
+    if (typeof err.provider === 'string') error.provider = err.provider;
     throw error;
   }
   return blob ? response.blob() : response.json();

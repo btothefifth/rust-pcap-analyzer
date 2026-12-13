@@ -14,6 +14,7 @@ from tools.evidence.common import canonical
 from tools.evidence.containers import Reader
 from tools.evidence.index import INSPECTION_DOMAIN, INSPECTION_SCHEMA, ChainReader, _project
 
+from . import compact, providers, quick
 from .resources import ResourceGuard, WorkerStopped, publish_state
 from .storage import MIN_JOB_BUDGET
 from .store import initialize
@@ -179,7 +180,10 @@ def run(
     profile="ics-full",
     disk_budget=10 * 1024**3,
     timeout_seconds=86400,
+    layout="legacy",
 ):
+    if layout not in providers.LAYOUTS:
+        raise ValueError("unknown desktop event layout")
     directory = Path(directory)
     source = Path(source).resolve(strict=True)
     if not source.is_file():
@@ -196,6 +200,8 @@ def run(
         id=run_id,
         state="running",
         mode=mode,
+        layout=layout,
+        stage="initialize",
         source_name=source.name,
         source_bytes=str(source.stat().st_size),
         packets="0",
@@ -207,12 +213,63 @@ def run(
     state(status_path, current)
     db = proc = log = error_thread = None
     count = events = committed_count = committed_events = 0
+    committed_bytes = 0
     terminal = None
     started = time.monotonic()
     with guard:
         try:
             guard.check()
-            db = initialize(directory / "events.sqlite")
+
+            def check_preview():
+                if (
+                    layout == "progressive"
+                    and _source_digest(source, guard) != current["preview"]["source_sha256"]
+                ):
+                    raise WorkerStopped("preview_source_changed")
+
+            def pause():
+                if layout == "progressive" and (directory / "pause.request").exists():
+                    current["paused"] = True
+                    state(status_path, current)
+                    while (directory / "pause.request").exists():
+                        guard.check()
+                        time.sleep(0.03)
+                    check_preview()
+                    current["paused"] = False
+                    state(status_path, current)
+
+            if layout in ("quick", "progressive"):
+                if mode != "rust" or disk_budget < 128 << 20:
+                    raise ValueError("preview requires Rust and at least 128 MiB")
+                current["stage"] = "native_index"
+                state(status_path, current)
+                preview = quick.build(directory, source, engine, guard)
+                guard.sample()
+                guard.check()
+                current.update(
+                    preview=preview,
+                    stage="indexed",
+                    packets=preview["packets"],
+                    indexed_seconds=round(time.monotonic() - started, 4),
+                )
+                if layout == "quick":
+                    current.update(
+                        state="complete",
+                        source_binding="native_index_verified",
+                        source_sha256=preview["source_sha256"],
+                        logical_disk_high_water_bytes=str(guard.peak),
+                        component_peaks=dict(guard.component_peaks),
+                    )
+                    state(status_path, current)
+                    return 0
+                data_budget = (disk_budget - guard.peak - 128 * 1024) // 4
+                state(status_path, current)
+                pause()
+                check_preview()
+
+            db = initialize(
+                directory / "events.sqlite", archive=layout in ("compact", "progressive")
+            )
             page_size = db.execute("PRAGMA page_size").fetchone()[0]
             db.execute("PRAGMA max_page_count=" + str(max(22, data_budget // page_size)))
             db.execute("PRAGMA journal_size_limit=0")
@@ -265,34 +322,58 @@ def run(
             else:
                 raise ValueError("unknown worker mode")
             chain = ChainReader(input_stream)
+            projection = compact.Writer(db, chain) if layout in ("compact", "progressive") else None
+            current["stage"] = "read_events"
             log = (directory / "events.ndjson").open("xb")
             written = 0
-            committed_bytes = 0
             last = 0
 
             def commit_batch():
                 nonlocal committed_count, committed_events, committed_bytes
                 if not db.in_transaction:
                     return
+                current["stage"] = "log_flush"
                 log.flush()
+                current["stage"] = "index_commit"
+                if projection:
+                    projection.flush()
+                prefix = dict(events=events, packets=count, committed_log_bytes=written)
+                db.execute(
+                    "INSERT OR REPLACE INTO meta VALUES ('prefix',?)",
+                    (canonical(prefix).decode(),),
+                )
                 db.commit()
+                current["committed_log_bytes"] = str(written)
                 committed_count, committed_events, committed_bytes = count, events, written
+                current["stage"] = "checkpoint"
                 _checkpoint(db)
+                current["stage"] = "read_events"
 
+            source_size = source.stat().st_size
             with source.open("rb") as capture:
                 for wrapper, event in chain:
                     guard.check()
-                    line = canonical(wrapper) + b"\n"
+                    line = chain.line
                     if written + len(line) > data_budget:
                         raise WorkerStopped("event_spool_disk_budget")
                     if written - committed_bytes + len(line) > BATCH_BYTES:
                         commit_batch()
                     if not db.in_transaction:
                         db.execute("BEGIN")
+                    current["stage"] = "projection"
                     new_count, _ = _project(
-                        db, wrapper, event, capture, source.stat().st_size, count
+                        db,
+                        wrapper,
+                        event,
+                        capture,
+                        source_size,
+                        count,
+                        **({"projection": projection} if projection else {}),
                     )
-                    log.write(line)
+                    current["stage"] = "append"
+                    if log.write(line) != len(line):
+                        raise OSError("short event write")
+                    current["stage"] = "read_events"
                     written += len(line)
                     count = new_count
                     events += 1
@@ -310,9 +391,12 @@ def run(
                         guard.sample()
                         guard.check()
                         current.update(packets=str(count), events=str(events))
+                        pause()
                         state(status_path, current)
                 commit_batch()
+                current["stage"] = "source_verification"
                 os.fsync(log.fileno())
+                log.close()
             guard.check()
             if proc is not None and proc.wait(timeout=5):
                 raise ValueError("native analysis exited unsuccessfully")
@@ -323,10 +407,28 @@ def run(
                 or str(source.stat().st_size) != terminal["source_bytes"]
             ):
                 raise ValueError("terminal source binding/count mismatch")
+            if layout == "progressive" and any(
+                terminal[k] != preview[k] for k in ("packets", "source_sha256")
+            ):
+                raise WorkerStopped("preview_binding_mismatch")
+            if projection:
+                current["stage"] = "seal"
+                if (
+                    _source_digest(directory / "events.ndjson", guard)
+                    != projection.digest.hexdigest()
+                ):
+                    raise ValueError("event spool digest mismatch")
+                current["archive"] = projection.seal(guard.check)
+                db.commit()
+            current["stage"] = "final_checkpoint"
             _checkpoint(db)
             guard.sample()
             guard.check()
+            current["database_sha256"] = _source_digest(directory / "events.sqlite", guard)
+            if projection:
+                (directory / "events.ndjson").unlink()
             current.update(
+                stage="complete",
                 state="complete",
                 packets=str(count),
                 events=str(events),
@@ -334,6 +436,7 @@ def run(
                 source_sha256=terminal["source_sha256"],
                 elapsed_seconds=round(time.monotonic() - started, 3),
                 logical_disk_high_water_bytes=str(guard.peak),
+                component_peaks=dict(guard.component_peaks),
             )
             state(status_path, current)
             return 0
@@ -343,16 +446,28 @@ def run(
                     db.rollback()
                 except Exception:
                     pass
+            if proc is not None and current["stage"] == "read_events" and error_thread:
+                error_thread.join(timeout=0.1)
+                stderr = directory / "stderr.txt"
+                if (
+                    stderr.exists()
+                    and b"output" in stderr.read_bytes().lower()
+                    and not guard.reason
+                ):
+                    guard.stop("native_output_budget")
             cancelled = guard.reason == "cancelled"
             current.update(
                 state="cancelled" if cancelled else "failed",
+                paused=False,
+                committed_log_bytes=str(committed_bytes),
                 packets=str(committed_count),
                 events=str(committed_events),
                 source_binding="provisional_prefix",
                 log_tail_may_exceed_projection=True,
-                error_code=guard.reason or type(error).__name__,
+                error_code=guard.reason or getattr(error, "sqlite_errorname", type(error).__name__),
                 error=(guard.reason or str(error))[:256],
                 logical_disk_high_water_bytes=str(guard.peak),
+                component_peaks=dict(guard.component_peaks),
             )
             state(status_path, current)
             return 1
@@ -377,6 +492,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
     parser.add_argument("source", type=Path)
+    parser.add_argument("--layout", default="legacy")
     parser.add_argument("--mode", choices=["container", "rust"], default="rust")
     parser.add_argument("--engine", type=Path)
     parser.add_argument("--profile", default="ics-full")
@@ -392,5 +508,6 @@ if __name__ == "__main__":
             args.profile,
             args.disk_budget,
             args.timeout_seconds,
+            args.layout,
         )
     )

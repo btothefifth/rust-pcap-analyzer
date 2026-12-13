@@ -3,6 +3,7 @@
 import ipaddress
 import re
 
+from . import compact
 from .store import decimal, read_db
 
 SCAN = 1024
@@ -76,10 +77,11 @@ def _linked(db, frames, cache):
             links[frame].append(seq)
             if seq not in cache:
                 missing.add(seq)
+    fields = compact.FIELDS if compact.enabled(db) else _FIELDS
     ids = list(missing)
     for i in range(0, len(ids), 256):
         group = ids[i : i + 256]
-        for row in db.execute(_FIELDS.format(",".join("?" for _ in group)), group):
+        for row in db.execute(fields.format(",".join("?" for _ in group)), group):
             cache[row[0]] = row
     for frame, sequences in links.items():
         if len(sequences) > MAX_OBSERVATIONS:
@@ -174,7 +176,6 @@ def page(path, params):
         raise ValueError("inverted time range")
 
     with read_db(path) as db:
-        db.execute("BEGIN")
         records = db.execute(
             "SELECT frame,timestamp_ns,caplen,original_length,link_type,interface,section "
             "FROM packets WHERE " + where + " ORDER BY frame_sort LIMIT ?",

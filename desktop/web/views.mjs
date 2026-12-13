@@ -3,6 +3,7 @@ import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
 import {$, button, el, panel} from './ui.mjs';
 import {icon} from './icons.mjs';
 import {library} from './library.mjs';
+import {nativePreview} from './quick.mjs';
 import {packetExplorer} from './packets.mjs';
 import {poll} from './jobs.mjs';
 import {overview} from './overview.mjs';
@@ -56,6 +57,7 @@ export function hideView(name) {
 // for an earlier render is dropped.
 export async function render() {
   S.renderRequest++;
+  S.updateEventCoverage = null;
   const binding = jobBinding(null, S.renderRequest);
   document
     .querySelectorAll('#nav button')
@@ -89,6 +91,21 @@ export async function render() {
     return;
   }
   await poll(binding);
+  const indexed = ['quick', 'progressive'].includes(S.status.layout);
+  if (indexed && (S.view === 'Packet inspector' || S.status.layout === 'quick' || !Number(S.status.events))) {
+    if (S.view !== 'Packet inspector') {
+      main.append(panel('No published protocol events', 'COVERAGE'),
+        el('p', {class: 'empty'}, 'Open the packet inspector to decode an indexed session. Full analysis is required for event search.'));
+      return;
+    }
+    if (!S.decoded || !Number(S.status.events)) return nativePreview(main, binding, render);
+    main.append(button('Back to native index', () => {
+      S.decoded = false;
+      S.after = '0';
+      S.history = [];
+      return render();
+    }));
+  }
   if (S.view === 'Packet inspector') {
     await packetExplorer(main, binding, render);
     return;

@@ -61,3 +61,104 @@ and a revision string. Revision `"0"` selects no labels. Each selection
 preserves prior snapshot identities. A case can pin a revision and its
 digest. The `delete-annotations` operation refuses pinned and current
 revisions. Removing an unpinned revision can make older views unavailable.
+
+## Common neighbors and two hops
+
+Use the existing workspace command or authenticated `/api/workspace/graph-query`
+route. With the example graph above, pick an observed endpoint as the start.
+
+```bash
+request=$(python3 -c 'import json,sys; g=json.load(open(sys.argv[1])); print(json.dumps(dict(schema="pcap-evidence.graph-query.v1", snapshot=g["snapshot"], operation="two_hop", start=g["edges"][0]["a"], filters={}, limits={"results":25})))' "$demo/graph.json")
+"${ws[@]}" graph-query "$request"
+```
+
+The request requires `schema`, `snapshot`, `start` and `operation`. Set
+`operation` to `common_neighbors` and add a distinct `target` endpoint ID to
+find shared neighbors. Both IDs are observed endpoints. The optional
+`filters` object accepts the same six topology filters. A device filter
+applies to each edge before expansion. Every hop stays within its observed
+capture point and packet scope. Different inputs at the same point and scope
+can contribute separate edges, each with its own input and session link.
+
+`two_hop` returns distinct endpoints reachable by a simple path of exactly
+two edges, excluding the starting endpoint. An endpoint may also have a
+direct edge. `common_neighbors` returns the distinct middle endpoints.
+Each row carries the first witness path in lexical order by neighbor and
+edge ID. Follow either `witnesses[].edge` through `topology` for all its
+contributors, then supply the associated `link` to inspect a replay.
+The traversal uses the full scoped graph, independent of display limits.
+
+Each hop shows the first contributing session in membership order. The
+timestamp is a recorded session boundary inside the window, or null when
+neither boundary qualifies. Session overlap does not establish continuous
+activity. Path order stays ambiguous. These are undirected associations,
+with no assertion of a route or temporal sequence. `coverage` summarizes
+gaps, unknown extents and replay omissions per input, even outside the
+filter. Consult `quality` for precise intervals. Verification covers the
+pinned ledgers and available replay manifests. Use `evidence` for a
+separate source-record and reproduction check.
+
+| Optional limit | Default | Maximum |
+| --- | ---: | ---: |
+| `visited_edges` | 8,192 | 65,536 |
+| `expansions` | 512 | 4,096 |
+| `nodes` in the distinct result set | 4,096 | 16,384 |
+| `results` returned | 100 | 500 |
+| `time_ms` | 5,000 | 60,000 |
+
+A result limit returns an exact `overflow` count. Other exhausted budgets
+fail with `view_limit`. The deadline is cooperative between input checks,
+grouping and expansion steps. An in-flight native call keeps its own timeout.
+Session and document limits still apply. The traversal holds one set of
+result IDs and at most two edge iterators. It never stores the full path
+cross product.
+
+The workspace caches one in-memory view with both endpoint directions,
+ordered edge membership and separate untimed observations. Each call
+reopens the pin, checks the producers and rebuilds quality including replay
+manifests. Snapshot, annotations, filters, ledger dependencies or quality
+changes replace the view. A freshly replayed or evicted contributor can
+invalidate an old link with `projection_changed`. Reopen the graph to get
+the new membership. A builder mismatch requires `refresh`. Older pins and
+evidence remain intact. Restarting the workspace discards the cache.
+
+## Local comparison
+
+```sh
+mkdir -p out/portable-graph
+timeout 180s prlimit --as=1073741824 -- python3 -B -m scripts.bench_graph --million > out/portable-graph/graph.json
+timeout 120s prlimit --as=1073741824 -- python3 -B -m scripts.bench_graph_workspace --bin target/release --scratch out/portable-graph > out/portable-graph/workspace.json
+```
+
+The first command runs in memory. Omit `--million` for the smaller scales.
+One Linux run with SQLite 3.46.1 and Python 3.14.4 interleaved four plans on
+100 seeded starts per scale. Each result matched independent sets for the
+distinct neighbors within one or two hops. All scales shared 20,000 unordered
+pairs among 4,000 integers, including four busy entities. The two SQL joins
+used the endpoint index for the second hop. No join order was forced.
+
+| Occurrences | Ordinary join µs | Distinct neighbors first µs | Pair table µs | Packed adjacency µs | Pair break-even | Adjacency break-even |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20,000 | 40.0 | 39.5 | 40.9 | 6.8 | None | 277 |
+| 60,000 | 142.5 | 66.6 | 42.6 | 8.5 | 297 | 171 |
+| 1,000,000 | 24,603 | 584.5 | 66.6 | 18.1 | 98 | 104 |
+
+Times are means. Break-even counts divide the build time by the mean saving
+over the distinct-neighbors join and round up. Recurring full replacements
+raise those thresholds. At the largest scale, charging one replacement took
+the pair table from 98 to 229 queries and adjacency from 104 to 201. The pair
+table added 454,656 SQLite bytes and adjacency used 460,756 Python bytes.
+The million-row study runs outside desktop limits. It measures undirected
+integer operations only. It cannot establish chronology or service latency.
+
+The second command uses the real alpha fixture and workspace. Across four
+paired requests, mean two-hop time was 7.72 ms rebuilding versus 6.96 ms
+reusing a view. Grouping took 1.02 ms versus under 0.01 ms. Quality and
+replay preparation still took about 3.8 ms. Eleven distinct windows each
+required a rebuild. A replay through verified evidence took 228 ms. The
+earlier display-only control returned eight edges and ten nodes in 7.1–11.2 ms
+across eight calls. The two operations answer different questions. These
+correlated local samples establish neither a tail latency nor a production
+target. Keep the local index. No demonstrated variable-depth workload
+justifies a graph server. See [retention costs](../search/COSTS.md) for
+the replay experiment and rate assumptions.

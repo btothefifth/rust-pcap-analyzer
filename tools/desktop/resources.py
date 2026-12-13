@@ -83,6 +83,7 @@ class ResourceGuard(AbstractContextManager):
         self.reason = None
         self.child = None
         self.peak = 0
+        self.component_peaks = {}
         self.handlers = {}
         self.thread = None
 
@@ -110,7 +111,18 @@ class ResourceGuard(AbstractContextManager):
         if time.monotonic() - self.started > self.timeout_seconds:
             self.stop("worker_lifetime_budget")
         try:
-            total = census(self.directory, max_entries=256).bytes
+            inventory = census(self.directory, max_entries=256)
+            total = inventory.bytes
+            for path, size in inventory.files.items():
+                if path.parent == self.directory and path.name in (
+                    "events.sqlite",
+                    "events.sqlite-wal",
+                    "events.ndjson",
+                    "events.sqlite-shm",
+                ):
+                    self.component_peaks[path.name] = max(
+                        size, self.component_peaks.get(path.name, 0)
+                    )
         except StorageDenied as error:
             self.stop(str(error))
             return

@@ -6,7 +6,9 @@ import multiprocessing
 import re
 import subprocess
 import time
+import tomllib
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import quote
 from xml.etree import ElementTree
 
@@ -14,20 +16,39 @@ from scripts.demo import require
 from tools.desktop.investigation.common import MIB, canonical, checked, digest
 from tools.research.contract import decode_json
 
-OPENSEARCH = (
-    "docker.io/opensearchproject/opensearch@sha256:"
-    "acc1f30665727eb5d186fd15f40079615e1c9a0ee9fd3db3a8180f41d9982f51"
-)
-SEAWEED = (
-    "docker.io/chrislusf/seaweedfs@sha256:"
-    "565d076faa982b4bf170651ca9431c9d5a55340b557a195c36bb8f0540027580"
-)
-CLICKHOUSE = (
-    "docker.io/clickhouse/clickhouse-server@sha256:"
-    "1125b99564da6051e46bc235567d4dd45951ac18958a2d8cf57ee8d656ccf73d"
-)
-IMAGES = {"search": OPENSEARCH, "storage": SEAWEED, "column": CLICKHOUSE}
+BUNDLE = Path(__file__).resolve().parents[1] / "tools/desktop/shared/bundle.toml"
+IMAGES = tomllib.loads(BUNDLE.read_text())["images"]
+OPENSEARCH = IMAGES["search"]
+SEAWEED = IMAGES["storage"]
+CLICKHOUSE = IMAGES["column"]
+POSTGRES = IMAGES["postgres"]
 SERVICE_OPTIONS = {
+    "postgres": (
+        5432,
+        [
+            "--memory=512m",
+            "--cpus=2",
+            "-e",
+            "POSTGRES_HOST_AUTH_METHOD=trust",
+            "-e",
+            "POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF8",
+            POSTGRES,
+            "-c",
+            "shared_buffers=32MB",
+            "-c",
+            "max_connections=16",
+            "-c",
+            "max_wal_size=128MB",
+            "-c",
+            "min_wal_size=32MB",
+            "-c",
+            "timezone=UTC",
+            "-c",
+            "temp_file_limit=32MB",
+            "-c",
+            "statement_timeout=15000",
+        ],
+    ),
     "column": (
         8123,
         [
@@ -150,6 +171,7 @@ def service(name, volume=None):
         "search": ("/usr/share/opensearch/data", "size=380m,mode=1777"),
         "storage": ("/data", "size=250m"),
         "column": ("/var/lib/clickhouse", "size=380m,mode=1777"),
+        "postgres": ("/var/lib/postgresql/data", "size=384m,mode=0700"),
     }[name]
     mount = (
         f"--tmpfs={directory}:{options}"
@@ -177,8 +199,24 @@ def service(name, volume=None):
     checked(container)
     try:
         client = Loopback(podman("port", container, f"{port}/tcp"))
+        if name == "postgres":
+            import psycopg
+
+            client.dsn = (
+                f"host=127.0.0.1 port={client.port} dbname=postgres user=postgres "
+                "connect_timeout=3 sslmode=disable"
+            )
         deadline = time.monotonic() + 75
         while time.monotonic() < deadline:
+            if name == "postgres":
+                try:
+                    with psycopg.connect(client.dsn) as connection:
+                        if connection.execute("SELECT 1").fetchone() == (1,):
+                            break
+                except psycopg.OperationalError:
+                    pass
+                time.sleep(0.4)
+                continue
             try:
                 if client.send("GET", "/", allow=(200, 503))[0] == 200:
                     break

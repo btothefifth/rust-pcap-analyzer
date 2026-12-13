@@ -159,3 +159,27 @@ delivery to verified visibility was 898 ms. With no pacing it was 926 ms,
 including the reader checks. The burst writer waited for credit 30 times.
 This short synthetic run measures recovery and pressure under the tested
 limits. It does not establish a sustainable production recording rate.
+
+### Paced delivery sweep
+
+Set a p95 target in milliseconds and supply up to 12 intervals, including
+repeats. Zero exercises an unpaced burst. The reported fastest passing
+interval is the smallest positive interval for which **every** repeat
+met the target without waiting for queue credit. An empty qualifying set
+gives null. The recorder sleeps between deliveries and also pays for writes
+and declarations, so report measured bytes per second separately.
+
+```sh
+timeout 320 python3 -B -m scripts.bench_follow --bin target/release --scratch "$scratch" \
+  --external-bytes "$EXTERNAL_BYTES" --members 32 --target-ms 1000 \
+  --interval-ms 0 --interval-ms 40 --interval-ms 80 --interval-ms 160 \
+  --interval-ms 240 --interval-ms 160 --interval-ms 80 --interval-ms 40 --interval-ms 240
+```
+
+A local run passed at 160 and 240 ms. At 160 ms the two p95 values were
+249.8 ms each, with 307,595–308,977 verified bytes per second including
+startup and restart. At 80 ms both trials exhausted queue credit and
+peaked at 426,528 pending bytes across eight files. The burst also
+reached that peak. All nine runs had the same final session digest.
+This bounds the tested fixture and schedules. No rate between the tested
+points was measured. The one-second threshold is a trial input.

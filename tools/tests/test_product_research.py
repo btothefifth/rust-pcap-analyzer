@@ -5,12 +5,14 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sqlite3
 import struct
 import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -438,12 +440,22 @@ class DesktopStoreTests(Temp):
     def test_query_injection_is_not_sql(self):
         self.assertEqual(store.query(self.database, {"protocol": "dns' OR 1=1 --"})["rows"], [])
 
+    def filter_fixture(self):
+        # Add synthetic relationships only to a standalone copy. The worker's
+        # completed job binds every original projection byte.
+        return shutil.copyfile(self.database, self.root / "filters.sqlite")
+
+    def test_completed_legacy_query_rejects_a_changed_selector(self):
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE events SET kind='other' WHERE kind='packet.observed'")
+        with self.assertRaisesRegex(ValueError, "archive projection mismatch"):
+            store.query(self.database, {"kind": "packet.observed"})
+
     def test_tuple_filter_keeps_ip_and_port_on_same_endpoint(self):
-        db = sqlite3.connect(self.database)
+        database = self.filter_fixture()
+        db = sqlite3.connect(database)
         try:
-            sequence = store.query(self.database, {"kind": "packet.observed"})["rows"][0][
-                "sequence"
-            ]
+            sequence = store.query(database, {"kind": "packet.observed"})["rows"][0]["sequence"]
             db.execute(
                 "INSERT INTO "
                 "sessions(session,transport,source_ip,source_port,destination_ip,"
@@ -461,11 +473,11 @@ class DesktopStoreTests(Temp):
             ("192.0.2.2", 40000, False),
         ]:
             self.assertEqual(
-                bool(store.query(self.database, {"ip": address, "port": port})["rows"]), expected
+                bool(store.query(database, {"ip": address, "port": port})["rows"]), expected
             )
-        self.assertTrue(store.query(self.database, {"ip": "192.0.2.1"})["rows"])
-        self.assertTrue(store.query(self.database, {"port": 179})["rows"])
-        self.assertFalse(store.query(self.database, {"port": 0})["rows"])
+        self.assertTrue(store.query(database, {"ip": "192.0.2.1"})["rows"])
+        self.assertTrue(store.query(database, {"port": 179})["rows"])
+        self.assertFalse(store.query(database, {"port": 0})["rows"])
 
     def test_page_limit(self):
         with self.assertRaises(ValueError):
@@ -502,8 +514,9 @@ class DesktopStoreTests(Temp):
         )
 
     def test_time_bounds_apply_to_one_packet(self):
-        sequence = store.query(self.database, {"kind": "packet.observed"})["rows"][0]["sequence"]
-        db = sqlite3.connect(self.database)
+        database = self.filter_fixture()
+        sequence = store.query(database, {"kind": "packet.observed"})["rows"][0]["sequence"]
+        db = sqlite3.connect(database)
         try:
             db.execute(
                 "UPDATE packets SET timestamp_ns='10', ts_sort=? WHERE frame='1'",
@@ -531,10 +544,10 @@ class DesktopStoreTests(Temp):
             ({"end_ns": "9"}, False),
         ]:
             with self.subTest(bounds=bounds):
-                page = store.query(self.database, {"kind": "packet.observed", **bounds})
+                page = store.query(database, {"kind": "packet.observed", **bounds})
                 self.assertEqual(bool(page["rows"]), expected)
         with self.assertRaisesRegex(ValueError, "inverted time range"):
-            store.query(self.database, {"start_ns": "25", "end_ns": "15"})
+            store.query(database, {"start_ns": "25", "end_ns": "15"})
 
     def test_timeline_counts(self):
         self.assertEqual(sum(x["count"] for x in store.timeline(self.database)["buckets"]), 1)

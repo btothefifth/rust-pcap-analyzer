@@ -9,6 +9,7 @@ export const S = {
   hexRequest: 0, // incremented by every packet-byte request
   renderRequest: 0, // incremented by every render of the main view
   statusRequest: null, // the status read in flight, shared by the callers that asked for it
+  updateEventCoverage: null, // update the current progressive page without replacing its controls
   view: 'Overview',
   captures: {files: []},
   captureRoot: '',

@@ -33,7 +33,6 @@ NUMBERS = {
     "first_ns": (-(2**127), 2**127 - 1),
     "last_ns": (-(2**127), 2**127 - 1),
 }
-SQL_OP = {"eq": "=", "ne": "<>", "gt": ">", "ge": ">=", "lt": "<", "le": "<="}
 
 
 def encode(field, value):
@@ -180,35 +179,6 @@ class Plan:
             ):
                 raise Problem("invalid_cursor", "cursor", "restart_query")
         return cls(snapshot, expr, group, tuple(order), limit, offset, binding)
-
-    def sql(self):
-        """Only validated identifiers enter the statement. Bind all literals."""
-        params = []
-
-        def render(node):
-            if isinstance(node, Atom):
-                if node.value is None:
-                    return node.field + (" IS NULL" if node.op == "eq" else " IS NOT NULL")
-                params.append(node.value)
-                return f"{node.field} {SQL_OP[node.op]} ?"
-            if node.op == "not":
-                return "NOT (" + render(node.terms[0]) + ")"
-            if not node.terms:
-                return "1=1"
-            return "(" + f" {node.op.upper()} ".join(map(render, node.terms)) + ")"
-
-        where = render(self.expression)
-        if self.group:
-            stmt = (
-                f"SELECT {self.group}, COUNT(*) FROM sessions WHERE {where} "
-                f"GROUP BY {self.group} ORDER BY {self.group} ASC NULLS LAST"
-            )
-        else:
-            order = ", ".join(
-                f"{field} {'DESC' if desc else 'ASC'} NULLS LAST" for field, desc in self.order
-            )
-            stmt = f"SELECT {', '.join(FIELDS)} FROM sessions WHERE {where} ORDER BY {order}"
-        return f"{stmt} LIMIT {self.limit + 1} OFFSET {self.offset}", params
 
     def page(self, rows, coverage):
         results = []

@@ -11,10 +11,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.product_fixtures import packet, pcap
 from tools.desktop.investigation import http as routes
+from tools.desktop.investigation.common import Problem
 from tools.desktop.server import Manager, Server
 from tools.research.contract import canonical
 from tools.tests.native import require_binary
@@ -102,6 +103,8 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.engine.parent,
                 max_bytes=1 << 30,
                 budget=self.manager.budget,
+                session_provider="sqlite",
+                shared=None,
             )
 
     def test_token_host_origin_and_json_guards_precede_dispatch_without_logging_inputs(self):
@@ -210,6 +213,7 @@ class WorkspaceHttpTests(unittest.TestCase):
 
         with patch.object(routes, "Workspace") as service, ThreadPoolExecutor(1) as caller:
             service.return_value.call.side_effect = operation
+            service.return_value.shutdown.side_effect = cancelled.set
             for closing in (False, True):
                 started.clear()
                 cancelled.clear()
@@ -223,6 +227,72 @@ class WorkspaceHttpTests(unittest.TestCase):
                     self.assertTrue(self.ok("cancel")["requested"])
                 self.assertTrue(pending.result(timeout=5)["cancelled"])
             service.assert_called_once()
+            service.return_value.shutdown.assert_called_once()
+
+    def test_shutdown_during_reader_only_query(self):
+        self._check_shared_shutdown("access_denied")
+
+    def test_shutdown_during_database_outage(self):
+        self._check_shared_shutdown("provider_unavailable")
+
+    def _check_shared_shutdown(self, code):
+        with ThreadPoolExecutor(2) as pool:
+            manager = self.manager
+            shared = manager.shared = Mock()
+            endpoint = manager.investigation
+            endpoint.call("status", {})
+            service = endpoint.service
+            entered = threading.Event()
+            finish = threading.Event()
+
+            def read(*_):
+                entered.set()
+                self.assertTrue(finish.wait(5))
+                self.assertTrue(manager.owner.exists())
+                return {}
+
+            with patch.object(service, "_run", read):
+                pending = pool.submit(endpoint.call, "query", {})
+                try:
+                    self.assertTrue(entered.wait(5))
+                    shared.authorize.side_effect = Problem(code, "workspace", "check_membership")
+                    with self.assertRaisesRegex(Problem, code):
+                        endpoint.call("cancel", {})
+                    shared.authorize.assert_called_with("editor")
+                    self.assertFalse(service.native.flag.is_set())
+                    closing = pool.submit(manager.close)
+                    self.assertTrue(service.native.flag.wait(2))
+                    self.assertFalse(closing.done())
+                    self.assertTrue(manager.owner.exists())
+                finally:
+                    finish.set()
+                    shared.authorize.side_effect = None
+                pending.result(timeout=5)
+                closing.result(timeout=5)
+                self.assertEqual(shared.authorize.call_count, 3)
+                self.assertFalse(manager.owner.exists())
+
+    def test_shutdown_fences_reader_waiting_for_authorization(self):
+        shared = self.manager.shared = Mock()
+        endpoint = self.manager.investigation
+        endpoint.call("status", {})
+        service = endpoint.service
+        entered = threading.Event()
+
+        def authorize(role):
+            self.assertEqual(role, "reader")
+            entered.set()
+            self.assertTrue(service.native.flag.wait(3))
+
+        shared.authorize.side_effect = authorize
+        with patch.object(service, "_run") as read, ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(endpoint.call, "status", {})
+            self.assertTrue(entered.wait(5))
+            self.manager.close()
+            with self.assertRaisesRegex(Problem, "workspace_closing"):
+                pending.result(timeout=5)
+            read.assert_not_called()
+            self.assertFalse(self.manager.owner.exists())
 
     def test_capture_root_rejects_absolute_parent_and_symlink_paths(self):
         self.ok("init")

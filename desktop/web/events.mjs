@@ -1,7 +1,7 @@
 // The event table behind every view that lists indexed observations: packets and events, flows,
 // protocols, transactions and issues. Pages are fetched by keyset cursor and only the rows in
 // the viewport are drawn.
-import {packetRefs, virtualRange} from './model.mjs';
+import {count, packetRefs, virtualRange} from './model.mjs';
 import {S, requireBinding} from './state.mjs';
 import {displayControls} from './display.mjs';
 import {jobApi} from './api.mjs';
@@ -33,7 +33,18 @@ export function applyFieldFilter(binding, protocol, field, value) {
   return showFilteredEvents(binding, {protocol: protocol ?? '', field, op: 'eq', value});
 }
 
-export async function eventTable(main, binding) {
+async function queryEvents(binding, after) {
+  // Sequences are contiguous. An exhausted query also ruled out rows skipped by SQL
+  // through the prefix published before it began. A later poll could outrun this read.
+  const committed = S.status.events;
+  const page = await jobApi(binding, 'query', {...S.filters, after, limit: 200});
+  const cursor = page.next ?? after;
+  const through = S.status.layout === 'progressive' && !page.has_more &&
+    BigInt(committed) > BigInt(cursor) ? committed : cursor;
+  return {...page, through};
+}
+
+export async function eventTable(main, binding, loaded) {
   S.filters = {
     kind: KIND_BY_VIEW[S.view] ?? '',
     status: S.view === 'Issues' ? 'incomplete' : '',
@@ -42,7 +53,8 @@ export async function eventTable(main, binding) {
   const apply = filters => showFilteredEvents(binding, filters, S.view);
   const controls = displayControls(S.filters, apply, () => apply({kind: '', status: ''}));
   main.append(panel(S.view, 'KEYSET PAGINATION · DISPLAY FILTERS'), controls);
-  const data = await jobApi(binding, 'query', {...S.filters, after: S.after, limit: 200});
+  const data = loaded ?? await queryEvents(binding, S.after);
+  requireBinding(binding);
   S.rows = data.rows;
 
   const scroll = el('div', {
@@ -134,7 +146,7 @@ export async function eventTable(main, binding) {
     'Next →',
     async () => {
       S.history.push(S.after);
-      S.after = data.next;
+      S.after = data.through;
       await render();
     },
     {disabled: !data.has_more}
@@ -149,6 +161,66 @@ export async function eventTable(main, binding) {
       el('div', {}, previous, next)
     )
   );
+  const following = S.status.layout === 'progressive' && ['queued', 'running'].includes(S.status.state);
+  let advance;
+  if ((data.has_more || following) && data.scanned !== undefined) {
+    let searching = false;
+    advance = button('Find next match', async () => {
+      if (searching) {
+        searching = false;
+        advance.disabled = true;
+        return;
+      }
+      searching = true;
+      advance.textContent = 'Stop search';
+      const end = performance.now() + 4000;
+      let after = data.through;
+      let scanned = 0;
+      let received;
+      try {
+        for (let pages = 0; pages < 20 && performance.now() < end; pages++) {
+          const page = await queryEvents(binding, after);
+          if (!searching) break;
+          received = {after, page};
+          if (page.rows.length || !page.has_more) break;
+          after = page.through;
+          scanned += page.scanned;
+          advance.textContent = 'Stop search · ' + scanned + ' scanned';
+        }
+        requireBinding(binding);
+        if (!searching || !received) return;
+        S.history.push(S.after);
+        S.after = received.after;
+        main.replaceChildren();
+        await eventTable(main, binding, received.page);
+      } finally {
+        advance.disabled = false;
+        searching = false;
+        advance.textContent = 'Find next match';
+      }
+    });
+    if (!following) controls.append(advance);
+  }
+  if (following) {
+    const progress = el('small', {role: 'status'});
+    controls.append(el('div', {class: 'event-coverage'}, progress, advance));
+    let available = data.has_more;
+    if (advance) advance.disabled = !available;
+    S.updateEventCoverage = () => {
+      const newer = BigInt(S.status.events) > BigInt(data.through);
+      if (!available && newer) {
+        available = true;
+        next.disabled = false;
+        if (advance) advance.disabled = false;
+      }
+      const committed = newer ? S.status.events : data.through;
+      const message = `Searched through event ${count(data.through)} · ` +
+        `at least ${count(committed)} committed · decoding pending` +
+        (available ? ' · more events available. Choose Next to continue.' : '');
+      if (progress.textContent !== message) progress.textContent = message;
+    };
+    S.updateEventCoverage();
+  }
   if (!data.rows.length) {
     main.append(
       el(
@@ -156,6 +228,8 @@ export async function eventTable(main, binding) {
         {class: 'empty'},
         data.has_more
           ? 'No matches on this page. Choose Next to check later events.'
+          : following
+          ? 'No matches on this page. Decoding is still in progress.'
           : S.status.mode === 'container'
           ? 'This inspection mode has no stream, protocol, transaction or issue analysis. Use ' +
               'the Rust engine for those views.'

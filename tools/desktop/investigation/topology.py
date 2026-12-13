@@ -1,12 +1,21 @@
 """Snapshot-bound observed endpoints and immutable operator assertions."""
 
+import json
 import re
+from time import perf_counter_ns
 
-from . import quality, replay, retention, topology_graph
+from . import quality, replay, retention, topology_graph, topology_index
 from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal, sync
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
-OPERATIONS = {"topology", "annotate", "select-annotations", "delete-annotations", "annotations"}
+OPERATIONS = {
+    "graph-query",
+    "topology",
+    "annotate",
+    "select-annotations",
+    "delete-annotations",
+    "annotations",
+}
 
 
 def _need(ok, field):
@@ -137,7 +146,8 @@ def _publish(repo, manifest, pin, snapshot, doc):
     return dict(snapshot=key, **snapshot)
 
 
-def graph(workspace, snapshot, inputs, request):
+def graph(workspace, snapshot, inputs, request, *, traversal=None):
+    started = perf_counter_ns()
     if snapshot["projections"]["derived"].get("topology") != topology_graph.identity():
         raise Problem("projection_mismatch", "topology", "refresh")
     annotations = load(workspace.repo, snapshot)
@@ -146,35 +156,93 @@ def graph(workspace, snapshot, inputs, request):
     graph = topology_graph.Graph(
         snapshot, inputs, service=workspace.replays, annotations=annotations
     )
-    link = request.get("link")
-    selected = link.get("session") if isinstance(link, dict) else None
+    if traversal:
+        filters = request.get("filters", {})
+        if not isinstance(filters, dict) or filters.keys() - topology_graph.FILTERS:
+            raise Problem("invalid_request", "filters", "check_request")
+        request = dict(filters, snapshot=request["snapshot"])
+    query = topology_graph.Request(graph.pin, request)
+    graph.verify_producers()
+    selected = query.link["session"] if query.link else None
+    verified = perf_counter_ns()
 
     def cache_projection(result, data):
+        if traversal:
+            traversal.check()
         graph.cache_projection(result, data, selected)
 
-    graph.quality = {
-        k: quality.build(workspace, snapshot, d, on_replay=cache_projection)
-        for k, d in inputs.items()
-    }
-    report = graph.render(request)
-    report.update(
+    for key, data in inputs.items():
+        if traversal:
+            traversal.check()
+        graph.quality[key] = quality.build(workspace, snapshot, data, on_replay=cache_projection)
+    metadata = dict(
         annotation_revision=snapshot["analysis"]["annotation_revision"],
         annotation_sha256=digest(annotations) if annotations else None,
         projection=topology_graph.identity(),
         quality={k: digest(v) for k, v in graph.quality.items()},
     )
-    if len(canonical(report)) > MAX_DOC:
+    # Quality includes every verified replay manifest, even if that replay
+    # yields no transaction. Never bypass source or producer checks on a hit.
+    signature = digest(
+        [
+            graph.pin,
+            metadata,
+            query.filters,
+            {k: data["dependencies"] for k, data in inputs.items()},
+        ]
+    )
+    prepared = perf_counter_ns()
+    cached = getattr(workspace, "_graph_view", None)
+    hit = cached is not None and cached[0] == signature
+    if hit:
+        index = cached[1]
+    else:
+        workspace._graph_view = cached = None
+        index = graph.build(query, traversal)
+        workspace._graph_view = (signature, index)
+    built = perf_counter_ns()
+    if traversal:
+        report = traversal.run(index, query, graph.pin)
+        report["coverage"] = {
+            key: dict(
+                chain_gap=any(row["reason"] == "chain_gap" for row in view["rows"]),
+                unknown_extent=any(row["quantity"] == "extent_unknown" for row in view["rows"]),
+                not_replayed=view["replay"]["not_replayed"],
+            )
+            for key, view in graph.quality.items()
+        }
+    else:
+        report = graph.display(query, index)
+    report.update(metadata)
+    raw = canonical(report)
+    if len(raw) > MAX_DOC:
         raise Problem("view_limit", "topology", "reduce_input")
-    return report
+    # Separate returned mutable objects from this workspace's private view.
+    result = json.loads(raw)
+    if traversal:
+        traversal.check()
+    workspace.graph_metrics = dict(
+        validation_ns=verified - started,
+        quality_and_replay_ns=prepared - verified,
+        grouping_ns=built - prepared,
+        rendering_ns=perf_counter_ns() - built,
+        reused=hit,
+    )
+    return result
 
 
 def operate(workspace, op, request):
+    traversal = (
+        topology_index.Traversal(request, workspace.native.flag) if op == "graph-query" else None
+    )
     repo = workspace.repo
     manifest = repo.load()
     pin = checked(request["snapshot"])
     snapshot, inputs = repo.open_snapshot(manifest, pin)
-    if op == "topology":
-        return graph(workspace, snapshot, inputs, request)
+    if traversal:
+        traversal.check()
+    if op in ("topology", "graph-query"):
+        return graph(workspace, snapshot, inputs, request, traversal=traversal)
     if op == "annotations":
         return dict(snapshot=pin, annotations=load(repo, snapshot))
     if pin != manifest["current_snapshot"]:

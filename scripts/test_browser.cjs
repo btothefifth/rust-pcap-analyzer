@@ -3,7 +3,7 @@ const {chromium} = require('playwright');
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 
-async function exercise(browser, {origin, token}) {
+async function exercise(browser, {origin, token, storage}) {
   const page = await browser.newPage({viewport: {width: 1440, height: 940}, serviceWorkers: 'block'});
   const failures = [];
   page.on('pageerror', error => failures.push(error.message));
@@ -25,6 +25,11 @@ async function exercise(browser, {origin, token}) {
   };
   try {
     await page.goto(origin + '/#token=' + token);
+    if (storage) {
+      await checkStorage(page, storage, click, contains);
+      assert.deepEqual(failures, []);
+      return;
+    }
     await page.getByTitle('Analyze modbus_fc23_split.pcap', {exact: true}).click();
     await page.locator('tr[data-frame="1"]').waitFor();
     assert.match(await page.locator('#jobs option:checked').textContent(), /complete$/);
@@ -245,6 +250,69 @@ async function exercise(browser, {origin, token}) {
     console.error('Workspace response', await page.locator('#notice,.ws-message,.ws-error').allTextContents(), failures);
     throw e;
   }
+}
+
+async function checkStorage(page, {layout, fail, packets, pause, cancel}, click, contains) {
+  const analyze = page.getByTitle('Analyze mixed.pcap', {exact: true});
+  await analyze.waitFor();
+  await page.locator('#layout').selectOption(layout);
+  if (pause) {
+    await page.route('**/api/start', route => route.continue({
+      postData: JSON.stringify({...route.request().postDataJSON(), paused: true})
+    }));
+  }
+  const initial = performance.now();
+  await analyze.click();
+  const observed = {layout};
+  if (layout === 'progressive' || layout === 'quick') {
+    const row = page.locator('[data-native-frame="1"] button');
+    await row.waitFor();
+    observed.first_packet_ms = performance.now() - initial;
+    await row.click();
+    await contains(page.locator('#inspector'), 'ORIGINAL RECORD VERIFIED');
+    const reply = () => page.waitForResponse(r => r.url().endsWith('/api/decode'));
+    for (const hit of [false, true]) {
+      const pending = reply();
+      const start = performance.now();
+      await click(page, 'Decode this session');
+      const result = await (await pending).json();
+      assert.equal(result.packets, packets);
+      assert.equal(result.cache_hit, hit);
+      observed[hit ? 'hit_ms' : 'miss_ms'] = performance.now() - start;
+    }
+    await click(page, 'Next');
+    await page.locator('[data-native-frame="101"]').waitFor();
+    await click(page.locator('#main'), 'Sessions');
+    await contains(page.locator('#main th').first(), 'First frame');
+    await click(page.locator('#main'), 'All packets');
+    await row.click();
+    await click(page, 'Follow native session');
+    await page.waitForFunction(n => document.querySelectorAll('[data-native-frame]').length === n, packets);
+    await click(page.locator('#main'), 'All packets');
+    await row.waitFor();
+    if (cancel) await page.locator('#cancel').click();
+    else if (pause) {
+      await click(page, 'Resume decoding');
+      await page.getByRole('button', {name: 'Decoded packets', exact: true}).waitFor();
+      assert.match(await page.locator('#jobs option:checked').textContent(), /running$/);
+    }
+  }
+  await page.waitForFunction(() => /complete|failed|cancelled|interrupted/.test(
+    document.querySelector('#jobs option:checked')?.textContent), null, {timeout: 60000});
+  observed.elapsed_ms = performance.now() - initial;
+  const state = await page.locator('#jobs option:checked').textContent();
+  if (cancel) assert.match(state, /cancelled$/);
+  else if (fail) {
+    assert.match(state, /failed$/);
+    await contains(page.locator('#notice'), 'committed events');
+  } else {
+    assert.match(state, /complete$/);
+    if (layout !== 'quick') {
+      await page.locator('[data-view="Overview"]').click();
+      await page.locator('#main table').first().waitFor();
+    }
+  }
+  console.log(JSON.stringify(observed));
 }
 
 (async () => {

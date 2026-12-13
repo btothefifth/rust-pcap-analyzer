@@ -4,6 +4,7 @@ import json
 import unittest
 from queue import Queue
 
+from scripts.bench_follow import fastest_paced
 from scripts.bench_rotation import FIXTURE, MEMBERS, batches, check_origins, metrics
 
 
@@ -53,6 +54,17 @@ class RotationBench(unittest.TestCase):
             metrics([1, 2], [3])
         with self.assertRaisesRegex(ValueError, "before seal"):
             metrics([1, 3], [2, 2])
+
+    def test_queue_bytes_and_pacing_include_late_delivery_and_all_repeats(self):
+        stats = metrics([0, 9, 2, 6], [2, 15, 15, 6], [10, 5, 20, 100])
+        self.assertEqual((stats["peak_pending"], stats["peak_pending_bytes"]), (2, 25))
+        self.assertEqual(stats["elapsed_ns"], 15)
+        trials = [
+            dict(interval_ms=ms, p95_ms=lag, blocked_deliveries=pressure)
+            for ms, lag, pressure in ((0, 5, 0), (10, 6, 1), (15, 10, 0), (15, 11, 0), (30, 10, 0))
+        ]
+        self.assertEqual(fastest_paced(trials, 10), 30)
+        self.assertIsNone(fastest_paced(trials, 9))
 
     def test_catchup_cannot_skip_a_recovery_check(self):
         ready = Queue()

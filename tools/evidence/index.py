@@ -42,12 +42,17 @@ SCHEMA_ID = "pcap-evidence.analytics.v1"
 # SQLite keeps this text in sqlite_master and it is compared when an index is opened, so
 # its bytes are part of the format. A trailing backslash joins two source lines without
 # changing them.
-SCHEMA = """
-CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE events(seq TEXT PRIMARY KEY, seq_sort TEXT NOT NULL UNIQUE,
+EVENT_TABLE = """CREATE TABLE events(seq TEXT PRIMARY KEY, seq_sort TEXT NOT NULL UNIQUE,
  kind TEXT NOT NULL, status TEXT NOT NULL, session TEXT, direction INTEGER, protocol TEXT,
  previous_sha256 TEXT NOT NULL, event_sha256 TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID;
-CREATE TABLE packets(frame TEXT PRIMARY KEY, frame_sort TEXT NOT NULL UNIQUE,
+"""
+FACT_TABLE = """CREATE TABLE facts(seq TEXT NOT NULL REFERENCES events(seq), key TEXT NOT NULL,
+ value TEXT NOT NULL, PRIMARY KEY(seq,key,value)) WITHOUT ROWID;
+"""
+FACT_INDEX = "CREATE INDEX facts_lookup ON facts(key,value,seq);\n"
+SCHEMA_TEMPLATE = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+{events}CREATE TABLE packets(frame TEXT PRIMARY KEY, frame_sort TEXT NOT NULL UNIQUE,
  record_offset TEXT NOT NULL, data_offset TEXT NOT NULL, caplen INTEGER NOT NULL,
  original_length INTEGER NOT NULL, link_type INTEGER NOT NULL, section INTEGER NOT NULL,
  interface INTEGER NOT NULL, sha256 TEXT NOT NULL, timestamp_ns TEXT, ts_sort TEXT,
@@ -62,9 +67,7 @@ CREATE TABLE spans(seq TEXT NOT NULL REFERENCES events(seq), ordinal INTEGER NOT
  start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(seq,ordinal)) WITHOUT ROWID;
 CREATE TABLE relations(seq TEXT NOT NULL REFERENCES events(seq),
  target TEXT NOT NULL REFERENCES events(seq), PRIMARY KEY(seq,target)) WITHOUT ROWID;
-CREATE TABLE facts(seq TEXT NOT NULL REFERENCES events(seq), key TEXT NOT NULL,
- value TEXT NOT NULL, PRIMARY KEY(seq,key,value)) WITHOUT ROWID;
-CREATE TABLE stream_constraints(seq TEXT PRIMARY KEY REFERENCES events(seq), session TEXT,
+{facts}CREATE TABLE stream_constraints(seq TEXT PRIMARY KEY REFERENCES events(seq), session TEXT,
  direction INTEGER, start TEXT NOT NULL, end TEXT NOT NULL, reason TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX packets_time ON packets(ts_sort,frame);
 CREATE INDEX packets_source_offset ON packets(data_offset);
@@ -74,9 +77,9 @@ CREATE INDEX events_kind ON events(kind,seq_sort);
 CREATE INDEX event_packets_frame ON event_packets(frame,seq);
 CREATE INDEX sessions_source ON sessions(source_ip,source_port,session);
 CREATE INDEX sessions_destination ON sessions(destination_ip,destination_port,session);
-CREATE INDEX facts_lookup ON facts(key,value,seq);
-CREATE INDEX constraints_scope ON stream_constraints(session,direction);
+{fact_index}CREATE INDEX constraints_scope ON stream_constraints(session,direction);
 """
+SCHEMA = SCHEMA_TEMPLATE.format(events=EVENT_TABLE, facts=FACT_TABLE, fact_index=FACT_INDEX)
 TABLE_KEYS = {
     "meta": "key",
     "events": "seq_sort",
@@ -90,6 +93,10 @@ TABLE_KEYS = {
 }
 
 
+def _invalid_number(value):
+    raise InvalidEvidence(f"unsupported JSON numeric value: {value}")
+
+
 class ChainReader:
     def __init__(self, file: BinaryIO, max_line: int = 8 * 1024 * 1024):
         self.file, self.max_line = file, max_line
@@ -101,10 +108,13 @@ class ChainReader:
         self.schema: str | None = None
 
     def __iter__(self) -> Iterator[tuple[dict, dict]]:
+        # Byte-for-byte reconstruction below also rejects duplicate members,
+        # including escaped aliases nested inside event.data.
+        decoder = json.JSONDecoder(parse_constant=_invalid_number, parse_float=_invalid_number)
         for line in bounded_lines(self.file, self.max_line):
             if self.complete is not None:
                 raise InvalidEvidence("events after capture.complete")
-            wrapper = load_json(line)
+            wrapper = decoder.decode(line.decode("utf-8"))
             if type(wrapper) is not dict or set(wrapper) != {
                 "event",
                 "previous_sha256",
@@ -118,19 +128,25 @@ class ChainReader:
                 self.schema = event["schema"]
             elif event["schema"] != self.schema:
                 raise InvalidEvidence("mixed event schemas")
-            if digest_hex(wrapper["previous_sha256"]) != self.previous:
+            if wrapper["previous_sha256"] != self.previous.hex():
                 raise InvalidEvidence("broken previous-event link")
             encoded = canonical(event)
             digest = hashlib.sha256(CHAIN_DOMAINS[self.schema] + self.previous + encoded).digest()
-            if digest_hex(wrapper["event_sha256"]) != digest:
+            if wrapper["event_sha256"] != digest.hex():
                 raise InvalidEvidence("event digest mismatch")
-            if canonical(wrapper) + b"\n" != line:
+            parts = {
+                "event": b'"event":' + encoded,
+                "event_sha256": b'"event_sha256":"' + digest.hex().encode() + b'"',
+                "previous_sha256": b'"previous_sha256":"' + self.previous.hex().encode() + b'"',
+            }
+            expected = b"{" + b",".join(parts[key] for key in wrapper) + b"}\n"
+            if expected != line:
                 raise InvalidEvidence("noncanonical event encoding")
             self.count += 1
             if unsigned(event.get("sequence")) != self.count:
                 raise InvalidEvidence("noncontiguous event sequence")
             run = event.get("run_id")
-            if (
+            if self.count == 1 and (
                 not isinstance(run, str)
                 or not 1 <= len(run.encode()) <= 128
                 or any(ord(c) < 32 for c in run)
@@ -149,6 +165,7 @@ class ChainReader:
                 if unsigned(event["data"]["events"]) != self.count:
                     raise InvalidEvidence("completion event count mismatch")
             self.previous = digest
+            self.line, self.body_size = line, len(encoded)
             yield wrapper, event
         if self.complete is None:
             raise InvalidEvidence("missing capture.complete; source binding is provisional")
@@ -163,8 +180,9 @@ def schema_rows(db: sqlite3.Connection) -> list[tuple]:
     )
 
 
-def connect_read(path: Path) -> sqlite3.Connection:
-    db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
+def connect_read(path: Path, *, immutable=False) -> sqlite3.Connection:
+    flags = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    db = sqlite3.connect(path.resolve().as_uri() + flags, uri=True)
     db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 * 1024 * 1024)
     db.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 1024 * 1024)
     db.execute("PRAGMA query_only=ON")
@@ -220,6 +238,8 @@ def _project(
     source: BinaryIO | None,
     source_size: int | None,
     frame_count: int,
+    *,
+    projection=None,
 ) -> tuple[int, int]:
     seq = e["sequence"]
     kind, status, session, direction, protocol = (
@@ -240,24 +260,27 @@ def _project(
         small_int(direction, 1)
     if protocol is not None and (not isinstance(protocol, str) or len(protocol) > 128):
         raise InvalidEvidence("invalid protocol identifier")
-    db.execute(
-        "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (
-            seq,
-            f"{int(seq):020d}",
-            kind,
-            status,
-            session,
-            direction,
-            protocol,
-            wrapper["previous_sha256"],
-            wrapper["event_sha256"],
-            canonical(e).decode(),
-        ),
-    )
+    if projection is None:
+        db.execute(
+            "INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                seq,
+                f"{int(seq):020d}",
+                kind,
+                status,
+                session,
+                direction,
+                protocol,
+                wrapper["previous_sha256"],
+                wrapper["event_sha256"],
+                canonical(e).decode(),
+            ),
+        )
     data = e.get("data")
     if not isinstance(data, dict):
         raise InvalidEvidence("event.data must be an object")
+    if projection is not None:
+        projection.insert(e)
     if kind == "packet.observed":
         frame = data["frame"]
         if unsigned(frame) != frame_count + 1:
@@ -327,14 +350,16 @@ def _project(
         or len(spans) > 100_000
     ):
         raise InvalidEvidence("invalid/excessive evidence references")
-    frame_set = set()
+    frame_set = {}
     for ref in refs:
         frame = ref["frame"]
         unsigned(frame)
-        row = db.execute("SELECT record_offset FROM packets WHERE frame=?", (frame,)).fetchone()
+        row = db.execute(
+            "SELECT record_offset,data_offset,caplen FROM packets WHERE frame=?", (frame,)
+        ).fetchone()
         if row is None or row[0] != ref["record_offset"] or frame in frame_set:
             raise InvalidEvidence("invalid or duplicate packet reference")
-        frame_set.add(frame)
+        frame_set[frame] = row
         db.execute("INSERT INTO event_packets VALUES (?,?)", (seq, frame))
     length = unsigned(evidence.get("byte_length"))
     if length > 16 * 1024 * 1024:
@@ -346,9 +371,7 @@ def _project(
         start, end, local = (unsigned(span[k]) for k in ("start", "end", "packet_start"))
         if frame not in frame_set or start != cursor or end <= start or end > length:
             raise InvalidEvidence("noncontiguous or unreferenced source span")
-        row = db.execute(
-            "SELECT record_offset,data_offset,caplen FROM packets WHERE frame=?", (frame,)
-        ).fetchone()
+        row = frame_set[frame]
         if row is None or row[0] != span["record_offset"] or local + end - start > row[2]:
             raise InvalidEvidence("span exceeds its source packet")
         if source is not None:
@@ -394,6 +417,9 @@ def _project(
                     str(data.get("reason", data.get("policy", ""))),
                 ),
             )
+    if projection is not None:
+        projection.observe(e, frame_set if not related else None)
+        return frame_count, 0
     omitted = 0
     if kind == "protocol.message":
         for count, (key, value) in enumerate(primitive_facts(data)):

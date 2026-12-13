@@ -13,6 +13,7 @@ from pathlib import Path
 from tools.evidence.common import InvalidEvidence, signed, time_key
 from tools.evidence.index import SCHEMA
 
+from . import archive_pin, compact
 from .observed_protocols import protocol_statistics
 
 MAX_ROWS = 200
@@ -22,7 +23,7 @@ MAX_FIELD_BYTES = (8 << 20) - 128
 _ORDER = {"lt": operator.lt, "le": operator.le, "gt": operator.gt, "ge": operator.ge}
 
 
-def initialize(path):
+def initialize(path, *, archive=False):
     db = sqlite3.connect(path)
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
@@ -31,15 +32,17 @@ def initialize(path):
     db.execute("PRAGMA cache_size=-8192")
     db.execute("PRAGMA mmap_size=0")
     db.execute("PRAGMA temp_store=FILE")
-    db.executescript(SCHEMA)
+    db.executescript(compact.SCHEMA if archive else SCHEMA)
     db.commit()
     return db
 
 
-def connect(path):
+def connect(path, *, immutable=False):
     path = Path(path).resolve(strict=True)
-    db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+    flags = "?mode=ro&immutable=1" if immutable else "?mode=ro"
+    db = sqlite3.connect(path.as_uri() + flags, uri=True, timeout=1)
     db.execute("PRAGMA trusted_schema=OFF")
+    db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 << 20)
     db.execute("PRAGMA query_only=ON")
     db.execute("PRAGMA cache_size=-8192")
     _limit_work(db)
@@ -60,11 +63,39 @@ def _limit_work(db):
 
 @contextmanager
 def read_db(path):
-    db = connect(path)
+    path = Path(path)
+    proof = archive_pin.completed(path)
+    db = connect(path) if proof is None else connect(path, immutable=True)
     try:
+        db.execute("BEGIN")
+        if proof is not None:
+            db.set_progress_handler(None, 0)
+            archive_pin.verify_read(db, path, proof)
+            _limit_work(db)
         yield db
     finally:
         db.close()
+
+
+def recover_prefix(folder):
+    """Read the last committed batch, including any prefix still in the WAL."""
+    path = folder / archive_pin.OLD
+    if not path.exists():
+        return {}
+    with read_db(path) as db:
+        row = db.execute("SELECT value FROM meta WHERE key='prefix'").fetchone()
+        if row:
+            prefix = json.loads(row[0])
+            keys = ("events", "packets", "committed_log_bytes")
+            if any(type(prefix.get(k)) is not int or prefix[k] < 0 for k in keys):
+                raise InvalidEvidence("invalid committed prefix")
+            return {k: str(prefix[k]) for k in keys}
+        # Older jobs predate the transactional cursor. Their log may include
+        # uncommitted lines, so only the database can supply the counts.
+        events, packets = db.execute(
+            "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM packets)"
+        ).fetchone()
+        return dict(events=str(events), packets=str(packets))
 
 
 def decimal(value):
@@ -234,21 +265,30 @@ def query(path, filters=None):
     remaining = MAX_FIELD_BYTES
     more = False
     with read_db(path) as db:
-        if matches:
+        reader = compact.Reader(db, max_inflated=272 << 20) if compact.enabled(db) else None
+        hot = f.get("field") in compact.HOT
+        if reader:
+            sql = sql.replace("e.body", compact.LOCATOR + (",e." + f["field"] if hot else ""))
+        else:
             db.text_factory = bytes  # Charge UTF-8 bytes before parsing the event.
-        for (body,) in db.execute(sql, args):
+        for row in db.execute(sql, args):
             # Leave the lookahead candidate for the next page.
             if len(rows) == limit or scanned == scan_limit:
                 more = True
                 break
-            if matches:
-                remaining -= len(body)
-                if remaining < len(rows):  # Allow commas between returned events.
-                    if not scanned:
-                        raise ValueError("event exceeds field scan byte budget")
-                    more = True
-                    break
-            event = json.loads(body)
+            remaining -= row[4] if reader else len(row[0])
+            if remaining < len(rows):  # Allow commas between returned events.
+                if not scanned:
+                    raise ValueError("event exceeds field scan byte budget")
+                more = True
+                break
+            if reader and hot:
+                value = {} if row[5] is None else {f["field"]: json.loads(row[5])}
+                if not matches(value):
+                    cursor = row[0]
+                    scanned += 1
+                    continue
+            event = reader.event(row) if reader else json.loads(row[0])
             cursor = event["sequence"]
             scanned += 1
             if matches is None or matches(event.get("data")):
@@ -261,7 +301,6 @@ def query(path, filters=None):
 
 def overview(path):
     with read_db(path) as db:
-        db.execute("BEGIN")
         first = db.execute(
             "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort LIMIT 1"
         ).fetchone()
@@ -269,6 +308,17 @@ def overview(path):
             "SELECT timestamp_ns FROM packets WHERE ts_sort IS NOT NULL ORDER BY ts_sort DESC "
             "LIMIT 1"
         ).fetchone()
+        if compact.enabled(db):
+            counts, statistics = compact.overview(db)
+            return dict(
+                protocol_statistics=statistics,
+                totals_available=True,
+                kinds=counts["kind"],
+                states=counts["status"],
+                protocols=counts["protocol"],
+                first_ns=first[0] if first else None,
+                last_ns=last[0] if last else None,
+            )
         totals_available = True
         try:
             kinds = dict(db.execute("SELECT kind,COUNT(*) FROM events GROUP BY kind"))
@@ -301,9 +351,12 @@ def overview(path):
 def detail(path, sequence):
     sequence = decimal(sequence)
     with read_db(path) as db:
-        row = db.execute("SELECT body FROM events WHERE seq=?", (sequence,)).fetchone()
+        reader = compact.Reader(db, max_inflated=272 << 20) if compact.enabled(db) else None
+        columns = compact.LOCATOR if reader else "e.body"
+        row = db.execute(f"SELECT {columns} FROM events e WHERE seq=?", (sequence,)).fetchone()
         if row is None:
             raise ValueError("event not found")
+        event = reader.event(row) if reader else json.loads(row[0])
         parents = [
             x[0]
             for x in db.execute("SELECT target FROM relations WHERE seq=? LIMIT 201", (sequence,))
@@ -323,7 +376,7 @@ def detail(path, sequence):
             )
         ]
     return {
-        "event": json.loads(row[0]),
+        "event": event,
         "parents": parents[:200],
         "children": children[:200],
         "spans": spans[:256],
@@ -366,18 +419,23 @@ def reverse(path, frame, start, end, after="0"):
     if type(start) is not int or type(end) is not int or not 0 <= start < end <= 1024 * 1024:
         raise ValueError("source range")
     with read_db(path) as db:
-        rows = [
-            json.loads(x[1])
-            for x in db.execute(
-                (
-                    "SELECT DISTINCT e.seq_sort,e.body FROM spans s JOIN events e ON s.seq=e.seq "
-                    "WHERE s.frame=? AND s.packet_start<? AND s.packet_start+(s.end-s.start)>? "
-                    "AND e.seq_sort>? ORDER BY e.seq_sort LIMIT 201"
-                ),
-                (frame, end, start, after.zfill(20)),
-            )
-        ]
-    return {"rows": rows[:200], "has_more": len(rows) > 200}
+        reader = compact.Reader(db, max_inflated=272 << 20) if compact.enabled(db) else None
+        columns = compact.LOCATOR if reader else "e.body"
+        rows = []
+        remaining = MAX_FIELD_BYTES
+        for row in db.execute(
+            f"SELECT DISTINCT e.seq_sort,{columns} FROM spans s JOIN events e ON s.seq=e.seq "
+            "WHERE s.frame=? AND s.packet_start<? AND s.packet_start+(s.end-s.start)>? "
+            "AND e.seq_sort>? ORDER BY e.seq_sort LIMIT 201",
+            (frame, end, start, after.zfill(20)),
+        ):
+            remaining -= row[5] if reader else len(row[1].encode())
+            if len(rows) == 200 or remaining < len(rows):
+                if not rows:
+                    raise ValueError("event exceeds reverse byte budget")
+                return {"rows": rows, "has_more": True}
+            rows.append(reader.event(row[1:]) if reader else json.loads(row[1]))
+    return {"rows": rows, "has_more": False}
 
 
 def timeline(path, after="0", maximum=10000, bins=60):

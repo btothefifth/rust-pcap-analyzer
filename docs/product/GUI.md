@@ -26,6 +26,17 @@ available. That mode supplies record/packet/clock inspection, not Rust protocol
 analysis. Native failure never silently falls back. Add `--tshark /trusted/tshark`
 only to authorize that local executable as a separately attributed comparison tool.
 
+## Choose an inspection mode
+
+**Full · legacy** keeps the original log and SQLite index. Choose
+**Full · compact** to retain one detailed representation. **Quick · on demand**
+opens a packet and session index, with a decode action on assigned frames.
+**Progressive** also runs full decoding in the background. Choose
+**Pause decoding** or **Resume decoding** at a progress update.
+**Decoded packets** becomes available after the first committed events.
+The [storage guide](PORTABLE_STORAGE.md) covers limits, measured storage,
+provider selection, exact log export and rollback.
+
 ## Explore sessions across files
 
 In **Investigator**, import captures or declarations and choose **Refresh

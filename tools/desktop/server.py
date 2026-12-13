@@ -32,7 +32,7 @@ from tools.research.contract import (
     safe_file,
 )
 
-from . import frames, store, transactions
+from . import event_archive, frames, providers, quick, store, transactions
 from .investigation.common import Problem
 from .investigation.http import HTTP_BYTES, Endpoint
 from .investigation.http import PREFIX as WORKSPACE_PREFIX
@@ -54,6 +54,7 @@ PAGE_FILES = (
     "style.css",
     "workbench.css",
     "packets.mjs",
+    "quick.mjs",
     "bytes.mjs",
     "library.mjs",
     "icons.mjs",
@@ -118,6 +119,21 @@ def read_workspace_state(path, *, attempts=25, retry_delay=0.004):
             time.sleep(retry_delay * (attempt + 1))
 
 
+def _stopped(folder, value, result):
+    value.update(
+        state=result,
+        source_binding="provisional_prefix",
+        paused=False,
+        log_tail_may_exceed_projection=True,
+    )
+    try:
+        value.update(store.recover_prefix(folder))
+    except (OSError, ValueError, sqlite3.Error) as error:
+        # A worker can die while initializing the database. Never certify
+        # the last progress sample as a recovered cursor in that case.
+        value.update(error_code="prefix_unavailable", error=str(error)[:256])
+
+
 class Manager:
     def __init__(
         self,
@@ -130,7 +146,13 @@ class Manager:
         bundle_engine=None,
         register_map=None,
         capture_point=None,
+        session_provider="sqlite",
+        shared=None,
+        event_layout="legacy",
     ):
+        self.session_provider = session_provider
+        self.shared = shared
+        self.event_layout = event_layout
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.workspace = Path(workspace).resolve()
         if self.workspace == self.capture_root:
@@ -148,6 +170,8 @@ class Manager:
         self.interrupted = set()
         self.terminal_writers = set()
         self.lock = threading.RLock()
+        self.replay_idle = threading.Condition(self.lock)
+        self.replay_flags = {}
         self.research_lock = threading.Lock()
         self.budget = WorkspaceBudget(self.workspace, disk_budget)
         self.investigation = Endpoint(self)
@@ -169,7 +193,7 @@ class Manager:
                 value = read_json(p)
                 if value.get("state") in {"running", "queued", "cancelling"}:
                     self.interrupted.add(p.parent.name)
-                    value.update(state="interrupted", source_binding="provisional_prefix")
+                    _stopped(p.parent, value, "interrupted")
                     claim = self.budget.reserve(p.parent, 2 * 65536, entries=1)
                     try:
                         state(p, value)
@@ -226,7 +250,7 @@ class Manager:
             and job in self.interrupted
             and v.get("state") in {"queued", "running", "cancelling"}
         ):
-            v.update(state="interrupted", source_binding="provisional_prefix")
+            _stopped(p, v, "interrupted")
         if proc is not None and proc.poll() is not None and v.get("state") in {"queued", "running"}:
             error = p / "worker.stderr.txt"
             if error.is_file():
@@ -235,8 +259,6 @@ class Manager:
             else:
                 detail = ""
             v.update(
-                state="failed",
-                source_binding="provisional_prefix",
                 worker_exit_code=proc.returncode,
                 error=detail or "worker exited before completion",
             )
@@ -249,6 +271,7 @@ class Manager:
                         None if job in self.claims else self.budget.reserve(p, 2 * 65536, entries=1)
                     )
                     try:
+                        _stopped(p, v, "failed")
                         state(p / "state.json", v)
                     finally:
                         if claim:
@@ -294,7 +317,16 @@ class Manager:
             "listing_limited": examined > 10000,
         }
 
-    def start(self, relative, mode, profile):
+    def start(self, relative, mode, profile, layout=None, paused=False):
+        if layout is None:
+            layout = self.event_layout
+        if layout not in providers.LAYOUTS:
+            raise ValueError("invalid layout")
+        if type(paused) is not bool or (paused and layout != "progressive"):
+            raise ValueError("invalid pause request")
+        preview = layout in ("quick", "progressive")
+        if preview and (mode != "rust" or self.investigation.bin_dir is None):
+            raise ValueError("preview requires native index and session tools")
         source = safe_file(self.capture_root, relative)
         if mode not in {"rust", "container"} or profile not in {
             "it-light",
@@ -314,20 +346,29 @@ class Manager:
             job = uuid.uuid4().hex
             p = self.workspace / "runs" / job
             effective = min(self.disk_budget, self.budget.available())
+            if preview:
+                effective -= quick.REPLAY_PEAK + (16 << 20)
+                if effective < 128 << 20:
+                    raise StorageDenied("preview requires 128 MiB plus replay headroom")
             if effective < MIN_JOB_BUDGET:
                 raise StorageDenied(
                     "insufficient workspace headroom for minimum 512 KiB analysis envelope"
                 )
-            claim = self.budget.reserve(p, effective, entries=16, kind="job", maximum=MAX_JOBS)
+            claim = self.budget.reserve(
+                p, effective, entries=64 if preview else 16, kind="job", maximum=MAX_JOBS
+            )
             self.claims[job] = claim
             try:
                 p.mkdir()
+                if paused:
+                    (p / "pause.request").touch()
                 (p / "job.json").write_bytes(
                     canonical(
                         {
                             "source": relative,
                             "mode": mode,
                             "profile": profile,
+                            "layout": layout,
                             "disk_budget": str(effective),
                         }
                     )
@@ -338,6 +379,7 @@ class Manager:
                     {
                         "id": job,
                         "state": "queued",
+                        "layout": layout,
                         "source_name": source.name,
                         "source_bytes": str(source.stat().st_size),
                         "mode": mode,
@@ -355,6 +397,8 @@ class Manager:
                     str(source),
                     "--mode",
                     mode,
+                    "--layout",
+                    layout,
                     "--profile",
                     profile,
                     "--disk-budget",
@@ -396,6 +440,9 @@ class Manager:
         replacement = None
         with self.lock:
             proc = self.children.get(job)
+            for flag, owner in self.replay_flags.items():
+                if owner == job:
+                    flag.set()
             if job in self.terminal_writers:
                 raise StorageDenied("job cancellation already owned")
             active = proc is not None and proc.poll() is None
@@ -442,7 +489,7 @@ class Manager:
                     proc.wait(timeout=2)
                 with self.lock:
                     value = read_workspace_state(p / "state.json")
-                    value.update(state="cancelled", source_binding="provisional_prefix")
+                    _stopped(p, value, "cancelled")
                     state(p / "state.json", value)
             finally:
                 with self.lock:
@@ -457,6 +504,10 @@ class Manager:
     def close(self):
         with self.lock:
             self.closing = True
+            for flag in self.replay_flags:
+                flag.set()
+            if not self.replay_idle.wait_for(lambda: not self.replay_flags, timeout=10):
+                raise StorageDenied("session replay still active; owner marker retained")
         self.investigation.close()
         for job in list(self.children):
             self.cancel(job)
@@ -739,8 +790,12 @@ class Handler(BaseHTTPRequestHandler):
                 "img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
             ),
         )
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            # A cancelled browser request cannot receive a second error response.
+            self.close_connection = True
 
     def do_GET(self):
         self.handle_request(False)
@@ -851,6 +906,7 @@ class Handler(BaseHTTPRequestHandler):
                 "register_map": m.register_map.public() if m.register_map else None,
                 "tshark_available": m.tshark is not None,
                 "modes": ["container", "rust"],
+                "event_layout": m.event_layout,
                 "root_label": m.capture_root.name,
                 "trust_model": "independent_engine_external_views_never_consensus",
                 "research_catalog_available": self.server.research_catalog() is not None,
@@ -862,7 +918,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/storage" and not post:
             return m.budget.status()
         if path == "/api/start" and post:
-            return m.start(d["capture"], d["mode"], d.get("profile", "ics-full"))
+            return m.start(
+                d["capture"],
+                d["mode"],
+                d.get("profile", "ics-full"),
+                d.get("layout"),
+                d.get("paused", False),
+            )
         if path in ("/api/catalog", "/api/audit") and not post:
             catalog = self.server.research_catalog()
             if catalog is None:
@@ -878,17 +940,54 @@ class Handler(BaseHTTPRequestHandler):
             return m.status(job)
         if path == "/api/cancel" and post:
             return m.cancel(job)
+        if path == "/api/pause" and post:
+            with m.lock:
+                status = m.status(job)
+                if (
+                    status.get("layout") != "progressive"
+                    or status["state"] not in ("running", "queued")
+                    or type(d.get("paused")) is not bool
+                ):
+                    raise ValueError("progressive decoder is not running")
+                if d["paused"]:
+                    (folder / "pause.request").touch()
+                else:
+                    (folder / "pause.request").unlink(missing_ok=True)
+                return dict(requested=d["paused"])
+        if path in ("/api/quick", "/api/decode"):
+            status = m.status(job)
+            pin = status.get("preview", {}).get("snapshot")
+            if not pin or pin != d.get("snapshot"):
+                raise ValueError("preview unavailable or changed")
+            if path == "/api/quick" and not post:
+                return quick.page(
+                    folder,
+                    m.source(job),
+                    pin,
+                    d.get("after", "0"),
+                    d.get("frame"),
+                    d.get("unassigned") == "1",
+                    d.get("start", "0"),
+                    d.get("view", "packets"),
+                    d.get("session"),
+                )
+            if path == "/api/decode" and post:
+                return quick.decode(m, job, pin, d["session"])
         if path == "/api/overview" and not post:
-            return store.overview(folder / "events.sqlite")
+            return store.overview(event_archive.current(folder))
         if path == "/api/frames" and not post:
-            return frames.page(folder / "events.sqlite", {k: v for k, v in d.items() if k != "job"})
+            return frames.page(
+                event_archive.current(folder), {k: v for k, v in d.items() if k != "job"}
+            )
         if path == "/api/query" and not post:
-            return store.query(folder / "events.sqlite", {k: v for k, v in d.items() if k != "job"})
+            return store.query(
+                event_archive.current(folder), {k: v for k, v in d.items() if k != "job"}
+            )
         if path == "/api/event" and not post:
-            return store.detail(folder / "events.sqlite", d["sequence"])
+            return store.detail(event_archive.current(folder), d["sequence"])
         if path == "/api/packet" and not post:
             return store.packet_bytes(
-                folder / "events.sqlite",
+                event_archive.current(folder),
                 m.source(job),
                 d["frame"],
                 int(d.get("start", "0")),
@@ -896,14 +995,14 @@ class Handler(BaseHTTPRequestHandler):
             )
         if path == "/api/reverse" and not post:
             return store.reverse(
-                folder / "events.sqlite",
+                event_archive.current(folder),
                 d["frame"],
                 int(d["start"]),
                 int(d["end"]),
                 d.get("after", "0"),
             )
         if path == "/api/timeline" and not post:
-            return store.timeline(folder / "events.sqlite", d.get("after", "0"))
+            return store.timeline(event_archive.current(folder), d.get("after", "0"))
         if path == "/api/research/list" and not post:
             return m.research_page(job, d.get("after", ""), d.get("limit", 100))
         if path == "/api/research/run" and post:
@@ -944,6 +1043,7 @@ def main():
     p.add_argument("--tshark", type=Path)
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--disk-budget", type=int, default=10 * 1024**3)
+    p.add_argument("--profile", type=Path)
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
@@ -956,6 +1056,7 @@ def main():
         bundle_engine=a.bundle_engine,
         register_map=a.register_map,
         capture_point=a.capture_point,
+        **providers.load(a.profile),
     )
     server = Server(("127.0.0.1", a.port), m)
     print(server.origin + "/#token=" + server.token, flush=True)

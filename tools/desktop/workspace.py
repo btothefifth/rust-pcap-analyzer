@@ -47,10 +47,17 @@ class Workspace:
         *,
         max_bytes=1 << 30,
         budget=None,
+        session_provider="sqlite",
+        shared=None,
         question_provider: QuestionProvider | None = None,
     ):
         root = Path(root).resolve()
         root.mkdir(parents=True, exist_ok=True)
+        from .investigation.session_index import bind, validate_provider
+
+        self.session_provider = validate_provider(session_provider)
+        self.shared = shared
+        bind(self)
         self.question_provider = question_provider
         self.capture_root = Path(capture_root).resolve(strict=True)
         self.repo = repository.Repository(root)
@@ -60,6 +67,7 @@ class Workspace:
         self.repo.before_publish = lambda: self.native.check_space()
         self.control = threading.Lock()
         self.active = False
+        self.closing = False
         self.replays = None
         self.session_index = None
         self.pending = None
@@ -84,11 +92,38 @@ class Workspace:
             self.native.check_space = lambda: None
             claim.release()
 
+    def shutdown(self):
+        """Fence in-flight admissions and signal active work under the same lock."""
+        with self.control:
+            self.closing = True
+            self.native.flag.set()
+
     def call(self, operation, request):
         if not isinstance(request, dict) or len(canonical(request)) > REQUEST_LIMIT:
             raise Problem("invalid_request", "request", "check_request")
+        if self.shared is not None:
+            read = operation in {
+                "status",
+                "search-sessions",
+                "query",
+                "open",
+                "unassigned",
+                "quality",
+                "topology",
+                "graph-query",
+                "evidence",
+                "open-job",
+                "job-status",
+                "annotations",
+                "verify-job",
+                "case-verify",
+                "replay",
+            }
+            self.shared.authorize("reader" if read else "editor")
         ticket = digest(request) if operation == "run-job" else None
         with self.control:
+            if self.closing:
+                raise Problem("workspace_closing", "workspace", "reopen_workspace")
             if operation in ("cancel-job", "job-status") and self.replays:
                 return self.replays.operate(operation, request)
             if operation == "cancel":
@@ -245,6 +280,7 @@ class Workspace:
                 return case_operations.operate(self, op, request)
         if op not in (
             "search-sessions",
+            "publish-sessions",
             "query",
             "unassigned",
             "open",
@@ -276,6 +312,13 @@ class Workspace:
                     if snapshot["analysis"]["executables"].get(k) != v
                 ],
             )
+        if op == "publish-sessions":
+            from .investigation import session_index
+
+            if set(request) != {"snapshot"}:
+                raise Problem("invalid_request", op, "check_request")
+            with self.reserve(64 * MIB):
+                return session_index.publish(self, inputs, request["snapshot"])
         if op == "search-sessions":
             return session_index.search(self, inputs, plan)
         if op in ("case-export", "pin"):
@@ -296,11 +339,20 @@ def main():
     parser.add_argument("--disk-bytes", type=int, default=1 << 30)
     parser.add_argument("operation")
     parser.add_argument("request", nargs="?", default="{}")
+    parser.add_argument("--profile", type=Path)
     options = parser.parse_args()
     try:
         request = decode_json(options.request.encode(), REQUEST_LIMIT)
+        from .providers import load
+
+        bindings = load(options.profile)
+        bindings.pop("event_layout", None)
         workspace = Workspace(
-            options.workspace, options.capture_root, options.bin_dir, max_bytes=options.disk_bytes
+            options.workspace,
+            options.capture_root,
+            options.bin_dir,
+            max_bytes=options.disk_bytes,
+            **bindings,
         )
         owner = workspace.budget.root / ".owner.lock"
         with owner.open("x") as marker:

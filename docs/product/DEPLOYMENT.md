@@ -25,6 +25,13 @@ the checkout, ignored files, external build trees and other project storage
 and budget for the build under the [disk ceiling](../../AGENTS.md).
 Build from the checkout root with `cargo build --locked --offline --workspace --bins`.
 
+## Storage profiles
+
+Use the [desktop storage recipe](PORTABLE_STORAGE.md) for offline operation.
+The optional [shared worker](SHARED.md) has separate dependencies and a
+local replacement rehearsal. Keep those services and their bindings
+outside a movable desktop. Never include service credentials in a case.
+
 ## Stage a movable desktop
 
 Build separately on each target OS and architecture. The browser UI is

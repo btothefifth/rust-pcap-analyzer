@@ -102,7 +102,7 @@ function appScript() {
 function harness(reply){
   const intervals=[];
   const {roots,document}=page();
-  const context=vm.createContext({...model,document,Node:Element,URLSearchParams,location:{hash:'',pathname:'/'},sessionStorage:{getItem(){return null;}},history:{replaceState(){}},reply,requestAnimationFrame:fn=>fn(),setInterval:fn=>intervals.push(fn)});
+  const context=vm.createContext({...model,document,performance,Node:Element,URLSearchParams,location:{hash:'',pathname:'/'},sessionStorage:{getItem(){return null;}},history:{replaceState(){}},reply,requestAnimationFrame:fn=>fn(),setInterval:fn=>intervals.push(fn)});
   vm.runInContext(appScript()+'\napi=reply;',context);
   return {roots,run:code=>vm.runInContext(code,context),interval:()=>intervals[0](),button(root,name){const b=walk(roots.get(root)).find(n=>n.tag==='button'&&n.textContent===name);assert.ok(b,'Missing button '+name);return b;},click:b=>b.events.get('click')[0]()};
 }

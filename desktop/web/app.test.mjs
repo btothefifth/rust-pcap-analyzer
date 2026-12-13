@@ -1465,3 +1465,154 @@ test('field and endpoint selections never follow a job change', async () => {
   assert.equal(ui.run('S.filters.value'), undefined);
   assert.equal(ui.run('S.filters.protocol'), undefined);
 });
+
+test('a missing view requires explicit publication and reruns the same pinned query', async () => {
+  const data = workspaceSample('modbus');
+  let pending = true;
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'search-sessions' && pending) {
+      throw Object.assign(Error('projection_unavailable'), {
+        action: 'publish_sessions', provider: 'duckdb'
+      });
+    }
+    if (op === 'publish-sessions') {
+      assert.deepEqual(args, {snapshot: data.snapshot});
+      pending = false;
+      return {snapshot: data.snapshot};
+    }
+  });
+  assert.equal(pending, true);
+  assert.match(ui.roots.get('main').textContent, /no session view in duckdb/);
+  const first = ui.calls.find(([op]) => op === 'search-sessions');
+  await ui.action('Publish session view');
+  assert.deepEqual(ui.calls.at(-1), first);
+  assert.ok(ui.button('main', 'Open session'));
+});
+
+test('sparse continuation stops after 20 pages and keeps the last page cursor', async () => {
+  const queries = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return status('complete');
+    assert.equal(path, 'query');
+    queries.push(args.after);
+    return {rows: [], next: String(Number(args.after) + 1000), has_more: true, scanned: 1000};
+  });
+  await ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'ptp', 'fields.clock', '3')");
+  await ui.click(ui.button('main', 'Find next match'));
+  assert.equal(queries.length, 21);
+  assert.equal(ui.run('S.after'), '20000');
+  await ui.click(ui.button('main', 'Next →'));
+  assert.equal(queries.at(-1), '21000');
+});
+
+test('a stopped or superseded sparse search cannot install its delayed page', async () => {
+  for (const action of ['stop', 'clear']) {
+    const late = barrier();
+    const ui = harness(async (path, args) => {
+      if (path === 'status') return status('complete');
+      if (args.after === '1000') return late.wait();
+      return {rows: [], next: '1000', has_more: true, scanned: 1000};
+    });
+    await ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'ptp', 'fields.clock', '3')");
+    const pending = ui.click(ui.button('main', 'Find next match'));
+    await late.entered;
+    await ui.click(ui.button('main', action === 'stop' ? 'Stop search' : 'Clear'));
+    late.resolve({rows: [], next: '2000', has_more: false, scanned: 1000});
+    await pending;
+    assert.equal(ui.run('S.after'), '0');
+    assert.equal(ui.run('S.filters.field'), action === 'stop' ? 'fields.clock' : undefined);
+  }
+});
+
+test('a progressive field search can continue into a later batch without a state change', async () => {
+  let events = '1';
+  const requests = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return {...status(), layout: 'progressive', events};
+    assert.equal(path, 'query');
+    requests.push({...args});
+    if (args.after === '0') return {rows: [], next: '1', has_more: false, scanned: 1};
+    return {
+      rows: [{sequence: '2', kind: 'protocol.message', status: 'observed', protocol: 'dns'}],
+      next: '2', has_more: false, scanned: 1
+    };
+  });
+  await ui.run("selectJob('A'); beginInspection('1'); " +
+    "applyFieldFilter(jobBinding(), 'dns', 'questions.0.name', 'example.net')");
+  const main = ui.roots.get('main');
+  const field = walk(main).find(n => n.attrs['aria-label'] === 'Field value');
+  field.value = 'unsaved.example';
+  assert.match(main.textContent, /Searched through event 1.*decoding pending/);
+  assert.equal(ui.button('main', 'Find next match').disabled, true);
+  events = '2';
+  await ui.interval();
+  events = '3';
+  await ui.interval();
+  assert.equal(requests.length, 1);
+  assert.match(main.textContent, /Searched through event 1.*3 committed.*more events available/);
+  assert.equal(walk(main).find(n => n.attrs['aria-label'] === 'Field value').value, 'unsaved.example');
+  const advance = ui.button('main', 'Find next match');
+  assert.equal(advance.disabled, false);
+  await ui.click(advance);
+  assert.deepEqual(requests[1], {...requests[0], after: '1'});
+  assert.match(main.textContent, /protocol.message/);
+  assert.match(main.textContent, /Searched through event 3.*decoding pending/);
+  assert.equal(ui.button('main', 'Find next match').disabled, true);
+  assert.equal(ui.run('S.selected'), '1');
+  assert.equal(ui.run('S.history.length'), 1);
+});
+
+test('a progressive search never skips events reported while its query is in flight', async () => {
+  const first = barrier();
+  const continuation = barrier();
+  const requests = [];
+  let events = '1';
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return {...status(), layout: 'progressive', events};
+    requests.push(args.after);
+    return args.after === '0' ? first.wait() : continuation.wait();
+  });
+  const opening = ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'dns', 'id', '3')");
+  await first.entered;
+  events = '4';
+  await ui.interval();
+  first.resolve({rows: [], next: '0', has_more: false, scanned: 0});
+  await opening;
+  assert.match(ui.roots.get('main').textContent, /Searched through event 1.*4 committed/);
+  assert.equal(ui.button('main', 'Find next match').disabled, false);
+  const search = ui.click(ui.button('main', 'Find next match'));
+  await continuation.entered;
+  assert.deepEqual(requests, ['0', '1']);
+  await ui.click(ui.button('main', 'Stop search'));
+  events = '5';
+  await ui.interval();
+  continuation.resolve({rows: [{sequence: '2'}], next: '2', has_more: false, scanned: 1});
+  await search;
+  assert.equal(ui.run('S.after'), '0');
+  assert.equal(ui.run('S.rows.length'), 0);
+  assert.match(ui.roots.get('main').textContent, /Searched through event 1.*5 committed/);
+  assert.equal(ui.button('main', 'Find next match').disabled, false);
+});
+
+test('progressive Next keeps exact positions and stops following on job cancellation', async () => {
+  let events = '9007199254740992';
+  let state = 'running';
+  const queries = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return {...status(state), layout: 'progressive', events};
+    queries.push(args.after);
+    return {rows: [], next: args.after, has_more: false};
+  });
+  await ui.run("selectJob('A'); applyProtocolFilter(jobBinding(), 'dns')");
+  events = '9007199254740993';
+  await ui.interval();
+  const next = ui.button('main', 'Next →');
+  assert.equal(next.disabled, false);
+  await ui.click(next);
+  assert.deepEqual(queries, ['0', '9007199254740992']);
+  assert.match(ui.roots.get('main').textContent, /Searched through event 9,007,199,254,740,993/);
+  state = 'cancelled';
+  await ui.interval();
+  assert.doesNotMatch(ui.roots.get('main').textContent, /decoding pending/);
+  assert.equal(ui.run('S.updateEventCoverage'), null);
+});

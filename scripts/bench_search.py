@@ -102,6 +102,10 @@ def main():
                     profile=PROFILE,
                     batch_size=args.batch_size,
                     medians=medians,
+                    p95_ns={
+                        name: max(t["samples"][name]["elapsed_ns"] for t in trials)
+                        for name in medians
+                    },
                     trials=trials,
                 )
             ),

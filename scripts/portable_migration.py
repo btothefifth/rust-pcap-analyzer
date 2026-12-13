@@ -131,6 +131,8 @@ def inventory(workspace):
     rows = []
     for file, size in sorted(files.files.items()):
         path = file.relative_to(repo.path)
+        if path.parts[0] == "session-views":
+            continue
         if path.parts[0] == "work" and path.parts[2] == "catalog":
             continue
         rows.append(

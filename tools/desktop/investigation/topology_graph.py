@@ -1,11 +1,12 @@
 """Observation graph over pinned ledgers and available verified session replays."""
 
 from collections import defaultdict
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import job_key, semantic_search, snapshots, transaction_rows, views
+from . import job_key, semantic_search, snapshots, topology_index, transaction_rows, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 from .repository import file_hash
 
@@ -19,7 +20,8 @@ UNKNOWN_COVERAGE = "not observed, coverage unknown"
 
 
 def identity():
-    return dict(schema_version=1, builder_sha256=file_hash(Path(__file__)))
+    sources = [Path(__file__), Path(topology_index.__file__)]
+    return dict(schema_version=1, builder_sha256=digest({p.name: file_hash(p) for p in sources}))
 
 
 def endpoint_id(point, scope, address):
@@ -50,7 +52,7 @@ def _need(condition, field):
         raise Problem("invalid_request", field, "check_request")
 
 
-class _Request:
+class Request:
     def __init__(self, pin, request):
         snapshots.require_snapshot(pin, request.get("snapshot"), "topology")
         _need(
@@ -84,7 +86,7 @@ class _Request:
             _need(isinstance(embedded, dict) and not embedded.keys() - FILTERS, "filters")
             _need(not filters or canonical(filters) == canonical(embedded), "filters")
             filters = embedded
-        self.filters = dict(sorted(filters.items()))
+        self.filters = deepcopy(dict(sorted(filters.items())))
         self.window = views.Filters(self.filters).window
         if "protocol" in self.filters:
             _need(
@@ -296,9 +298,7 @@ class Graph:
             if int(a["valid_from_ns"]) <= int(first) < int(a["valid_until_ns"])
         }
 
-    def render(self, request):
-        query = _Request(self.pin, request)
-        self.session_edges = {}
+    def verify_producers(self):
         if self.service:
             binary = self.service.workspace.native.paths["pcap-history"]
             if (
@@ -311,15 +311,17 @@ class Graph:
                 != transaction_rows.identity()
             ):
                 raise Problem("projection_mismatch", "transaction", "refresh")
+
+    def build(self, query, traversal=None):
+        index = topology_index.Index()
         gaps = {key: _uncertain(view, query.window) for key, view in self.quality.items()}
         edges = {}
-        nodes = {}
+        nodes = index.nodes
         observed, absent = set(), set()
-        selected = None
         requested_session = query.link["session"] if query.link else None
-        details = []
-        unknown_count = 0
         for key, data, session, row in _sessions(self.inputs):
+            if traversal:
+                traversal.check()
             entry, scope = data["entry"], row["scope"]
             point = entry["capture_point"]
             if not query.in_scope(point, scope):
@@ -346,17 +348,17 @@ class Graph:
             if device and device not in pair and device not in services and device not in assets:
                 continue
             link = dict(snapshot=self.pin, input=key, session=session)
+            observation = topology_index.Observation(
+                link,
+                analysis,
+                pair[0],
+                basis,
+                None if unknown else first,
+                None if unknown else last,
+                row["packets"],
+            )
             if unknown:
-                unknown_count += 1
-                if query.unknown:
-                    details.append(
-                        dict(
-                            link=link,
-                            analysis_key=analysis,
-                            initiator=pair[0],
-                            initiator_basis=basis,
-                        )
-                    )
+                index.unknown.append(observation)
                 if query.window:
                     continue
             for node, addr in zip(pair, addresses, strict=True):
@@ -377,33 +379,21 @@ class Graph:
                 edges[group] = _Edge(self.pin, key, entry, scope, pair, row["transport"], protocol)
             edge = edges[group]
             edge.add(pair[0], row["packets"], basis, services, assets, session, analysis)
-            self.session_edges[session] = edge.row["link"]
-            if query.edge == edge.row["id"]:
-                if query.link is None:
-                    details.append(
-                        dict(
-                            link=link,
-                            analysis_key=analysis,
-                            initiator=pair[0],
-                            initiator_basis=basis,
-                        )
-                    )
-                elif link == query.link:
-                    selected = items
-        for edge in edges.values():
-            member_digest = edge.contributions.hexdigest()
-            edge.row["link"].update(filters=query.filters, contributions_sha256=member_digest)
-            if edge.row["id"] == query.edge and member_digest != query.expected:
-                raise Problem("projection_changed", "edge", "restart_query")
-        if query.link:
-            if selected is None:
-                raise Problem("snapshot_mismatch", "link", "reopen_under_snapshot")
-            details = selected
-        elif query.edge and not details:
-            raise Problem("snapshot_mismatch", "edge", "reopen_under_snapshot")
-        rows, visible, overflow = self._visible(query, edges, nodes, absent - observed)
-        end = query.offset + query.limits["page_size"]
-        page = details[query.offset : end]
+            index.add(edge, observation)
+        index.absent = absent - observed
+        index.seal(query.filters)
+        return index
+
+    def render(self, request):
+        query = Request(self.pin, request)
+        self.verify_producers()
+        index = self.build(query)
+        self.session_edges = index.session_edges
+        return self.display(query, index)
+
+    def display(self, query, index):
+        page, next_offset = index.page(query, self.projections)
+        rows, visible, overflow = self._visible(query, index.edges, index.nodes, index.absent)
         result = dict(
             schema=SCHEMA,
             snapshot=self.pin,
@@ -412,10 +402,10 @@ class Graph:
             nodes=visible,
             edges=rows,
             overflow=overflow,
-            unknown_time=unknown_count,
+            unknown_time=len(index.unknown),
             sessions=[] if query.link else page,
             rows=page if query.link else [],
-            next_offset=end if end < len(details) else None,
+            next_offset=next_offset,
         )
         if len(canonical(result)) > MAX_DOC:
             raise Problem("view_limit", "topology", "reduce_input")

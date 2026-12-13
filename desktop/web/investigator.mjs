@@ -118,7 +118,11 @@ async function workspaceResponse(binding, operation, args, guard) {
   } catch (error) {
     if (error instanceof StaleResponse) throw error;
     const artifact = typeof error.artifact === 'string' ? error.artifact : JSON.stringify(error.artifact);
-    throw Error([error.message, artifact, error.action].filter(Boolean).join(' · '));
+    const failure = Error([error.message, artifact, error.action].filter(Boolean).join(' · '));
+    if (operation === 'search-sessions' && error.action === 'publish_sessions') {
+      failure.pendingProvider = error.provider;
+    }
+    throw failure;
   }
   const responsePin = operation === 'baseline-run' ? result.basis.snapshot : result.snapshot;
   if (args.snapshot && responsePin !== args.snapshot) throw Error('snapshot_mismatch');
@@ -275,7 +279,25 @@ export async function investigator(main, binding) {
         el('summary', {}, 'Pending projections · incomplete results'), jsonPreview(data.pending)));
     } catch (error) {
       guard();
-      results.replaceChildren(workspaceFailure(error));
+      if (!error.pendingProvider) {
+        results.replaceChildren(workspaceFailure(error));
+        return;
+      }
+      const publish = button('Publish session view', async () => {
+        guard();
+        publish.disabled = true;
+        try {
+          await workspaceRequest(binding, 'publish-sessions', {snapshot}, guard);
+          guard();
+          return search(selectors, cursors, parent);
+        } catch (failure) {
+          guard();
+          results.replaceChildren(workspaceFailure(failure));
+        }
+      });
+      results.replaceChildren(el('p', {}, 'This snapshot has no session view in ',
+        el('strong', {}, error.pendingProvider), '. Publish session summaries there or use Exact capture scope.'),
+        publish);
     }
   }
 
