@@ -176,6 +176,15 @@ source files, manifests, cases, retention records, maps and annotations.
 An older native revision or a different manifest at the same native
 revision fails. Keep the original native workspace intact between stages.
 
+Version 2 inventories include the ordered digests of committed retention
+records. Each new registration must extend the previous chain or keep it
+unchanged. Release a pin by appending a release record. Restoring an older
+head or switching to a fork fails even when all record files remain.
+Published version 1 inventories are still readable. The first version 2
+registration must contain the prior head identified by the version 1
+pointer file digest. A provider rollback still requires the current source
+cursor and cannot undo a retention change.
+
 Each object checkpoint commits separately. No SQL transaction spans an
 object request. Only an audited seal may enter the publication log.
 Publication checks the parent and source cursor under the workspace lock,

@@ -3,6 +3,7 @@
 import io
 import threading
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,11 +11,18 @@ from unittest.mock import Mock, patch
 
 from scripts.local_services import IMAGES
 from scripts.qualify_shared import wait_for_volume
-from tools.desktop.investigation import session_postgres
-from tools.desktop.investigation.common import MAX_BYTES, Problem, digest
+from tools.desktop.investigation import retention, session_postgres
+from tools.desktop.investigation.common import MAX_BYTES, Problem, canonical, digest
 from tools.desktop.investigation.repository import file_hash
-from tools.desktop.shared.application import SharedReader
-from tools.desktop.shared.generations import SCHEMA, Generations, Pin, check_lineage
+from tools.desktop.shared.application import SharedReader, inventory
+from tools.desktop.shared.generations import (
+    LEGACY_SCHEMA,
+    SCHEMA,
+    Generations,
+    Pin,
+    check_lineage,
+    validate_inventory,
+)
 from tools.desktop.shared.objects import MAX_FILES, MAX_REQUESTS, Files, VersionedS3
 from tools.desktop.shared.profile import ROOT, Profile, check_bundle
 from tools.desktop.shared.state import State
@@ -136,6 +144,7 @@ class Shared(unittest.TestCase):
         row = dict(path="current", bytes=3, sha256=ref["sha256"])
         doc = dict(
             schema=SCHEMA,
+            retention_chain=[],
             snapshot=digest("pin"),
             native_manifest=digest("native"),
             files=[row],
@@ -162,6 +171,8 @@ class Shared(unittest.TestCase):
     def test_newer_manifest_must_retain_prior_bindings_and_receipts(self):
         receipt = dict(path="work/one/receipt.json", bytes=5, sha256=digest("prior"))
         old = dict(
+            schema=SCHEMA,
+            retention_chain=[],
             native_manifest=digest("one"),
             native_revision=1,
             files=[receipt],
@@ -192,3 +203,104 @@ class Shared(unittest.TestCase):
         state.authorize.assert_called_with("editor")
         with self.assertRaisesRegex(Problem, "invalid_operation"):
             reader.call("import", {})
+
+
+class RetentionLineage(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.head = self.root / "retention-head"
+        (self.root / "current").write_bytes(b"current")
+        self.ws = Mock()
+        self.ws.repo.path = self.root
+        self.ws.native.paths = {}
+        self.ws.native.flag = threading.Event()
+        snapshot = digest("snapshot")
+        self.ws.repo.load.return_value = dict(
+            inputs={}, snapshots={snapshot: {}}, current_snapshot=snapshot, revision=1
+        )
+        self.ws.repo.open_snapshot.return_value = {}, {}
+        self.first = retention.pin(self.root, digest("A"), [])
+        self.initial = inventory(self.ws)
+        self.saved = self.head.read_bytes()
+        self.second = retention.pin(self.root, digest("B"), [])
+        self.committed = inventory(self.ws)
+
+    def register(self, prior, candidate, expected=2):
+        db = Mock()
+        state = Mock(workspace=digest("workspace"))
+        state.transaction.return_value = nullcontext(db)
+        db.execute.return_value.fetchone.return_value = (
+            2,
+            digest(prior),
+            1,
+            canonical(prior).decode(),
+        )
+        service = Generations(state, Files(state.workspace, self.root))
+        return service.register(candidate, expected, parent=1)
+
+    def test_append_release_and_retry(self):
+        self.assertEqual(self.committed["retention_chain"], [self.first, self.second])
+        self.assertEqual(self.register(self.initial, self.committed), 3)
+        self.assertEqual(self.register(self.committed, inventory(self.ws), expected=1), 2)
+        released = retention.release(self.root, self.second)
+        after = inventory(self.ws)
+        self.assertEqual(self.register(self.committed, after), 3)
+        self.assertEqual(self.register(self.initial, after), 3)
+        self.assertEqual(retention.release(self.root, self.second), released)
+        self.assertEqual(self.register(after, inventory(self.ws)), 2)
+
+    def test_previous_version_pointer_is_checked_when_upgrading(self):
+        legacy = inventory(self.ws, schema=LEGACY_SCHEMA)
+        self.assertNotIn("retention_chain", legacy)
+        retention.release(self.root, self.first)
+        self.assertEqual(self.register(legacy, inventory(self.ws)), 3)
+        self.head.write_bytes(self.saved)
+        with self.assertRaisesRegex(Problem, "revision_conflict"):
+            self.register(legacy, inventory(self.ws))
+
+    def test_inventory_binds_the_chain_to_records_and_pointer(self):
+        for chain in (None, [], [self.first], [digest("absent"), self.second], [self.second] * 2):
+            with self.assertRaisesRegex(Problem, "source_quarantine"):
+                validate_inventory(dict(self.committed, retention_chain=chain))
+
+    def test_rewind_with_both_records_retained(self):
+        self.head.write_bytes(self.saved)
+        self.assertTrue((self.root / "retention" / self.second).is_file())
+        with self.assertRaisesRegex(Problem, "revision_conflict"):
+            self.register(self.committed, inventory(self.ws))
+
+    def test_longer_fork_with_all_records_retained(self):
+        self.head.write_bytes(self.saved)
+        retention.pin(self.root, digest("C"), [])
+        retention.pin(self.root, digest("D"), [])
+        with self.assertRaisesRegex(Problem, "revision_conflict"):
+            self.register(self.committed, inventory(self.ws))
+
+    def test_rollback_can_reuse_a_publication_only_until_the_journal_advances(self):
+        db = Mock()
+        state = Mock(workspace=digest("workspace"))
+        state.transaction.return_value = nullcontext(db)
+        store = Files(state.workspace, self.enterContext(TemporaryDirectory()))
+        service = Generations(state, store)
+        key = digest("prior provider")
+        refs = [store.create((self.root / r["path"]).read_bytes()) for r in self.committed["files"]]
+        seal = digest([key, self.committed, refs])
+        pin = Pin(0, key, self.committed, refs, seal)
+        flag = threading.Event()
+        with (
+            patch.object(service, "pin", return_value=pin),
+            patch.object(service, "_load", return_value=(self.committed, refs, 0, 2, seal)),
+        ):
+            db.execute.return_value.fetchone.side_effect = [
+                (2, 2, digest(self.committed)),
+                (digest("current provider"),),
+                (key,),
+            ]
+            self.assertEqual(service.activate(key, 2, flag, rollback=True), 3)
+            retention.release(self.root, self.first)
+            db.execute.return_value.fetchone.side_effect = [
+                (4, 3, digest(inventory(self.ws))),
+                (digest("current provider"),),
+            ]
+            with self.assertRaisesRegex(Problem, "revision_conflict"):
+                service.activate(key, 4, flag, rollback=True)

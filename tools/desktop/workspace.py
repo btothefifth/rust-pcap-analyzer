@@ -67,6 +67,7 @@ class Workspace:
         self.repo.before_publish = lambda: self.native.check_space()
         self.control = threading.Lock()
         self.active = False
+        self.closing = False
         self.replays = None
         self.session_index = None
         self.pending = None
@@ -90,6 +91,12 @@ class Workspace:
         finally:
             self.native.check_space = lambda: None
             claim.release()
+
+    def shutdown(self):
+        """Fence in-flight admissions and signal active work under the same lock."""
+        with self.control:
+            self.closing = True
+            self.native.flag.set()
 
     def call(self, operation, request):
         if not isinstance(request, dict) or len(canonical(request)) > REQUEST_LIMIT:
@@ -115,6 +122,8 @@ class Workspace:
             self.shared.authorize("reader" if read else "editor")
         ticket = digest(request) if operation == "run-job" else None
         with self.control:
+            if self.closing:
+                raise Problem("workspace_closing", "workspace", "reopen_workspace")
             if operation in ("cancel-job", "job-status") and self.replays:
                 return self.replays.operate(operation, request)
             if operation == "cancel":

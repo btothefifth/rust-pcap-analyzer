@@ -80,6 +80,11 @@ def _head(tail):
     return {"tail": tail, "sha256": digest({"tail": tail})}
 
 
+def head_digest(tail):
+    """Identity of the canonical pointer file at a given journal position."""
+    return digest(_head(tail))
+
+
 def _exists(path):
     # Permission failures must not look like a new workspace.
     try:
@@ -134,14 +139,18 @@ class _Journal:
         self.releases = {}
         self.active = {}
         self.holders = defaultdict(set)
-        self.tail = None
+        self.chain = []
         self.reserved = 0
         try:
             for token, event in _events(root):
                 self._apply(token, event)
-                self.tail = token
+                self.chain.append(token)
         except (ValueError, OSError, TypeError, KeyError) as exc:
             raise Problem("retention_corrupt", "retention", "restore_dependency") from exc
+
+    @property
+    def tail(self):
+        return self.chain[-1] if self.chain else None
 
     def _apply(self, token, event):
         holder = event["holder"]
@@ -227,6 +236,11 @@ def pin(root, snapshot, dependencies, *, case_revision=None):
 def verify_journal(root):
     """Check the committed chain, including releases, without recording a decision."""
     return _Journal(root).tail
+
+
+def verified_chain(root):
+    """Return committed record digests in order, excluding any sealed orphans."""
+    return _Journal(root).chain
 
 
 def held_results(root, identity):

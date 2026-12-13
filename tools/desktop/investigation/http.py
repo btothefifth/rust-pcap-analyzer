@@ -133,7 +133,7 @@ class Endpoint:
         with self.idle:
             if not self.active:
                 return
-        self.service.call("cancel", {})
+        self.service.shutdown()
         with self.idle:
             if not self.idle.wait_for(lambda: self.active == 0, timeout=10):
                 raise StorageDenied("workspace calls still active; owner marker retained")

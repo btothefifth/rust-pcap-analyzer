@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 from tools.research.contract import decode_json
 
+from ..investigation import retention
 from ..investigation.common import (
     MAX_BYTES,
     MAX_DOC,
@@ -23,14 +24,15 @@ from ..investigation.common import (
 from .objects import MAX_FILES, EvidenceStore, sha, verify
 from .state import State, conflict
 
-SCHEMA = "pcap-evidence.shared-generation.v1"
+LEGACY_SCHEMA = "pcap-evidence.shared-generation.v1"
+SCHEMA = "pcap-evidence.shared-generation.v2"
 MAX_TOTAL = 256 * MIB
 MAX_PENDING = 4
 
 
 def validate_inventory(inventory):
     rows = inventory["files"]
-    verify(inventory["schema"] == SCHEMA and 0 < len(rows) <= MAX_FILES)
+    verify(inventory["schema"] in (LEGACY_SCHEMA, SCHEMA) and 0 < len(rows) <= MAX_FILES)
     verify(len(canonical(inventory)) <= MAX_DOC)
     checked(inventory["snapshot"])
     checked(inventory["native_manifest"])
@@ -47,6 +49,16 @@ def validate_inventory(inventory):
         verify(type(row["bytes"]) is int and 0 <= row["bytes"] <= MAX_BYTES)
         total += row["bytes"]
     verify(0 < total <= MAX_TOTAL)
+    if inventory["schema"] == SCHEMA:
+        chain = inventory.get("retention_chain")
+        verify(isinstance(chain, list) and len(chain) <= len(rows))
+        hashes = {row["path"]: row["sha256"] for row in rows}
+        for token in chain:
+            verify(hashes.get(f"retention/{checked(token)}") == token)
+        verify(len(chain) == len(set(chain)))
+        if chain or "retention-head" in hashes:
+            tail = chain[-1] if chain else None
+            verify(hashes.get("retention-head") == retention.head_digest(tail))
     return total
 
 
@@ -59,6 +71,20 @@ def check_lineage(prior, candidate):
         raise conflict()
     if not prior["snapshot_bindings"].items() <= candidate["snapshot_bindings"].items():
         raise conflict()
+    # Preserving the files alone permits an orphaned pin. The previous pointer
+    # must be on the chain the trusted publisher actually replayed. Version 1
+    # recorded the pointer file's digest but did not list its ancestors.
+    chain = candidate["retention_chain"]
+    if prior["schema"] == LEGACY_SCHEMA:
+        previous = next((r for r in prior["files"] if r["path"] == "retention-head"), None)
+        if previous and not any(
+            retention.head_digest(token) == previous["sha256"] for token in [None, *chain]
+        ):
+            raise conflict()
+    else:
+        prefix = prior["retention_chain"]
+        if chain[: len(prefix)] != prefix:
+            raise conflict()
     # Retain previously committed native objects, including raw captures, chain
     # receipts, case pins and the manifest chain. Derived views can be rebuilt.
     immutable = {
@@ -80,6 +106,10 @@ def check_lineage(prior, candidate):
 
 def _unavailable():
     return Problem("projection_unavailable", "generation", "resume_build")
+
+
+def _generation(schema, workspace, parent, source, identity, provider, retry_of):
+    return digest([schema, workspace, parent, source, identity, provider, retry_of])
 
 
 def _checkpoints(db, keys):
@@ -153,6 +183,7 @@ class Generations:
     def register(self, inventory, expected, *, parent):
         """Commit a quiescent native inventory separately from any projection."""
         validate_inventory(inventory)
+        verify(inventory["schema"] == SCHEMA)
         identity = digest(inventory)
         with self.state.transaction("editor") as db:
             cursor, old, current, raw = db.execute(
@@ -182,8 +213,14 @@ class Generations:
     def begin(self, inventory, source_revision, parent, *, retry_of=None):
         size = validate_inventory(inventory)
         identity = digest(inventory)
-        key = digest(
-            [SCHEMA, self.ws, parent, source_revision, identity, self.store.provider, retry_of]
+        key = _generation(
+            inventory["schema"],
+            self.ws,
+            parent,
+            source_revision,
+            identity,
+            self.store.provider,
+            retry_of,
         )
         with self.state.transaction("editor") as db:
             current = db.execute(
@@ -244,10 +281,10 @@ class Generations:
         raw, identity, provider, parent, source, seal, retry_of = row
         inventory = decode_json(raw.encode(), MAX_DOC)
         validate_inventory(inventory)
-        verify(
-            digest(inventory) == identity
-            and key == digest([SCHEMA, self.ws, parent, source, identity, provider, retry_of])
+        expected = _generation(
+            inventory["schema"], self.ws, parent, source, identity, provider, retry_of
         )
+        verify(digest(inventory) == identity and key == expected)
         return inventory, _checkpoints(db, keys), parent, source, seal
 
     def copy(self, key, root, flag, *, batch=64):

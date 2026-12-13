@@ -39,13 +39,13 @@ MAX_REQUESTS = 256
 MAX_READERS = 4
 
 
-def inventory(ws, *, rebuild=False):
+def inventory(ws, *, rebuild=False, schema=SCHEMA):
     """Caller owns the native workspace exclusively. Never carry path-bound search catalogs."""
     repo = ws.repo
     state = repo.load()
     if len(state["snapshots"]) > MAX_REQUESTS:
         raise Problem("service_work", "snapshots", "reduce_input")
-    retention.verify_journal(repo.path)
+    chain = retention.verified_chain(repo.path)
     files = census(repo.path, max_entries=MAX_FILES)
     verify(files.bytes <= MAX_TOTAL)
     rows = []
@@ -55,7 +55,7 @@ def inventory(ws, *, rebuild=False):
             continue
         rows.append(dict(path=name.as_posix(), bytes=size, sha256=file_hash(path)))
     manifest = dict(
-        schema=SCHEMA,
+        schema=schema,
         snapshot=state["current_snapshot"],
         native_manifest=digest(state),
         native_revision=state["revision"],
@@ -63,6 +63,8 @@ def inventory(ws, *, rebuild=False):
         executables=snapshots.executable_hashes(ws.native.paths),
         files=rows,
     )
+    if schema == SCHEMA:
+        manifest["retention_chain"] = chain
     validate_inventory(manifest)
     seen = set()
     verify(state["inputs"] == state["snapshots"][state["current_snapshot"]])
@@ -156,7 +158,7 @@ def open_reader(
         )
         with ws.reserve(MAX_TOTAL + 64 * MIB):
             generations.restore(pin, ws.repo.path, ws.native.flag)
-            verify(inventory(ws, rebuild=True) == pin.inventory)
+            verify(inventory(ws, rebuild=True, schema=pin.inventory["schema"]) == pin.inventory)
             ws.native.check_space()
         try:
             yield SharedReader(state, ws, pin)
