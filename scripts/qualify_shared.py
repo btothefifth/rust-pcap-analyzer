@@ -1,5 +1,6 @@
 """Exercise PostgreSQL and versioned objects together against the native split-field demo."""
 
+import hashlib
 import os
 import secrets
 import subprocess
@@ -7,7 +8,7 @@ import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,13 +16,14 @@ from scripts import demo, qualify
 from scripts.demo import require
 from scripts.local_services import IMAGES, data_volume, podman, service
 from tools.desktop.investigation.common import Problem, canonical, digest
-from tools.desktop.shared.application import inventory, open_reader
+from tools.desktop.shared.application import MAX_READERS, admission, inventory, open_reader
 from tools.desktop.shared.generations import Generations
-from tools.desktop.shared.objects import client
+from tools.desktop.shared.objects import VersionedS3, client
 from tools.desktop.shared.profile import ROOT, Profile, check_bundle
-from tools.desktop.shared.state import State, migrate
+from tools.desktop.shared.state import State, database, migrate
 from tools.desktop.storage import census
 from tools.desktop.workspace import Workspace
+from tools.owned_process import run as run_bounded
 
 
 def rejected(code, action):
@@ -32,6 +34,32 @@ def rejected(code, action):
             return
         raise
     raise Problem("expected_refusal", code, "inspect_fixture")
+
+
+def check_admission(owner):
+    def enter():
+        with admission(owner):
+            pass
+
+    with ExitStack() as stack:
+        for _ in range(MAX_READERS):
+            stack.enter_context(admission(owner))
+        rejected("workspace_busy", enter)
+    enter()
+
+
+def record_digest(owner, key):
+    owner.authorize("owner")
+    editor = replace(owner, actor=digest("editor"))
+    editor.authorize("editor")
+    rejected("access_denied", replace(owner, actor=digest("reader")).authorize)
+    return digest(
+        [
+            editor.record("case", key),
+            editor.record("annotation", key, 1),
+            editor.record("annotation", key),
+        ]
+    )
 
 
 def state_checks(owner, case):
@@ -125,20 +153,25 @@ def prepare(root, binary, owner, report):
 
 
 def rehearse(root, binary, report, dsn, objects, profile):
+    workspace = digest(secrets.token_hex(16))
+    # Verify the bucket binding before applying a database migration.
+    preflight = VersionedS3(workspace, *objects)
     report["step"] = "migration"
     report["postgres"] = migrate(dsn)
     require(migrate(dsn) == report["postgres"], "migration", "revision")
-    owner = State(dsn, digest(secrets.token_hex(16)), digest("owner"))
+    owner = State(dsn, workspace, digest("owner"))
     owner.bootstrap("Owner")
     report["workspace"] = owner.workspace
     report["step"] = "native_and_projections"
     native, request, case, expected = prepare(root, binary, owner, report)
     report["step"] = "membership"
+    check_admission(owner)
     reader = state_checks(owner, case)
     folder = root / "objects"
     folder.mkdir()
     fs = Profile.load(ROOT / "filesystem.toml").resolve(dsn, folder, owner.workspace, owner.actor)
     s3 = profile.resolve(dsn, objects, owner.workspace, owner.actor)
+    s3.store.metrics.update(preflight.metrics)
     probe = s3.store.create(b"two adjacent bytes")
     require(s3.store.ranges(probe, [(0, 1), (1, 1)]) == [b"t", b"w"], "range", "s3")
     require(
@@ -235,18 +268,22 @@ def rehearse(root, binary, report, dsn, objects, profile):
     rejected("revision_conflict", lambda: fs.abandon(key))
     require(sum(row["reclaimable_metadata"] for row in fs.retention()) == 2, "retention", "build")
     with open_reader(fs, root, binary) as current:
-        require(pages(current.call, new_pin) == pages(native.call, new_pin), "tail", "sessions")
+        tail_pages = pages(native.call, new_pin)
+        require(pages(current.call, new_pin) == tail_pages, "tail", "sessions")
         require(answers(current.call, request) == expected, "rollback", "original")
     require(fs.status()["lag"] == 0, "publication_lag", "tail")
     report.update(
         filesystem=dict(fs.store.metrics),
         s3=dict(s3.store.metrics),
         status=fs.status(),
+        records_sha256=record_digest(owner, case["manifest_sha256"]),
+        tail_pages_sha256=digest(tail_pages),
         inventory_sha256=digest(source),
         verified_answers_sha256=expected,
         files=len(source["files"]),
         bytes=sum(r["bytes"] for r in source["files"]),
         checked=[
+            "reader_admission",
             "revision_race",
             "duplicate_delivery",
             "abandoned_retry",
@@ -263,7 +300,7 @@ def rehearse(root, binary, report, dsn, objects, profile):
             "stale_native_inventory",
         ],
     )
-    return owner, expected, request
+    return request, case
 
 
 @contextmanager
@@ -271,7 +308,7 @@ def local(volumes):
     with service("postgres", volumes[0]) as pg, service("storage", volumes[1]) as s3:
         api = client(f"http://127.0.0.1:{s3.port}", loopback=True)
         try:
-            yield pg.dsn, (api, "evidence-fixture")
+            yield pg, (api, "evidence-fixture")
         finally:
             api.close()
 
@@ -289,6 +326,96 @@ def wait_for_volume(store, objects):
             time.sleep(1)
 
 
+def cluster_id(pg, *, empty=False):
+    with database(pg.dsn) as db:
+        if empty:
+            require(
+                db.execute("SELECT to_regnamespace('investigation')").fetchone() == (None,),
+                "not_empty",
+                "postgres",
+            )
+        return db.execute("SELECT system_identifier FROM pg_control_system()").fetchone()[0]
+
+
+def dump_database(pg):
+    dump = run_bounded(
+        [
+            "podman",
+            "--remote=false",
+            "exec",
+            pg.container,
+            "pg_dump",
+            "--username=postgres",
+            "--dbname=postgres",
+            "--format=custom",
+            "--no-owner",
+            "--no-privileges",
+        ],
+        timeout=40,
+        max_output_bytes=16 << 20,
+    )
+    require(
+        dump.returncode == 0 and dump.reason is None and dump.stdout.startswith(b"PGDMP"),
+        "backup_failed",
+        "postgres",
+    )
+    return dump.stdout
+
+
+def restore_database(pg, backup):
+    subprocess.run(
+        [
+            "podman",
+            "--remote=false",
+            "exec",
+            "-i",
+            pg.container,
+            "pg_restore",
+            "--username=postgres",
+            "--dbname=postgres",
+            "--exit-on-error",
+            "--single-transaction",
+            "--no-owner",
+            "--no-privileges",
+        ],
+        input=backup,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=40,
+        check=True,
+    )
+
+
+def verify_recovery(root, binary, profile, report, dsn, objects, request, case):
+    require(migrate(dsn) == report["postgres"], "migration", "recovery")
+    workspace = report["workspace"]
+    service_copy = profile.resolve(dsn, objects, workspace, digest("owner"))
+    require(service_copy.status() == report["status"], "recovery", "publication")
+    records = record_digest(service_copy.state, case["manifest_sha256"])
+    require(records == report["records_sha256"], "recovery", "records")
+    retries = wait_for_volume(service_copy.store, service_copy.pin(2).objects)
+    with open_reader(service_copy, root, binary, revision=2) as reopened:
+        verified = answers(reopened.call, request)
+        require(verified == report["verified_answers_sha256"], "recovery", "s3")
+        qualify.verify_case(reopened, request, case)
+        output = root / (report["step"] + ".zip")
+        reopened.export(request, output)
+        require(output.read_bytes() == (root / "inbox/case.zip").read_bytes(), "recovery", "export")
+    fs = Profile.load(ROOT / "filesystem.toml").resolve(
+        dsn, root / "objects", workspace, digest("owner")
+    )
+    with open_reader(fs, root, binary) as current:
+        tail = digest(pages(current.call, current.pin.inventory["snapshot"]))
+        require(tail == report["tail_pages_sha256"], "recovery", "tail")
+    return dict(
+        volume_retries=retries,
+        s3=dict(service_copy.store.metrics),
+        verified_answers_sha256=verified,
+        tail_pages_sha256=tail,
+        records_sha256=records,
+    )
+
+
 def run(root, args, report):
     profile = Profile.load(args.profile)
     require(profile.evidence == "s3" and profile.sessions == "postgres", "profile", "qualification")
@@ -297,6 +424,8 @@ def run(root, args, report):
     require(report["bundle"]["images"] == IMAGES, "image_digest", "manifest")
     if args.disposable_deployment:
         require(not args.restart, "unsupported", "remote_restart")
+        for name in ("PCAP_POSTGRES_DSN", "PCAP_S3_BUCKET"):
+            require(os.environ.get(name, "").strip(), "binding_required", name)
         api = client(os.environ.get("PCAP_S3_ENDPOINT"))
         try:
             rehearse(
@@ -314,22 +443,38 @@ def run(root, args, report):
         podman("info", "--format", "{{.Host.Security.Rootless}}") == "true", "rootless", "podman"
     )
     with data_volume(args.restart) as pg, data_volume(args.restart) as s3:
-        with local((pg, s3)) as (dsn, objects):
+        with local((pg, s3)) as (primary, objects):
             api, bucket = objects
             api.create_bucket(Bucket=bucket)
             api.put_bucket_versioning(Bucket=bucket, VersioningConfiguration={"Status": "Enabled"})
-            owner, expected, request = rehearse(root, args.bin, report, dsn, objects, profile)
-        if args.restart:
-            report["step"] = "replacement"
-            with local((pg, s3)) as (dsn, objects):
-                require(migrate(dsn) == report["postgres"], "migration", "restart")
-                service_copy = profile.resolve(dsn, objects, owner.workspace, owner.actor)
-                report["volume_retries"] = wait_for_volume(
-                    service_copy.store, service_copy.pin(2).objects
+            request, case = rehearse(root, args.bin, report, primary.dsn, objects, profile)
+            if not args.restart:
+                return
+            report["step"] = "backup"
+            original = cluster_id(primary)
+            start = time.monotonic()
+            backup = dump_database(primary)
+            report["backup"] = dict(
+                seconds=time.monotonic() - start,
+                bytes=len(backup),
+                sha256=hashlib.sha256(backup).hexdigest(),
+            )
+        # Stop the previous pair before each recovery. The restored PostgreSQL
+        # instance gets empty tmpfs and has no access to the original volume.
+        for step, volume in (("replacement", pg), ("restore", None)):
+            report["step"] = step
+            start = time.monotonic()
+            with local((volume, s3)) as (instance, objects):
+                fresh = volume is None
+                require((cluster_id(instance, empty=fresh) != original) == fresh, "cluster", step)
+                if fresh:
+                    restore_database(instance, backup)
+                report[step] = verify_recovery(
+                    root, args.bin, profile, report, instance.dsn, objects, request, case
                 )
-                with open_reader(service_copy, root, args.bin, revision=2) as reopened:
-                    require(answers(reopened.call, request) == expected, "recovery", "s3")
-                report["checked"].append("replacement")
+                report[step]["seconds"] = time.monotonic() - start
+                report["checked"].append(step)
+        report["volume_retries"] = report["replacement"]["volume_retries"]
 
 
 def main():
@@ -343,7 +488,12 @@ def main():
     )
     args = parser.parse_args()
     start = time.monotonic()
-    report = dict(step="preflight", deployment=args.disposable_deployment, restart=args.restart)
+    report = dict(
+        schema="pcap-evidence.shared-trial.v1",
+        step="preflight",
+        deployment=args.disposable_deployment,
+        restart=args.restart,
+    )
     try:
         with tempfile.TemporaryDirectory(prefix="shared-") as folder:
             root = Path(folder)
