@@ -112,9 +112,15 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **[Desktop storage](product/PORTABLE_STORAGE.md).** Quick, progressive
   and compact jobs are opt-in. The mixed fixture completed under the
   original 768 MiB allowance with compact blocks. The legacy worker hit
-  the SQLite page limit. The [shared worker](product/SHARED.md) exercised
-  PostgreSQL and versioned object storage together on loopback. Remote
-  operation and production capacity remain unverified.
+  the SQLite page limit. Quick and progressive support provisional
+  packet inspection and verified ledger pages. Five offline builds
+  each took under three seconds. Ten browser trials showed the first
+  packet within 224 ms. Four concurrent readers agreed during decode
+  and after sealing on synthetic inputs up to 18 MB. The 1 GiB source
+  ceiling remains untested. The [shared worker](product/SHARED.md) passed
+  loopback service replacement and restoration into an empty PostgreSQL
+  cluster with the original versioned object storage. Managed failover,
+  independent object recovery, actual costs and capacity remain open.
 
 - **Workspace session queries** ([guide and measurements](search/SESSION_QUERIES.md)).
   Filter, sort, group and page sessions across pinned inputs using SQLite.

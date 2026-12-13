@@ -120,9 +120,13 @@ database or Parquet file has a 32 MiB cap. A private directory holds the
 new view and manifest. Before the directory becomes visible the publisher
 reopens the view and compares **every** ordered row with the pinned native
 ledgers. A repeat validates an existing view. The application checks the
-manifest and file digest on each read, the full ordered rows on opening,
-and the native receipts and executables on every request. A changed view
-fails closed. With the owner stopped, quarantine only the affected
+file digest and ordered rows on opening and checks the inventory, manifest,
+native receipts and executables on every request. On Linux the workspace
+keeps one private SQLite or Parquet image, bounded by the 32 MiB file
+limit plus engine overhead. It rehashes the file on changes to device,
+inode, size, modification or change time. Other platforms rehash on
+each read. This assumes exclusive ownership on a local filesystem.
+A changed view fails closed. With the owner stopped, quarantine only the affected
 `investigation/session-views/<provider>/<snapshot>` directory and publish it
 again from the original ledgers. Keep stranded `.building-*` directories
 until their ownership and recovery status are known. Never remove a source
@@ -171,9 +175,15 @@ and counts, and a low-cardinality transport. OpenSearch uses strict keywords,
 stable document IDs, a write block after the final refresh, an internal
 `search_after` boundary and composite group continuation. Missing values
 remain unknown under ordinary negation. Reads reject partial shards and
-timeout responses. Both assume a sole writer and recheck the whole ordered
-inventory for each application request. ClickHouse does not enforce immutability
-against other database writers. Neither experiment qualifies a managed,
+timeout responses. The OpenSearch reader opens a point in time and verifies
+all ordered rows against the native projection before using that view.
+It pins searches, group pages and seek boundaries to the same segments.
+After 60 seconds the next request acquires and audits a new view. The
+reader releases its own lease on error, snapshot switch and desktop close.
+The service expires abandoned leases after two idle minutes. A failed
+request returns an error and requires a fresh audit on retry. Both services
+assume a sole writer. ClickHouse checks every row on each request because
+other database writers can still change the table. Neither experiment qualifies a managed,
 multi-tenant or replicated service.
 
 ### Add a reader
@@ -274,6 +284,8 @@ dependency checks and response decoding. It contains the adapter time
 comparison and the query. The columns overlap. A dash means the warm
 path skipped that step.
 
+The baseline predates private file images and point-in-time searches.
+
 | Provider | HTTP | Adapter | Manifest and file checks | Ordered comparison |
 | --- | ---: | ---: | ---: | ---: |
 | In-memory SQLite | 25.40 / 28.85 | 0.10 / 1.94 | — | — |
@@ -294,12 +306,22 @@ also made a version request and a query. OpenSearch made one more request
 for the continuation boundary. HTTP byte counts cover service bodies only.
 PostgreSQL wire bytes and implicit transaction messages were unmeasured.
 
-OpenSearch exact HTTP calls ranged from 516 to 606 ms despite a single
-hit. Keep the complete comparison until a pinned generation can provide
-equivalent protection against omitted rows. PostgreSQL remains the first
-shared candidate for further trials. These serial, same-process samples
-include instrumentation overhead and cannot establish tail latency or
-performance during concurrent ingest.
+With private snapshots, repeating the same eight alternating pairs on the
+three changed providers produced the following medians in milliseconds.
+Each provider returned the same result digest. The first open and lease
+renewal still pay the full audit cost.
+
+| Provider | HTTP exact / continuation | Adapter | Manifest and file checks |
+| --- | ---: | ---: | ---: |
+| SQLite file | 25.12 / 27.25 | 0.20 / 1.64 | 0.10 / 0.09 |
+| DuckDB over Parquet | 30.10 / 35.92 | 3.76 / 8.84 | 0.14 / 0.11 |
+| OpenSearch | 30.99 / 37.73 | 6.11 / 12.67 | 0.08 / 0.08 |
+
+Warm file requests hashed zero view bytes. Within one lease OpenSearch
+made only the version check, query and optional continuation boundary
+request. PostgreSQL and ClickHouse still audit all rows per request.
+These serial, same-process samples include instrumentation overhead.
+They cannot establish tail latency or performance during concurrent ingest.
 
 ### Measured layouts
 

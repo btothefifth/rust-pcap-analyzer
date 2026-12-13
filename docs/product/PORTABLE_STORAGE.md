@@ -40,17 +40,29 @@ uses its own deployment profiles and runs separately from the local UI.
 
 1. Quick and progressive jobs call the native indexer. They check record
    offsets, hashes and session ownership, then publish a preview manifest.
-   The current preview admits sources up to 16 MiB and requires 128 MiB
-   of worker allowance plus 112 MiB of headroom. Each ledger component
-   and the replay report must also fit their own limits. Larger inputs can
-   use the full worker subject to its separate budgets.
+   For captures of at least 1 MiB, an earlier provisional page can show
+   up to 100 packets while the source hash and session index are being
+   built. It stops after 256 records or the record reaching 1 MiB. The
+   selection carries over to the final index. Only a complete index
+   enables session lookup and replay.
+   The input ceiling is 1 GiB. Reserve at least 128 MiB for the worker
+   plus 112 MiB of headroom. Native work is capped at half the worker
+   allowance or 1 GiB, whichever is smaller, with 4 MiB for sorting and
+   30 seconds per native call. Other limits include 8,388,608 packets
+   (64 MiB directory), 16,384 live sessions, 262,144 session rows of
+   up to 64 KiB each and 65,536 metadata records. Each ledger artifact
+   must fit 1 GiB. The input ceiling alone does not guarantee admission.
+   New jobs authenticate each requested 256 KiB page against the sealed
+   manifest. Older jobs keep their whole-file checks.
 2. Select a frame to verify the original record and view 256-byte ranges.
    Use **Sessions**, **Follow native session** or **Unassigned** to inspect
    coverage. **Decode this session** exports and replays the selected
    records. It checks the source again and binds cached results to the
    snapshot, session, executable and limits. The reply previews up to 50
    transaction candidates and eight application records, with 256 KiB
-   per collection. A session replay covers only those records.
+   per collection. Selected exports and reports retain their separate
+   16 MiB limits and replay admits at most 16,384 packets. A session
+   replay covers only those records.
 3. Quick finishes after indexing. Progressive starts a full compact
    analysis after publishing the index. Pause at a progress boundary to
    request detail without competing with the decoder. Resume checks the
@@ -84,10 +96,16 @@ The last progress report can lag the committed prefix. A spool can include
 additional lines. Neither establishes completion. Keep the entire job
 directory together until verification and export finish.
 
-For new jobs and activated migrations, each completed desktop read hashes
-the checkpointed database against the job or selector proof. That covers
-secondary indexes, skipped rows and totals. This adds a sequential file read
-per request. Earlier compact jobs without a file digest require a full
+For new jobs and activated migrations, the desktop hashes the entire
+checkpointed database against the job or selector proof. This covers
+secondary indexes, skipped rows and totals. On Linux a desktop manager
+can retain one verified, read-only SQLite copy of up to 64 MiB plus
+engine overhead. Concurrent requests share the copy serially. They
+recheck the publication proof, checkpoint state and file identity,
+including device, inode, size, modification and change times. A changed
+identity requires another full audit. This relies on a trusted exclusive
+owner and local filesystem. Larger files, standalone reads and other
+platforms use per-request verification. Earlier compact jobs without a file digest require a full
 block, projection and SQLite integrity check against their published seal.
 A pending write journal blocks immutable reads. Verification of a completed
 job leaves its SQLite file inventory unchanged. Live and interrupted jobs
@@ -157,6 +175,10 @@ mkdir -p out
 run=$(mktemp -d "$PWD/out/desktop-storage.XXXXXXXX")
 timeout 450 python3 -B -m scripts.bench_desktop --browser --scratch "$run" \
   --external-bytes "${EXTERNAL_BYTES:?}" > "$run/results.jsonl" 2> "$run/desktop.log"
+timeout 240 python3 -B -m scripts.bench_event_build --scratch "$run" \
+  --external-bytes "$EXTERNAL_BYTES" > "$run/builds.jsonl"
+timeout 360 python3 -B -m scripts.bench_preview --bin target/release --scratch "$run" \
+  --external-bytes "$EXTERNAL_BYTES" > "$run/preview.jsonl"
 ```
 
 For the other controls see [block and Parquet comparisons](../search/CODECS.md),
@@ -172,6 +194,9 @@ produced 44,406 events. Each desktop trial used a fresh workspace. File
 caches could be warm. MB below uses 1,000,000 bytes. Retained bytes come
 from the logical workspace census. Peak covers the worker directory,
 excluding the sibling selective replay cache and browser process.
+
+The following baseline predates provisional packet pages and private
+SQLite images.
 
 | Mode | Retained MB | Ratio to input | Sampled worker peak MB | Observed outcome |
 | --- | ---: | ---: | ---: | --- |
@@ -214,12 +239,45 @@ events against a full protocol statistics scan.
 | 8,192 | 1 | 3.006 | 32.252 |
 
 The default offline batch narrowly missed the three-second target in
-this trial. A prior prototype took 2.798 seconds. Treat three seconds as
-an open repeatability target. The first missing-field page on the final
+the baseline trial. The first missing-field page on the final
 8,192-event layout took 7.32 ms versus 7.84 ms on the paired control.
 Both scanned 1,000 candidates and returned the same continuation. Those
 timings cover the store call with a fresh connection. Network and browser
 time are additional.
+
+### Repeated trials
+
+The offline builder now compresses one block in the background while
+projecting the next block. SQLite writes stay on a single thread. Five
+fresh CLI processes took 2.580, 2.561, 2.509, 2.490 and 2.517 seconds
+from startup through exit with warm files. All five beat three seconds.
+Each 32,251,904-byte archive reproduced the 90,795,874-byte log exactly
+and matched the legacy ordered rows, links, spans, counts and protocol
+statistics. The comparison ran outside the timed interval.
+
+Five fresh Chrome processes per mode measured the interval from clicking
+Analyze to the first enabled packet control. The Quick median was 210 ms
+and the maximum 217 ms. Progressive measured 212 ms and 223 ms. The final
+native packet control appeared within 299 ms in all ten trials. Each
+trial selected frame 1 from the final index and checked 66-packet replay,
+cache reuse and paging. Progressive started paused for the replay and
+then completed. This small warm-file sample does not estimate tail latency.
+
+The concurrent trial used four authenticated loopback clients, two
+requesting the last packet and two requesting the first 25 events. They
+agreed during ingestion and in six batches after completion. Each trial
+also compared the packet bytes to the original and the events to a
+separate read of the sealed database.
+
+| Synthetic input | Packets | Final events | Live batch | First sealed batch | Next five batches |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed, 2,129,112 bytes | 25,440 | 84,726 | 7.85 ms | 72.16 ms | 3.80–6.92 ms |
+| Large UDP and unassigned, 18,012,264 bytes | 13,992 | 40,422 | 8.01 ms | 33.32 ms | 4.90–6.17 ms |
+
+The first sealed request includes the database audit and copy. The
+2 MiB mixed run failed to complete at the original 768 MiB allowance.
+Both larger trials used a 1 GiB workspace allowance. These checks cover
+synthetic inputs up to 18 MB. The 1 GiB source ceiling remains untested.
 
 The [rotation trials](ROTATION_REHEARSAL.md#paced-delivery-sweep) cover
 late files, reader credit and restart. Neither these trials nor the
