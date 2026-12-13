@@ -170,7 +170,7 @@ def trial(root, binary, count, interval_ms):
                 cv.notify_all()
     consumer.check_replay(early)
     require(consumer.index("verify-chain")["verified_members"] == count, "history", "follow")
-    result = rotation.metrics(seals, visible)
+    result = rotation.metrics(seals, visible, map(len, files))
     require(result["peak_pending"] <= QUEUE and all(seals), "queue_bound", "writer")
     return dict(
         **result,
@@ -184,10 +184,21 @@ def trial(root, binary, count, interval_ms):
         recovery_ms=startup,
         restart_ms=restart,
         source_bytes=sum(map(len, files)),
+        verified_bytes_per_second=sum(map(len, files)) * 1e9 / result["elapsed_ns"],
         sessions_sha256=hashlib.sha256(
             json.dumps(consumer.search("query")["sessions"], sort_keys=True).encode()
         ).hexdigest(),
     )
+
+
+def fastest_paced(trials, target):
+    """Require every repeat at that pace to pass without waiting for queue credit."""
+    passed = {}
+    for trial in trials:
+        interval = trial["interval_ms"]
+        ok = trial["p95_ms"] <= target and trial["blocked_deliveries"] == 0
+        passed[interval] = ok and passed.get(interval, True)
+    return min((interval for interval, ok in passed.items() if interval and ok), default=None)
 
 
 def main():
@@ -196,16 +207,31 @@ def main():
     parser.add_argument(
         "--members", type=int, choices=range(24, 257), metavar="24..256", default=128
     )
+    parser.add_argument(
+        "--interval-ms", type=int, action="append", help="repeat a pace for independent trials"
+    )
+    parser.add_argument("--target-ms", type=int, help="optional p95 target")
     args = parser.parse_args()
+    intervals = args.interval_ms or [80, 0]
+    if len(intervals) > 12 or any(not 0 <= ms <= 500 for ms in intervals):
+        parser.error("select up to 12 intervals in 0..500 ms")
+    if args.target_ms is not None and args.target_ms <= 0:
+        parser.error("target must be positive")
     demo.preflight(args.bin, args.scratch, args.external_bytes, reserve=2 << 30)
     binaries = rotation.executable_digests(args.bin)
     trials = []
-    for interval in (80, 0):
+    for interval in intervals:
         with tempfile.TemporaryDirectory(dir=args.scratch) as directory:
             trials.append(trial(Path(directory), args.bin, args.members, interval))
-    require(trials[0]["sessions_sha256"] == trials[1]["sessions_sha256"], "schedule", "sessions")
+    require(len({t["sessions_sha256"] for t in trials}) == 1, "schedule", "sessions")
     require(rotation.executable_digests(args.bin) == binaries, "changed", "binaries")
-    print(json.dumps(dict(binaries=binaries, trials=trials)))
+    result = dict(binaries=binaries, trials=trials)
+    if args.target_ms is not None:
+        result.update(
+            target_p95_ms=args.target_ms,
+            fastest_passing_interval_ms=fastest_paced(trials, args.target_ms),
+        )
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -39,6 +39,12 @@
   <section class="toolbar" aria-label="Open a capture">
     <label>Capture path<input id="capture" list="captures" placeholder="folder/capture.pcap" autocomplete="off"><datalist id="captures"></datalist></label>
     <label>Analysis mode<select id="mode"><option value="rust">Rust engine</option><option value="container">Container inspection only</option></select></label>
+    <label>Inspection<select id="layout">
+      <option value="legacy">Full · legacy</option>
+      <option value="compact">Full · compact</option>
+      <option value="quick">Quick · on demand</option>
+      <option value="progressive">Progressive</option>
+    </select></label>
     <label>Protocol profile<select id="profile"><option>ics-full</option><option>ics-core</option><option>it-full</option><option>it-light</option></select></label>
     <button id="start" class="primary">Open &amp; analyze</button>
   </section>

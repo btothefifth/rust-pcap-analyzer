@@ -1,5 +1,9 @@
 # Implement portable storage and queries for packet investigations
 
+See the [implementation report](../product/PORTABLE_STORAGE.md) for
+commands, measured outcomes, qualification limits and rollback. The
+checklist below describes the original acceptance scope.
+
 **Assignment for the implementing agent.** Work on the branch containing this
 file. Deliver working code, tests, migration tooling, measured comparisons and
 operator documentation. Continue through the work packages below in reviewable

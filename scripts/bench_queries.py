@@ -1,19 +1,22 @@
 """Compare a pinned session workload. One backend per process, synthetic inputs only."""
 
 import json
+import platform
 import resource
 import statistics
+import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from scripts import bench_search, demo, local_services, query_backends
+from scripts import bench_search, demo, local_services, query_backends, session_reference
 from scripts.demo import require
 from tools.desktop.investigation.common import canonical, digest
+from tools.desktop.investigation.repository import file_hash
 from tools.desktop.investigation.session_index import observations
-from tools.desktop.investigation.session_query import PAGE_SIZE, Plan
+from tools.desktop.investigation.session_query import Plan
 from tools.desktop.workspace import Workspace
 
 
@@ -54,7 +57,7 @@ def prepare(root, binary, scale=1, timings=None):
         (hit,) = page["rows"]
         require(int(hit["frame_count"]) == len(target["packets"]), "fixture", "rotated")
         workspace.call("open", dict(snapshot=pin, link=hit["link"]))
-    return pin, rows, targets[0]["identity"]
+    return pin, rows, targets, workspace, data
 
 
 def workload(pin, target):
@@ -75,7 +78,14 @@ def workload(pin, target):
         absent=dict(where={"not": {}}),
         all_rows={},
     )
-    return {k: Plan.parse(dict(snapshot=pin, **v)) for k, v in specs.items()}
+    specs.update(
+        sessions=dict(group_by="session"),
+        rare=dict(
+            where=dict(transport="tcp"), sort=dict(field="tcp_closed", direction="desc"), limit=2
+        ),
+        ipv6=dict(where=dict(initiator_ip="2001:db8::1")),
+    )
+    return {k: dict(snapshot=pin, **v) for k, v in specs.items()}
 
 
 def timed(fn, *args):
@@ -88,35 +98,54 @@ def check(db, plans, expected):
     latencies = {}
     for key, plan in plans.items():
         result, t = timed(db.run, plan)
-        require(plan.page(result, {}) == expected[key], "query_parity", key)
+        require(plan.page(result, expected[key]["coverage"]) == expected[key], "query_parity", key)
         latencies[key] = t
     return latencies
 
 
-def audit(db, plans, expected):
-    page = plans["all_rows"]
-    seen = []
-    while True:
-        result = page.page(db.run(page), {})
-        seen.extend(result["rows"])
-        require(len(seen) <= len(expected), "query_rows", "overflow")
-        if not result["next_cursor"]:
-            break
-        page = Plan.parse(dict(snapshot=page.snapshot, cursor=result["next_cursor"]))
-    require(seen == expected, "query_rows", "contents")
-    return digest(seen)
+def audit(db, requests, expected, workspace, targets):
+    checks = {}
+    for key, request in requests.items():
+        cursor = None
+        for page in expected[key]:
+            plan = Plan.parse(dict(request, cursor=cursor) if cursor else request)
+            result = plan.page(db.run(plan), page["coverage"])
+            require(result == page, "query_page", key)
+            cursor = result["next_cursor"]
+        require(cursor is None, "query_rows", key)
+        checks[key] = len(expected[key])
+    # Export through the links returned by this exact engine.
+    evidence = []
+    for target in targets:
+        pin = requests["exact"]["snapshot"]
+        plan = Plan.parse(dict(snapshot=pin, where=dict(session=target["identity"])))
+        (hit,) = plan.page(db.run(plan), expected["exact"][0]["coverage"])["rows"]
+        opened = workspace.call("open", dict(snapshot=pin, link=hit["link"]))
+        require(
+            opened["verification"] == "record_verified" and opened["bundles"],
+            "fixture",
+            "verification",
+        )
+        evidence.append(digest(opened))
+    return dict(pages=checks, opened=evidence)
 
 
 def concurrent_reads(db, plans, expected):
-    queries = list(plans) * 4
+    queries = list(plans)[:10] * 4
 
     def read(key):
         return check(db, {key: plans[key]}, expected)[key]
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    opening = time.perf_counter_ns()
+    with (
+        db.readers(4) if hasattr(db, "readers") else nullcontext(),
+        ThreadPoolExecutor(max_workers=4) as pool,
+    ):
         start = time.perf_counter_ns()
         samples = list(pool.map(read, queries))
-        return dict(elapsed_ns=time.perf_counter_ns() - start, latencies_ns=samples)
+        return dict(
+            elapsed_ns=time.perf_counter_ns() - start, open_ns=start - opening, latencies_ns=samples
+        )
 
 
 def memory_peak(client):
@@ -131,37 +160,65 @@ def memory_peak(client):
 
 
 def run(root, binary, backend, scale=1):
+    begin = time.process_time_ns()
     timings = {}
-    pin, rows, target = prepare(root, binary, scale, timings)
-    plans = workload(pin, target)
+    pin, rows, targets, workspace, data = prepare(root, binary, scale, timings)
+    requests = workload(pin, targets[0]["identity"])
+    plans = {k: Plan.parse(r) for k, r in requests.items()}
+    source, coverage = session_reference.native_rows(data)
+    pages = {k: list(session_reference.pages(r, source, coverage)) for k, r in requests.items()}
+    expected = {k: v[0] for k, v in pages.items()}
     report = dict(
+        schema="pcap-evidence.session-benchmark.v2",
+        revision=subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent, timeout=5, text=True
+        ).strip()
+        if (demo.ROOT / ".git").exists()
+        else None,
+        implementation_sha256={
+            p.name: file_hash(p)
+            for p in (
+                Path(__file__),
+                Path(query_backends.__file__),
+                Path(session_reference.__file__),
+                *sorted((demo.ROOT / "tools/desktop/investigation").glob("session*.py")),
+            )
+        },
+        successful=len(plans) * 9 + 40 + sum(len(v) for v in pages.values()) * 2 + len(plans) + 4,
+        failure_count=0,
+        rows_returned={k: sum(len(page["rows"]) for page in v) for k, v in pages.items()},
         backend=backend,
+        scale=scale,
+        platform=platform.platform(),
+        python=platform.python_version(),
+        controls=dict(warm_repeats=8, readers=4, cache="unchanged_host", volume="private"),
+        workload=requests,
+        reference_sha256=digest(source),
+        coverage=coverage,
+        binaries={name: file_hash(path) for name, path in workspace.native.paths.items()},
+        source_files={
+            str(path.relative_to(root)): file_hash(path)
+            for path in sorted((root / "captures").rglob("*.pcap"))
+        },
         workspace=timings,
         snapshot=pin,
         sessions=len(rows),
         rows_sha256=digest(rows),
         input_bytes=len(canonical(rows)),
     )
-    if backend == "duckdb":
+    if backend.startswith(("duckdb", "parquet")):
         import duckdb
 
         report["version"] = duckdb.__version__
-    if backend == "sqlite":
+    if backend.startswith("sqlite"):
         import sqlite3
 
         report["version"] = sqlite3.sqlite_version
-    remote = backend in ("search", "column")
+    remote = query_backends.REMOTE.get(backend)
     if remote:
-        report["image"] = local_services.IMAGES[backend]
-    # Use separate storage for the oracle and each tested index.
-    oracle = root / "reference"
-    oracle.mkdir()
-    with query_backends.embedded("sqlite", oracle, rows) as db:
-        expected = {k: p.page(db.run(p), {}) for k, p in plans.items()}
-    whole = []
-    ordered = sorted(rows)
-    for start in range(0, len(rows), PAGE_SIZE):
-        whole.extend(plans["all_rows"].page(ordered[start : start + PAGE_SIZE], {})["rows"])
+        report["image"] = local_services.IMAGES[remote]
+    report["full_sha256"] = digest(pages)
+    report["reference_bytes"] = len(canonical(pages))
     require(
         len(expected["exact"]["rows"]) == 1
         and expected["groups"]["rows"]
@@ -176,7 +233,7 @@ def run(root, binary, backend, scale=1):
             with query_backends.server(backend, volume) as db:
                 if load:
                     _, report["load_ns"] = timed(db.load, rows)
-                elif backend == "search":
+                elif remote == "search":
                     _, health = db.client.json(
                         "GET", "/_cluster/health/sessions?wait_for_status=green&timeout=20s"
                     )
@@ -196,19 +253,46 @@ def run(root, binary, backend, scale=1):
     with local_services.data_volume(True) if remote else nullcontext(None) as volume:
         with open_db(volume, True) as db:
             report["first_ns"] = check(db, plans, expected)
-            report["full_sha256"] = audit(db, plans, whole)
-            trials = [check(db, plans, expected) for _ in range(8)]
+            report["audit"] = audit(db, requests, pages, workspace, targets)
+            trials = [
+                check(db, dict(reversed(plans.items())) if n % 2 else plans, expected)
+                for n in range(8)
+            ]
             report["warm_medians_ns"] = {k: statistics.median(t[k] for t in trials) for k in plans}
             report["trials_ns"] = trials
             report["parallel"] = concurrent_reads(db, plans, expected)
             report["index_bytes"] = db.size()
+            if hasattr(db, "explain"):
+                report["plans"] = {
+                    key: db.explain(plans[key])
+                    for key in ("selective", "endpoint", "interval", "groups", "exact")
+                }
+            if hasattr(db, "metrics"):
+                report["layout"] = db.metrics()
+            if not remote:
+                report["files"] = {
+                    p.name: dict(
+                        bytes=p.stat().st_size,
+                        allocated=p.stat().st_blocks * 512,
+                        sha256=file_hash(p),
+                    )
+                    for p in root.iterdir()
+                    if p.is_file()
+                }
+            else:
+                report["service_bodies"] = db.client.metrics() if remote != "postgres" else None
             if remote:
                 report["container_peak_bytes"] = memory_peak(db.client)
         start = time.perf_counter_ns()
         with open_db(volume, False) as reopened:
             report["reopen_ns"] = time.perf_counter_ns() - start
             report["after_restart_ns"] = check(reopened, plans, expected)
-            require(audit(reopened, plans, whole) == report["full_sha256"], "recovery", "contents")
+            require(
+                audit(reopened, requests, pages, workspace, targets) == report["audit"],
+                "recovery",
+                "contents",
+            )
+    report["client_cpu_ns"] = time.process_time_ns() - begin
     report["client_peak_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     report["result_sha256"] = digest(expected)
     return report
@@ -217,7 +301,7 @@ def run(root, binary, backend, scale=1):
 def main():
     parser = demo.common_parser(__doc__)
     parser.add_argument("--scratch", required=True, type=Path)
-    parser.add_argument("backend", choices=("sqlite", "duckdb", "column", "search"))
+    parser.add_argument("backend", choices=(*query_backends.EMBEDDED, *query_backends.REMOTE))
     parser.add_argument("--scale", type=int, choices=range(1, 7), default=1)
     args = parser.parse_args()
     demo.preflight(args.bin, args.scratch, args.external_bytes, reserve=4 << 30)

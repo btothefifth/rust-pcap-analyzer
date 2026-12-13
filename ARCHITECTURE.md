@@ -33,6 +33,14 @@ The [storage and query decision](docs/adr/0005-query-storage.md) separates
 immutable captures, native indexes and replaceable search views. It also
 sets the criteria for optional database backends.
 
+The [portable storage guide](docs/product/PORTABLE_STORAGE.md) describes
+two independent choices. A desktop job can keep a native packet directory,
+compressed detail or both. A session query compiles a validated request
+against a pinned view and follows the result back to native evidence.
+The [shared worker](docs/product/SHARED.md) coordinates publication and
+membership in PostgreSQL. It restores pinned files or object versions for
+the same native readers. Optional clients stay outside the Cargo workspace.
+
 The CLI and loopback server both call `tools/desktop/workspace.py`. The
 [workspace](docs/product/INVESTIGATOR.md) keeps a manifest pointer, immutable
 input generations and snapshots. The modules in `tools/desktop/investigation`

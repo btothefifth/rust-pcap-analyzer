@@ -33,6 +33,7 @@ OPERATIONS = frozenset(
         "resolve-evidence-link",
         "read-evidence-export",
         "topology",
+        "graph-query",
         "timeline",
         "timeline-page",
         "timeline-point",
@@ -40,6 +41,7 @@ OPERATIONS = frozenset(
         "quality-diff",
         "search-transactions",
         "search-sessions",
+        "publish-sessions",
         "open-job",
         "open",
         "evidence",
@@ -110,12 +112,14 @@ class Endpoint:
                     self.bin_dir,
                     max_bytes=min(self.manager.disk_budget, 1 << 30),
                     budget=self.manager.budget,
+                    session_provider=self.manager.session_provider,
+                    shared=self.manager.shared,
                 )
             self.active += 1
         # The service owns operation admission, including concurrent cancellation.
         try:
             result = self.service.call(operation, request)
-            if operation in ("evidence-export", "case-export"):
+            if operation in ("evidence-export", "case-export", "publish-sessions"):
                 return dict(result, snapshot=request["snapshot"])
             return result
         finally:

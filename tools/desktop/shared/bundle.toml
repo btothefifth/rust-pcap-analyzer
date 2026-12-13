@@ -1,0 +1,20 @@
+schema = 1
+postgres_major = 16
+state_revision = 1
+sessions_revision = 1
+[packages]
+psycopg = "3.3.2"
+psycopg-binary = "3.3.2"
+boto3 = "1.42.33"
+botocore = "1.42.97"
+duckdb = "1.5.6"
+[images]
+search = "docker.io/opensearchproject/opensearch@sha256:acc1f30665727eb5d186fd15f40079615e1c9a0ee9fd3db3a8180f41d9982f51"
+storage = "docker.io/chrislusf/seaweedfs@sha256:565d076faa982b4bf170651ca9431c9d5a55340b557a195c36bb8f0540027580"
+column = "docker.io/clickhouse/clickhouse-server@sha256:1125b99564da6051e46bc235567d4dd45951ac18958a2d8cf57ee8d656ccf73d"
+postgres = "docker.io/pgvector/pgvector@sha256:a97d77306ff47cc1d8add4d000cec2207da2e110746318df3137ce53c337ca30"
+[migrations]
+state = "6c8c07646184abcbe63aa9491229af32676e2a92336dd13e15ed7b86871deddb"
+sessions = "7a28c9fdda6c78cf9e9feb76c0676664979c16e86b104366c549cd6bbec9dcd7"
+service_templates = "f02621ad1fd195ea1cfd41fb9e68126a0c0a622df6e1ee0836a08fe8a1d7b4ce"
+worker_requirements = "0d3eefc8d7d7b8eeb7be795960627c77adb4f18bdbf31fdbc572bd33d0df4b03"

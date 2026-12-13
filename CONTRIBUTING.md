@@ -67,3 +67,13 @@ tshark's, and `tools/research/bgp_compare.py` compares BGP evidence with mrtpars
 neither keeps the inputs. `python3 -m scripts.bench run` measures throughput and
 peak memory. Record platform, corpus, scale, and fuzz coverage with the commands
 and source revision actually tested.
+
+## Storage and query adapters
+
+Start with the [storage roles and qualification commands](docs/product/PORTABLE_STORAGE.md).
+Use the [session adapter recipe](docs/search/SESSION_QUERIES.md#add-a-reader)
+to add a reader and the [shared worker guide](docs/product/SHARED.md) for
+publication and storage bindings. Keep service drivers optional. Check the
+independent oracle, ordered continuations and evidence links through the
+CLI and browser. Exercise refusal, interruption and rollback before proposing
+a default change. Keep the offline gates independent of optional services.

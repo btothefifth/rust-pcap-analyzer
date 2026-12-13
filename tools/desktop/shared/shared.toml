@@ -1,0 +1,10 @@
+schema = 1
+[providers]
+state = "postgres"
+generations = "postgres"
+sessions = "postgres"
+evidence = "s3"
+history = "duckdb_parquet"
+[bindings]
+object_store = "evidence_service"
+relational = "workspace_service"

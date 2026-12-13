@@ -102,6 +102,8 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.engine.parent,
                 max_bytes=1 << 30,
                 budget=self.manager.budget,
+                session_provider="sqlite",
+                shared=None,
             )
 
     def test_token_host_origin_and_json_guards_precede_dispatch_without_logging_inputs(self):

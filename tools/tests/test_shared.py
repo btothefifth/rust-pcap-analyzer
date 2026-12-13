@@ -1,0 +1,194 @@
+"""Offline checks for the shared boundary. Real services run via scripts.qualify_shared."""
+
+import io
+import threading
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+
+from scripts.local_services import IMAGES
+from scripts.qualify_shared import wait_for_volume
+from tools.desktop.investigation import session_postgres
+from tools.desktop.investigation.common import MAX_BYTES, Problem, digest
+from tools.desktop.investigation.repository import file_hash
+from tools.desktop.shared.application import SharedReader
+from tools.desktop.shared.generations import SCHEMA, Generations, Pin, check_lineage
+from tools.desktop.shared.objects import MAX_FILES, MAX_REQUESTS, Files, VersionedS3
+from tools.desktop.shared.profile import ROOT, Profile, check_bundle
+from tools.desktop.shared.state import State
+
+
+class Shared(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.owner = State("never_display", digest("a"), digest("owner"))
+        self.store = Files(self.owner.workspace, self.root)
+
+    def test_binding_and_bundle(self):
+        self.assertNotIn("never_display", repr(self.owner))
+        pins = check_bundle(installed=False)
+        self.assertEqual(pins["migrations"]["state"], file_hash(ROOT / "001.sql"))
+        self.assertEqual(pins["migrations"]["sessions"], digest(session_postgres.DDL))
+        self.assertEqual(pins["images"], IMAGES)
+        base = Profile.load(ROOT / "shared.toml")
+        other = Profile.load(ROOT / "filesystem.toml")
+        self.assertEqual(base.sessions, other.sessions)
+        self.assertNotEqual(base.evidence, other.evidence)
+        bad = self.root / "invalid.toml"
+        for edit in ('evidence = "latest"', 'evidence = "s3"\nendpoint = "other"'):
+            bad.write_text((ROOT / "shared.toml").read_text().replace('evidence = "s3"', edit))
+            with self.assertRaisesRegex(Problem, "unsupported_provider"):
+                Profile.load(bad)
+        with self.assertRaisesRegex(Problem, "provider_capability"):
+            Generations(self.owner, object())
+        with self.assertRaisesRegex(Problem, "source_quarantine"):
+            Generations(replace(self.owner, workspace=digest("b")), self.store)
+
+    def test_short_overlong_changed_and_escaped_objects_never_reused(self):
+        ref = self.store.create(b"one")
+        self.assertEqual(self.store.create(b"one"), ref)
+        path = self.root / ref["key"]
+        for body in (b"on", b"ones", b"One"):
+            path.write_bytes(body)
+            with self.assertRaisesRegex(Problem, "source_quarantine"):
+                self.store.create(b"one")
+            self.assertEqual(path.read_bytes(), body)
+        path.unlink()
+        path.symlink_to(self.root / "absent")
+        with self.assertRaisesRegex(Problem, "path_outside_root"):
+            self.store.read(ref)
+
+    @patch("scripts.qualify_shared.time.sleep")
+    def test_replacement_only_retries_transient_errors(self, sleep):
+        store = Mock()
+        transient = Problem("object_unavailable", "s3", "check_version", status=503)
+        store.read.side_effect = [transient, b"verified"]
+        self.assertEqual(wait_for_volume(store, [dict(bytes=1), dict(bytes=3)]), 1)
+        sleep.assert_called_once_with(1)
+        store.read.assert_called_with(dict(bytes=3))
+        store.read.side_effect = Problem("source_quarantine", "s3", "restore")
+        with self.assertRaisesRegex(Problem, "source_quarantine"):
+            wait_for_volume(store, [dict(bytes=1)])
+        sleep.assert_called_once_with(1)
+
+    def test_ranges_are_batched_and_authenticated_before_slicing(self):
+        ref = self.store.create(b"012345")
+        self.assertEqual(self.store.ranges(ref, [(0, 2), (2, 2)]), [b"01", b"23"])
+        self.assertEqual(self.store.metrics["range_fetched_bytes"], 6)
+        self.assertEqual(self.store.metrics["range_returned_bytes"], 4)
+        for spans in ([], [(-1, 1)], [(0, 7)], [(True, 1)], [(1, 0)], [(5, 1)] * 257):
+            with self.assertRaisesRegex(Problem, "invalid_request"):
+                self.store.ranges(ref, spans)
+        for mutation in (dict(version="null"), dict(key=digest("x")), dict(bytes=MAX_BYTES + 1)):
+            with self.assertRaisesRegex(Problem, "source_quarantine"):
+                self.store.read(dict(ref, **mutation))
+        (self.root / ref["key"]).write_bytes(b"01234X")
+        with self.assertRaisesRegex(Problem, "source_quarantine"):
+            self.store.ranges(ref, [(0, 2)])
+
+    def test_full_generation_request_budget_includes_each_activation_pass(self):
+        class BudgetOnly(VersionedS3):
+            def _request(self, method, **kwargs):
+                self.metrics["requests"] += 1
+                return dict(Status="Enabled")
+
+        store = BudgetOnly(self.owner.workspace, None, "bucket")
+        for size in (1366, MAX_FILES):
+            store.preflight(3 * size)
+            store.preflight(4 * size)
+        store.metrics["requests"] = MAX_REQUESTS - 3 * MAX_FILES
+        store.preflight(3 * MAX_FILES)
+        store.metrics["requests"] += 1
+        with self.assertRaisesRegex(Problem, "service_work"):
+            store.preflight(3 * MAX_FILES)
+
+    def test_s3_requires_exact_version_even_for_identical_content(self):
+        class Fake(VersionedS3):
+            def _request(self, method, **kwargs):
+                if method == "get_bucket_versioning":
+                    return dict(Status="Enabled")
+                if method == "put_object":
+                    self.put = kwargs
+                    return dict(VersionId="v1", ETag="validator")
+                self.get = kwargs
+                return dict(
+                    VersionId=self.version,
+                    ETag="validator",
+                    ContentLength=3,
+                    Body=io.BytesIO(b"raw"),
+                )
+
+        store = Fake(self.owner.workspace, None, "bucket")
+        store.version = "v1"
+        ref = store.create(b"raw")
+        self.assertEqual(store.put["IfNoneMatch"], "*")
+        self.assertEqual(store.get, dict(Key=ref["key"], VersionId="v1", IfMatch="validator"))
+        store.version = "v2"
+        with self.assertRaisesRegex(Problem, "source_quarantine"):
+            store.read(ref)
+
+    def test_generation_rejects_lost_rows_stale_seal_and_changed_inventory(self):
+        ref = self.store.create(b"one")
+        row = dict(path="current", bytes=3, sha256=ref["sha256"])
+        doc = dict(
+            schema=SCHEMA,
+            snapshot=digest("pin"),
+            native_manifest=digest("native"),
+            files=[row],
+            native_revision=1,
+            snapshot_bindings={digest("pin"): digest("inputs")},
+        )
+        key = digest("generation")
+        pin = Pin(1, key, doc, [ref], digest([key, doc, [ref]]))
+        pin.validate()
+        for changed in (
+            replace(pin, objects=[]),
+            replace(pin, seal=digest("old")),
+            replace(pin, inventory=dict(doc, files=[row, row])),
+            replace(pin, objects=[dict(ref, version="old")]),
+        ):
+            with self.assertRaisesRegex(Problem, "source_quarantine"):
+                changed.validate()
+        service = Generations(self.owner, self.store)
+        cancelled = threading.Event()
+        cancelled.set()
+        with self.assertRaisesRegex(Problem, "import_cancelled"):
+            service.audit(pin, cancelled)
+
+    def test_newer_manifest_must_retain_prior_bindings_and_receipts(self):
+        receipt = dict(path="work/one/receipt.json", bytes=5, sha256=digest("prior"))
+        old = dict(
+            native_manifest=digest("one"),
+            native_revision=1,
+            files=[receipt],
+            snapshot_bindings={digest("pin"): digest("inputs")},
+        )
+        new = dict(old, native_manifest=digest("two"), native_revision=2)
+        check_lineage(old, new)
+        for changed in (
+            dict(new, files=[]),
+            dict(new, files=[dict(receipt, sha256=digest("changed"))]),
+            dict(new, snapshot_bindings={}),
+            dict(new, native_revision=1),
+        ):
+            with self.assertRaisesRegex(Problem, "revision_conflict"):
+                check_lineage(old, changed)
+
+    def test_revocation_fences_cached_and_inflight_reads(self):
+        state, ws = Mock(), Mock()
+        ws.repo.load.return_value = dict(snapshots={})
+        reader = SharedReader(state, ws, None)
+        denied = Problem("access_denied", "workspace", "check_membership")
+        state.authorize.side_effect = [None, denied, denied]
+        with self.assertRaisesRegex(Problem, "access_denied"):
+            reader.call("graph-query", {})
+        with self.assertRaisesRegex(Problem, "access_denied"):
+            reader.call("case-export", {})
+        ws.call.assert_called_once_with("graph-query", {})
+        state.authorize.assert_called_with("editor")
+        with self.assertRaisesRegex(Problem, "invalid_operation"):
+            reader.call("import", {})

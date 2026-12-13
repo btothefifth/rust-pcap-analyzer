@@ -1,14 +1,19 @@
-"""One replaceable, in-memory SQLite index per serialized workspace owner."""
+"""Admission, publication and reuse of one pinned session view per workspace."""
 
+import os
 import sqlite3
+import tempfile
 import weakref
-from contextlib import closing
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from functools import lru_cache
+from pathlib import Path
+from typing import Protocol
 
-from . import semantic_search
-from .common import Problem, check_cancel
-from .session_query import FIELDS, MAX_ROWS, encode, project
+from . import semantic_search, session_files, session_postgres
+from .common import HEX, Problem, check_cancel, checked, digest, read, seal, sync
+from .repository import file_hash
+from .session_query import FIELDS, MAX_ROWS, Plan, encode, project
 
 INDEX_FIELDS = (
     "session",
@@ -35,41 +40,241 @@ def observations(inputs, flag):
             yield project(key, row, encode_key)
 
 
-def build(db, rows):
+def build(db, rows, *, indexes=True):
     db.execute("PRAGMA temp_store=MEMORY")
     db.execute("PRAGMA page_size=4096")
     db.execute("PRAGMA max_page_count=8192")
     cols = ", ".join(f"{k} TEXT" for k in FIELDS)
     db.execute(f"CREATE TABLE sessions ({cols},PRIMARY KEY(input,session))")
     db.executemany(f"INSERT INTO sessions VALUES ({','.join('?' for _ in FIELDS)})", rows)
-    for field in INDEX_FIELDS:
+    for field in INDEX_FIELDS if indexes else ():
         keys = "session,input" if field == "session" else f"{field},input,session"
         db.execute(f"CREATE INDEX by_{field} ON sessions({keys})")
     db.commit()
     db.execute("PRAGMA query_only=ON")
 
 
+class SessionReader(Protocol):
+    def run(self, plan: Plan) -> list[tuple]: ...
+    def ordered(self) -> list[tuple]: ...
+
+
+LAYOUTS = {
+    "sqlite": "sqlite.memory.v1",
+    "sqlite-file": "sqlite.file.v1",
+    "duckdb": f"duckdb.{session_files.DUCK_VERSION}.parquet.zstd.v1",
+    "postgres": "postgres.16.v1",
+    "clickhouse": "clickhouse.26.3.v1",
+    "opensearch": "opensearch.2.19.3.v1",
+}
+FILES = {"sqlite-file": "sessions.sqlite", "duckdb": "sessions.parquet"}
+
+
+def validate_provider(name):
+    if not isinstance(name, str) or name not in LAYOUTS:
+        raise Problem("unsupported_provider", "sessions", "configure_binding")
+    if name == "duckdb":
+        session_files.duckdb_driver()
+    if name == "postgres":
+        session_postgres.driver()
+    if name in ("clickhouse", "opensearch"):
+        from . import session_services
+
+        session_services.address(name)
+    return name
+
+
+def bind(workspace):
+    provider = workspace.session_provider
+    if provider == "postgres" and workspace.shared is None:
+        raise Problem("provider_unavailable", "postgres", "configure_binding")
+    if provider in ("clickhouse", "opensearch"):
+        from . import session_services
+
+        workspace.session_port = session_services.address(provider)
+
+
+def verify(reader: SessionReader, rows):
+    for action in ("run", "ordered"):
+        if not callable(getattr(reader, action, None)):
+            raise Problem("provider_capability", action, "configure_binding")
+    if reader.ordered() != rows:
+        raise Problem("projection_mismatch", "sessions", "rebuild")
+
+
+def manifest(provider, pin, inputs, rows):
+    coverage = dict(
+        sessions=len(rows),
+        untimed=sum(row[FIELDS.index("first_ns")] is None for row in rows),
+        gaps=[
+            dict(input=key, member=obj["member"])
+            for key, data in sorted(inputs.items())
+            for obj in data["objects"]
+            if obj["status"] == "gap"
+        ],
+    )
+    return dict(
+        schema="pcap-evidence.session-view.v1",
+        snapshot=checked(pin),
+        layout=LAYOUTS[provider],
+        provider=provider,
+        rows_sha256=digest(rows),
+        coverage=coverage,
+    )
+
+
+def directory(workspace, pin):
+    return workspace.repo.path / "session-views" / workspace.session_provider / checked(pin)
+
+
+def inventory(provider, root):
+    expected = {"manifest.json"}
+    if provider in FILES:
+        expected.add(FILES[provider])
+    if not root.is_dir():
+        raise Problem("projection_unavailable", "sessions", "publish_sessions", provider=provider)
+    if {p.name for p in root.iterdir()} != expected:
+        raise Problem("projection_mismatch", "sessions", "rebuild")
+    metadata = read(root / "manifest.json", 1 << 20)
+    required = {"identity", "persistent", "generation"}
+    if provider in FILES:
+        required.add("file")
+    identity = metadata.get("identity") if isinstance(metadata, dict) else None
+    if (
+        not isinstance(identity, dict)
+        or metadata.keys() != required
+        or metadata["persistent"] is not True
+        or not isinstance(metadata["generation"], str)
+        or not HEX.fullmatch(metadata["generation"])
+        or (provider in FILES or provider == "postgres")
+        and metadata["generation"] != digest(identity)
+    ):
+        raise Problem("projection_mismatch", "sessions", "rebuild")
+    if provider in FILES:
+        path = root / FILES[provider]
+        size = path.stat().st_size
+        if size > session_files.MAX_FILE or metadata.get("file") != dict(
+            name=path.name, size=size, sha256=file_hash(path)
+        ):
+            raise Problem("projection_mismatch", "sessions", "rebuild")
+    return metadata
+
+
+@contextmanager
+def _reader(workspace, root, generation, rows=None):
+    provider, flag = workspace.session_provider, workspace.native.flag
+    with ExitStack() as stack:
+        if provider == "sqlite":
+            db = sqlite3.connect(":memory:", check_same_thread=False)
+            stack.callback(db.close)
+            db.set_progress_handler(flag.is_set, 1000)
+            build(db, rows)
+            yield session_files.SQLReader(db, None)
+        elif provider in FILES:
+            path = root / FILES[provider]
+            if rows is not None:
+                session_files.write(provider, path, rows, flag)
+                with path.open("rb") as stream:
+                    os.fsync(stream.fileno())
+            with session_files.reader(provider, path, flag) as engine:
+                yield engine
+        elif provider == "postgres":
+            with session_postgres.reader(workspace.shared, generation, rows, flag) as engine:
+                yield engine
+        else:
+            from . import session_services
+
+            engine = session_services.connect(provider, generation, workspace.session_port)
+            if rows is not None:
+                engine.load(rows)
+            yield engine
+
+
+def _validate(workspace, root, expected, rows, *, republish=False):
+    metadata = inventory(workspace.session_provider, root)
+    generation = checked(metadata.get("generation"))
+    if metadata.get("identity") != expected:
+        raise Problem("projection_mismatch", "sessions", "rebuild")
+    if republish and workspace.session_provider == "postgres":
+        # The local marker can outlive the service rows or move to another workspace.
+        # COPY only into an empty scope. A conflicting or partial inventory is an error.
+        with _reader(workspace, root, generation, rows) as engine:
+            verify(engine, rows)
+    with _reader(workspace, root, generation) as engine:
+        verify(engine, rows)
+    return metadata
+
+
+def publish(workspace, inputs, pin):
+    """One create-only directory per snapshot and provider. Never write on a read."""
+    flag, provider = workspace.native.flag, workspace.session_provider
+    rows = sorted(observations(inputs, flag))
+    expected = manifest(provider, pin, inputs, rows)
+    root = directory(workspace, pin)
+    try:
+        if provider == "sqlite":
+            with _reader(workspace, root, None, rows) as engine:
+                verify(engine, rows)
+            return dict(identity=expected, generation=digest(expected), persistent=False)
+        if root.exists():
+            return _validate(workspace, root, expected, rows, republish=True)
+        root.parent.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=root.parent, prefix=".building-") as folder:
+            stage = Path(folder)
+            # Service tables have no transactional DDL. Isolate abandoned uploads.
+            generation = digest(expected)
+            if provider in ("clickhouse", "opensearch"):
+                generation = digest([generation, stage.name])
+            with _reader(workspace, stage, generation, rows) as engine:
+                verify(engine, rows)
+            metadata = dict(identity=expected, generation=generation, persistent=True)
+            if provider in FILES:
+                path = stage / FILES[provider]
+                metadata["file"] = dict(
+                    name=path.name, size=path.stat().st_size, sha256=file_hash(path)
+                )
+            seal(stage / "manifest.json", metadata)
+            check_cancel(flag)
+            _validate(workspace, stage, expected, rows)
+            workspace.native.check_space()
+            check_cancel(flag)
+            stage.rename(root)
+            sync(root.parent)
+            return metadata
+    except sqlite3.Error as exc:
+        check_cancel(flag)
+        raise Problem("session_index_failed", "sessions", "rebuild") from exc
+
+
 class Index:
-    def __init__(self, snapshot, inputs, flag):
+    def __init__(self, workspace, snapshot, inputs):
         self.snapshot = snapshot
-        self.db = sqlite3.connect(":memory:", check_same_thread=False)
-        self.close = weakref.finalize(self, self.db.close)
+        self.provider = workspace.session_provider
+        self.root = directory(workspace, snapshot)
+        self.workspace = weakref.proxy(workspace)
+        flag = workspace.native.flag
+        self.reader = None
+        self.metadata = None
+        self.rows = None
+        stack = ExitStack()
+        self.close = weakref.finalize(self, stack.close)
         try:
-            self.db.set_progress_handler(flag.is_set, 1000)
-            build(self.db, observations(inputs, flag))
-            count, untimed = self.db.execute(
-                "SELECT COUNT(*),COUNT(*)-COUNT(first_ns) FROM sessions"
-            ).fetchone()
-            self.coverage = dict(
-                sessions=count,
-                untimed=untimed,
-                gaps=[
-                    dict(input=key, member=obj["member"])
-                    for key, data in sorted(inputs.items())
-                    for obj in data["objects"]
-                    if obj["status"] == "gap"
-                ],
-            )
+            if self.provider != "sqlite":
+                self.metadata = inventory(self.provider, self.root)
+            rows = sorted(observations(inputs, flag))
+            identity = manifest(self.provider, snapshot, inputs, rows)
+            self.coverage = identity["coverage"]
+            if self.metadata and self.metadata["identity"] != identity:
+                raise Problem("projection_mismatch", "sessions", "rebuild")
+            if self.provider == "sqlite":
+                adapter = _reader(self.workspace, self.root, None, rows)
+            elif self.provider in FILES:
+                adapter = _reader(self.workspace, self.root, self.metadata["generation"])
+            else:
+                self.rows = rows
+                return
+            self.reader = stack.enter_context(adapter)
+            verify(self.reader, rows)
         except BaseException:
             self.close()
             raise
@@ -77,8 +282,16 @@ class Index:
     def search(self, plan):
         if plan.snapshot != self.snapshot:
             raise Problem("snapshot_mismatch", "sessions", "reopen_under_snapshot")
-        with closing(self.db.execute(*plan.sql())) as cursor:
-            return plan.page(cursor.fetchall(), deepcopy(self.coverage))
+        if self.metadata and inventory(self.provider, self.root) != self.metadata:
+            raise Problem("projection_mismatch", "sessions", "rebuild")
+        if self.reader is not None:
+            result = self.reader.run(plan)
+        else:
+            # One repeatable-read transaction or one immutable service generation.
+            with _reader(self.workspace, self.root, checked(self.metadata["generation"])) as reader:
+                verify(reader, self.rows)
+                result = reader.run(plan)
+        return plan.page(result, deepcopy(self.coverage))
 
 
 def search(workspace, inputs, plan):
@@ -86,11 +299,15 @@ def search(workspace, inputs, plan):
     index = workspace.session_index
     check_cancel(flag)
     try:
-        if index is None or index.snapshot != plan.snapshot:
+        if (
+            index is None
+            or index.snapshot != plan.snapshot
+            or index.provider != workspace.session_provider
+        ):
             if index is not None:
                 index.close()
                 workspace.session_index = None
-            index = Index(plan.snapshot, inputs, flag)
+            index = Index(workspace, plan.snapshot, inputs)
             workspace.session_index = index
         result = index.search(plan)
         check_cancel(flag)

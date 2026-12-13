@@ -11,6 +11,7 @@ from pathlib import Path
 from tools.desktop.investigation import session_index
 from tools.desktop.investigation.common import Problem
 from tools.desktop.investigation.session_query import FIELDS, Plan, encode
+from tools.desktop.investigation.session_sql import compile_sql
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.native import binary
@@ -181,7 +182,7 @@ class ExactNumbers(unittest.TestCase):
 
             def result(**opts):
                 plan = Plan.parse(dict(snapshot=sid, **opts))
-                return plan.page(db.execute(*plan.sql()).fetchall(), {})["rows"]
+                return plan.page(db.execute(*compile_sql(plan)).fetchall(), {})["rows"]
 
             sort = dict(field="first_ns", direction="asc")
             self.assertEqual(

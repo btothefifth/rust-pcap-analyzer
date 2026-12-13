@@ -37,6 +37,8 @@ def inventory(repo):
     rows = []
     for path, size in sorted(files.files.items()):
         name = path.relative_to(repo.path)
+        if name.parts[0] == "session-views":
+            continue
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
             continue
         rows.append(dict(path=name.as_posix(), bytes=size, sha256=file_hash(path)))

@@ -2,7 +2,7 @@
 import {count} from './model.mjs';
 import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
 import {api, guardedRequest, jobApi} from './api.mjs';
-import {$, el, stat} from './ui.mjs';
+import {$, el, notice, stat} from './ui.mjs';
 
 // Make `job` the selected job and clear everything that described the previous one.
 export function selectJob(job) {
@@ -12,6 +12,10 @@ export function selectJob(job) {
   S.after = '0';
   S.history = [];
   S.status = null;
+  S.unassigned = false;
+  S.nativeSession = null;
+  S.nativeList = false;
+  S.decoded = false;
   S.report = null;
   S.transactionIndex = 0;
   S.applyMap = false;
@@ -66,11 +70,16 @@ export async function poll(binding = jobBinding()) {
 }
 
 function showStatus(status, binding) {
+  if (status.error) {
+    const why = status.error_code === 'SQLITE_FULL' ? 'SQLite storage allowance exhausted. Try compact storage.' : status.error;
+    notice([status.state, status.stage, status.error_code, why, status.events + ' committed events'].filter(Boolean).join(' · '), true);
+  }
   const option = Array.from($('#jobs').options).find(o => o.value === binding.job);
   if (option) option.textContent = `${status.source_name} · ${status.state}`;
   $('#binding').textContent =
     status.source_binding === 'bytes_and_spans_checked'
       ? 'Source bytes checked'
+      : status.source_binding === 'native_index_verified' ? 'Index verified · selected replay only'
       : 'Provisional / incomplete';
   $('#binding').className = 'badge ' + (status.state === 'complete' ? 'observed' : 'incomplete');
   const engine =

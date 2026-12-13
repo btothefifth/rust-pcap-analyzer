@@ -109,6 +109,13 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).
   The offline examples cover two protocols, remapped interfaces, a missing
   member and replay across a ledger cut.
+- **[Desktop storage](product/PORTABLE_STORAGE.md).** Quick, progressive
+  and compact jobs are opt-in. The mixed fixture completed under the
+  original 768 MiB allowance with compact blocks. The legacy worker hit
+  the SQLite page limit. The [shared worker](product/SHARED.md) exercised
+  PostgreSQL and versioned object storage together on loopback. Remote
+  operation and production capacity remain unverified.
+
 - **Workspace session queries** ([guide and measurements](search/SESSION_QUERIES.md)).
   Filter, sort, group and page sessions across pinned inputs using SQLite.
   The [session explorer](product/GUI.md#explore-sessions-across-files) uses the same query API.

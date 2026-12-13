@@ -33,7 +33,7 @@ export function applyFieldFilter(binding, protocol, field, value) {
   return showFilteredEvents(binding, {protocol: protocol ?? '', field, op: 'eq', value});
 }
 
-export async function eventTable(main, binding) {
+export async function eventTable(main, binding, loaded) {
   S.filters = {
     kind: KIND_BY_VIEW[S.view] ?? '',
     status: S.view === 'Issues' ? 'incomplete' : '',
@@ -42,7 +42,7 @@ export async function eventTable(main, binding) {
   const apply = filters => showFilteredEvents(binding, filters, S.view);
   const controls = displayControls(S.filters, apply, () => apply({kind: '', status: ''}));
   main.append(panel(S.view, 'KEYSET PAGINATION · DISPLAY FILTERS'), controls);
-  const data = await jobApi(binding, 'query', {...S.filters, after: S.after, limit: 200});
+  const data = loaded ?? await jobApi(binding, 'query', {...S.filters, after: S.after, limit: 200});
   S.rows = data.rows;
 
   const scroll = el('div', {
@@ -149,6 +149,44 @@ export async function eventTable(main, binding) {
       el('div', {}, previous, next)
     )
   );
+  if (data.has_more && data.scanned !== undefined) {
+    let searching = false;
+    const advance = button('Find next match', async () => {
+      if (searching) {
+        searching = false;
+        advance.disabled = true;
+        return;
+      }
+      searching = true;
+      advance.textContent = 'Stop search';
+      const end = performance.now() + 4000;
+      let after = data.next;
+      let scanned = 0;
+      let received;
+      try {
+        for (let pages = 0; pages < 20 && performance.now() < end; pages++) {
+          const page = await jobApi(binding, 'query', {...S.filters, after, limit: 200});
+          if (!searching) break;
+          received = {after, page};
+          if (page.rows.length || !page.has_more) break;
+          after = page.next;
+          scanned += page.scanned;
+          advance.textContent = 'Stop search · ' + scanned + ' scanned';
+        }
+        requireBinding(binding);
+        if (!received) return;
+        S.history.push(S.after);
+        S.after = received.after;
+        main.replaceChildren();
+        await eventTable(main, binding, received.page);
+      } finally {
+        advance.disabled = false;
+        searching = false;
+        advance.textContent = 'Find next match';
+      }
+    });
+    controls.append(advance);
+  }
   if (!data.rows.length) {
     main.append(
       el(

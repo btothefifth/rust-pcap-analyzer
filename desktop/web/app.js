@@ -19,6 +19,7 @@ async function init() {
     return;
   }
   const c = await api('config');
+  if ($('#layout')) $('#layout').value = c.event_layout ?? 'legacy';
   S.bundleAvailable = c.bundle_available === true;
   S.registerMap = c.register_map ?? null;
   $('#mode').value = c.engine_available ? 'rust' : 'container';
@@ -52,7 +53,7 @@ async function startJob() {
   try {
     const r = await api(
       'start',
-      {capture: $('#capture').value, mode: $('#mode').value, profile: $('#profile').value},
+      {capture: $('#capture').value, mode: $('#mode').value, layout: $('#layout')?.value || undefined, profile: $('#profile').value},
       true
     );
     selectJob(r.id);
@@ -60,6 +61,17 @@ async function startJob() {
     await refreshJobs();
     runNotice(r.mode);
     await render();
+    if (['quick', 'progressive'].includes(S.status?.layout) && !S.status.preview) {
+      const selected = jobBinding(null, S.renderRequest);
+      for (let attempt = 0; attempt < 16; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 35));
+        await poll(selected);
+        if (S.status.preview || S.status.error) {
+          await render();
+          break;
+        }
+      }
+    }
   } finally {
     $('#start').disabled = false;
   }
@@ -69,9 +81,13 @@ async function startJob() {
 function followRunningJob() {
   if (S.view !== 'Investigator' && S.job && ['running', 'queued', 'cancelling'].includes(S.status?.state)) {
     return safe(async () => {
-      const before = S.status.state;
-      await poll();
-      if (S.view !== 'Investigator' && before !== S.status.state) await render();
+      const before = S.status;
+      const selected = jobBinding(null, S.renderRequest);
+      await poll(selected);
+      const published = S.status.layout === 'progressive' &&
+        !Number(before.events) && Number(S.status.events) > 0;
+      if (published || before.state !== S.status.state || !before.preview !== !S.status.preview ||
+          !!before.paused !== !!S.status.paused) await render();
     });
   }
 }
@@ -86,8 +102,8 @@ $('#jobs').addEventListener('change', () =>
     S.view = chosen ? 'Packet inspector' : 'Capture library';
     await render();
     if (changed && S.job === chosen) {
-      if (S.status) runNotice(S.status.mode);
-      else notice('Select a file from your local capture directory.');
+      if (S.status && !S.status.error) runNotice(S.status.mode);
+      else if (!S.status) notice('Select a file from your local capture directory.');
     }
   })
 );

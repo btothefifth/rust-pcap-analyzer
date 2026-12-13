@@ -1465,3 +1465,61 @@ test('field and endpoint selections never follow a job change', async () => {
   assert.equal(ui.run('S.filters.value'), undefined);
   assert.equal(ui.run('S.filters.protocol'), undefined);
 });
+
+test('a missing view requires explicit publication and reruns the same pinned query', async () => {
+  const data = workspaceSample('modbus');
+  let pending = true;
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'search-sessions' && pending) {
+      throw Object.assign(Error('projection_unavailable'), {
+        action: 'publish_sessions', provider: 'duckdb'
+      });
+    }
+    if (op === 'publish-sessions') {
+      assert.deepEqual(args, {snapshot: data.snapshot});
+      pending = false;
+      return {snapshot: data.snapshot};
+    }
+  });
+  assert.equal(pending, true);
+  assert.match(ui.roots.get('main').textContent, /no session view in duckdb/);
+  const first = ui.calls.find(([op]) => op === 'search-sessions');
+  await ui.action('Publish session view');
+  assert.deepEqual(ui.calls.at(-1), first);
+  assert.ok(ui.button('main', 'Open session'));
+});
+
+test('sparse continuation stops after 20 pages and keeps the last page cursor', async () => {
+  const queries = [];
+  const ui = harness(async (path, args) => {
+    if (path === 'status') return status('complete');
+    assert.equal(path, 'query');
+    queries.push(args.after);
+    return {rows: [], next: String(Number(args.after) + 1000), has_more: true, scanned: 1000};
+  });
+  await ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'ptp', 'fields.clock', '3')");
+  await ui.click(ui.button('main', 'Find next match'));
+  assert.equal(queries.length, 21);
+  assert.equal(ui.run('S.after'), '20000');
+  await ui.click(ui.button('main', 'Next →'));
+  assert.equal(queries.at(-1), '21000');
+});
+
+test('a stopped or superseded sparse search cannot install its delayed page', async () => {
+  for (const action of ['stop', 'clear']) {
+    const late = barrier();
+    const ui = harness(async (path, args) => {
+      if (path === 'status') return status('complete');
+      if (args.after === '1000') return late.wait();
+      return {rows: [], next: '1000', has_more: true, scanned: 1000};
+    });
+    await ui.run("selectJob('A'); applyFieldFilter(jobBinding(), 'ptp', 'fields.clock', '3')");
+    const pending = ui.click(ui.button('main', 'Find next match'));
+    await late.entered;
+    await ui.click(ui.button('main', action === 'stop' ? 'Stop search' : 'Clear'));
+    late.resolve({rows: [], next: '2000', has_more: false, scanned: 1000});
+    await pending;
+    assert.equal(ui.run('S.after'), '0');
+    assert.equal(ui.run('S.filters.field'), action === 'stop' ? 'fields.clock' : undefined);
+  }
+});

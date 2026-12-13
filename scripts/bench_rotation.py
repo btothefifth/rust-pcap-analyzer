@@ -62,22 +62,32 @@ def record(files, spool, interval_ms, sealed):
         sealed.put(time.monotonic_ns())
 
 
-def metrics(seals, visible):
+def metrics(seals, visible, sizes=None):
     """A member counts as pending until a fresh pinned query returns it."""
     if not seals or len(seals) != len(visible):
         raise ValueError("incomplete drain")
-    pending = [(s, 1) for s in seals] + [(v, -1) for v in visible]
-    peak = backlog = 0
+    if sizes is None:
+        sizes = [0] * len(seals)
+    pending = []
+    peak = backlog = queued_bytes = peak_bytes = 0
     lag = []
-    for s, v in zip(seals, visible, strict=True):
+    for s, v, size in zip(seals, visible, sizes, strict=True):
+        if type(size) is not int or size < 0:
+            raise ValueError("member byte count")
+        if s != v:
+            pending.extend(((s, 1, size), (v, -1, -size)))
         if v < s:
             raise ValueError("visibility before seal")
         lag.append((v - s) / 1e6)
-    for _, delta in sorted(pending):
+    for _, delta, weight in sorted(pending):
+        queued_bytes += weight
+        peak_bytes = max(queued_bytes, peak_bytes)
         backlog += delta
         peak = max(peak, backlog)
     return dict(
         peak_pending=peak,
+        peak_pending_bytes=peak_bytes,
+        elapsed_ns=max(visible) - min(seals),
         drain_after_last_seal_ms=(max(visible) - max(seals)) / 1e6,
         p50_ms=statistics.median(lag),
         p95_ms=sorted(lag)[math.ceil(len(lag) * 0.95) - 1],
@@ -274,7 +284,7 @@ def trial(root, binary, files, profile):
         raise ValueError("chain audit did not cover every member")
     result = hashlib.sha256(json.dumps(view["sessions"], sort_keys=True).encode()).hexdigest()
     return dict(
-        **metrics(seals, visible),
+        **metrics(seals, visible, map(len, files)),
         **action,
         interval_ms=interval,
         publications=len(set(visible)),

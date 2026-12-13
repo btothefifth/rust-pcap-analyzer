@@ -1,0 +1,123 @@
+{
+  "schema": "pcap-evidence.rate-card.v1",
+  "currency": "TEST",
+  "region": "synthetic",
+  "month_days": 30,
+  "rates": {
+    "storage": {
+      "unit": "GiB-month",
+      "price": "0.10",
+      "included": 0,
+      "minimum_days": 0,
+      "round_up": 0,
+      "provenance": "Synthetic arithmetic fixture",
+      "from": "2020-01-01",
+      "until": "2100-01-01"
+    },
+    "cpu": {
+      "unit": "cpu-second",
+      "price": "0.00002",
+      "included": 0,
+      "minimum_days": 0,
+      "round_up": 0,
+      "provenance": "Synthetic arithmetic fixture",
+      "from": "2020-01-01",
+      "until": "2100-01-01"
+    },
+    "get": {
+      "unit": "request",
+      "price": "0.000001",
+      "included": 0,
+      "minimum_days": 0,
+      "round_up": 0,
+      "provenance": "Synthetic arithmetic fixture",
+      "from": "2020-01-01",
+      "until": "2100-01-01"
+    },
+    "transfer": {
+      "unit": "GB",
+      "price": "0.01",
+      "included": 0,
+      "minimum_days": 0,
+      "round_up": 0,
+      "provenance": "Synthetic arithmetic fixture",
+      "from": "2020-01-01",
+      "until": "2100-01-01"
+    },
+    "idle": {
+      "unit": "hour",
+      "price": "0.02",
+      "included": 0,
+      "minimum_days": 0,
+      "round_up": 0,
+      "provenance": "Synthetic arithmetic fixture",
+      "from": "2020-01-01",
+      "until": "2100-01-01"
+    }
+  },
+  "scenario": {
+    "as_of": "2026-01-01",
+    "days": [
+      7,
+      30,
+      180
+    ],
+    "trace_repetitions": [
+      1,
+      1000
+    ],
+    "pinned_sessions": [],
+    "replay_dependencies_retained": true,
+    "profiles": {
+      "workstation": {
+        "idle_hours_per_day": 0,
+        "objects": null
+      },
+      "intermittent_team": {
+        "idle_hours_per_day": 2,
+        "objects": {
+          "hit": {
+            "get": 1,
+            "transfer": 59000
+          },
+          "miss": {
+            "get": 3,
+            "transfer": 62000
+          }
+        }
+      },
+      "continuous_service": {
+        "idle_hours_per_day": 24,
+        "objects": {
+          "hit": {
+            "get": 1,
+            "transfer": 59000
+          },
+          "miss": {
+            "get": 3,
+            "transfer": 62000
+          }
+        }
+      }
+    },
+    "layout_queries": [
+      50,
+      4000,
+      50000
+    ],
+    "layout_examples": {
+      "parquet_scan": {
+        "fixed": "0",
+        "per_query": "0.005"
+      },
+      "maintained_summary": {
+        "fixed": "12",
+        "per_query": "0.002"
+      },
+      "provisioned_server": {
+        "fixed": "48",
+        "per_query": "0.0001"
+      }
+    }
+  }
+}
