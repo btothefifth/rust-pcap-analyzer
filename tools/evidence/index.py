@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
 
@@ -122,7 +123,13 @@ class ChainReader:
             }:
                 raise InvalidEvidence("invalid hash-chain wrapper")
             event = wrapper["event"]
-            if type(event) is not dict or event.get("schema") not in CHAIN_DOMAINS:
+            if type(event) is not dict or not isinstance(event.get("schema"), str):
+                raise InvalidEvidence("invalid event schema")
+            if event["schema"] == "pcap-evidence.event.v1":
+                raise InvalidEvidence(
+                    "Unsupported event.v1 log. Rerun analysis from the original capture."
+                )
+            if event["schema"] not in CHAIN_DOMAINS:
                 raise InvalidEvidence("unsupported event schema")
             if self.schema is None:
                 self.schema = event["schema"]
@@ -162,10 +169,13 @@ class ChainReader:
                 raise InvalidEvidence("aborted analysis cannot create a completed index")
             if event.get("kind") == "capture.complete":
                 self.complete = event
-                if unsigned(event["data"]["events"]) != self.count:
+                if (
+                    not isinstance(event.get("data"), dict)
+                    or unsigned(event["data"].get("events")) != self.count
+                ):
                     raise InvalidEvidence("completion event count mismatch")
             self.previous = digest
-            self.line, self.body_size = line, len(encoded)
+            self.line, self.encoded, self.body_size = line, encoded, len(encoded)
             yield wrapper, event
         if self.complete is None:
             raise InvalidEvidence("missing capture.complete; source binding is provisional")
@@ -174,10 +184,25 @@ class ChainReader:
 def schema_rows(db: sqlite3.Connection) -> list[tuple]:
     return list(
         db.execute(
-            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' "
+            "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' "
             "ORDER BY type,name"
         )
     )
+
+
+@lru_cache(maxsize=2)
+def _expected_schema(schema: str) -> tuple:
+    reference = sqlite3.connect(":memory:")
+    try:
+        reference.executescript(schema)
+        return tuple(schema_rows(reference))
+    finally:
+        reference.close()
+
+
+def check_schema(db: sqlite3.Connection, schema: str = SCHEMA) -> None:
+    if tuple(schema_rows(db)) != _expected_schema(schema):
+        raise InvalidEvidence("unexpected index schema, views, triggers, or indexes")
 
 
 def connect_read(path: Path, *, immutable=False) -> sqlite3.Connection:
@@ -189,14 +214,11 @@ def connect_read(path: Path, *, immutable=False) -> sqlite3.Connection:
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA cache_size=-16384")
     db.execute("PRAGMA mmap_size=0")
-    reference = sqlite3.connect(":memory:")
     try:
-        reference.executescript(SCHEMA)
-        if schema_rows(db) != schema_rows(reference):
-            db.close()
-            raise InvalidEvidence("unexpected index schema, views, triggers, or indexes")
-    finally:
-        reference.close()
+        check_schema(db)
+    except BaseException:
+        db.close()
+        raise
     return db
 
 
@@ -229,6 +251,76 @@ def primitive_facts(data: Any, prefix: str = "", depth: int = 0) -> Iterator[tup
     elif isinstance(data, (str, int, bool)) and prefix:
         value = data if isinstance(data, str) else json.dumps(data)
         yield prefix, value
+
+
+def packet_row(data, frame_count, source=None, source_size=None):
+    frame = data["frame"]
+    if unsigned(frame) != frame_count + 1:
+        raise InvalidEvidence("noncontiguous packet ordinals")
+    record_offset, offset = unsigned(data["record_offset"]), unsigned(data["data_offset"])
+    cap = small_int(data["captured_length"])
+    if cap > 16 * 1024 * 1024 or offset < record_offset or offset + cap >= 1 << 64:
+        raise InvalidEvidence("invalid/oversized packet extent")
+    expected = digest_hex(data["packet_sha256"])
+    if source_size is not None and offset + cap > source_size:
+        raise InvalidEvidence("packet outside supplied source")
+    if source is not None and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected:
+        raise InvalidEvidence("packet bytes disagree with source")
+    # One packet time: the exact Unix nanoseconds, when the clock has them,
+    # and the raw capture clock.
+    timestamp = data["timestamp"]
+    if not isinstance(timestamp, dict) or set(timestamp) != {"unix_ns", "raw"}:
+        raise InvalidEvidence("invalid packet timestamp")
+    ns = timestamp["unix_ns"]
+    return (
+        frame,
+        f"{int(frame):020d}",
+        str(record_offset),
+        str(offset),
+        cap,
+        small_int(data["original_length"]),
+        small_int(data["link_type"]),
+        small_int(data["section"]),
+        small_int(data["interface"]),
+        expected.hex(),
+        ns,
+        time_key(ns),
+        canonical(timestamp["raw"]).decode(),
+    )
+
+
+def session_row(session, data):
+    if session is None:
+        raise InvalidEvidence("flow.start without session ID")
+    key = data["key"]
+    return (
+        session,
+        key["transport"],
+        key["source_ip"],
+        small_int(key["source_port"], 65535),
+        key["destination_ip"],
+        small_int(key["destination_port"], 65535),
+        canonical(key).decode(),
+    )
+
+
+def event_links(e):
+    evidence = e.get("evidence")
+    if type(evidence) is not dict:
+        raise InvalidEvidence("missing typed evidence")
+    refs = evidence.get("packets")
+    spans = evidence.get("spans")
+    if (
+        not isinstance(refs, list)
+        or not isinstance(spans, list)
+        or len(refs) > 100_000
+        or len(spans) > 100_000
+    ):
+        raise InvalidEvidence("invalid/excessive evidence references")
+    related = e.get("related_events", [])
+    if not isinstance(related, list) or len(related) > 100_000:
+        raise InvalidEvidence("invalid relationship list")
+    return refs, spans, related
 
 
 def _project(
@@ -282,74 +374,15 @@ def _project(
     if projection is not None:
         projection.insert(e)
     if kind == "packet.observed":
-        frame = data["frame"]
-        if unsigned(frame) != frame_count + 1:
-            raise InvalidEvidence("noncontiguous packet ordinals")
-        record_offset, offset = unsigned(data["record_offset"]), unsigned(data["data_offset"])
-        cap = small_int(data["captured_length"])
-        if cap > 16 * 1024 * 1024 or offset < record_offset or offset + cap >= 1 << 64:
-            raise InvalidEvidence("invalid/oversized packet extent")
-        expected = digest_hex(data["packet_sha256"])
-        if source_size is not None and offset + cap > source_size:
-            raise InvalidEvidence("packet outside supplied source")
-        if (
-            source is not None
-            and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected
-        ):
-            raise InvalidEvidence("packet bytes disagree with source")
-        # One packet time: the exact Unix nanoseconds, when the clock has them,
-        # and the raw capture clock.
-        timestamp = data["timestamp"]
-        if not isinstance(timestamp, dict) or set(timestamp) != {"unix_ns", "raw"}:
-            raise InvalidEvidence("invalid packet timestamp")
-        ns = timestamp["unix_ns"]
         db.execute(
             "INSERT INTO packets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                frame,
-                f"{int(frame):020d}",
-                str(record_offset),
-                str(offset),
-                cap,
-                small_int(data["original_length"]),
-                small_int(data["link_type"]),
-                small_int(data["section"]),
-                small_int(data["interface"]),
-                expected.hex(),
-                ns,
-                time_key(ns),
-                canonical(timestamp["raw"]).decode(),
-            ),
+            packet_row(data, frame_count, source, source_size),
         )
         frame_count += 1
     if kind == "flow.start":
-        if session is None:
-            raise InvalidEvidence("flow.start without session ID")
-        key = data["key"]
-        db.execute(
-            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
-            (
-                session,
-                key["transport"],
-                key["source_ip"],
-                small_int(key["source_port"], 65535),
-                key["destination_ip"],
-                small_int(key["destination_port"], 65535),
-                canonical(key).decode(),
-            ),
-        )
-    evidence = e.get("evidence")
-    if type(evidence) is not dict:
-        raise InvalidEvidence("missing typed evidence")
-    refs = evidence.get("packets")
-    spans = evidence.get("spans")
-    if (
-        not isinstance(refs, list)
-        or not isinstance(spans, list)
-        or len(refs) > 100_000
-        or len(spans) > 100_000
-    ):
-        raise InvalidEvidence("invalid/excessive evidence references")
+        db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", session_row(session, data))
+    refs, spans, related = event_links(e)
+    evidence = e["evidence"]
     frame_set = {}
     for ref in refs:
         frame = ref["frame"]
@@ -389,12 +422,9 @@ def _project(
             raise InvalidEvidence("reconstructed bytes do not match source spans")
     elif length:
         raise InvalidEvidence("nonempty evidence missing reconstructed hash")
-    related = e.get("related_events", [])
-    if not isinstance(related, list) or len(related) > 100_000:
-        raise InvalidEvidence("invalid relationship list")
     for target in dict.fromkeys(related):
-        if unsigned(target) >= int(seq):
-            raise InvalidEvidence("forward or self event relationship")
+        if not 1 <= unsigned(target) < int(seq):
+            raise InvalidEvidence("invalid, forward or self event relationship")
         db.execute("INSERT INTO relations VALUES (?,?)", (seq, target))
         db.execute(
             "INSERT OR IGNORE INTO event_packets SELECT ?,frame FROM event_packets WHERE seq=?",

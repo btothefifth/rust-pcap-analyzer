@@ -237,6 +237,37 @@ class Archive(unittest.TestCase):
         with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
             store.overview(target)
 
+    def test_original_legacy_job_checks_skipped_rows_and_links_before_answering(self):
+        for name, change in (
+            ("kind", "UPDATE events SET kind='other' WHERE seq='3'"),
+            ("time", "UPDATE packets SET ts_sort=NULL WHERE frame='1'"),
+            (
+                "endpoint",
+                "UPDATE sessions SET source_ip='203.0.113.9' WHERE source_ip!='203.0.113.9'",
+            ),
+            ("relation", "DELETE FROM relations"),
+            ("span", "UPDATE spans SET packet_start=packet_start+1"),
+            ("link", "DELETE FROM event_packets WHERE frame='4'"),
+        ):
+            with self.subTest(name=name):
+                folder = self.generate(name)
+                status = folder / "state.json"
+                old = json.loads(status.read_bytes())
+                for key in ("layout", "database_sha256", "committed_log_bytes"):
+                    old.pop(key)
+                status.write_text(json.dumps(old))
+                path = event_archive.current(folder)
+                before = {p.name: p.read_bytes() for p in folder.iterdir()}
+                self.assertEqual(len(store.query(path, {"kind": "packet.observed"})["rows"]), 7)
+                self.assertEqual(store.overview(path)["kinds"]["packet.observed"], 7)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in folder.iterdir()})
+                with closing(sqlite3.connect(path)) as db, db:
+                    self.assertGreater(db.execute(change).rowcount, 0)
+                with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+                    store.query(path, {"kind": "packet.observed"})
+                with self.assertRaisesRegex(InvalidEvidence, "mismatch"):
+                    store.overview(path)
+
     def test_pre_digest_job_requires_full_verification_against_external_seal(self):
         folder = self.generate("before", "compact")
         state = folder / "state.json"
