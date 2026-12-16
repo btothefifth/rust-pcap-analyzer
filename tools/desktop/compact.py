@@ -6,7 +6,7 @@ import zlib
 from collections import Counter
 
 from tools.evidence.common import InvalidEvidence, canonical
-from tools.evidence.index import SCHEMA_TEMPLATE
+from tools.evidence.index import SCHEMA_TEMPLATE, check_schema
 
 from .observed_protocols import MAX_PROTOCOLS, _protocols
 
@@ -282,6 +282,7 @@ def read_seal(db):
 
 
 def verify(db, *, check=lambda: None, output=None):
+    check_schema(db, SCHEMA)
     seal = read_seal(db)
     _verify_blocks(db, seal, check, output)
     if inventory(db, check) != seal["projection_sha256"]:

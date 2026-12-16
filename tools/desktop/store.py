@@ -84,18 +84,36 @@ class ArchiveReader:
             self.db.close()
             self.key = self.db = None
 
+    def _key(self, path, proof):
+        if proof is None:
+            return None
+        stamp = snapshots.identity(path)
+        if stamp is None or stamp.size > self.MAX_BYTES:
+            return None
+        log = None
+        if (
+            not proof.get("database_sha256")
+            and (proof.get("archive") or {}).get("format") != "desktop.events.v2"
+        ):
+            try:
+                log = snapshots.identity(path.parent / "events.ndjson")
+            except OSError:
+                return None
+            if log is None:
+                return None
+        return path, stamp, log, proof
+
     @contextmanager
     def open(self, path):
         proof = archive_pin.completed(path)
-        stamp = snapshots.identity(path) if proof and proof.get("database_sha256") else None
-        if stamp is None or stamp.size > self.MAX_BYTES:
+        key = self._key(path, proof)
+        if key is None:
             with _open_file(path, proof) as db:
                 yield db
             return
         with self.lock:
-            if snapshots.identity(path) != stamp or archive_pin.completed(path) != proof:
+            if self._key(path, archive_pin.completed(path)) != key:
                 raise InvalidEvidence("archive changed while waiting for reader")
-            key = (path, stamp, proof)
             if self.key != key:
                 self._discard()
                 with _open_file(path, proof) as source:
@@ -103,15 +121,13 @@ class ArchiveReader:
                     self.db = snapshots.copy_database(source)
                 self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 32 << 20)
                 try:
-                    if snapshots.identity(path) != stamp or archive_pin.completed(path) != proof:
+                    if self._key(path, archive_pin.completed(path)) != key:
                         raise InvalidEvidence("archive changed during admission")
                 except BaseException:
                     self._discard()
                     raise
                 self.key = key
             try:
-                if proof.get("archive"):
-                    archive_pin.check_job(path.parent, proof["archive"])
                 _limit_work(self.db)
                 self.db.execute("BEGIN")
                 yield self.db

@@ -1,6 +1,7 @@
 """Offline desktop archive migration. One selector per immutable completed job."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from .archive_pin import (
     check_job,
     checkpointed,
     job_status,
+    open_legacy_log,
     selection,
     verify_legacy,
 )
@@ -73,7 +75,7 @@ def _recover_projection(log, limit, events):
     with (
         tempfile.TemporaryDirectory(dir=log.parent) as root,
         closing(sqlite3.connect(Path(root) / "prefix.sqlite")) as db,
-        log.open("rb") as stream,
+        open_legacy_log(log) as stream,
     ):
         # This comparison is disposable. The real staging file retains its WAL.
         db.execute("PRAGMA journal_mode=OFF")
@@ -101,15 +103,17 @@ def backfill(folder, source, limit, *, batches=None):
     log = folder / "events.ndjson"
     if limit < 256 << 10:
         raise InvalidEvidence("archive staging budget")
-    if not log.is_file() or path.is_symlink():
+    if path.is_symlink():
         raise InvalidEvidence("legacy source required")
+    with open_legacy_log(log) as stream:
+        log_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     identity = dict(
-        source=sha(source), log=sha(log), legacy=_legacy_identity(folder), format=compact.VERSION
+        source=sha(source), log=log_digest, legacy=_legacy_identity(folder), format=compact.VERSION
     )
     if batches is not None and batches < 1:
         raise ValueError("positive batch limit required")
     db = sqlite3.connect(path) if path.exists() else store.initialize(path, archive=True)
-    with closing(db), source.open("rb") as capture, log.open("rb") as stream:
+    with closing(db), source.open("rb") as capture, open_legacy_log(log) as stream:
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA cache_spill=OFF")
@@ -142,7 +146,7 @@ def backfill(folder, source, limit, *, batches=None):
             for _ in range(proof["events"]):
                 item = next(iterator, None)
                 row = next(rows, None)
-                if not item or not row or canonical(reader.event(row)) != canonical(item[1]):
+                if not item or not row or canonical(reader.event(row)) != chain.encoded:
                     raise InvalidEvidence("resume event mismatch")
                 writer.digest.update(chain.line)
             if (
@@ -277,7 +281,6 @@ def export(folder, source, destination=None, *, max_bytes):
                 )
                 output.flush()
                 os.fsync(output.fileno())
-            check_job(folder, seal)
             if pin["revision"] and seal != pin["proof"]["archive"]:
                 raise InvalidEvidence("archive pin mismatch")
             with temp.open("rb") as stream:
@@ -285,9 +288,12 @@ def export(folder, source, destination=None, *, max_bytes):
                 for _ in chain:
                     pass
                 terminal = chain.complete["data"]
+            check_job(folder, seal, terminal["packets"])
             if (
                 chain.run_id != seal["generation"]
                 or chain.previous.hex() != seal["terminal"]
+                or terminal["packets"]
+                != str(db.execute("SELECT count(*) FROM packets").fetchone()[0])
                 or terminal["source_sha256"] != seal["source_sha256"]
                 or sha(source) != seal["source_sha256"]
                 or str(source.stat().st_size) != terminal["source_bytes"]
