@@ -105,8 +105,15 @@ recheck the publication proof, checkpoint state and file identity,
 including device, inode, size, modification and change times. A changed
 identity requires another full audit. This relies on a trusted exclusive
 owner and local filesystem. Larger files, standalone reads and other
-platforms use per-request verification. Earlier compact jobs without a file digest require a full
-block, projection and SQLite integrity check against their published seal.
+platforms use per-request verification.
+
+Earlier compact jobs without a file digest require a full block, projection
+and SQLite integrity check against their published seal. For legacy jobs
+that predate file digests, keep `events.ndjson` with the database. Each
+completed read checks the ordered log against the job identity, event rows,
+packets, sessions, relationships, packet links and spans, and checks SQLite
+integrity. This can take longer than a page lookup. After rollback the
+selector supplies the verified database digest even for these older jobs.
 A pending write journal blocks immutable reads. Verification of a completed
 job leaves its SQLite file inventory unchanged. Live and interrupted jobs
 still read the committed SQLite snapshot including the WAL.

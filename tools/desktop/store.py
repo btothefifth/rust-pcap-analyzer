@@ -110,7 +110,7 @@ class ArchiveReader:
                     raise
                 self.key = key
             try:
-                if proof.get("archive") and compact.enabled(self.db):
+                if proof.get("archive"):
                     archive_pin.check_job(path.parent, proof["archive"])
                 _limit_work(self.db)
                 self.db.execute("BEGIN")

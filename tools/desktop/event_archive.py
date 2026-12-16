@@ -1,7 +1,6 @@
 """Offline desktop archive migration. One selector per immutable completed job."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -15,7 +14,16 @@ from tools.evidence.index import TABLE_KEYS, ChainReader, _project, connect_read
 from tools.research.contract import safe_file
 
 from . import compact, store
-from .archive_pin import NEW, OLD, POINTER, check_job, checkpointed, job_status, selection
+from .archive_pin import (
+    NEW,
+    OLD,
+    POINTER,
+    check_job,
+    checkpointed,
+    job_status,
+    selection,
+    verify_legacy,
+)
 from .archive_pin import current as current
 from .quick import sha
 from .resources import publish_state
@@ -182,59 +190,6 @@ def _open(path):
     return db
 
 
-def _legacy(folder, source, old, *, output=None, max_bytes=None):
-    """Verify each original wrapper and all indexed event columns, including nonmatches."""
-    log = folder / "events.ndjson"
-    if max_bytes is not None and log.stat().st_size > max_bytes:
-        raise InvalidEvidence("archive export budget")
-    digest = hashlib.sha256()
-    total = 0
-    rows = old.execute("SELECT * FROM events ORDER BY seq_sort")
-    with log.open("rb") as stream:
-        chain = ChainReader(stream)
-        for wrapper, event in chain:
-            seq = event["sequence"]
-            expected = (
-                seq,
-                seq.zfill(20),
-                event["kind"],
-                event["status"],
-                event.get("session"),
-                event.get("direction"),
-                event.get("protocol"),
-                wrapper["previous_sha256"],
-                wrapper["event_sha256"],
-                canonical(event).decode(),
-            )
-            if next(rows, None) != expected:
-                raise InvalidEvidence("legacy projection mismatch")
-            total += len(chain.line)
-            if max_bytes is not None and total > max_bytes:
-                raise InvalidEvidence("archive export budget")
-            digest.update(chain.line)
-            if output is not None and output.write(chain.line) != len(chain.line):
-                raise OSError("short archive write")
-    terminal = chain.complete["data"]
-    if (
-        next(rows, None)
-        or terminal["source_sha256"] != sha(source)
-        or terminal["source_bytes"] != str(source.stat().st_size)
-        or terminal["packets"] != str(old.execute("SELECT count(*) FROM packets").fetchone()[0])
-    ):
-        raise InvalidEvidence("legacy source mismatch")
-    seal = dict(
-        format="desktop.events.v1",
-        generation=chain.run_id,
-        events=chain.count,
-        terminal=chain.previous.hex(),
-        log_sha256=digest.hexdigest(),
-        source_sha256=terminal["source_sha256"],
-        source_bytes=terminal["source_bytes"],
-    )
-    check_job(folder, seal)
-    return seal
-
-
 def shadow(folder, source):
     identity = _legacy_identity(folder)
     with (
@@ -244,7 +199,7 @@ def shadow(folder, source):
         seal = compact.verify(db)
         if db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
             raise InvalidEvidence("archive index mismatch")
-        legacy = _legacy(folder, source, old)
+        legacy = verify_legacy(folder, old, source=source)
         if any(seal[field] != value for field, value in legacy.items() if field != "format"):
             raise InvalidEvidence("shadow source mismatch")
         reader = compact.Reader(db)
@@ -288,7 +243,8 @@ def switch(folder, source, revision, *, rollback=False):
             raise InvalidEvidence("legacy rollback identity changed")
         with closing(connect_read(folder / OLD, immutable=True)) as db:
             proof = dict(
-                archive=_legacy(folder, source, db), database_sha256=prior["proof"]["legacy_sha256"]
+                archive=verify_legacy(folder, db, source=source),
+                database_sha256=prior["proof"]["legacy_sha256"],
             )
     record = dict(active=target, previous=prior["active"], revision=revision + 1, proof=proof)
     publish_state(folder / POINTER, record)
@@ -315,7 +271,9 @@ def export(folder, source, destination=None, *, max_bytes):
                 seal = (
                     compact.verify(db, output=output)
                     if is_archive
-                    else _legacy(folder, source, db, output=output, max_bytes=max_bytes)
+                    else verify_legacy(
+                        folder, db, source=source, output=output, max_bytes=max_bytes
+                    )
                 )
                 output.flush()
                 os.fsync(output.fileno())

@@ -231,6 +231,57 @@ def primitive_facts(data: Any, prefix: str = "", depth: int = 0) -> Iterator[tup
         yield prefix, value
 
 
+def packet_row(data, frame_count, source=None, source_size=None):
+    frame = data["frame"]
+    if unsigned(frame) != frame_count + 1:
+        raise InvalidEvidence("noncontiguous packet ordinals")
+    record_offset, offset = unsigned(data["record_offset"]), unsigned(data["data_offset"])
+    cap = small_int(data["captured_length"])
+    if cap > 16 * 1024 * 1024 or offset < record_offset or offset + cap >= 1 << 64:
+        raise InvalidEvidence("invalid/oversized packet extent")
+    expected = digest_hex(data["packet_sha256"])
+    if source_size is not None and offset + cap > source_size:
+        raise InvalidEvidence("packet outside supplied source")
+    if source is not None and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected:
+        raise InvalidEvidence("packet bytes disagree with source")
+    # One packet time: the exact Unix nanoseconds, when the clock has them,
+    # and the raw capture clock.
+    timestamp = data["timestamp"]
+    if not isinstance(timestamp, dict) or set(timestamp) != {"unix_ns", "raw"}:
+        raise InvalidEvidence("invalid packet timestamp")
+    ns = timestamp["unix_ns"]
+    return (
+        frame,
+        f"{int(frame):020d}",
+        str(record_offset),
+        str(offset),
+        cap,
+        small_int(data["original_length"]),
+        small_int(data["link_type"]),
+        small_int(data["section"]),
+        small_int(data["interface"]),
+        expected.hex(),
+        ns,
+        time_key(ns),
+        canonical(timestamp["raw"]).decode(),
+    )
+
+
+def session_row(session, data):
+    if session is None:
+        raise InvalidEvidence("flow.start without session ID")
+    key = data["key"]
+    return (
+        session,
+        key["transport"],
+        key["source_ip"],
+        small_int(key["source_port"], 65535),
+        key["destination_ip"],
+        small_int(key["destination_port"], 65535),
+        canonical(key).decode(),
+    )
+
+
 def _project(
     db: sqlite3.Connection,
     wrapper: dict,
@@ -282,62 +333,13 @@ def _project(
     if projection is not None:
         projection.insert(e)
     if kind == "packet.observed":
-        frame = data["frame"]
-        if unsigned(frame) != frame_count + 1:
-            raise InvalidEvidence("noncontiguous packet ordinals")
-        record_offset, offset = unsigned(data["record_offset"]), unsigned(data["data_offset"])
-        cap = small_int(data["captured_length"])
-        if cap > 16 * 1024 * 1024 or offset < record_offset or offset + cap >= 1 << 64:
-            raise InvalidEvidence("invalid/oversized packet extent")
-        expected = digest_hex(data["packet_sha256"])
-        if source_size is not None and offset + cap > source_size:
-            raise InvalidEvidence("packet outside supplied source")
-        if (
-            source is not None
-            and hashlib.sha256(packet_at(source, offset, cap)).digest() != expected
-        ):
-            raise InvalidEvidence("packet bytes disagree with source")
-        # One packet time: the exact Unix nanoseconds, when the clock has them,
-        # and the raw capture clock.
-        timestamp = data["timestamp"]
-        if not isinstance(timestamp, dict) or set(timestamp) != {"unix_ns", "raw"}:
-            raise InvalidEvidence("invalid packet timestamp")
-        ns = timestamp["unix_ns"]
         db.execute(
             "INSERT INTO packets VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                frame,
-                f"{int(frame):020d}",
-                str(record_offset),
-                str(offset),
-                cap,
-                small_int(data["original_length"]),
-                small_int(data["link_type"]),
-                small_int(data["section"]),
-                small_int(data["interface"]),
-                expected.hex(),
-                ns,
-                time_key(ns),
-                canonical(timestamp["raw"]).decode(),
-            ),
+            packet_row(data, frame_count, source, source_size),
         )
         frame_count += 1
     if kind == "flow.start":
-        if session is None:
-            raise InvalidEvidence("flow.start without session ID")
-        key = data["key"]
-        db.execute(
-            "INSERT INTO sessions VALUES (?,?,?,?,?,?,?)",
-            (
-                session,
-                key["transport"],
-                key["source_ip"],
-                small_int(key["source_port"], 65535),
-                key["destination_ip"],
-                small_int(key["destination_port"], 65535),
-                canonical(key).decode(),
-            ),
-        )
+        db.execute("INSERT INTO sessions VALUES (?,?,?,?,?,?,?)", session_row(session, data))
     evidence = e.get("evidence")
     if type(evidence) is not dict:
         raise InvalidEvidence("missing typed evidence")

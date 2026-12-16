@@ -130,6 +130,29 @@ worker.run(Path(sys.argv[1]), Path(sys.argv[2]), "container", layout="compact",
                 store.detail(path, "66")
             manager.children.pop(folder.name, None)
 
+    def test_rollback_uses_selector_digest_for_jobs_predating_layout_metadata(self):
+        status = self.job / "state.json"
+        old = json.loads(status.read_bytes())
+        for key in ("layout", "database_sha256", "committed_log_bytes"):
+            old.pop(key)
+        status.write_text(json.dumps(old))
+        self.cli("backfill")
+        self.cli("activate", "--revision", "0")
+        self.cli("rollback", "--revision", "1")
+        reader = store.ArchiveReader()
+        self.addCleanup(reader.close)
+        target = store.ArchiveTarget(self.old, reader)
+        self.assertEqual(len(store.query(target, {"kind": "packet.observed"})["rows"]), 90)
+        status.write_text(json.dumps(dict(old, events="999")))
+        with self.assertRaisesRegex(InvalidEvidence, "job mismatch"):
+            store.overview(target)
+        status.write_text(json.dumps(old))
+        # A valid change to an unused table leaves the logical event chain intact.
+        with closing(sqlite3.connect(self.old)) as db, db:
+            db.execute("INSERT INTO meta VALUES('extra', '1')")
+        with self.assertRaisesRegex(InvalidEvidence, "archive projection mismatch"):
+            store.overview(target)
+
     def test_selected_log_survives_interruption_and_rollback(self):
         self.exported("original", "v1")
         self.assertEqual(self.cli("backfill", "--batches", "1")["state"], "paused")
