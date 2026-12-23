@@ -241,8 +241,10 @@ A killed process or a power failure leaves it behind.
 The next command then stops with `workspace_busy`. The message names the
 file, the process ID that wrote it and whether that process is still running.
 Once you are sure no process on this or another machine uses the
-workspace, delete the file and retry. Nothing else needs repair: a reader
-sees only committed revisions.
+workspace, delete the file and retry. Readers see only committed revisions.
+An interrupted import can leave files that a retry reports as
+`interrupted_generation`. [Discard them](INVESTIGATOR.md#free-space-from-old-snapshots)
+and import again.
 
 An interrupted backup or restore leaves the source unchanged and an
 incomplete destination without a `current` file. Delete that destination,

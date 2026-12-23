@@ -434,6 +434,10 @@ arithmetic assumes independent chains and needs a parallel measurement.
   extra register, and one result is limited to 64 MiB. A larger connection is
   reported as `replay_limit` and contributes no rows. Building evidence only
   for the transactions a query selects would remove the limit.
+- The Investigator imports at most 16 MiB of captures and 64 files per
+  rotation. `pcap-index`, `pcap-search` and the packet inspector take far
+  larger files, but transaction search, timelines, baselines and cases work
+  only inside the Investigator.
 - One lost TCP segment leaves every Modbus transaction of that connection
   unpaired (`transport_discontinuity`), including those before the loss. Write
   values and addresses survive. Read values lose their addresses and mapped

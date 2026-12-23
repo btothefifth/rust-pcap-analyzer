@@ -172,6 +172,31 @@ a default 1 GiB budget within the desktop's shared allowance. Disk admission
 counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
-After a process crash, confirm no writer remains before removing an owner
-marker. Preserve any unpublished generation for inspection. The application
-will refuse to replace it on retry.
+After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).
+An import that stopped halfway leaves an unpublished generation, and a
+retry of the same import refuses to replace it. Remove it with
+`discard-snapshots` and an empty list, described next.
+
+## Free space from old snapshots
+
+Every import, refresh with a change and label edit adds a snapshot. Each
+one keeps its own capture copies and indexes, so a rotation imported file by
+file grows much faster than its captures. List what each snapshot holds,
+then name the ones to discard:
+
+```bash
+"${ws[@]}" snapshots '{}'
+"${ws[@]}" discard-snapshots '{"snapshots":["SNAPSHOT_DIGEST"]}'
+```
+
+`only_here_bytes` is the space that snapshot alone keeps, without its replay
+results. `held_by` says why a snapshot must stay: it is current, a pin names
+it, or a saved baseline, comparison, observation import or evidence export
+cites it. A held snapshot is refused with `snapshot_in_use`. Release the pin
+or delete the saved result first.
+
+Discarding cannot be undone. It removes captures, indexes, replay results,
+labels and session views that no remaining snapshot uses. Later requests for
+the snapshot fail with `snapshot_discarded` and the workspace revision that
+dropped it. An exported case still verifies from its own package, and
+reports the released local copies as missing.

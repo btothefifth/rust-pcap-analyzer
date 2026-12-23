@@ -36,6 +36,22 @@ from another terminal with `python3 -B -m tools.product.live watch DIRECTORY`.
 Wait for `watch.verified` before treating the recording as complete.
 Long-running feeds still use a rotating recorder and sealed-file ingestion.
 
+### Principles
+
+- **Four kinds of claim stay apart**: observed bytes, decoded fields,
+  request and response pairing, and what a register map says a value means.
+  Each has its own status. See the [evidence policy](docs/adr/0001-evidence-policy.md).
+- **Uncertainty is part of the answer.** Gaps, conflicts and truncation are
+  reported and never filled in. A missing event does not mean nothing happened.
+- **Index everything cheaply, reconstruct on demand.** A header-only index
+  covers all traffic. Decoding runs on selected sessions, from their original
+  records, and unprocessed candidates never count as non-matches.
+- **Findings are repeatable.** Sources, executables, settings and maps are
+  pinned. Changed inputs give a separate result and a diff.
+- **A model may explain a finding but never establish one.**
+- **Local first.** Everything works offline from native binaries and files.
+  Services are optional and implement the same local contracts.
+
 ## Included tools
 
 - **`pcap-evidence`** is the core library and command-line analyzer. It reads

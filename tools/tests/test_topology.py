@@ -110,13 +110,22 @@ class Topology(unittest.TestCase):
             )
         new = self.rename(old, "Renamed")
         with self.assertRaises(Problem) as err:
-            self.call("delete-annotations", dict(snapshot=new, revision="1"))
-        self.assertEqual(err.exception.code, "pinned_by_case")
+            self.call("discard-snapshots", dict(snapshots=[old]))
+        self.assertEqual(err.exception.code, "snapshot_in_use")
         self.assertEqual(original, source.read_bytes())
         proof = self.call(
             "case-verify", dict(pin=case["pin"], manifest_sha256=case["manifest_sha256"])
         )
         self.assertEqual(proof["workspace"]["outcome"], "available")
+        self.call("release", dict(pin=case["pin"]))
+        self.call("discard-snapshots", dict(snapshots=[old]))
+        self.assertFalse(source.exists())
+        verified = self.call(
+            "case-verify", dict(pin=case["pin"], manifest_sha256=case["manifest_sha256"])
+        )
+        self.assertEqual(verified["workspace"]["outcome"], "dependency_missing")
+        last = self.call("annotations", dict(snapshot=self.rename(new, "Again")))
+        self.assertEqual(last["annotations"]["revision"], "3")
 
     def test_typed_documents(self):
         pin = self.rename(self.pin, "Meter")

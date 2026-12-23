@@ -4,8 +4,8 @@ import json
 import re
 from time import perf_counter_ns
 
-from . import quality, replay, retention, topology_graph, topology_index
-from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal, sync
+from . import quality, replay, topology_graph, topology_index
+from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
 OPERATIONS = {
@@ -13,7 +13,6 @@ OPERATIONS = {
     "topology",
     "annotate",
     "select-annotations",
-    "delete-annotations",
     "annotations",
 }
 
@@ -137,12 +136,7 @@ def _publish(repo, manifest, pin, snapshot, doc):
         specs["annotations"] = binding(doc)
     else:
         specs.pop("annotations", None)
-    key = digest(snapshot)
-    if pin != key:
-        seal(repo.path / "snapshots" / key, snapshot)
-        manifest["snapshots"][key] = manifest["snapshots"][pin].copy()
-        manifest["current_snapshot"] = key
-        repo.commit(manifest)
+    key = repo.publish_snapshot(manifest, snapshot, manifest["snapshots"][pin])
     return dict(snapshot=key, **snapshot)
 
 
@@ -267,23 +261,6 @@ def operate(workspace, op, request):
         _need(request.keys() == {"snapshot", "revision"}, "request")
         revision = _revision(request["revision"])
         doc = _load(repo, revision)
-        if op == "delete-annotations":
-            _need(doc is not None, "revision")
-            decision = retention.guard(repo.path, "annotation_revision", digest(doc))
-            if decision["holders"]:
-                raise Problem(
-                    "pinned_by_case",
-                    "annotation_revision",
-                    "release_pin",
-                    key=digest(doc),
-                    **decision,
-                )
-            if revision == snapshot["analysis"]["annotation_revision"]:
-                raise Problem("annotation_in_use", "revision", "select_another_revision")
-            path = revision_path(repo, revision)
-            path.unlink()
-            sync(path.parent)
-            return dict(deleted=revision)
         if doc:
             validate(doc, topology_graph.endpoint_ids(inputs))
     return _publish(repo, manifest, pin, snapshot, doc)

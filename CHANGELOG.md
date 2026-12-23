@@ -14,6 +14,9 @@
   moved to `python3 -m tools.desktop.backup`. It refuses damaged evidence and
   names it, accepts any investigation the workspace accepts, and ships with
   the movable desktop.
+- Added `snapshots` and `discard-snapshots` to free the space that old
+  [investigation snapshots](docs/product/INVESTIGATOR.md#free-space-from-old-snapshots)
+  keep. They replace `delete-annotations`, which could break an earlier view.
 - A workspace left locked by a stopped process now says which file to check
   and delete. Ctrl+C, SIGTERM and a closed terminal release it.
 - A damaged migrated copy is quarantined under its own identity. Migrating to

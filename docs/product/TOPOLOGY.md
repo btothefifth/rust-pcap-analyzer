@@ -59,8 +59,9 @@ Read `annotations` under the returned snapshot. Refresh keeps this selection.
 To change it, use `select-annotations` with the current snapshot
 and a revision string. Revision `"0"` selects no labels. Each selection
 preserves prior snapshot identities. A case can pin a revision and its
-digest. The `delete-annotations` operation refuses pinned and current
-revisions. Removing an unpinned revision can make older views unavailable.
+digest. A revision stays readable while any snapshot uses it.
+[Discard those snapshots](INVESTIGATOR.md#free-space-from-old-snapshots) to
+delete its names. The revision number is never used again.
 
 ## Common neighbors and two hops
 

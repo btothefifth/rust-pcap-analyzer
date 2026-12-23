@@ -7,7 +7,7 @@ verification reads stored members independently of the search projection.
 from pathlib import Path
 
 from . import archive, case_reader, case_writer, casefile, retention
-from .common import MIB, Problem, check_cancel, checked, confined, digest, sync
+from .common import MIB, Problem, check_cancel, checked, confined, digest
 from .repository import file_hash
 
 OPERATIONS = {"case-export", "case-import", "case-revise", "case-verify", "pin", "release"}
@@ -106,37 +106,16 @@ def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
     return retention.pin(repo.path, snapshot, deps, case_revision=identity)
 
 
-def remove_source(repo, object_id):
-    """Exclusive maintenance API. Called only for an explicitly selected object."""
-    retention.guard(repo.path, "object_version", checked(object_id))
-    removed = set()
-    state = repo.load()
-    versions = set(state["inputs"].values())
-    for inputs in state["snapshots"].values():
-        versions.update(inputs.values())
-    for version in versions:
-        data = repo.dataset(version)
-        for item in data["objects"]:
-            if item["sha256"] and digest(item["object"]) == object_id:
-                path = data["directory"] / "sources" / f"{item['member']}.pcap"
-                if path.is_file():
-                    if file_hash(path) != item["sha256"]:
-                        raise Problem("source_mismatch", "source", "restore_dependency")
-                    removed.add(path)
-    for path in sorted(removed):
-        path.unlink()
-        sync(path.parent)
-    return len(removed)
-
-
 def _impact(repo, pin_id, identity, snapshot, files):
     available = {("case_revision", identity): identity}
     path = repo.path / "snapshots" / snapshot
     if path.is_file():
         available["snapshot", snapshot] = file_hash(path)
-    for kind, key, _, path in dependencies(repo, snapshot):
-        if path.is_file():
-            available[kind, key] = file_hash(path)
+    # A discarded snapshot leaves its released dependencies to be listed as missing.
+    if snapshot in repo.load()["snapshots"]:
+        for kind, key, _, path in dependencies(repo, snapshot):
+            if path.is_file():
+                available[kind, key] = file_hash(path)
     included = {casefile.checksum(raw) for raw in files.values()}
 
     def lookup(kind, key):

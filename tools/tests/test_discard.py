@@ -1,0 +1,115 @@
+"""Discard old snapshots of a growing investigation without losing what is still cited."""
+
+import unittest
+from unittest.mock import patch
+
+from tools.desktop.investigation import integrity
+from tools.desktop.investigation.common import Problem, canonical, read
+from tools.desktop.storage import census
+from tools.schemas import Validator
+from tools.tests import ROOT
+from tools.tests.captures import Plant, Site, register, register_map
+
+
+def polled(value, start=1_700_000_000):
+    plant = Plant(start=start)
+    plant.connect("a")
+    plant.read("a", 100, value)
+    plant.close("a")
+    return plant
+
+
+class Discard(unittest.TestCase):
+    def setUp(self):
+        self.site = Site(self, {("one.pcap", "tap"): polled(1)})
+        self.call = self.site.call
+        self.repo = self.site.workspace.repo
+        self.first = self.site.pin
+        self.second = self.grow("two.pcap", 2)
+
+    def grow(self, name, value):
+        (self.site.sources / name).write_bytes(polled(value).pcap())
+        self.call("import", dict(path=name, capture_point="tap"))
+        return self.call("refresh", {})["snapshot"]
+
+    def refused(self, code, operation, request):
+        with self.assertRaises(Problem) as caught:
+            self.call(operation, request)
+        self.assertEqual(caught.exception.code, code)
+        return caught.exception
+
+    def held(self):
+        rows = self.call("snapshots", {})["snapshots"]
+        return {row["snapshot"]: [holder["kind"] for holder in row["held_by"]] for row in rows}
+
+    def test_only_unused_snapshots_go_and_later_answers_are_unchanged(self):
+        before = self.site.search()
+        self.call("search-transactions", dict(snapshot=self.second, mode="complete"))
+        expected = self.call("search-transactions", dict(snapshot=self.second))
+        self.assertEqual(self.held(), {self.first: [], self.second: ["current"]})
+        self.assertEqual(before["coverage"], "complete")
+
+        result = self.call("discard-snapshots", dict(snapshots=[self.first]))
+        self.assertEqual(result["discarded"], [self.first])
+        self.assertEqual(result["replay_results"], 0)
+        error = self.refused("snapshot_discarded", "query", dict(snapshot=self.first))
+        self.assertEqual(error.details["revision"], self.repo.load()["revision"])
+        self.assertEqual(self.held(), {self.second: ["current"]})
+        self.assertEqual(self.call("search-transactions", dict(snapshot=self.second)), expected)
+        self.assertEqual(integrity.damage(self.repo), [])
+        state = self.repo.load()
+        schema = Validator(read(ROOT / "docs/schemas/workspace-manifest.v1.schema.json"))
+        self.assertEqual(schema.errors(state), [])
+        self.refused("snapshot_missing", "discard-snapshots", dict(snapshots=[self.first]))
+
+    def test_results_only_old_snapshots_could_open_are_evicted(self):
+        self.call("search-transactions", dict(snapshot=self.second, mode="complete"))
+        (self.site.sources / "map.json").write_bytes(canonical(register_map(register("p", 100))))
+        self.call("refresh", dict(register_map="map.json"))
+        results = self.repo.path / "results"
+        self.assertEqual(len(list(results.iterdir())), 2)
+        old = self.call("discard-snapshots", dict(snapshots=[self.first, self.second]))
+        self.assertEqual((old["generations"], old["replay_results"]), (0, 2))
+        self.assertEqual(list(results.iterdir()), [])
+
+    def test_snapshots_in_use_are_refused_with_the_reason(self):
+        pin = self.call("pin", dict(snapshot=self.first))["pin"]
+        for snapshot, holder in (
+            (self.first, dict(kind="pin", pin=pin)),
+            (self.second, dict(kind="current")),
+        ):
+            files = census(self.repo.path).files
+            error = self.refused("snapshot_in_use", "discard-snapshots", dict(snapshots=[snapshot]))
+            self.assertEqual(error.details["held_by"], [holder])
+            self.assertEqual(census(self.repo.path).files, files)
+        self.call("release", dict(pin=pin))
+        self.call("discard-snapshots", dict(snapshots=[self.first]))
+
+    def test_a_saved_result_keeps_its_snapshot(self):
+        saved = self.repo.path / "correlations"
+        saved.mkdir()
+        (saved / "note.json").write_text(f'{{"snapshot":"{self.first}"}}')
+        error = self.refused("snapshot_in_use", "discard-snapshots", dict(snapshots=[self.first]))
+        self.assertEqual(
+            error.details["held_by"], [dict(kind="saved_result", file="correlations/note.json")]
+        )
+
+    def test_an_interrupted_cleanup_is_finished_by_the_next_one(self):
+        rotation = self.call("status", {})["inputs"]
+        self.assertEqual(len(rotation), 2)
+        stray = self.repo.path / "work" / ("a" * 64)
+        stray.mkdir()
+        (stray / "partial").write_bytes(bytes(1000))
+        self.assertEqual(self.call("snapshots", {})["interrupted"], dict(generations=1, bytes=1000))
+        with patch("shutil.rmtree", side_effect=OSError("stopped")):
+            self.refused("workspace_io", "discard-snapshots", dict(snapshots=[self.first]))
+        self.assertEqual(self.held(), {self.second: ["current"]})
+        self.assertGreaterEqual(
+            self.call("discard-snapshots", dict(snapshots=[]))["freed_bytes"], 1000
+        )
+        self.assertFalse(stray.exists())
+        self.assertEqual(self.call("snapshots", {})["interrupted"]["generations"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

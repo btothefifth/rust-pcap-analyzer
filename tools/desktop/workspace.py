@@ -213,6 +213,15 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        from .investigation import discard
+
+        if op in discard.OPERATIONS:
+            if self.shared is not None:
+                # The shared state names every snapshot its readers may still open.
+                raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
+            with self.reserve(2 * MAX_DOC):
+                repo.prepare()
+                return discard.operate(self, op, request)
         if op in (
             "baseline-run",
             "baseline-open",
