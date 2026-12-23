@@ -135,9 +135,10 @@ class Portable(unittest.TestCase):
         expected = qualify.observations(manager, request)
         manifest = migration.inventory(ws)
         self.assertEqual(validator("migration-manifest.v1").errors(manifest), [])
+        self.assertIn(case["pin"], {pin["pin_sha256"] for pin in manifest["pins"]})
+        self.assertTrue(all(pin["dependencies"] for pin in manifest["pins"]))
+        (folder / "backup").mkdir()  # An attempt that stopped early can be repeated.
         backup = manager.prepare("backup")
-        with self.assertRaises(FileExistsError):
-            manager.prepare("backup")
         pointer = manager.pointer.read_bytes()
         obj = next(i for i in manifest["items"] if i["original"])
         file = backup.repo.path / obj["path"]
@@ -209,7 +210,9 @@ class Portable(unittest.TestCase):
         self.assertEqual(migration.inventory(ws), manifest)
 
     def wrong_reindex(self, ws, mappings):
-        (data,) = [d for d in migration.datasets(ws.repo) if d["projection"] is None]
+        (data,) = [
+            d for d in migration.datasets(ws.repo, ws.repo.load()) if d["projection"] is None
+        ]
         run = data["directory"] / data["runs"]["0"]
         receipt = read(run / "receipt.json")
         self.assertIsNone(receipt["capture_point"]["declared"])

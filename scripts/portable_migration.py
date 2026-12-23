@@ -6,16 +6,18 @@ The active selector belongs to this exercise, outside the evidence being copied.
 """
 
 import json
-import os
 import shutil
+from pathlib import PurePosixPath
 
 from scripts.demo import WORKSPACE_BYTES, require
-from tools.desktop.investigation import case_operations, casefile, replay, retention, topology
-from tools.desktop.investigation.common import MIB, checked, confined, digest, read, seal
-from tools.desktop.investigation.ingest import INDEX_FLAGS, SEARCH_FLAGS
+from tools.desktop import backup
+from tools.desktop.backup import check_copy, copy_file, search
+from tools.desktop.investigation import case_operations, retention
+from tools.desktop.investigation.common import MIB, checked, digest, read, seal
+from tools.desktop.investigation.ingest import INDEX_FLAGS
+from tools.desktop.investigation.integrity import datasets, objects
 from tools.desktop.investigation.repository import file_hash
 from tools.desktop.resources import publish_state
-from tools.desktop.storage import census
 from tools.desktop.workspace import Workspace
 
 SCHEMA = "pcap-evidence.migration-manifest.v1"
@@ -32,6 +34,10 @@ TOP_LEVEL = {
     "retention-head": "retention_head",
     "replay-jobs": "replay_job",
     "maps": "map",
+    "baselines": "saved_result",
+    "correlations": "saved_result",
+    "evidence-exports": "saved_result",
+    "observations": "saved_result",
 }
 
 
@@ -54,99 +60,29 @@ def kind(path):
     return case_operations.KINDS.get(path.name, "sealed_artifact")
 
 
-def datasets(repo, state=None):
-    if state is None:
-        state = repo.load()
-    versions = set(state["inputs"].values())
-    for versions_at_pin in state["snapshots"].values():
-        versions.update(versions_at_pin.values())
-    for version in sorted(versions):
-        yield repo.dataset(version)
-
-
-def objects(data):
-    for item in data["objects"]:
-        if item["status"] == "committed":
-            yield item, data["directory"] / "sources" / f"{item['member']}.pcap"
-
-
-def pin_inventory(repo):
-    """Verify the retention journal independently of the directory enumeration."""
-    for path in sorted((repo.path / "retention").iterdir()):
-        pin = retention.record(repo.path, path.name)
-        snapshot = pin["snapshot_sha256"]
-        available = {("snapshot", snapshot): snapshot}
-        for kind_, key, sha, file in case_operations.dependencies(repo, snapshot):
-            require(file.is_file() and file_hash(file) == sha, "dependency_mismatch", file.name)
-            available[kind_, key] = sha
-        included = set()
-        holder = pin["holder"]
-        if holder["kind"] == "case_revision":
-            case_id = holder["sha256"]
-            package = repo.path / "cases" / (case_id + ".zip")
-            require(package.is_file(), "dependency_missing", case_id)
-            _, manifest, _ = casefile.unpack(package.read_bytes(), case_id)
-            require(manifest["snapshot"] == snapshot, "snapshot_mismatch", case_id)
-            available["case_revision", case_id] = case_id
-            included = {item["sha256"] for item in manifest["inventory"]}
-        for row in pin["dependencies"]:
-            k, key, sha = row["kind"], row["key"], row["sha256"]
-            if k == "replay_result" and key != sha:
-                result = repo.path / "results" / checked(key)
-                doc = read(result / "analysis-manifest.json")
-                require(digest(doc) == sha, "dependency_mismatch", key)
-                for item in doc["files"]:
-                    require(
-                        file_hash(confined(result, item["path"])) == item["sha256"],
-                        "dependency_mismatch",
-                        item["path"],
-                    )
-                available[k, key] = digest(doc)
-            require(
-                (sha == key and key in included) or available.get((k, key)) == sha,
-                "dependency_missing",
-                key,
-            )
-        yield dict(pin_sha256=path.name, dependencies=pin["dependencies"])
-
-
 def inventory(workspace):
+    """Name every item of an undamaged workspace, and what each active pin needs."""
     repo = workspace.repo
-    files = census(repo.path, max_entries=4096)
-    require(files.bytes <= COPY_LIMIT, "copy_budget", "workspace")
+    files = backup.inventory(repo)
+    require(sum(row["bytes"] for row in files) <= COPY_LIMIT, "copy_budget", "workspace")
     state = repo.load()
-    for pin in state["snapshots"]:
-        snapshot, _ = repo.open_snapshot(state, pin)
-        topology.load(repo, snapshot)
-        replay.model(repo, snapshot)
-    identities = {}
-    for data in datasets(repo):
-        for item, path in objects(data):
-            require(
-                files.files.get(path) == item["bytes"] and file_hash(path) == item["sha256"],
-                "source_mismatch",
-                path.name,
-            )
-            identities[path] = item["object"]
-    rows = []
-    for file, size in sorted(files.files.items()):
-        path = file.relative_to(repo.path)
-        if path.parts[0] == "session-views":
-            continue
-        if path.parts[0] == "work" and path.parts[2] == "catalog":
-            continue
-        rows.append(
-            dict(
-                path=path.as_posix(),
-                kind=kind(path),
-                bytes=size,
-                sha256=file_hash(file),
-                original=identities.get(file),
-            )
-        )
+    backup.intact(repo, state)
+    identities = {
+        path.relative_to(repo.path).as_posix(): item["object"]
+        for data in datasets(repo, state)
+        for item, path in objects(data)
+    }
+    rows = [
+        dict(row, kind=kind(PurePosixPath(row["path"])), original=identities.get(row["path"]))
+        for row in files
+    ]
     require(0 < len(rows) <= MAX_ITEMS, "item_limit", "workspace")
     bindings(rows)
-    return dict(schema=SCHEMA, items=rows, pins=list(pin_inventory(repo)))
+    pins = [
+        dict(pin_sha256=pin, dependencies=event["dependencies"])
+        for pin, event in retention.active(repo.path)
+    ]
+    return dict(schema=SCHEMA, items=rows, pins=pins)
 
 
 def bindings(items):
@@ -169,42 +105,9 @@ def verify(expected, actual):
     require(expected == actual, "migration_mismatch", "migration-manifest.v1")
 
 
-def check_copy(path, row):
-    require(
-        path.is_file()
-        and not path.is_symlink()
-        and path.stat().st_size == row["bytes"]
-        and file_hash(path) == row["sha256"],
-        "copy_mismatch",
-        row["path"],
-    )
-
-
-def copy_file(source, target, row):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with source.open("rb") as src, target.open("xb") as dst:
-        shutil.copyfileobj(src, dst)
-        dst.flush()
-        os.fsync(dst.fileno())
-    check_copy(target, row)
-
-
 def generation(path):
     stat = path.stat()
     return digest([stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns])
-
-
-def search(ws, data, operation, *args):
-    d = data["directory"]
-    return ws.native(
-        "pcap-search",
-        operation,
-        d / "chain.json",
-        d / "ledger",
-        d / "catalog",
-        *args,
-        *SEARCH_FLAGS,
-    )
 
 
 def compare_reindex(old_run, new_run):
@@ -279,7 +182,7 @@ def map_objects(ws, destination, manifest):
         copy_file(ws.repo.path / row["path"], copy, row)
         entry["generation"] = generation(copy)
         mappings[key] = entry
-    for data in datasets(ws.repo):
+    for data in datasets(ws.repo, ws.repo.load()):
         if data["projection"] is None:
             (item,) = data["objects"]
             entry = mappings[digest(item["object"])]
@@ -375,6 +278,9 @@ class Rehearsal:
         src = self.current()
         manifest = inventory(src)
         directory = self.root / name
+        if directory.exists() and read(self.pointer)["backend"] != name:
+            # An earlier attempt stopped before it was selected. Nothing reads it.
+            shutil.rmtree(directory)
         directory.mkdir()
         seal(directory / "manifest", manifest)
         ws = self.workspace(name)

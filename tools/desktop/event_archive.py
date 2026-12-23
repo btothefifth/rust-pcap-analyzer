@@ -29,7 +29,7 @@ from .archive_pin import (
 from .archive_pin import current as current
 from .quick import sha
 from .resources import publish_state
-from .storage import WorkspaceBudget
+from .storage import WorkspaceBudget, interruptible, ownership
 from .worker import BATCH_BYTES, BATCH_EVENTS, _checkpoint
 
 
@@ -323,11 +323,8 @@ def main():
     if not re.fullmatch("[0-9a-f]{32}", args.job):
         parser.error("job ID required")
     folder = root / "runs" / args.job
-    owner = root / ".owner.lock"
-    # Windows cannot unlink an open marker. A failed acquisition owns no cleanup.
-    with owner.open("x"):
-        pass
-    try:
+    interruptible()
+    with ownership(root):
         budget = WorkspaceBudget(root, args.disk_bytes)
         margin = budget.available() - (1 << 20)
         status = json.loads((folder / "state.json").read_bytes())
@@ -355,8 +352,6 @@ def main():
         return export(
             folder, source, args.out if args.operation == "export" else None, max_bytes=margin
         )
-    finally:
-        owner.unlink()
 
 
 if __name__ == "__main__":

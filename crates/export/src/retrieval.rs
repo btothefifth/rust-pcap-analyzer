@@ -223,13 +223,7 @@ impl Plan {
         let mut records = self.records.iter();
         let mut headers = BTreeMap::new();
         for range in &self.ranges {
-            let bytes = source::read(
-                store,
-                &self.object,
-                &self.location,
-                self.length,
-                range.clone(),
-            )?;
+            let bytes = source::read(store, &self.location, self.length, range.clone())?;
             for (&offset, block) in self.blocks.range(range.clone()) {
                 let start =
                     usize::try_from(offset - range.start).map_err(|_| bad("export_offset"))?;
@@ -240,7 +234,7 @@ impl Plan {
                 if sha256::digest(data) != block.digest {
                     return Err(source::mismatch(
                         store,
-                        &self.object,
+                        &self.location,
                         offset,
                         "source_mismatch",
                         block.field,

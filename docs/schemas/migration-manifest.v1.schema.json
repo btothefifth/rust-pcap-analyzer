@@ -57,6 +57,7 @@
               "retention_head",
               "retention_pin",
               "revision",
+              "saved_result",
               "sealed_artifact",
               "session_frames",
               "sessions",

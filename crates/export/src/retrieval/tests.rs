@@ -82,7 +82,7 @@ impl Store for Fake {
     fn quarantined(&self, _: &ObjectIdentity) -> Result<bool> {
         Ok(self.quarantined.get())
     }
-    fn quarantine(&self, _: &ObjectIdentity, _: &Error) -> Result<()> {
+    fn quarantine(&self, _: &Location, _: &Error) -> Result<()> {
         self.quarantined.set(true);
         Ok(())
     }

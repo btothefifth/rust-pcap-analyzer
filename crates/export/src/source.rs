@@ -32,13 +32,14 @@ pub struct Response {
     pub bytes: Vec<u8>,
 }
 
-/// A locator names a readable copy. A quarantine always names the original
-/// object, even when the bytes came from a migrated copy.
+/// A locator names a readable copy. A quarantine names the exact object whose
+/// bytes were wrong. A damaged copy says nothing about the original, and reads
+/// resume once the original resolves to another verified copy.
 pub trait Store {
     fn locate(&self, original: &ObjectIdentity) -> Result<Location>;
     fn read(&self, location: &Location, range: Range<u64>) -> Result<Response>;
     fn quarantined(&self, original: &ObjectIdentity) -> Result<bool>;
-    fn quarantine(&self, original: &ObjectIdentity, cause: &Error) -> Result<()>;
+    fn quarantine(&self, location: &Location, cause: &Error) -> Result<()>;
 }
 
 fn key(object: &ObjectIdentity) -> String {
@@ -144,18 +145,21 @@ impl Store for Local {
     }
 
     fn quarantined(&self, original: &ObjectIdentity) -> Result<bool> {
-        Ok(self.root.join(key(original)).try_exists()?)
+        let current = self.locations.get(&key(original));
+        let object = current.map_or(original, |location| &location.object);
+        Ok(self.root.join(key(object)).try_exists()?)
     }
 
-    fn quarantine(&self, original: &ObjectIdentity, cause: &Error) -> Result<()> {
+    fn quarantine(&self, location: &Location, cause: &Error) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
         let row = Json::object([
-            ("object", original.json()),
+            ("object", location.object.json()),
             ("reason", cause.field.into()),
             ("offset", Json::int(cause.offset)),
             ("detail", cause.detail.as_str().into()),
         ]);
-        match publish::write_new(&self.root.join(key(original)), row.encode().as_bytes()) {
+        let marker = self.root.join(key(&location.object));
+        match publish::write_new(&marker, row.encode().as_bytes()) {
             Ok(_) => Ok(()),
             Err(e) if e.code == ErrorCode::OutputExists => Ok(()),
             Err(e) => Err(e),
@@ -174,13 +178,13 @@ pub(crate) fn failed(offset: u64, cause: impl ToString) -> Error {
 
 pub(crate) fn mismatch(
     store: &impl Store,
-    object: &ObjectIdentity,
+    location: &Location,
     offset: u64,
     field: &'static str,
     detail: &'static str,
 ) -> Error {
     let error = Error::new(ErrorCode::SourceMismatch, offset, field, detail);
-    match store.quarantine(object, &error) {
+    match store.quarantine(location, &error) {
         Ok(()) => error,
         Err(e) => Error::new(
             ErrorCode::Io,
@@ -193,7 +197,6 @@ pub(crate) fn mismatch(
 
 pub(crate) fn read(
     store: &impl Store,
-    object: &ObjectIdentity,
     location: &Location,
     total: u64,
     range: Range<u64>,
@@ -214,7 +217,7 @@ pub(crate) fn read(
     if response.total != total {
         return Err(mismatch(
             store,
-            object,
+            location,
             at,
             "source_length_mismatch",
             "store length differs from range index",
@@ -243,13 +246,13 @@ pub fn audit(
     let mut offset = 0;
     while offset < length {
         let end = length.min(offset.saturating_add(1 << 20));
-        hash.update(&read(store, original, &location, length, offset..end)?);
+        hash.update(&read(store, &location, length, offset..end)?);
         offset = end;
     }
     if hash.finalize() != expected {
         return Err(mismatch(
             store,
-            original,
+            &location,
             0,
             "source_mismatch",
             "source_sha256",

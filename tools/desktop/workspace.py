@@ -2,7 +2,6 @@
 
 import argparse
 import errno
-import os
 import sys
 import threading
 from concurrent.futures import Future
@@ -26,7 +25,14 @@ from .investigation.common import (
 )
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
-from .storage import StorageDenied, WorkspaceBudget, census
+from .storage import (
+    StorageDenied,
+    WorkspaceBudget,
+    WorkspaceBusy,
+    census,
+    interruptible,
+    ownership,
+)
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
 IMPORT_PEAK = 8 * MAX_BYTES
@@ -357,20 +363,15 @@ def main():
             max_bytes=options.disk_bytes,
             **bindings,
         )
-        owner = workspace.budget.root / ".owner.lock"
-        with owner.open("x") as marker:
-            try:
-                marker.write(str(os.getpid()))
-                marker.flush()
-                result = workspace.call(options.operation, request)
-            finally:
-                owner.unlink()
+        interruptible()
+        with ownership(workspace.budget.root):
+            result = workspace.call(options.operation, request)
         sys.stdout.buffer.write(canonical(result) + b"\n")
         return 0
     except Problem as error:
         failure = error
-    except FileExistsError:
-        failure = Problem("workspace_busy", "workspace", "close_owner")
+    except WorkspaceBusy as busy:
+        failure = Problem("workspace_busy", "workspace", "close_owner", detail=str(busy))
     except (OSError, ValueError):
         failure = Problem("invalid_request", "workspace", "check_request")
     sys.stderr.buffer.write(canonical(failure.as_dict()) + b"\n")

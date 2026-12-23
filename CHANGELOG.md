@@ -10,6 +10,14 @@
   outcome of each request and an `exchanges` relation covering every Modbus
   function. A missing rotated file and messages of unknown role now make an
   answer incomplete.
+- [Backup and restore](docs/product/DEPLOYMENT.md#back-up-or-restore-an-offline-investigation)
+  moved to `python3 -m tools.desktop.backup`. It refuses damaged evidence and
+  names it, accepts any investigation the workspace accepts, and ships with
+  the movable desktop.
+- A workspace left locked by a stopped process now says which file to check
+  and delete. Ctrl+C, SIGTERM and a closed terminal release it.
+- A damaged migrated copy is quarantined under its own identity. Migrating to
+  another verified copy makes the original readable again.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
   retaining PCAPNG, provisional events and a final replay receipt.
   Verify recordings with `python3 -m tools.product.live verify DIRECTORY`

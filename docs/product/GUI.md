@@ -168,9 +168,10 @@ current workspace, and inspector actions retain the job that produced their even
 - One active analysis job per workspace; subprocess output and request/response
   sizes are bounded. Cancellation targets the owned worker group on POSIX.
   Windows cancellation behavior still requires platform validation.
-- The workspace is exclusive via `.owner.lock`. An abandoned lock is not silently
-  removed. Confirm its owning process has exited and no server uses the workspace
-  before deliberately removing it. Interrupted jobs retain partial/provisional state.
+- The workspace is exclusive via `.owner.lock`. An abandoned lock is never taken
+  over. The error names the file and the process that wrote it. See
+  [recovery](DEPLOYMENT.md#recover-from-an-interrupted-run). Interrupted jobs
+  retain partial/provisional state.
 - The SQLite projection is rebuildable, not the evidence authority. Completing an
   event hash chain and checking source bytes does not authenticate the producer or
   establish semantic replay. These statuses remain separate in the UI.

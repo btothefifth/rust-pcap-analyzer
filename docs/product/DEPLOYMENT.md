@@ -1,14 +1,15 @@
 # Run an offline investigation and rehearse a migration
 
 The full qualification gate and migration rehearsals target Linux x86-64
-with POSIX locking, GNU `du` and a private temporary directory. Neither contacts a service, uses an account or needs a secret.
+with POSIX locking, GNU `du` and a private temporary directory. Neither
+contacts a service, uses an account or needs a secret.
 
 ## Prepare a machine
 
 Install the toolchain in [rust-toolchain.toml](../../rust-toolchain.toml)
 (Rust 1.85.1, clippy and rustfmt), Python 3.11 or later, Git, Node.js,
-a C compiler available as `cc`, and GNU time at `/usr/bin/time`.
-The demo uses only the built workspace binaries and standard library Python.
+C and C++17 compilers available as `cc` and `c++`, and GNU time at
+`/usr/bin/time`. Only the fuzz targets need C++. The demo uses only the built workspace binaries and standard library Python.
 For the full gate, seed the [fuzz dependencies](../../fuzz/README.md) in
 Cargo's cache and install the pinned development requirements. These setup
 commands may use the network once, or use equivalent pre-seeded caches.
@@ -19,7 +20,9 @@ python3 -m venv .local-tooling/venv
 .local-tooling/venv/bin/python -m pip install -r scripts/requirements-dev.txt
 ```
 
-Ruff is for lint and formatting. PyYAML checks the hosted workflow files.
+Ruff is for lint and formatting. PyYAML checks the hosted workflow files,
+and the gate imports it, so run the gate with that environment's Python:
+`.local-tooling/venv/bin/python scripts/check.py full`.
 The main workspace has no registry dependencies. Before building, count
 the checkout, ignored files, external build trees and other project storage
 and budget for the build under the [disk ceiling](../../AGENTS.md).
@@ -44,8 +47,7 @@ only needed for development checks.
 
 From a trusted checkout, build the default executables with
 `cargo build --locked --offline --workspace --bins --release`. Choose a
-new private directory under an existing parent. Set EXTERNAL_BYTES to the
-other project storage outside the checkout and binary tree. Staging uses
+new private directory under an existing parent. Staging uses
 Git to select tracked Python, schema and web files and copies their working
 bytes. Use a clean checkout. It includes eight executables and the license,
 excludes tests and captures, and limits the payload to 1,024 files and
@@ -53,17 +55,15 @@ excludes tests and captures, and limits the payload to 1,024 files and
 new destination.
 
 ```sh
-python3 -B -m scripts.stage_desktop /private/desktop --bin target/release --external-bytes "$EXTERNAL_BYTES"
+python3 -B -m scripts.stage_desktop /private/desktop
 python3 -B -m scripts.stage_desktop /private/desktop --verify "$MANIFEST_SHA256"
 ```
 
 On Windows run the same commands using `py -3.11` or newer and a private
-path such as `C:\PCAP\desktop`. Supply byte counts and digest values
-directly or use PowerShell variables. Windows stages use `.exe` names and
-check file writability. POSIX stages check exact permission bits. On
-Windows and macOS the preflight walks local files without GNU `du`.
-It counts logical bytes and any larger reported allocation. Keep extra
-space for filesystem overhead. Reject a stage with symlinks or junctions.
+path such as `C:\PCAP\desktop`. Supply digest values directly or use
+PowerShell variables. Windows stages use `.exe` names and check file
+writability. POSIX stages check exact permission bits. A stage with
+symlinks or junctions is rejected.
 
 Keep the printed `manifest_sha256` independently. After copying with file
 modes preserved, use a trusted verifier and that digest before running the
@@ -81,8 +81,9 @@ python3 -EBS -m tools.desktop.server --workspace /private/investigation --captur
 On Windows pass `--engine bin/pcap-product.exe`. On any platform, open
 the complete printed URL in your own browser. See the [packet inspector](GUI.md).
 
-The CLI and desktop take turns owning the workspace. The installed backup
-command takes `--bin bin`. The [pilot](PILOT.md) uses the source checkout
+The CLI and desktop take turns owning the workspace. The stage includes the
+[backup command](#back-up-or-restore-an-offline-investigation) and leaves
+out the development scripts. The [pilot](PILOT.md) uses the source checkout
 to prepare fixtures. Test a different host independently before rollout.
 
 ## Profile A demo
@@ -92,9 +93,10 @@ python3 -B -m scripts.demo
 ```
 
 The default binary directory is `$CARGO_TARGET_DIR/debug` or `target/debug`.
-Use `--bin DIR` to select another build. Both scripts measure the checkout
-and an external Cargo target tree. Pass `--external-bytes N` for other
-project data outside those trees. They reserve 2 GiB of headroom below
+Use `--bin DIR` to select another build. The demo and the
+[qualification](#separate-local-qualification) measure the checkout and an
+external Cargo target tree. Pass `--external-bytes N` for other project data
+outside those trees. They reserve 2 GiB of headroom below
 200,000,000,000 bytes and require that much free space in the temporary
 filesystem. Workspace admission, native limits and retained byte checks
 bound the exercise. They do not provide a filesystem quota or measure
@@ -119,8 +121,8 @@ runs with only PATH, HOME and TMPDIR in the environment and a new home
 directory. A fresh operating system account has not been qualified.
 
 The first local release requires native acceptance of the rotated session,
-workspace, portable case and pinned replay path. Run
-`python3 scripts/check.py full` locally for acceptance. The demo invokes
+workspace, portable case and pinned replay path. The full gate includes
+the demo. The demo invokes
 no semantic transaction query, quality view, assistant, correlation,
 baseline or live capture operation. The current workspace still imports
 derived view modules when building snapshots. Removing those modules is
@@ -167,8 +169,8 @@ workspace as input. It exercises the following sequence on synthetic data.
 This single-owner exercise assumes trusted, quiescent fixture directories.
 Its file generation check precedes the native reads. It does not protect
 against racing writers or establish HTTP conditional read semantics.
-The selector is local to the rehearsal. Use the offline copy command below
-for a quiescent investigation.
+The selector is local to the rehearsal. To move a real investigation, use
+the [backup command](#back-up-or-restore-an-offline-investigation).
 
 For additional capability and failure probes, build the search library
 tests with `cargo test --offline --locked -p pcap-evidence-search --lib --no-run`.
@@ -196,33 +198,52 @@ capacity, third-party parity or physical endpoint state.
 
 ## Back up or restore an offline investigation
 
-Stop the workspace CLI and server. Use trusted, private paths with an
-existing parent and a **new** destination directory name each time. Follow
-the native setup above and set EXTERNAL_BYTES to include any project
-storage outside the checkout and binary tree. Keep the reported
-`inventory_sha256` separately from the backup. Set INVENTORY to that
-digest when restoring.
+Stop the workspace CLI and server first. The destination must be a **new**
+directory name under an existing private parent. Run the command from the
+checkout, or from an installed desktop with `--bin-dir bin`.
 
 ```sh
-python3 -B -m scripts.backup_workspace /data/workspace /backup/copy --external-bytes "$EXTERNAL_BYTES"
-python3 -B -m scripts.backup_workspace /backup/copy /data/restored --expected-sha256 "$INVENTORY" --external-bytes "$EXTERNAL_BYTES"
+python3 -B -m tools.desktop.backup /data/workspace /backup/copy --bin-dir target/release
+python3 -B -m tools.desktop.backup /backup/copy /data/restored --bin-dir target/release --expected-sha256 "$INVENTORY"
 ```
 
-The command takes the workspace owner marker and copies only the
-`investigation/` tree, including original workspace capture copies, maps,
-journal, snapshots, jobs and cases. It verifies committed source bytes
-and snapshot dependencies, rebuilds path-dependent search catalogs at
-the new location, checks pinned projections and compares the remaining
-files byte for byte by SHA-256. The current pointer is linked last.
-Keep the backup at its original path and unused until restore. Running
-jobs or editing the copy changes its inventory.
+The first command prints an `inventory_sha256`. Keep it apart from the
+backup and pass it when restoring. Without it the copy is checked only
+against itself, and the receipt says `"compared_with_expected": false`.
 
-The limit is 4096 entries and 256 MiB per investigation, including catalogs.
-The preflight reserves 2 GiB. Filesystems must support hard links.
-No live writers, symlinks within the tree or missing historical inputs
-are supported. The operation excludes the external capture root and other
-desktop state. It does not authenticate a source, migrate a live service
-or guarantee durability across a power failure. On error leave any
-partial destination unused. Verify the original and retry under a fresh
-name. Before retiring the source, open pinned cases and check reproduction
-from the restored path.
+The backup holds the `investigation/` tree: captures, maps, annotations,
+ledgers, snapshots, replay jobs and results, pins and cases. It leaves out
+what the workspace rebuilds from them: the search catalogs, published
+session views and unfinished replay work. It also leaves out the external
+capture root and the desktop's own analysis jobs.
+
+Before copying, the command checks every record that carries a digest and
+everything a snapshot or active pin depends on. If anything is damaged or
+missing it copies nothing. It exits with `evidence_damaged`, the `total`
+and up to 50 `items`, each naming the record and what is wrong with it.
+After copying it compares every file by SHA-256, rebuilds the catalogs at the
+new path and compares each snapshot's projection. The copy becomes a
+workspace only when its `current` file is linked at the end.
+
+The command needs free space for about twice the copied bytes, and fails
+with `disk_space` and the exact figure if there is less. Filesystems must
+support hard links. Leave a backup unopened until you restore it, because
+running a job changes its inventory. A backup proves neither who produced the
+evidence nor that it survives a power failure. Before you retire the
+source, open the pinned cases from the restored path.
+
+## Recover from an interrupted run
+
+One process owns a workspace at a time, through the `.owner.lock` file in
+the workspace directory. Ctrl+C, SIGTERM and a closed terminal release it.
+A killed process or a power failure leaves it behind.
+
+The next command then stops with `workspace_busy`. The message names the
+file, the process ID that wrote it and whether that process is still running.
+Once you are sure no process on this or another machine uses the
+workspace, delete the file and retry. Nothing else needs repair: a reader
+sees only committed revisions.
+
+An interrupted backup or restore leaves the source unchanged and an
+incomplete destination without a `current` file. Delete that destination,
+then repeat the command.

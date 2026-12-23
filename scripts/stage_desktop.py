@@ -1,8 +1,10 @@
 """Stage or check a relocatable, local-only investigation directory."""
 
+import argparse
 import hashlib
 import os
 import platform
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,15 +26,6 @@ def sources(root, binary, *, windows=os.name == "nt"):
         if windows:
             name += ".exe"
         yield "bin/" + name, binary / name
-    for name in (
-        "__init__",
-        "demo",
-        "fixture_builder",
-        "portable_migration",
-        "backup_workspace",
-        "stage_desktop",
-    ):
-        yield f"scripts/{name}.py", root / "scripts" / (name + ".py")
     tracked = subprocess.check_output(
         ["git", "ls-files", "-z", "--", "tools", "docs/schemas", "desktop/web"],
         cwd=root,
@@ -108,7 +101,8 @@ def stage(root, binary, destination):
 
 
 def main():
-    parser = demo.common_parser(__doc__)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bin", type=Path, default=demo.ROOT / "target/release")
     parser.add_argument("directory", type=Path)
     parser.add_argument("--verify", metavar="MANIFEST_SHA256")
     args = parser.parse_args()
@@ -116,9 +110,8 @@ def main():
         if args.verify is not None:
             receipt = verify(args.directory, args.verify)
         else:
-            demo.preflight(
-                args.bin, args.directory.parent, args.external_bytes, reserve=MAX_BYTES + 8 * MIB
-            )
+            free = shutil.disk_usage(args.directory.parent).free
+            require(free > MAX_BYTES + 8 * MIB, "disk_space", args.directory)
             receipt = stage(demo.ROOT, args.bin, args.directory)
     except Problem as error:
         print(canonical(error.as_dict()).decode(), file=sys.stderr)

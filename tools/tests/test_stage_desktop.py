@@ -59,13 +59,12 @@ class DesktopStage(unittest.TestCase):
                     [sys.executable, "-EBS", "-m", module, *args],
                     cwd=moved,
                     env={"HOME": str(home), "PATH": "/usr/bin:/bin", "TMPDIR": folder},
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
                     check=True,
                     timeout=40,
                 ).stdout
 
             run("tools.desktop.server", "--help")
-            run("scripts.backup_workspace", "--help")
 
             def call(op, **request):
                 return json.loads(
@@ -94,6 +93,10 @@ class DesktopStage(unittest.TestCase):
             self.assertEqual(
                 call("verify-job", snapshot=snapshot, key=job["key"])["reproduction"], "reproduced"
             )
+            copied = json.loads(
+                run("tools.desktop.backup", root / "ws", root / "copy", "--bin-dir", "bin")
+            )
+            self.assertEqual(copied["current_snapshot"], snapshot)
             self.assertEqual(stage_desktop.verify(moved, pin), receipt)
             script = moved / "desktop/web/app.js"
             script.write_bytes(script.read_bytes() + b" ")
