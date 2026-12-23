@@ -9,7 +9,7 @@ from pathlib import Path
 from ..resources import publish_state
 from ..storage import census
 from . import retention
-from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal, sync
+from .common import Problem, canonical, checked, digest, document_limit, read, seal, sync
 
 SCHEMA = "pcap-evidence.analysis-manifest.v1"
 MANIFEST = "analysis-manifest.json"
@@ -64,7 +64,7 @@ def _inventory(directory, *, sealed):
     for name in sorted(names):
         path = directory / name
         size = tree.files[path]
-        _require(0 < size <= MAX_DOC)
+        _require(0 < size <= document_limit(name))
         with path.open("rb" if sealed else "r+b") as stream:
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
             if not sealed:

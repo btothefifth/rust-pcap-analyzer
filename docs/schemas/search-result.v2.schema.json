@@ -10,9 +10,11 @@
     "manifest",
     "query",
     "mode",
+    "relation",
     "narrowed_by_port_rule",
     "sessions",
     "exhausted",
+    "missing_members",
     "counts",
     "coverage",
     "reasons",
@@ -42,6 +44,9 @@
         "available",
         "complete"
       ]
+    },
+    "relation": {
+      "enum": ["items", "exchanges"]
     },
     "narrowed_by_port_rule": {
       "type": "boolean"
@@ -73,6 +78,20 @@
         ]
       },
       "maxItems": 5
+    },
+    "missing_members": {
+      "description": "Members of a selected chain that were never imported.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "member"],
+        "properties": {
+          "input": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "member": {"type": "integer", "minimum": 1}
+        }
+      },
+      "maxItems": 4096
     },
     "counts": {
       "type": "object",
@@ -149,7 +168,7 @@
         ],
         "properties": {
           "schema": {
-            "const": "pcap-evidence.transaction-row.v1"
+            "enum": ["pcap-evidence.transaction-row.v1", "pcap-evidence.modbus-exchange.v1"]
           }
         }
       },

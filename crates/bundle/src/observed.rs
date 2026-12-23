@@ -51,18 +51,20 @@ pub(super) struct Layer {
     pub ranges: Vec<Range>,
     // Index packet starts to find every duplicate of a selected field.
     pub by_packet: BTreeMap<(u64, usize), usize>,
+    pub frames: BTreeMap<Digest, u64>,
 }
 impl Layer {
     pub(super) fn new() -> Self {
         Self {
             ranges: vec![],
             by_packet: BTreeMap::new(),
+            frames: BTreeMap::new(),
         }
     }
 
     fn add(&mut self, range: Range) -> Result<()> {
-        if self.ranges.len() >= 4096 {
-            return Err(Error::limit("references_per_request"));
+        if self.ranges.len() >= MAX_FLOW_RANGES {
+            return Err(Error::limit("flow_ranges"));
         }
         self.ranges.push(range);
         Ok(())
@@ -86,8 +88,8 @@ impl Layer {
         for item in input.iter().filter(|p| p.direction == dir) {
             let base = sequence_delta(item.seq, origin)?;
             for span in item.bytes.spans() {
-                if parts.len() >= 16384 {
-                    return Err(Error::limit("input_references_per_request"));
+                if parts.len() >= MAX_FLOW_RANGES {
+                    return Err(Error::limit("flow_ranges"));
                 }
                 let at = base + span.start as i64;
                 let data = &item.bytes.data()[span.start..span.end];
@@ -144,6 +146,7 @@ impl Layer {
                             let offset = p.position(start);
                             let id = book.span(p.packet, offset, length)?;
                             self.by_packet.insert((p.packet, offset), self.ranges.len());
+                            self.frames.insert(id, p.packet);
                             witnesses.push(id);
                         }
                         self.add(Range {
@@ -179,6 +182,25 @@ impl Layer {
             }
         }
         Ok(())
+    }
+
+    /// Ranges which hold any byte of a message, whatever their status.
+    pub(super) fn touched(&self, bytes: &EvidenceBytes) -> BTreeSet<usize> {
+        let mut result = BTreeSet::new();
+        for span in bytes.spans() {
+            let frame = span.packet.frame;
+            let stop = span.packet_start + (span.end - span.start);
+            let head = self
+                .by_packet
+                .range((frame, 0)..=(frame, span.packet_start))
+                .next_back()
+                .filter(|(&(_, at), &i)| span.packet_start - at < self.ranges[i].length);
+            let rest = self
+                .by_packet
+                .range((frame, span.packet_start)..(frame, stop));
+            result.extend(head.into_iter().chain(rest).map(|(_, &i)| i));
+        }
+        result
     }
 
     pub(super) fn field(&self, book: &mut Book<'_>, bytes: &EvidenceBytes) -> Result<Vec<Digest>> {

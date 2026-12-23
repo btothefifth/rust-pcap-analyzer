@@ -19,6 +19,7 @@ from ..investigation.common import (
     confined,
     digest,
     need,
+    parse,
     sync,
 )
 from .objects import MAX_FILES, EvidenceStore, sha, verify
@@ -199,7 +200,7 @@ class Generations:
             if cursor != expected:
                 raise conflict()
             if cursor:
-                prior = decode_json(raw.encode(), MAX_DOC)
+                prior = parse(raw.encode(), MAX_DOC)
                 verify(digest(prior) == old)
                 validate_inventory(prior)
                 check_lineage(prior, inventory)
@@ -279,7 +280,7 @@ class Generations:
         if not row or row[2] != self.store.provider:
             raise _unavailable()
         raw, identity, provider, parent, source, seal, retry_of = row
-        inventory = decode_json(raw.encode(), MAX_DOC)
+        inventory = parse(raw.encode(), MAX_DOC)
         validate_inventory(inventory)
         expected = _generation(
             inventory["schema"], self.ws, parent, source, identity, provider, retry_of

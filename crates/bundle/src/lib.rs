@@ -6,6 +6,7 @@ pub mod model;
 mod observed;
 mod overlay;
 pub mod reference;
+mod scope;
 mod source;
 pub mod verify;
 pub use build::{capture, mapped_capture, mapped_replay, replay};
@@ -31,8 +32,10 @@ fn ids(values: &[Digest]) -> J {
     J::array(values.iter().map(|d| J::string(name(d))))
 }
 pub const MAX_BYTES: usize = 64 << 20;
-pub const MAX_OUTPUT: usize = 16 << 20;
+pub const MAX_OUTPUT: usize = 64 << 20;
 pub const MAX_REQUEST: usize = 1 << 20;
+/// Stream ranges and witnesses swept for one flow. A bundle keeps a few.
+const MAX_FLOW_RANGES: usize = 1 << 18;
 pub const PRODUCER: &str = "pcap-evidence-bundle";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -100,12 +103,31 @@ struct Book<'a> {
     locations: BTreeMap<Digest, (u64, usize)>,
     used: BTreeSet<u64>,
     profile: Digest,
+    limit: (usize, &'static str),
 }
-impl Book<'_> {
+impl<'a> Book<'a> {
+    fn new(packets: &'a [source::Packet<'a>], limit: (usize, &'static str)) -> Self {
+        Self {
+            packets,
+            refs: BTreeMap::new(),
+            locations: BTreeMap::new(),
+            used: BTreeSet::new(),
+            profile: hash(b"snapshot-transaction-scope-v2"),
+            limit,
+        }
+    }
+    /// Carry a witness over from the sweep of the entire flow.
+    fn adopt(&mut self, flow: &Book<'_>, id: &Digest) -> Result<()> {
+        let at = flow.locations[id];
+        self.insert(flow.refs[id].clone())?;
+        self.locations.insert(*id, at);
+        self.used.insert(at.0);
+        Ok(())
+    }
     fn insert(&mut self, r: Reference) -> Result<Digest> {
         let id = r.digest()?;
-        if self.refs.insert(id, r).is_none() && self.refs.len() > 4096 {
-            return Err(Error::limit("references_per_request"));
+        if self.refs.insert(id, r).is_none() && self.refs.len() > self.limit.0 {
+            return Err(Error::limit(self.limit.1));
         }
         Ok(id)
     }

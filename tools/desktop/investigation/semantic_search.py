@@ -5,11 +5,31 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
-from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
+from .common import (
+    MAX_DOC,
+    MAX_RESULT,
+    RESULT_PEAK,
+    Problem,
+    canonical,
+    check_cancel,
+    checked,
+    digest,
+)
 from .common import need as _need
 
-DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=64 << 20, time_ms=60000)
-MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, replay_bytes=256 << 20, time_ms=120000)
+DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=MAX_RESULT, time_ms=60000)
+MAXIMUM = dict(
+    candidates=4096, rows=16384, replay_jobs=512, replay_bytes=2 * MAX_RESULT, time_ms=120000
+)
+# The session is intact but larger than one replay may be.
+_LIMITED = (
+    "document_bytes",
+    "document_structure",
+    "limit_exceeded",
+    "native_timeout",
+    "job_time_budget",
+    "job_byte_budget",
+)
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
 
 
@@ -26,6 +46,17 @@ def sessions(data):
             if len(result) > views.MAX_ROWS:
                 raise Problem("view_limit", "sessions", "reduce_input")
     return result
+
+
+def missing_members(inputs, selector):
+    """Rotated files a chain declares but the workspace lacks. No session can report these."""
+    return [
+        dict(input=key, member=int(row["member"]))
+        for key, data in sorted(inputs.items())
+        if selector.get("input", key) == key and data["projection"] is not None
+        for row in data["projection"]["members"]
+        if row["status"] == "gap"
+    ]
 
 
 def candidates(inputs, selector):
@@ -72,6 +103,13 @@ def candidates(inputs, selector):
                 if len(result) > views.MAX_ROWS:
                     raise Problem("view_limit", "candidates", "reduce_input")
     return sorted(result)
+
+
+def peak(request):
+    """Room for the results a complete search may retain and the one it is building."""
+    limits = request.get("limits")
+    n = limits.get("replay_bytes") if isinstance(limits, dict) else None
+    return RESULT_PEAK + (n if type(n) is int and n >= 0 else DEFAULTS["replay_bytes"])
 
 
 class Budget:
@@ -132,10 +170,12 @@ def project(service, tx, job, data, budget, complete):
             reason = result.get("error")
             if reason == "job_time_budget" and not budget.within_time():
                 return "pending", None, None
-            if reason == "job_byte_budget":
+            if reason == "job_byte_budget" and limits["max_bytes"] < job["limits"]["max_bytes"]:
                 budget.exhausted.add("replay_bytes")
                 return "pending", None, None
-            if reason not in ("source_quarantined", "member_missing"):
+            if reason in _LIMITED:
+                reason = "replay_limit"
+            elif reason not in ("source_quarantined", "member_missing"):
                 reason = "replay_failed"
             return "unavailable", None, reason
         manifest = service.jobs.load(job)
@@ -150,11 +190,11 @@ def project(service, tx, job, data, budget, complete):
     return "projected", projection, None
 
 
-def _match(projection, match):
+def _match(projection, match, relation):
     models = {item["row_id"]: item for item in projection["maps"]}
     hits = []
     unknown = 0
-    for row in projection["rows"]:
+    for row in projection["rows" if relation == "items" else "exchanges"]:
         interpretation = models.get(row["id"])
         outcome = match(row, interpretation)
         if outcome is True:
@@ -224,6 +264,7 @@ def search(workspace, request, *, read_only=False):
             "page_size",
             "cursor",
             "include_quality",
+            "relation",
         },
         "query",
     )
@@ -236,13 +277,18 @@ def search(workspace, request, *, read_only=False):
     pin = checked(request["snapshot"])
     selector = request.get("selector", {})
     where = request.get("where", {})
-    match = predicate.compile_query(where)
-    query = digest(dict(selector=selector, where=where, mode=mode, limits=budget.left))
+    relation = request.get("relation", "items")
+    _need(relation in ("items", "exchanges"), "relation")
+    match = predicate.compile_query(where, relation)
+    query = digest(
+        dict(selector=selector, where=where, mode=mode, limits=budget.left, relation=relation)
+    )
     repo = workspace.repo
     snapshot, inputs = repo.open_snapshot(repo.load(), pin)
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     selected = candidates(inputs, selector)
+    gaps = missing_members(inputs, selector)
     if read_only:
         workspace = SimpleNamespace(
             repo=repo, native=workspace.native, replays=replay.Replay(workspace, read_only=True)
@@ -271,7 +317,9 @@ def search(workspace, request, *, read_only=False):
                     status, projection, reason = project(
                         workspace.replays, tx, job, data, budget, mode == "complete"
                     )
-            found, unknown = _match(projection, match) if projection is not None else ([], 0)
+            found, unknown = (
+                _match(projection, match, relation) if projection is not None else ([], 0)
+            )
             for hit in found:
                 if budget.charge("rows"):
                     hits.append(hit)
@@ -306,10 +354,12 @@ def search(workspace, request, *, read_only=False):
             manifest=manifest,
             query=query,
             mode=mode,
+            relation=relation,
             narrowed_by_port_rule="port" in selector,
             sessions=details,
             exhausted=exhausted,
-            **predicate.summary(details, exhausted=bool(exhausted)),
+            missing_members=gaps,
+            **predicate.summary(details, exhausted=bool(exhausted), gaps=bool(gaps)),
             **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality

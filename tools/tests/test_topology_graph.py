@@ -27,7 +27,7 @@ class NativeGraph(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         engine = binary("pcap-history")
         self.workspace = Workspace(
-            self.root / "workspace", fixture.ROOT, engine.parent, max_bytes=224 << 20
+            self.root / "workspace", fixture.ROOT, engine.parent, max_bytes=320 << 20
         )
         self.call = self.workspace.call
         self.call("init", {})

@@ -13,7 +13,7 @@ from . import (
     topology,
     topology_graph,
 )
-from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, checked
+from .common import MAX_DOC, MAX_RESULT, Problem, canonical, check_cancel, checked
 
 MAX_SESSIONS = 64
 MAX_PAGE = 200
@@ -26,7 +26,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         timeline._limit("sessions", MAX_SESSIONS)
     service = workspace.replays
     deadline = time.monotonic_ns() + 60_000_000_000
-    remaining = 8 * MAX_BYTES
+    remaining = MAX_RESULT
     jobs = []
     for session, name, _ in selected:
         check_cancel(workspace.native.flag)
@@ -36,7 +36,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         if millis <= 0:
             timeline._limit("replay_ms", 60000)
         if remaining <= 0:
-            timeline._limit("replay_bytes", 8 * MAX_BYTES)
+            timeline._limit("replay_bytes", MAX_RESULT)
         limits["timeout_ms"] = min(millis, limits["timeout_ms"])
         limits["max_bytes"] = min(remaining, limits["max_bytes"])
         state = service.jobs.run(job, limits=limits)
@@ -45,7 +45,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         manifest = service.jobs.load(job)
         remaining -= job_store.manifest_size(manifest)
         if remaining < 0:
-            timeline._limit("replay_bytes", 8 * MAX_BYTES)
+            timeline._limit("replay_bytes", MAX_RESULT)
         jobs.append((name, job))
     return jobs
 

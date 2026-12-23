@@ -7,11 +7,10 @@ from collections import Counter, defaultdict
 from ipaddress import ip_address
 
 from tools import arkime, zeek_scope
-from tools.research.contract import decode_json
 from tools.saved_logs import saved_log
 
 from . import semantic_search, views
-from .common import MAX_DOC, Problem, canonical, confined, digest, need
+from .common import MAX_DOC, Problem, canonical, confined, digest, need, parse
 from .interop import link, publish
 
 OBSERVATION = "pcap-evidence.external-observation.v1"
@@ -369,5 +368,5 @@ def ingest(workspace, inputs, request, limits):
     )
     body = canonical(result)
     limits.check("output_bytes", len(body))
-    decode_json(body, MAX_DOC)
+    parse(body, MAX_DOC)
     return dict(result, **publish(workspace, "observations", ".json", body, limits))

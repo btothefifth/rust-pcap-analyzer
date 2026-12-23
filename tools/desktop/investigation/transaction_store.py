@@ -4,14 +4,13 @@ import sqlite3
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
-from tools.research.contract import decode_json
-
 from . import job_key, predicate
-from .common import MAX_DOC, Problem, canonical, checked, digest
+from .common import MAX_REPLAY, Problem, canonical, checked, digest, parse
+from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
 
 SCHEMA = "pcap-evidence.transaction-projection-manifest.v1"
-MAX_BYTES = 64 << 20
+MAX_BYTES = 256 << 20
 MAX_SESSIONS = 16384
 MAX_VIEWS = 8
 
@@ -36,6 +35,12 @@ CREATE TABLE IF NOT EXISTS wire(
     FOREIGN KEY(view_id, analysis_key) REFERENCES coverage
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS wire_items ON wire(view_id, analysis_key, operation, address, value);
+CREATE TABLE IF NOT EXISTS exchanges(
+    view_id TEXT, analysis_key TEXT, position INTEGER NOT NULL, id TEXT,
+    source_function INTEGER NOT NULL, outcome TEXT NOT NULL, document BLOB NOT NULL,
+    PRIMARY KEY(view_id, analysis_key, id), UNIQUE(view_id, analysis_key, position),
+    FOREIGN KEY(view_id, analysis_key) REFERENCES coverage
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS interpretations(
     view_id TEXT, analysis_key TEXT, position INTEGER NOT NULL, row_id TEXT,
     version TEXT, document BLOB NOT NULL,
@@ -54,14 +59,14 @@ def _require(ok):
         raise _invalid()
 
 
-def _bound(size, limit=MAX_DOC):
+def _bound(size, limit=MAX_REPLAY):
     if size > limit:
         raise Problem("view_limit", "search.v1", "reduce_input")
 
 
 def _document(raw):
     try:
-        value = decode_json(raw, MAX_DOC)
+        value = parse(raw, MAX_REPLAY)
         _require(isinstance(value, dict) and canonical(value) == raw)
         return value
     except Problem:
@@ -81,13 +86,20 @@ def _wire(row):
     return checked(row["id"]), row["operation"], row["address"], row["value"]
 
 
+def _exchange(row):
+    _require(type(row["source_function"]) is int and isinstance(row["outcome"], str))
+    return checked(row["id"]), row["source_function"], row["outcome"]
+
+
 def _model(item):
     return checked(item["row_id"]), item["version"] or ""
 
 
 def _content(projection, coverage):
     # Per-query counts and time filtering do not identify a physical projection.
-    return digest(dict(rows=projection["rows"], maps=projection["maps"], coverage=coverage))
+    return digest(
+        dict({k: projection[k] for k in ("rows", "exchanges", "maps")}, coverage=coverage)
+    )
 
 
 class Store:
@@ -109,7 +121,7 @@ class Store:
         others = db.execute(
             "SELECT view_id FROM manifests WHERE view_id != ? ORDER BY rowid DESC", (self.view,)
         ).fetchall()
-        for table in ("interpretations", "wire", "coverage", "manifests"):
+        for table in ("interpretations", "wire", "exchanges", "coverage", "manifests"):
             db.executemany(f"DELETE FROM {table} WHERE view_id=?", others[keep:])
 
     @contextmanager
@@ -118,7 +130,7 @@ class Store:
             raise _invalid()
         try:
             with closing(sqlite3.connect(self.path, timeout=1, isolation_level=None)) as db:
-                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_DOC + (1 << 16))
+                db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_REPLAY + (1 << 16))
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("PRAGMA foreign_keys=ON")
                 db.execute("PRAGMA synchronous=FULL")
@@ -244,6 +256,11 @@ class _Batch:
                     "WHERE view_id=? AND analysis_key=? ORDER BY position",
                     _wire,
                 ),
+                exchanges=read(
+                    "SELECT position,id,source_function,outcome,document FROM exchanges "
+                    "WHERE view_id=? AND analysis_key=? ORDER BY position",
+                    _exchange,
+                ),
                 maps=read(
                     "SELECT position,row_id,version,document FROM interpretations "
                     "WHERE view_id=? AND analysis_key=? ORDER BY position",
@@ -310,14 +327,25 @@ class _Batch:
                 _content(projection, neutral),
             ),
         )
-        for i, row in enumerate(projection["rows"]):
+
+        def bind(row, schema):
             _require(
-                row["schema"] == ROW_SCHEMA
+                row["schema"] == schema
                 and row["analysis_key"] == job["key"]
                 and row["session"] == session
                 and all(row[k] == entry[k] for k in ("epoch", "capture_point", "revision"))
             )
-            raw = canonical(row)
+            return canonical(row)
+
+        for i, row in enumerate(projection["exchanges"]):
+            raw = bind(row, EXCHANGE)
+            total += len(raw)
+            _bound(total)
+            self.db.execute(
+                "INSERT INTO exchanges VALUES (?,?,?,?,?,?,?)", (*pair, i, *_exchange(row), raw)
+            )
+        for i, row in enumerate(projection["rows"]):
+            raw = bind(row, ROW_SCHEMA)
             total += len(raw)
             _bound(total)
             self.db.execute(

@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import case_writer, casefile, closure, derivations, records
+from . import case_writer, casefile, closure, derivations, drilldown, records
 from .casefile import checksum, document, require
 from .common import Problem, canonical, digest
 from .repository import file_hash
@@ -33,7 +33,7 @@ def _reproduce(call, root, files, indexes, identity, point, bundle, replay, *, a
             model.write_bytes(files["model.json"])
         pin = bundle["snapshot_sha256"]
         try:
-            fresh = case_writer.replay(call, out, pin)
+            fresh = drilldown.replay(call, out, pin)
             candidates = case_writer.build(call, out, pin, paths, model, point=point)
         except Problem as error:
             if error.action != "replace_member":

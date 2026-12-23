@@ -1,0 +1,512 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.modbus-exchange.v1",
+  "title": "One Modbus request with its response, v1",
+  "$comment": "Every request yields one entry, whatever its function. A response yields its own entry only when no request pairs with it. Functions are reported without the exception bit. Read and write hold the first address and the quantity named by the request. Frames are decimal strings and first_frame refers to export order. An answered write reports what the device said, not what it did.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "capture_point",
+    "epoch",
+    "revision",
+    "session",
+    "analysis_key",
+    "scope",
+    "flow",
+    "transaction",
+    "message",
+    "role",
+    "transaction_id",
+    "operation",
+    "source_function",
+    "space",
+    "client",
+    "server",
+    "unit_id",
+    "outcome",
+    "exception_code",
+    "read",
+    "write",
+    "first_frame",
+    "request_time_ns",
+    "request_clock",
+    "response_time_ns",
+    "response_clock",
+    "request_reference",
+    "response_reference",
+    "pairing_status",
+    "pairing_reason",
+    "pairing_reference",
+    "unit_reference",
+    "function_reference",
+    "bundle_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.modbus-exchange.v1"
+    },
+    "id": {
+      "$ref": "#/$defs/hash"
+    },
+    "capture_point": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "$ref": "#/$defs/object"
+        }
+      ]
+    },
+    "epoch": {
+      "$ref": "#/$defs/hash"
+    },
+    "revision": {
+      "$ref": "#/$defs/positive"
+    },
+    "session": {
+      "$ref": "#/$defs/hash"
+    },
+    "analysis_key": {
+      "$ref": "#/$defs/hash"
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "flow": {
+      "$ref": "#/$defs/u32"
+    },
+    "transaction": {
+      "$ref": "#/$defs/u32"
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "application",
+        "message"
+      ],
+      "properties": {
+        "application": {
+          "$ref": "#/$defs/decimal"
+        },
+        "message": {
+          "$ref": "#/$defs/decimal"
+        }
+      }
+    },
+    "role": {
+      "enum": [
+        "request",
+        "response"
+      ]
+    },
+    "transaction_id": {
+      "$ref": "#/$defs/u16"
+    },
+    "operation": {
+      "enum": [
+        "read",
+        "write",
+        "read_write",
+        "other"
+      ]
+    },
+    "source_function": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 127
+    },
+    "space": {
+      "enum": [
+        "holding_register",
+        "input_register",
+        "coil",
+        "discrete_input",
+        null
+      ]
+    },
+    "client": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "$ref": "#/$defs/u16"
+        }
+      }
+    },
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "$ref": "#/$defs/u16"
+        }
+      }
+    },
+    "unit_id": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 255
+    },
+    "outcome": {
+      "enum": [
+        "answered",
+        "exception",
+        "unanswered",
+        "no_response_expected",
+        "no_request",
+        "ambiguous",
+        "unresolved"
+      ]
+    },
+    "exception_code": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "read": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "quantity"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/u16"
+            },
+            "quantity": {
+              "$ref": "#/$defs/u16"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "write": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "start",
+            "quantity"
+          ],
+          "properties": {
+            "start": {
+              "$ref": "#/$defs/u16"
+            },
+            "quantity": {
+              "$ref": "#/$defs/u16"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "first_frame": {
+      "$ref": "#/$defs/positive"
+    },
+    "request_time_ns": {
+      "$ref": "#/$defs/time"
+    },
+    "request_clock": {
+      "$ref": "#/$defs/clock"
+    },
+    "response_time_ns": {
+      "$ref": "#/$defs/time"
+    },
+    "response_clock": {
+      "$ref": "#/$defs/clock"
+    },
+    "request_reference": {
+      "$ref": "#/$defs/optionalHash"
+    },
+    "response_reference": {
+      "$ref": "#/$defs/optionalHash"
+    },
+    "pairing_status": {
+      "enum": [
+        "paired",
+        "unpaired",
+        "ambiguous"
+      ]
+    },
+    "pairing_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pairing_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "unit_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "function_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "bundle_sha256": {
+      "$ref": "#/$defs/hash"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "role": {
+            "enum": [
+              "request"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "request_reference": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "response_reference": {
+            "$ref": "#/$defs/hash"
+          },
+          "request_reference": {
+            "type": "null"
+          },
+          "read": {
+            "type": "null"
+          },
+          "write": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "exception"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "exception_code": {
+            "type": "integer"
+          },
+          "response_reference": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "exception_code": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "answered"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pairing_status": {
+            "enum": [
+              "paired"
+            ]
+          },
+          "response_reference": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "optionalHash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "time": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "clock": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ticks",
+            "resolution_code",
+            "offset_seconds"
+          ],
+          "properties": {
+            "ticks": {
+              "$ref": "#/$defs/decimal"
+            },
+            "resolution_code": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "offset_seconds": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]{0,19})$"
+            }
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "interface",
+        "link_interface",
+        "vlans",
+        "tunnel_path"
+      ],
+      "properties": {
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_interface": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vlans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "key",
+        "version"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

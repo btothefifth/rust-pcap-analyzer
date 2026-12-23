@@ -15,7 +15,9 @@ from .investigation import case_operations, drilldown, replay, repository, snaps
 from .investigation.common import (
     MAX_BYTES,
     MAX_DOC,
+    MAX_RESULT,
     MIB,
+    RESULT_PEAK,
     Native,
     Problem,
     canonical,
@@ -231,7 +233,7 @@ class Workspace:
         if op in ("question", "question-preview"):
             from .investigation import question
 
-            with self.reserve(13 * MAX_BYTES):
+            with self.reserve(MAX_RESULT + RESULT_PEAK):
                 repo.prepare()
                 return question.operate(self, op, request)
         if op in ("correlate-sensors", "sensor-correlation", "delete-sensor-correlation"):
@@ -243,7 +245,8 @@ class Workspace:
         if op in ("timeline", "timeline-page", "timeline-point", "timeline-case"):
             from .investigation import timeline_service
 
-            with self.reserve(case_operations.PEAK if op == "timeline-case" else 13 * MAX_BYTES):
+            peak = case_operations.PEAK if op == "timeline-case" else MAX_RESULT + RESULT_PEAK
+            with self.reserve(peak):
                 repo.prepare()
                 return timeline_service.operate(self, op, request)
 
@@ -266,11 +269,11 @@ class Workspace:
         if op == "search-transactions":
             from .investigation import semantic_search
 
-            with self.reserve(13 * MAX_BYTES):
+            with self.reserve(semantic_search.peak(request)):
                 repo.prepare()
                 return semantic_search.search(self, request)
         if op in replay.OPERATIONS:
-            with self.reserve(5 * MAX_BYTES):
+            with self.reserve(RESULT_PEAK):
                 repo.prepare()
                 if self.replays is None:
                     self.replays = replay.Replay(self)

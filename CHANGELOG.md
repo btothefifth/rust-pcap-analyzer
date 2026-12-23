@@ -2,6 +2,14 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Transaction evidence now covers each transaction's own stream ranges and
+  nearby losses. Its size grows with the number of transactions, no longer
+  with their square, so a connection of about 2,500 polls can be replayed
+  where 100 failed before.
+- [Transaction search](docs/search/TRANSACTIONS.md) adds coil writes, the
+  outcome of each request and an `exchanges` relation covering every Modbus
+  function. A missing rotated file and messages of unknown role now make an
+  answer incomplete.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
   retaining PCAPNG, provisional events and a final replay receipt.
   Verify recordings with `python3 -m tools.product.live verify DIRECTORY`

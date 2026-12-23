@@ -44,17 +44,23 @@ same snapshot digest.
 The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
 [reference schema](../schemas/evidence-ref.v1.schema.json) describe four layers.
 
-1. Observations cover the candidate's TCP generation in each direction.
-   The builder compares bytes at every overlap and splits at changes of
-   agreement. Each alternative retains a packet reference. Gaps contain
+1. Observations cover the stream ranges that hold the candidate's own
+   messages, and any lost, conflicting or unframed range nearby that could
+   hide part of the exchange. The builder compares bytes at every overlap
+   and splits at changes of agreement. Each alternative retains a packet reference. Gaps contain
    no invented bytes. Adjacent sequence observations support the gap's
-   derivation. A snapped record attributed to the generation can mark a
+   derivation. Modbus bytes that belong to no message are reported in
+   bundles without a candidate, with the reason `no_framed_message`.
+   A snapped record attributed to the generation can mark a
    truncated unit. Its reference locates the retained packet, and its
    declared extent describes possible loss.
 2. Modbus and DNP3 reports supply the field ranges. The builder projects
    those ranges through their packet spans, with exact subranges even for
    retransmissions. Undecoded ranges have a reason instead of a value.
-3. Pairing is a candidate association. Read addresses depend on both the
+3. Pairing is a candidate association. The correlator considers the whole
+   connection, so the pairing derivation records how many ranges the flow
+   has (`flow_ranges`) and a digest over all of them
+   (`flow_ranges_sha256`), including those another bundle carries. Read addresses depend on both the
    paired request and the register ordinal. Write addresses depend on the
    request alone. An unverified boundary remains conditional. The presence
    of a write or an acknowledgment cannot establish a device effect.
@@ -90,7 +96,10 @@ allows depth 32, 4,096 references, 16,384 input edges, 16 simultaneous
 witnesses per range, 256 distinct derivations, 64 MiB of source reads and
 64 MiB of producer input. Shared dependencies are checked once. The builder
 accepts up to 65,536 packets in 64 MiB, the request up to 1 MiB and the
-rendered CLI output up to 16 MiB. Desktop responses have an 8 MiB ceiling.
+rendered CLI output up to 64 MiB. Output grows with the number of
+transactions, at roughly 26 KB each for single-register reads and about
+2.7 KB more for every further register. A direct desktop download of all
+bundles has an 8 MiB ceiling.
 The HTTP integration tests require Node and the debug native executable.
 
 ## Disclosure and citations

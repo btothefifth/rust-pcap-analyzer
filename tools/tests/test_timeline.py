@@ -57,7 +57,7 @@ def sample(ws, snapshot, name, data, session, folder, alternative=False):
     result = dict(
         job,
         export=export,
-        replay=case_writer.replay(ws.native, out, job["key"]),
+        replay=drilldown.replay(ws.native, out, job["key"]),
         bundles=case_writer.build(ws.native, out, job["key"], {0: index}, path),
     )
     return timeline.build(
@@ -360,7 +360,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "d185c1ef3819005871778aed9373e64337a650bbfc0f44c050258c990c728963"
+            digest(samples[1]), "aa16d563a275218ef40baaa400661274ed5b1fd77cd03ddbd6d97d62e785ac2c"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])

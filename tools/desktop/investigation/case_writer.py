@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from . import archive, casefile, closure, drilldown, records, snapshots, views
 from .casefile import checksum
-from .common import Problem, canonical, checked, confined, digest
+from .common import MAX_REPLAY, Problem, canonical, checked, confined, digest
 
 INDEX_LIMIT = 64 << 20
 
@@ -16,10 +16,6 @@ def _file(path, limit=archive.MAX_MEMBER):
     if len(data) > limit:
         raise Problem("archive_member_bytes", path.name, "reduce_input")
     return data
-
-
-def replay(call, out, pin):
-    return call("pcap-session", "replay-session", out, "--snapshot", pin, *drilldown.LIMITS)
 
 
 def export_indexes(data, manifest):
@@ -47,7 +43,10 @@ def build(call, out, pin, indexes, model=None, omit=False, point="local"):
         )
     if omit:
         flags.append("--omit-payload")
-    return call("pcap-bundle", "build", out, "--export", "--snapshot", pin, *flags)["bundles"]
+    result = call(
+        "pcap-bundle", "build", out, "--export", "--snapshot", pin, *flags, limit=MAX_REPLAY
+    )
+    return result["bundles"]
 
 
 def _finding(workspace, snapshot, data, choice, request, folder):
@@ -149,7 +148,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         files[f"records/{member}/{frame}"] = raw
     if mode == "self_contained":
         files["session.pcapng"] = _file(out / "session.pcapng")
-        files["replay.json"] = canonical(replay(workspace.native, out, pin))
+        files["replay.json"] = canonical(drilldown.replay(workspace.native, out, pin))
     extensions = {}
     if snapshot["analysis"]["annotation_revision"] != "0" and mode == "self_contained":
         from . import topology

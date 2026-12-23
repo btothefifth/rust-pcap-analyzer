@@ -8,9 +8,7 @@ import time
 from contextlib import contextmanager
 from urllib.parse import urlencode
 
-from tools.research.contract import decode_json
-
-from .common import MAX_DOC, Problem, canonical, checked, digest
+from .common import MAX_DOC, Problem, canonical, checked, digest, parse
 from .session_query import FIELDS, MAX_ROWS, NULLABLE, Atom
 from .session_sql import compile_sql
 
@@ -58,7 +56,7 @@ class Loopback:
         data = body if bulk else (b"" if body is None else canonical(body))
         headers = {"Content-Type": "application/x-ndjson" if bulk else "application/json"}
         status, _, raw = self.send(method, path, data, headers)
-        return status, decode_json(raw, MAX_DOC)
+        return status, parse(raw, MAX_DOC)
 
 
 def connect(provider, generation, port):

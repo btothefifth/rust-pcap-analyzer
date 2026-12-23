@@ -346,7 +346,7 @@ export function timelinePanel({request, current, openSession}) {
       const point = item.capture_point;
       return [item.input, (typeof point === 'string' ? point : point?.key ?? 'Capture') + ' · ' + item.input.slice(0, 12)];
     })]);
-    const space = control('space', 'Register space', [['', 'Both spaces'], ['holding_register', 'Holding'], ['input_register', 'Input']]);
+    const space = control('space', 'Register space', [['', 'All spaces'], ['holding_register', 'Holding'], ['input_register', 'Input'], ['coil', 'Coil']]);
     const address = control('address', 'Address · zero-based');
     const unit = control('unit', 'Unit ID');
     const fn = control('function', 'Function', [['', 'All functions'], ...[3, 4, 6, 16, 23].map(n => [n, 'FC' + n])]);

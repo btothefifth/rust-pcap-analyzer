@@ -4,7 +4,7 @@ import hashlib
 import struct
 
 from . import snapshots
-from .common import HEX, MAX_BYTES, MAX_MEMBERS, Problem, digest
+from .common import HEX, MAX_MEMBERS, MAX_RESULT, Problem, digest
 
 SCHEMA = "pcap-evidence.replay-job.v1"
 DOMAIN = b"pcap-evidence.replay-key.v1\0"
@@ -190,7 +190,7 @@ def envelope(
     except (KeyError, TypeError, AttributeError) as exc:
         raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot") from exc
     if limits is None:
-        limits = dict(max_bytes=MAX_BYTES, timeout_ms=30000)
+        limits = dict(max_bytes=MAX_RESULT, timeout_ms=30000)
     return dict(
         schema=SCHEMA,
         snapshot=digest(snapshot),

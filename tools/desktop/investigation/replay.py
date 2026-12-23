@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import case_writer, derivations, diff, drilldown, job_key, jobs, records, snapshots
-from .common import MAX_BYTES, Problem, checked, confined, digest, read, seal, sync
+from .common import MAX_RESULT, Problem, checked, confined, digest, read, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {
@@ -88,7 +88,7 @@ def _request(snapshot, datasets, request):
         raise Problem("invalid_request", "options", "check_request")
     job = job_key.envelope(snapshot, data, link["session"], **options)
     limits = job["limits"]
-    if limits["max_bytes"] > 4 * MAX_BYTES or limits["timeout_ms"] > 120000:
+    if limits["max_bytes"] > MAX_RESULT or limits["timeout_ms"] > 120000:
         raise Problem("invalid_request", "limits", "reduce_input")
     return job
 
@@ -149,7 +149,7 @@ class Replay:
                 native, data, options["session"], key, out, options=_options(options)
             )
             checkpoint("export")
-            result = case_writer.replay(native, out, key)
+            result = drilldown.replay(native, out, key)
             seal(stage / "replay.json", result)
             indexes = case_writer.export_indexes(data, export)
             bundles = case_writer.build(

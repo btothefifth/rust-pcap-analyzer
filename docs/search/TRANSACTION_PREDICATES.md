@@ -1,7 +1,8 @@
 # Modbus transaction predicates
 
-A structured filter tests **one register item** at a time. Conditions in
-one object must all hold for that item. This filter matches writes above
+A structured filter tests **one row** at a time. By default a row is one
+register or coil item. With `"relation": "exchanges"` it is one request and
+its response. Conditions in one object must all hold for that row. This filter matches writes above
 2500 at address 100 for unit 1 on a particular server and VLAN.
 
 ```json
@@ -28,9 +29,12 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 
 | Fields | Literal |
 | --- | --- |
-| `operation`, `space` | `read` or `write`, and `holding_register` or `input_register` |
+| `operation` | `read` or `write`. Exchanges also have `read_write` (FC23) and `other`. |
+| `space` | `holding_register`, `input_register` or `coil`. Exchanges also have `discrete_input`. |
+| `outcome` | `answered`, `exception`, `unanswered`, `no_response_expected`, `no_request`, `ambiguous` or `unresolved` |
 | `value`, `address`, `starting_address`, `transaction_id`, `server_port` | JSON integer from 0 through 65535. Addresses are zero-based. |
-| `unit_id`, `source_function` | JSON integer from 0 through 255 |
+| `unit_id`, `source_function`, `exception_code` | JSON integer from 0 through 255 |
+| `client`, `client_port` | IP address, and a JSON integer from 0 through 65535. Exchanges only. |
 | `member`, `ordinal`, `flow`, `transaction`, `section`, `interface`, `link_interface` | Unsigned 32-bit JSON integer |
 | `revision`, `frame`, `first_frame` | Positive decimal string. The first frame is in export order. |
 | `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds |
@@ -38,6 +42,18 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row |
 | `map_id`, `map_version`, `map_name`, `map_unit`, `map_status`, `map_reason`, `map_conversion` | Exact text in the attached interpretation |
 | `map_value` | A number or decimal or rational string, such as `"1/3"` |
+
+The fields `value`, `address`, `address_basis`, `starting_address`,
+`ordinal`, `member`, `frame` and every `map_` field describe one item.
+A search over exchanges refuses them.
+
+A coil item comes from a write (FC5 or FC15) and has the value 0 or 1.
+Reads of coils and discrete inputs, FC22 masks and all other functions
+appear as exchanges only.
+
+A write row repeats the request. Its `outcome` says whether the device
+answered, rejected it with `exception_code`, or was never seen to respond.
+`unresolved` means a gap or conflict leaves that open.
 
 `server` is a literal IP address. `vlan` matches a single VLAN tag exactly.
 Use `vlans` for the full ordered tag stack and `tunnel_path` for the ordered

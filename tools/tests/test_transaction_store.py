@@ -11,7 +11,13 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import job_key, predicate, snapshots, transaction_store
+from tools.desktop.investigation import (
+    job_key,
+    predicate,
+    snapshots,
+    transaction_rows,
+    transaction_store,
+)
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.investigation.transaction_store import Store
 from tools.schemas import validate
@@ -56,7 +62,21 @@ def items(view, data, session="first", *, empty=False, options=OPTIONS):
     entry = data["entry"]
     rows = []
     maps = []
+    exchanges = []
     if not empty:
+        exchanges.append(
+            dict(
+                schema=transaction_rows.EXCHANGE,
+                id=digest([job["key"], "exchange"]),
+                session=digest(session),
+                analysis_key=job["key"],
+                source_function=16,
+                outcome="answered",
+                epoch=entry["epoch"],
+                revision=entry["revision"],
+                capture_point=entry["capture_point"],
+            )
+        )
         for n in range(2):
             row = dict(
                 schema=transaction_store.ROW_SCHEMA,
@@ -80,7 +100,7 @@ def items(view, data, session="first", *, empty=False, options=OPTIONS):
             )
     undecoded = ["missing_capture_bytes"] if empty else []
     coverage = predicate.coverage(job, "projected", epoch=entry["epoch"], undecoded=undecoded)
-    return job, data, dict(rows=rows, maps=maps, undecoded=undecoded), coverage
+    return job, data, dict(rows=rows, exchanges=exchanges, maps=maps, undecoded=undecoded), coverage
 
 
 def example(root, reverse=False):
@@ -209,7 +229,7 @@ class TransactionStore(unittest.TestCase):
                 with store.batch() as tx:
                     tx.put(*items(view, self.data))
             with closing(sqlite3.connect(store.path)) as db:
-                for table in ("manifests", "coverage", "wire", "interpretations"):
+                for table in ("manifests", "coverage", "wire", "exchanges", "interpretations"):
                     self.assertEqual(
                         db.execute(f"SELECT count(DISTINCT view_id) FROM {table}").fetchone()[0], 2
                     )
@@ -265,6 +285,8 @@ class TransactionStore(unittest.TestCase):
             "UPDATE wire SET document=x'7b7d'",
             "DELETE FROM wire WHERE position=1",
             "DELETE FROM interpretations",
+            "DELETE FROM exchanges",
+            "UPDATE exchanges SET outcome='rejected'",
             "UPDATE coverage SET document=x'7b7d'",
             "DELETE FROM coverage",
             "DELETE FROM manifests",

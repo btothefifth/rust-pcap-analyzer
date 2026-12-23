@@ -8,6 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import timeline_fixture as fixture
 from tools.desktop.investigation import case_writer, drilldown, job_key, transaction_rows
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
@@ -17,8 +18,13 @@ from tools.tests.native import require_binary
 
 HERE = Path(__file__).resolve()
 SAMPLE = HERE.parent / "fixtures/schema_samples/transaction-row.v1.json"
-SCHEMA = HERE.parents[2] / "docs/schemas/transaction-row.v1.schema.json"
+SCHEMAS = HERE.parents[2] / "docs/schemas"
+SCHEMA = SCHEMAS / "transaction-row.v1.schema.json"
+EXCHANGE = HERE.parent / "fixtures/schema_samples/modbus-exchange.v1.json"
 CAPTURES = ROOT / "fixtures/semantics"
+
+
+EXCHANGES = Validator(json.loads((SCHEMAS / "modbus-exchange.v1.schema.json").read_bytes()))
 
 
 def committed(workspace, pin, row):
@@ -44,10 +50,11 @@ def sample(workspace, snapshot, data, session, folder):
     result = dict(
         job,
         export=export,
-        replay=case_writer.replay(native, folder, key),
+        replay=drilldown.replay(native, folder, key),
         bundles=case_writer.build(native, folder, key, {0: index}),
     )
-    return transaction_rows.build(result, data)["rows"][1]
+    projection = transaction_rows.build(result, data)
+    return projection["rows"][1], projection["exchanges"][0]
 
 
 class TransactionRowsTests(unittest.TestCase):
@@ -73,7 +80,10 @@ class TransactionRowsTests(unittest.TestCase):
 
     def test_sample_and_ordinal_address_proof(self):
         session = self.results["fc16"]["inputs"]["session"]
-        row = sample(self.ws, self.snapshot, self.data, session, self.root / "stable")
+        row, exchange = sample(self.ws, self.snapshot, self.data, session, self.root / "stable")
+        self.assertEqual(EXCHANGE.read_bytes(), canonical(exchange) + b"\n")
+        self.assertEqual(EXCHANGES.errors(exchange), [])
+        self.assertEqual(exchange["write"], dict(start=99, quantity=3))
         self.assertEqual(SAMPLE.read_bytes(), canonical(row) + b"\n")
         self.assertEqual(self.validator.errors(row), [])
         self.assertEqual((row["starting_address"], row["ordinal"], row["address"]), (99, 1, 100))
@@ -91,13 +101,14 @@ class TransactionRowsTests(unittest.TestCase):
     def test_service_summary_preserves_wire_and_interpretation_limits(self):
         for result in self.results.values():
             full = transaction_rows.build(result, self.data)
-            expected = {(digest(r["server"]), r["unit_id"]) for r in full["rows"]}
+            expected = {(digest(r["server"]), r["unit_id"]) for r in full["exchanges"]}
             summary = transaction_rows.service_units(result, self.data)
             self.assertCountEqual([(digest(r["server"]), r["unit_id"]) for r in summary], expected)
             self.assertTrue(all(set(r) == {"server", "unit_id"} for r in summary))
-            size = sum(len(canonical(r)) + 1 for r in full["rows"] + full["maps"])
+            charged = full["rows"] + full["exchanges"] + full["maps"]
+            size = sum(len(canonical(r)) + 1 for r in charged)
             if size:
-                with patch.object(transaction_rows, "MAX_DOC", size - 1):
+                with patch.object(transaction_rows, "MAX_REPLAY", size - 1):
                     with self.assertRaisesRegex(Problem, "view_limit"):
                         transaction_rows.service_units(result, self.data)
 
@@ -188,3 +199,118 @@ class TransactionRowsTests(unittest.TestCase):
         self.assertEqual(wire["request_time_ns"], speed["request_unix_ns"])
         self.assertEqual(wire["response_time_ns"], speed["response_unix_ns"])
         self.assertEqual(self.validator.errors(wire), [])
+
+
+class ExchangeTests(unittest.TestCase):
+    """Requests without a register value are the ones a value list cannot show."""
+
+    CASES = {
+        "read_coils": ("0100130025", "0105cd6bb20e1b"),
+        "read_inputs": ("0200c40016", "0203acdb35"),
+        "write_coil": ("050003ff00", "050003ff00"),
+        "clear_coil": ("0500040000", "0500040000"),
+        "write_coils": ("0f0013000a02cd01", "0f0013000a"),
+        "mask": ("16000400f20025", "16000400f20025"),
+        "rejected": ("0600640001", "8602"),
+        "rejected_read": ("0300640001", "8302"),
+        "unanswered": ("0600650007", ""),
+        "device_id": ("2b0e0100", ""),
+    }
+
+    @classmethod
+    def setUpClass(cls):
+        root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
+        source = root / "captures"
+        source.mkdir()
+        capture = fixture.Capture()
+        for name, (request, response) in cls.CASES.items():
+            capture.start(name)
+            capture.exchange(name, name, request, response, unit=len(capture.flows))
+            capture.end(name)
+        (source / "mixed.pcap").write_bytes(capture.raw)
+        cls.ws = Workspace(root / "ws", source, require_binary(cls(), "pcap-session").parent)
+        cls.ws.call("import", dict(path="mixed.pcap", capture_point="local"))
+        cls.pin = cls.ws.call("refresh", {})["snapshot"]
+        cls.exchanges = cls.search(relation="exchanges")
+        cls.rows = cls.search()
+
+    def runTest(self):
+        pass
+
+    @classmethod
+    def search(cls, **request):
+        return cls.ws.call(
+            "search-transactions", dict(snapshot=cls.pin, mode="complete", **request)
+        )
+
+    def named(self, result):
+        names = list(self.CASES)
+        found = {name: [] for name in names}
+        for row in result["rows"]:
+            found[names[row["unit_id"] - 1]].append(row)
+        return found
+
+    def test_each_request_yields_one_exchange(self):
+        found = self.named(self.exchanges)
+        self.assertEqual({k: len(v) for k, v in found.items()}, dict.fromkeys(self.CASES, 1))
+        for (row,) in found.values():
+            self.assertEqual(EXCHANGES.errors(row), [])
+            self.assertEqual(row["client"]["address"], "192.0.2.1")
+            self.assertEqual(row["server"], dict(address="192.0.2.2", port=502))
+
+        def show(name):
+            (row,) = found[name]
+            return tuple(
+                row[k]
+                for k in ("source_function", "operation", "space", "outcome", "exception_code")
+            )
+
+        self.assertEqual(show("read_coils"), (1, "read", "coil", "answered", None))
+        self.assertEqual(show("read_inputs"), (2, "read", "discrete_input", "answered", None))
+        self.assertEqual(show("mask"), (22, "write", "holding_register", "answered", None))
+        self.assertEqual(show("rejected"), (6, "write", "holding_register", "exception", 2))
+        self.assertEqual(show("rejected_read"), (3, "read", "holding_register", "exception", 2))
+        self.assertEqual(show("unanswered"), (6, "write", "holding_register", "unanswered", None))
+        self.assertEqual(show("device_id")[:3], (43, "other", None))
+        self.assertEqual(found["read_coils"][0]["read"], dict(start=19, quantity=37))
+        self.assertEqual(found["write_coils"][0]["write"], dict(start=19, quantity=10))
+        self.assertEqual(found["mask"][0]["write"], dict(start=4, quantity=1))
+        self.assertIsNone(found["write_coil"][0]["read"])
+
+    def test_written_coils_are_items_and_rejected_writes_say_so(self):
+        found = self.named(self.rows)
+        errors = Validator(json.loads(SCHEMA.read_bytes())).errors
+        for rows in found.values():
+            for row in rows:
+                self.assertEqual(errors(row), [])
+        coils = [(r["address"], r["value"], r["space"]) for r in found["write_coils"]]
+        bits = "1011001110"
+        self.assertEqual(coils, [(19 + i, int(b), "coil") for i, b in enumerate(bits)])
+        self.assertEqual([(r["address"], r["value"]) for r in found["write_coil"]], [(3, 1)])
+        self.assertEqual([(r["address"], r["value"]) for r in found["clear_coil"]], [(4, 0)])
+        self.assertEqual(found["rejected"][0]["outcome"], "exception")
+        self.assertEqual(found["unanswered"][0]["outcome"], "unanswered")
+        for name in ("read_coils", "read_inputs", "mask", "rejected_read", "device_id"):
+            self.assertEqual(found[name], [], name)
+
+    def test_exchange_predicates(self):
+        def units(**where):
+            result = self.search(relation="exchanges", where=where)
+            self.assertEqual(result["relation"], "exchanges")
+            return sorted(list(self.CASES)[r["unit_id"] - 1] for r in result["rows"])
+
+        self.assertEqual(units(outcome="exception"), ["rejected", "rejected_read"])
+        self.assertEqual(
+            units(operation="write", outcome="answered"),
+            ["clear_coil", "mask", "write_coil", "write_coils"],
+        )
+        self.assertEqual(units(source_function=43), ["device_id"])
+        self.assertEqual(units(client="192.0.2.9"), [])
+        for relation, where in (
+            ("exchanges", dict(value=1)),
+            ("exchanges", dict(map_name="x")),
+            ("items", dict(client="192.0.2.1")),
+            ("other", {}),
+        ):
+            with self.subTest(where=where), self.assertRaises(Problem):
+                self.search(relation=relation, where=where)

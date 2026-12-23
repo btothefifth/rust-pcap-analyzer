@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from tools.research.contract import decode_json
 
 from . import job_key, quality, question_claims, replay, semantic_search, topology, topology_graph
-from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, read
+from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, parse, read
 from .common import need as _need
 from .question_provider import ProviderUnavailable
 
@@ -117,7 +117,7 @@ class Fake:
 
     @staticmethod
     def complete(context):
-        doc = decode_json(context, MAX_DOC)
+        doc = parse(context, MAX_DOC)
         claims = [
             dict(kind="write", citation=r["citation"], asserted=r["write"]) for r in doc["evidence"]
         ]

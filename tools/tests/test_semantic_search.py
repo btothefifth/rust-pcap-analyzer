@@ -12,9 +12,11 @@ from tools.desktop.investigation import semantic_search as search
 from tools.desktop.investigation.common import Problem, digest, read
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
+from tools.tests.captures import Plant, Site
 from tools.tests.native import binary
 
 FIXTURES = ROOT / "fixtures/semantics"
+BOUNDARY = ROOT / "fixtures/rotated/boundary"
 
 
 class SemanticSearch(unittest.TestCase):
@@ -43,9 +45,11 @@ class SemanticSearch(unittest.TestCase):
     def test_scoped_writes_unknown_read_and_byte_witnesses(self):
         r = self.query("complete", where=self.where)
         self.assertEqual(r["coverage"], "incomplete")
-        self.assertEqual(r["counts"]["evaluated_with_undecoded_regions"], 2)
+        # The third session uses a port which does not identify its server.
+        self.assertEqual(r["counts"]["evaluated_with_undecoded_regions"], 3)
         self.assertEqual(r["counts"]["evaluated"], len(self.oracle["sessions"]))
-        self.assertTrue({"missing_capture_bytes", "conflicting_capture_bytes"} <= set(r["reasons"]))
+        reasons = {"missing_capture_bytes", "conflicting_capture_bytes", "message_role_unknown"}
+        self.assertTrue(reasons <= set(r["reasons"]))
         hits = []
         for row in r["rows"]:
             result = self.call("open-job", dict(snapshot=self.pin, key=row["analysis_key"]))
@@ -89,7 +93,7 @@ class SemanticSearch(unittest.TestCase):
         self.assertEqual(result["coverage"], "complete")
         for session in result["sessions"]:
             job = self.ws.replays.jobs.envelope(session["analysis_key"], self.pin)
-            self.assertEqual(job["limits"], dict(max_bytes=16 << 20, timeout_ms=30000))
+            self.assertEqual(job["limits"], dict(max_bytes=128 << 20, timeout_ms=30000))
 
     def test_projection_pages_rebuild_and_cursor_guards(self):
         selector = self.selector
@@ -245,6 +249,35 @@ class SemanticSearch(unittest.TestCase):
         ):
             self.assertEqual(old["rows"][0][field], mapped["rows"][0][field])
         self.assertEqual(mapped["rows"][0]["value"], 4660)
+
+    def test_a_missing_chain_member_leaves_every_answer_incomplete(self):
+        for name in ("chain.json", "1.pcap", "3.pcap"):
+            shutil.copyfile(BOUNDARY / name, self.sources / name)
+        ws = Workspace(self.root / "chain", self.sources, binary().parent)
+        name = ws.call("import", dict(path="chain.json", gaps=[2]))["input"]
+        pin = ws.call("refresh", {})["snapshot"]
+        result = ws.call("search-transactions", dict(snapshot=pin, mode="complete"))
+        self.assertEqual(result["missing_members"], [dict(input=name, member=2)])
+        self.assertEqual(result["coverage"], "incomplete")
+        self.assertIn("chain_member_missing", result["reasons"])
+        # A port which matches no session still cannot claim absence.
+        empty = dict(snapshot=pin, mode="complete", selector=dict(port=1))
+        result = ws.call("search-transactions", empty)
+        self.assertEqual((result["sessions"], result["coverage"]), ([], "incomplete"))
+
+    def test_a_busy_connection_is_searched_whole_or_reported_as_too_large(self):
+        plant = Plant().connect("poll")
+        for n in range(120):
+            plant.read("poll", 100, 2000 + n)
+        captures = {("poll.pcap", "local"): plant.close("poll")}
+        result = Site(self, captures).search(where=dict(value_ge=2000), page_size=200)
+        self.assertEqual(result["coverage"], "complete")
+        self.assertEqual([row["value"] for row in result["rows"]], list(range(2000, 2120)))
+        self.assertEqual({row["address"] for row in result["rows"]}, {100})
+        with patch.object(search.job_key, "MAX_RESULT", 1 << 20):
+            result = Site(self, captures).search()
+        self.assertEqual((result["coverage"], result["rows"]), ("incomplete", []))
+        self.assertEqual([s["reason"] for s in result["sessions"]], ["replay_limit"])
 
     def test_result_contract(self):
         from tools.schemas import Validator

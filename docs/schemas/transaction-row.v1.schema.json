@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.transaction-row.v1",
-  "title": "Observed Modbus register item, v1",
-  "$comment": "One request write or response read. Frames are decimal strings. first_frame refers to export order, member and frame to the original first value witness. An address with an ordinal has a separate starting field and derived address reference. Mapped interpretations join by id and stay outside this row.",
+  "title": "Observed Modbus register or coil item, v1",
+  "$comment": "One request write or response read. Frames are decimal strings. first_frame refers to export order, member and frame to the original first value witness. An address with an ordinal has a separate starting field and derived address reference. A written coil has value 0 or 1 and cites the starting address field directly. The outcome describes the response: an exception rejects the request, and an answer does not establish a device effect. Mapped interpretations join by id and stay outside this row.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -40,6 +40,8 @@
     "response_clock",
     "request_reference",
     "response_reference",
+    "outcome",
+    "exception_code",
     "pairing_status",
     "pairing_reason",
     "pairing_reference",
@@ -67,7 +69,7 @@
     "ordinal": {"$ref": "#/$defs/u32"},
     "transaction_id": {"$ref": "#/$defs/u16"},
     "operation": {"enum": ["write", "read"]},
-    "source_function": {"enum": [3, 4, 6, 16, 23]},
+    "source_function": {"enum": [3, 4, 5, 6, 15, 16, 23]},
     "server": {
       "type": "object",
       "additionalProperties": false,
@@ -90,7 +92,7 @@
     "first_frame": {"$ref": "#/$defs/positive"},
     "member": {"$ref": "#/$defs/u32"},
     "frame": {"$ref": "#/$defs/positive"},
-    "space": {"enum": ["holding_register", "input_register"]},
+    "space": {"enum": ["holding_register", "input_register", "coil"]},
     "value": {"$ref": "#/$defs/u16"},
     "value_reference": {"$ref": "#/$defs/hash"},
     "request_time_ns": {"$ref": "#/$defs/time"},
@@ -99,6 +101,18 @@
     "response_clock": {"$ref": "#/$defs/clock"},
     "request_reference": {"$ref": "#/$defs/optionalHash"},
     "response_reference": {"$ref": "#/$defs/optionalHash"},
+    "outcome": {
+      "enum": [
+        "answered",
+        "exception",
+        "unanswered",
+        "no_response_expected",
+        "no_request",
+        "ambiguous",
+        "unresolved"
+      ]
+    },
+    "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
     "pairing_status": {"enum": ["paired", "unpaired", "ambiguous"]},
     "pairing_reason": {"type": "string", "minLength": 1},
     "pairing_reference": {"$ref": "#/$defs/hash"},
@@ -111,7 +125,7 @@
       "if": {"properties": {"operation": {"enum": ["write"]}}},
       "then": {
         "properties": {
-          "source_function": {"enum": [6, 16, 23]},
+          "source_function": {"enum": [5, 6, 15, 16, 23]},
           "request_reference": {"$ref": "#/$defs/hash"},
           "address": {"$ref": "#/$defs/u16"},
           "address_basis": {"enum": ["direct_wire_field", "starting_address_plus_record_ordinal"]}
@@ -127,8 +141,22 @@
     },
     {
       "if": {"properties": {"source_function": {"enum": [4]}}},
-      "then": {"properties": {"space": {"enum": ["input_register"]}}},
-      "else": {"properties": {"space": {"enum": ["holding_register"]}}}
+      "then": {"properties": {"space": {"enum": ["input_register"]}}}
+    },
+    {
+      "if": {"properties": {"source_function": {"enum": [5, 15]}}},
+      "then": {
+        "properties": {"space": {"enum": ["coil"]}, "value": {"type": "integer", "minimum": 0, "maximum": 1}}
+      }
+    },
+    {
+      "if": {"properties": {"source_function": {"enum": [3, 6, 16, 23]}}},
+      "then": {"properties": {"space": {"enum": ["holding_register"]}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"enum": ["exception"]}}},
+      "then": {"properties": {"exception_code": {"type": "integer"}}},
+      "else": {"properties": {"exception_code": {"type": "null"}}}
     },
     {
       "if": {"properties": {"address": {"type": "null"}}},

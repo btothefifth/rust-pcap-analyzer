@@ -79,7 +79,7 @@ class Index:
             selected = next((m for m in items if m.link == query.link), None)
             if selected is None:
                 raise Problem("snapshot_mismatch", "link", "reopen_under_snapshot")
-            items = projections[selected.analysis_key, True][1] if selected.analysis_key else []
+            items = projections[selected.analysis_key, True][3] if selected.analysis_key else []
             page = items[query.offset : end]
         else:
             page = [item.detail() for item in items[query.offset : end]]

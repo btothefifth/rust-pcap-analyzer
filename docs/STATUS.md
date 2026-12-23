@@ -95,8 +95,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   extents. Verified live directory imports preserve interface counters per
   recording, separately from inferred loss.
 - **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
-  workspace can search read and write items with explicit coverage and open
-  the original evidence. External search parity is unverified.
+  workspace can search read and write items, or whole requests with their
+  outcome, with explicit coverage and open the original evidence. External
+  search parity is unverified.
 - **Local replay** ([jobs](product/replay-jobs.md)). Reuse a committed
   analysis when its inputs match and compare old and new interpretations
   against the same packet bytes.
@@ -428,6 +429,15 @@ arithmetic assumes independent chains and needs a parallel measurement.
 
 ## Not done
 
+- Replaying one Modbus connection holds about 2,500 single-register
+  transactions. Evidence costs roughly 26 KB per transaction and 2.7 KB per
+  extra register, and one result is limited to 64 MiB. A larger connection is
+  reported as `replay_limit` and contributes no rows. Building evidence only
+  for the transactions a query selects would remove the limit.
+- One lost TCP segment leaves every Modbus transaction of that connection
+  unpaired (`transport_discontinuity`), including those before the loss. Write
+  values and addresses survive. Read values lose their addresses and mapped
+  readings, and responses cannot be tied to requests.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with
