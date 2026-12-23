@@ -442,6 +442,10 @@ arithmetic assumes independent chains and needs a parallel measurement.
   unpaired (`transport_discontinuity`), including those before the loss. Write
   values and addresses survive. Read values lose their addresses and mapped
   readings, and responses cannot be tied to requests.
+- A Modbus client that reuses a transaction identifier within one connection
+  gets no pairs for it (`identifier_reuse`), even when each response arrived
+  before the next request. A client that always sends the same identifier has
+  no paired transactions at all.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with
