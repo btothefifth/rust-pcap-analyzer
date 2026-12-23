@@ -38,6 +38,28 @@ export function secondsText(ns) {
   }
 }
 
+// A time as UTC text with every recorded digit, and back again without rounding.
+export function utcText(ns) {
+  if (ns === null || ns === undefined) return 'Time unknown';
+  const n = BigInt(ns);
+  const rest = ((n % 1000000000n) + 1000000000n) % 1000000000n;
+  const date = new Date(Number((n - rest) / 1000000n));
+  if (Number.isNaN(date.getTime())) return timestamp(ns);
+  const fraction = rest ? '.' + rest.toString().padStart(9, '0').replace(/0+$/, '') : '';
+  return date.toISOString().slice(0, -5).replace('T', ' ') + fraction + ' UTC';
+}
+
+export function utcNs(text) {
+  const parts = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(:\d\d)?(?:\.(\d{1,9}))?)?(?: ?(?:UTC|Z))?$/i.exec(text.trim());
+  const [, day, minute = '00:00', second = ':00', fraction = ''] = parts ?? [];
+  const date = new Date(day + 'T' + minute + second + 'Z');
+  // Date moves 30 February into March. Refuse it instead.
+  if (!parts || Number.isNaN(date.getTime()) || !date.toISOString().startsWith(day)) {
+    throw Error('Enter times in UTC as YYYY-MM-DD HH:MM:SS, not "' + text.trim() + '".');
+  }
+  return String(BigInt(date.getTime()) * 1000000n + BigInt(fraction.padEnd(9, '0')));
+}
+
 // The rows of a `total`-row table to draw for a viewport, and the heights of the two spacers
 // that stand in for the rows above and below them.
 export function virtualRange(scroll, height, total, rowHeight = 36, overscan = 6) {

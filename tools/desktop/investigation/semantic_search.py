@@ -2,6 +2,7 @@
 
 import time
 from contextlib import nullcontext
+from ipaddress import ip_address
 from types import SimpleNamespace
 
 from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
@@ -48,12 +49,19 @@ def sessions(data):
     return result
 
 
+def _selected(inputs, selector):
+    for key, data in sorted(inputs.items()):
+        point = data["entry"]["capture_point"]
+        if selector.get("input", key) == key and selector.get("capture_point", point) == point:
+            yield key, data
+
+
 def missing_members(inputs, selector):
     """Rotated files a chain declares but the workspace lacks. No session can report these."""
     return [
         dict(input=key, member=int(row["member"]))
-        for key, data in sorted(inputs.items())
-        if selector.get("input", key) == key and data["projection"] is not None
+        for key, data in _selected(inputs, selector)
+        if data["projection"] is not None
         for row in data["projection"]["members"]
         if row["status"] == "gap"
     ]
@@ -62,15 +70,12 @@ def missing_members(inputs, selector):
 def candidates(inputs, selector):
     _need(
         isinstance(selector, dict)
-        and not selector.keys() - {"input", "sessions", "port", "time_ns", "scope", "tuple"},
+        and not selector.keys()
+        - {"input", "capture_point", "sessions", "address", "port", "time_ns", "scope", "tuple"},
         "selector",
     )
-    keys = sorted(inputs)
-    if "input" in selector:
-        key = checked(selector["input"])
-        if key not in inputs:
-            raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
-        keys = [key]
+    if "input" in selector and checked(selector["input"]) not in inputs:
+        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     chosen = None
     if "sessions" in selector:
         _need(isinstance(selector["sessions"], list), "sessions")
@@ -78,19 +83,24 @@ def candidates(inputs, selector):
     port = selector.get("port")
     if "port" in selector:
         _need(type(port) is int and 0 <= port <= 65535, "port")
+    address = str(ip_address(selector["address"])) if "address" in selector else None
     timed = views.Filters(dict(selector, transport="tcp"))
     untimed = views.Filters(
         {**{k: v for k, v in selector.items() if k != "time_ns"}, "transport": "tcp"}
     )
     result = []
-    for key in keys:
-        data = inputs[key]
+    for key, data in _selected(inputs, selector):
         for session, row in sessions(data).items():
             if chosen is not None and session not in chosen:
                 continue
             if port is not None and port not in (
                 row["initiator"]["port"],
                 row["responder"]["port"],
+            ):
+                continue
+            if address is not None and address not in (
+                row["initiator"]["address"],
+                row["responder"]["address"],
             ):
                 continue
             unknown = (
@@ -135,6 +145,24 @@ class Budget:
         return True
 
 
+def _reason(code):
+    if code in _LIMITED:
+        return "replay_limit"
+    return code if code in ("source_quarantined", "member_missing") else "replay_failed"
+
+
+def _refused(service, key):
+    """Why the last attempt failed for good. A budget set by one query is no such reason."""
+    try:
+        state = service.jobs.state(key)
+    except Problem:
+        return None
+    error = state.get("error")
+    if state["state"] != "failed" or error in ("job_time_budget", "job_byte_budget"):
+        return None
+    return _reason(error)
+
+
 def project(service, tx, job, data, budget, complete):
     key = job["key"]
     cached = tx.get(key)
@@ -154,6 +182,9 @@ def project(service, tx, job, data, budget, complete):
                 return "projected", cached, None
     if not current:
         if not complete:
+            refused = _refused(service, key)
+            if refused:
+                return "unavailable", None, refused
             stale = tx.stale(data, job["inputs"]["session"], key)
             return ("stale" if stale else "pending"), None, None
         if not budget.charge("replay_jobs"):
@@ -173,11 +204,7 @@ def project(service, tx, job, data, budget, complete):
             if reason == "job_byte_budget" and limits["max_bytes"] < job["limits"]["max_bytes"]:
                 budget.exhausted.add("replay_bytes")
                 return "pending", None, None
-            if reason in _LIMITED:
-                reason = "replay_limit"
-            elif reason not in ("source_quarantined", "member_missing"):
-                reason = "replay_failed"
-            return "unavailable", None, reason
+            return "unavailable", None, _reason(reason)
         manifest = service.jobs.load(job)
         size = job_store.manifest_size(manifest)
         if not budget.charge("replay_bytes", size):
@@ -204,8 +231,21 @@ def _match(projection, match, relation):
     return hits, unknown
 
 
-def _page(hits, limit, pin, manifest, query, cursor):
-    hits.sort(key=lambda item: transaction_rows.order(item[0]))
+def _by_time(row, sign=1):
+    """Rows without a time follow all others."""
+    time = row["request_time_ns"] or row["response_time_ns"]
+    return time is None, sign * int(time or 0), *transaction_rows.order(row)
+
+
+_ORDERS = {
+    "session": transaction_rows.order,
+    "time": _by_time,
+    "latest": lambda row: _by_time(row, -1),
+}
+
+
+def _page(hits, limit, pin, manifest, query, cursor, order):
+    hits.sort(key=lambda item: order(item[0]))
     start = 0
     if cursor is not None:
         _need(isinstance(cursor, dict), "cursor")
@@ -215,7 +255,7 @@ def _page(hits, limit, pin, manifest, query, cursor):
             raise Problem("cursor_projection_changed", "cursor", "restart_query")
         _need(cursor.get("query") == query, "cursor")
         for position, (row, _) in enumerate(hits, 1):
-            if canonical(transaction_rows.order(row)) == canonical(cursor.get("after")):
+            if row["id"] == cursor.get("after"):
                 start = position
                 break
         else:
@@ -223,14 +263,7 @@ def _page(hits, limit, pin, manifest, query, cursor):
     page = hits[start : start + limit]
     next_cursor = None
     if start + limit < len(hits):
-        import json
-
-        next_cursor = dict(
-            snapshot=pin,
-            manifest=manifest,
-            query=query,
-            after=json.loads(canonical(transaction_rows.order(page[-1][0]))),
-        )
+        next_cursor = dict(snapshot=pin, manifest=manifest, query=query, after=page[-1][0]["id"])
     return dict(
         rows=[r for r, _ in page],
         maps=[m for _, m in page if m is not None],
@@ -244,7 +277,8 @@ def _committed(workspace, data, job, manifests):
         manifest, result = workspace.replays.read_verified(job)
     except Problem as error:
         if error.code == "cache_entry_missing":
-            return "pending", None, None
+            refused = _refused(workspace.replays, job["key"])
+            return ("unavailable" if refused else "pending"), None, refused
         if error.code != "cache_entry_corrupt":
             raise
         return "unavailable", None, "replay_failed"
@@ -252,7 +286,8 @@ def _committed(workspace, data, job, manifests):
     return "projected", transaction_rows.build(result, data), None
 
 
-def search(workspace, request, *, read_only=False):
+def search(workspace, request, *, read_only=False, observe=None):
+    """`observe` sees every evaluated projection, so a caller can account for what `where` drops."""
     _need(
         not request.keys()
         - {
@@ -265,6 +300,7 @@ def search(workspace, request, *, read_only=False):
             "cursor",
             "include_quality",
             "relation",
+            "order",
         },
         "query",
     )
@@ -279,9 +315,18 @@ def search(workspace, request, *, read_only=False):
     where = request.get("where", {})
     relation = request.get("relation", "items")
     _need(relation in ("items", "exchanges"), "relation")
+    order = request.get("order", "session")
+    _need(order in ("session", "time", "latest"), "order")
     match = predicate.compile_query(where, relation)
     query = digest(
-        dict(selector=selector, where=where, mode=mode, limits=budget.left, relation=relation)
+        dict(
+            selector=selector,
+            where=where,
+            mode=mode,
+            limits=budget.left,
+            relation=relation,
+            order=order,
+        )
     )
     repo = workspace.repo
     snapshot, inputs = repo.open_snapshot(repo.load(), pin)
@@ -317,6 +362,8 @@ def search(workspace, request, *, read_only=False):
                     status, projection, reason = project(
                         workspace.replays, tx, job, data, budget, mode == "complete"
                     )
+            if observe and projection is not None:
+                observe(projection)
             found, unknown = (
                 _match(projection, match, relation) if projection is not None else ([], 0)
             )
@@ -360,7 +407,7 @@ def search(workspace, request, *, read_only=False):
             exhausted=exhausted,
             missing_members=gaps,
             **predicate.summary(details, exhausted=bool(exhausted), gaps=bool(gaps)),
-            **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
+            **_page(hits, limit, pin, page_manifest, query, request.get("cursor"), _ORDERS[order]),
         )
         from . import quality
 

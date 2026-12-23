@@ -35,6 +35,7 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `value`, `address`, `starting_address`, `transaction_id`, `server_port` | JSON integer from 0 through 65535. Addresses are zero-based. |
 | `unit_id`, `source_function`, `exception_code` | JSON integer from 0 through 255 |
 | `client`, `client_port` | IP address, and a JSON integer from 0 through 65535. Exchanges only. |
+| `covers` | JSON integer from 0 through 65535. Matches a request whose read or write range includes this address. Equality only. Exchanges only. |
 | `member`, `ordinal`, `flow`, `transaction`, `section`, `interface`, `link_interface` | Unsigned 32-bit JSON integer |
 | `revision`, `frame`, `first_frame` | Positive decimal string. The first frame is in export order. |
 | `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds |

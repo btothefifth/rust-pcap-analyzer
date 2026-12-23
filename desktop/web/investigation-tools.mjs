@@ -2,15 +2,15 @@ import {StaleResponse} from './state.mjs';
 import {button, el, facts, jsonPreview} from './ui.mjs';
 import {transactionPages} from './witnesses.mjs';
 
-const taskGrid = (...nodes) => el('div', {class: 'ws-grid'}, ...nodes);
-const taskLine = (...nodes) => el('div', {class: 'ws-actions'}, ...nodes);
-const taskHint = text => el('p', {class: 'tx-note'}, text);
-const taskDetails = (label, data) => el('details', {class: 'ws-detail'},
+export const taskGrid = (...nodes) => el('div', {class: 'ws-grid'}, ...nodes);
+export const taskLine = (...nodes) => el('div', {class: 'ws-actions'}, ...nodes);
+export const taskHint = text => el('p', {class: 'tx-note'}, text);
+export const taskDetails = (label, data) => el('details', {class: 'ws-detail'},
   el('summary', {}, label), jsonPreview(data));
 
-function taskInput(label, options = {}) {
+export function taskInput(label, options = {}) {
   const field = options.choices
-    ? el('select', {}, options.choices.map(([value, name]) => el('option', {value}, name)))
+    ? el('select', {id: options.id ?? null}, options.choices.map(([value, name]) => el('option', {value}, name)))
     : el(options.rows ? 'textarea' : 'input', {autocomplete: 'off', ...options});
   return {field, label: el('label', {}, label, field), read: () => field.value.trim()};
 }
@@ -31,7 +31,7 @@ function taskJSON(field, fallback) {
   }
 }
 
-function taskPanel({current, request, openSession}, id, name, build) {
+export function taskPanel({current, request, openSession}, id, name, build) {
   const root = el('details', {class: 'ws-section ws-tool', id}, el('summary', {}, name));
   const container = el('div');
   root.append(container);

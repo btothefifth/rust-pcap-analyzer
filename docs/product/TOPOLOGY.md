@@ -46,6 +46,23 @@ before interpreting the visible subset. The default view shows at most
 to 50 entries per page with a maximum of 200. Use `offset` to continue.
 The graph accepts up to 65,536 indexed sessions.
 
+## Name a device
+
+In the desktop, choose **Device names → List devices**, enter a name and
+optionally other names, and choose **Save name**. Clear the name to remove it.
+Search and questions accept these names in any letter case.
+
+`endpoints` lists the observed addresses of a snapshot with their capture point,
+packet scope and session count. `services` holds the TCP ports on which another
+address sent them the first observed packet. That does not show that they
+answered. The request takes an optional `address`. It returns up to 500 rows and
+the `total`. Named endpoints come first and are always included, and
+`annotations` holds the current names.
+
+```bash
+"${ws[@]}" endpoints "{\"snapshot\":\"$pin\",\"address\":\"192.0.2.2\"}"
+```
+
 ## Operator annotations
 
 Use `annotate` with the current snapshot and complete `labels` and

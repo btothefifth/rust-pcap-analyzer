@@ -38,6 +38,8 @@ OPERATIONS = frozenset(
         "timeline-page",
         "timeline-point",
         "annotations",
+        "annotate",
+        "endpoints",
         "quality-diff",
         "search-transactions",
         "search-sessions",

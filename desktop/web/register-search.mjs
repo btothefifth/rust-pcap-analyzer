@@ -1,0 +1,251 @@
+// Find reads and writes by device, address, value, outcome and time.
+import {utcNs, utcText} from './model.mjs';
+import {button, el} from './ui.mjs';
+import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
+
+const REGISTER_PAGE = 25;
+const REGISTER_LIMITS = Object.freeze({candidates: 4096, rows: 16384});
+const EARLIEST_NS = String(-(2n ** 127n));
+const LATEST_NS = String(2n ** 127n - 1n);
+const OUTCOME_WORDS = {
+  answered: 'Accepted',
+  exception: 'Rejected',
+  unanswered: 'No reply captured',
+  ambiguous: 'Reply uncertain',
+  unresolved: 'Reply unknown',
+  no_request: 'Request not captured',
+  no_response_expected: 'No reply expected'
+};
+
+const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+
+// Say what a search could not cover, and what to do about it. `coverage` comes from a
+// search result or from an answer, which both report it in the same shape.
+export function coverageNotes({counts, reasons, exhausted, missing_members: missing}) {
+  const notes = [];
+  const waiting = counts.pending + counts.stale_excluded;
+  if (waiting) {
+    notes.push(`${waiting} of ${quantity(counts.candidates, 'session')} not decoded yet. ` +
+      'Decode them to include their registers.');
+  }
+  const unread = quantity(counts.unavailable, 'session');
+  if (reasons.includes('replay_limit')) {
+    notes.push(`Of ${unread} left out, some are too large to decode. ` +
+      'Import a capture that covers a shorter time.');
+  }
+  if (reasons.includes('replay_failed')) {
+    notes.push(`Of ${unread} left out, some failed to decode. Decode again, or open the session to see why.`);
+  }
+  if (reasons.includes('source_quarantined') || reasons.includes('member_missing')) {
+    notes.push(`Of ${unread} left out, some lost their capture file. Restore it and refresh.`);
+  }
+  for (const {input, member} of missing) {
+    notes.push(`Capture file ${member} of input ${input.slice(0, 8)} is missing, so its traffic is not here. ` +
+      'Import the chain again once you have the file.');
+  }
+  if (counts.evaluated_with_undecoded_regions) {
+    notes.push(`${quantity(counts.evaluated_with_undecoded_regions, 'session')} ` +
+      'with lost or undecoded packets. Requests in them can be missing here.');
+  }
+  if (counts.unknown_predicate) {
+    notes.push(`${quantity(counts.unknown_predicate, 'message')} could not be compared with every filter, ` +
+      'for example because its time or address is unknown. Remove a filter to see them.');
+  }
+  if (exhausted.length) {
+    notes.push('The search reached its limit on ' + exhausted.join(', ').replaceAll('_', ' ') +
+      '. Choose a device or a shorter time.');
+  }
+  return notes;
+}
+
+// Whether decoding could add to a result: sessions wait, or a decode failed and may be tried again.
+export function canDecode({counts, reasons}) {
+  return counts.pending + counts.stale_excluded > 0 || reasons.includes('replay_failed');
+}
+
+// Decode the sessions a search passed over. Progress is kept, so asking again continues.
+export async function decodeSessions(send, snapshot, selector) {
+  const done = await send('search-transactions', {snapshot, selector, mode: 'complete',
+    relation: 'exchanges', page_size: 1, include_quality: false, limits: {candidates: 4096}});
+  const left = done.counts.pending + done.counts.stale_excluded;
+  return left && done.exhausted.length ? quantity(left, 'session') + ' left to decode. Continue when ready.' : null;
+}
+
+// One field for a device. Names and addresses are read when it is first used.
+export function deviceInput(id, snapshot, send, placeholder) {
+  const known = el('datalist', {id: id + '-known'});
+  let directory;
+  function load() {
+    directory ??= send('endpoints', {snapshot}).then(data => {
+      const names = (data.annotations?.labels ?? []).concat(data.annotations?.assets ?? []);
+      known.replaceChildren(...names.map(item => el('option', {value: item.name})),
+        ...data.endpoints.map(node => el('option', {value: node.address})));
+      return data;
+    }, error => {
+      directory = null;
+      throw error;
+    });
+    return directory;
+  }
+  const input = taskInput('Device · name or address', {id, list: id + '-known', placeholder,
+    onFocus: () => load().catch(() => {})});
+  input.label.append(known);
+  return {...input, load};
+}
+
+function deviceTerms(text, {endpoints, annotations}) {
+  const wanted = text.toLowerCase();
+  const named = [...annotations?.labels ?? [], ...annotations?.assets ?? []]
+    .filter(item => [item.name, ...item.aliases].some(word => word.toLowerCase() === wanted));
+  if (named.length > 1) throw Error(`${named.length} devices are named ${text}. Enter an address instead.`);
+  if (!named.length) {
+    if (!/^[0-9a-f:.]*[:.][0-9a-f:.]*$/i.test(text)) {
+      throw Error(`No device is named ${text}. Name it under Device names, or enter its IP address.`);
+    }
+    return {where: {server: text}, selector: {address: text}};
+  }
+  const [item] = named;
+  const held = new Set(item.endpoints ?? [item.endpoint]);
+  const nodes = endpoints.filter(node => held.has(node.endpoint));
+  const where = {or: nodes.map(node =>
+    ({capture_point: node.capture_point, scope: node.scope, server: node.address}))};
+  if (item.valid_from_ns != null) {
+    where.request_time_ns_ge = item.valid_from_ns;
+    where.request_time_ns_lt = item.valid_until_ns;
+  }
+  const [{capture_point, scope, address}] = nodes;
+  return {where, selector: nodes.length === 1 ? {capture_point, scope, address} : {}};
+}
+
+function wholeNumber(text, name, maximum) {
+  const value = /^(\d+|0x[0-9a-f]+)$/i.test(text) ? Number(text) : NaN;
+  if (!(value <= maximum)) throw Error(`${name} must be a whole number from 0 to ${maximum}.`);
+  return value;
+}
+
+export function unitNumber(text) {
+  return wholeNumber(text, 'Unit ID', 255);
+}
+
+function registerQuery(fields, directory) {
+  const read = Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.read()]));
+  const items = read.relation === 'items';
+  const terms = [];
+  let selector = {};
+  if (read.device) {
+    const device = deviceTerms(read.device, directory);
+    terms.push(device.where);
+    selector = device.selector;
+  }
+  if (read.unit) terms.push({unit_id: unitNumber(read.unit)});
+  if (read.activity) {
+    terms.push(items ? {operation: read.activity}
+      : {or: [{operation: read.activity}, {operation: 'read_write'}]});
+  }
+  if (read.address) terms.push({[items ? 'address' : 'covers']: wholeNumber(read.address, 'Address', 65535)});
+  if (read.value) {
+    if (!items) throw Error('Values belong to register values. Look for register values to compare one.');
+    terms.push({['value_' + read.compare]: wholeNumber(read.value, 'Value', 65535)});
+  }
+  if (read.outcome) terms.push({outcome: read.outcome});
+  const from = read.from && utcNs(read.from), until = read.until && utcNs(read.until);
+  if (from && until && BigInt(from) >= BigInt(until)) throw Error('The end time must be after the start time.');
+  if (from) terms.push({request_time_ns_ge: from});
+  if (until) terms.push({request_time_ns_lt: until});
+  if (from || until) selector.time_ns = [from || EARLIEST_NS, until || LATEST_NS];
+  return {relation: read.relation, selector, where: terms.length ? {and: terms} : {},
+    order: 'time', page_size: REGISTER_PAGE, include_quality: false, limits: REGISTER_LIMITS};
+}
+
+function registerPlace(space, start, size = 1) {
+  const name = space.replaceAll('_', ' ');
+  if (start == null) return name + ' at an unknown address';
+  return size === 1 ? name + ' ' + start : `${name}s ${start} to ${start + size - 1}`;
+}
+
+function registerAction(row) {
+  if ('value' in row) {
+    const verb = row.operation === 'write' ? ['Write', 'to'] : ['Read', 'from'];
+    return `${verb[0]} ${row.value} ${verb[1]} ${registerPlace(row.space, row.address)}`;
+  }
+  if (!row.space) return 'Function ' + row.source_function + ', not decoded';
+  return row.operation.split('_').map((kind, i) => (i ? kind : kind[0].toUpperCase() + kind.slice(1)) + ' ' +
+    registerPlace(row.space, row[kind]?.start, row[kind]?.quantity)).join(' and ');
+}
+
+function registerRow(row, reading, open) {
+  const accepted = row.outcome === 'answered';
+  const outcome = accepted && row.operation === 'read' ? 'Answered' : OUTCOME_WORDS[row.outcome];
+  const asked = row.client ? row.client.address + ' → ' : '';
+  return el('div', {class: 'register-row', 'data-row': row.id},
+    el('time', {}, utcText(row.request_time_ns ?? row.response_time_ns)),
+    el('div', {}, el('strong', {}, registerAction(row)),
+      reading?.status === 'interpreted' ? el('span', {class: 'register-reading'},
+        [reading.name, reading.value, reading.unit].filter(Boolean).join(' ')) : null,
+      el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function)),
+    el('span', {class: 'badge ' + (accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete')},
+      outcome, row.exception_code == null ? '' : ' · code ' + row.exception_code),
+    button('Show evidence', () => open(row)));
+}
+
+export function registerPanel(context) {
+  let fields;
+  const view = taskPanel(context, 'ws-registers', 'Find register activity', ({snapshot, form, output, send, action}) => {
+    const before = fields;
+    const input = (key, label, options) => taskInput(label, {id: 'ws-register-' + key, ...options});
+    fields = {
+      relation: input('relation', 'Look for', {choices: [['items', 'Register values'], ['exchanges', 'Requests and replies']]}),
+      device: deviceInput('ws-register-device', snapshot, send, 'Any device'),
+      unit: input('unit', 'Unit ID', {placeholder: 'Any'}),
+      activity: input('activity', 'Activity', {choices: [['', 'Reads and writes'], ['write', 'Writes'], ['read', 'Reads']]}),
+      address: input('address', 'Address · from 0', {placeholder: 'Any'}),
+      compare: input('compare', 'Value is', {choices: [['eq', 'equal to'], ['ne', 'not equal to'],
+        ['gt', 'above'], ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']]}),
+      value: input('value', 'Value · raw', {placeholder: 'Any'}),
+      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, 6)]}),
+      from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
+      until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'})
+    };
+    for (const [key, old] of Object.entries(before ?? {})) fields[key].field.value = old.field.value;
+
+    async function show(query, cursors = [], progress = null) {
+      const page = cursors.length ? {cursor: cursors.at(-1)} : {};
+      const data = await send('search-transactions', {snapshot, mode: 'available', ...query, ...page});
+      const {counts} = data;
+      const readings = new Map(data.maps.map(item => [item.row_id, item]));
+      const notes = coverageNotes(data);
+      const first = cursors.length * REGISTER_PAGE;
+      const more = action('Decode and search again', async () =>
+        show(query, [], await decodeSessions(send, snapshot, query.selector)));
+      output.replaceChildren(
+        el('div', {class: 'register-summary', 'data-complete': String(!notes.length)},
+          el('strong', {}, data.rows.length
+            ? `${first + 1} to ${first + data.rows.length} of ${counts.matched}, oldest first`
+            : counts.evaluated ? 'Nothing matched in the decoded sessions.'
+            : counts.candidates ? 'Nothing decoded yet.' : 'No TCP session involves this device and time.'),
+          notes.length ? el('ul', {}, notes.map(text => el('li', {}, text)))
+            : el('small', {}, quantity(counts.evaluated, 'session'), ' searched in full.'),
+          progress ? taskHint(progress) : null,
+          canDecode(data) ? more : null),
+        ...data.rows.map(row => registerRow(row, readings.get(row.id), context.openTransaction)),
+        taskLine(cursors.length ? action('Previous page', () => show(query, cursors.slice(0, -1))) : null,
+          data.next_cursor ? action('Next page', () => show(query, [...cursors, data.next_cursor])) : null),
+        taskDetails('Search as sent', query));
+    }
+
+    const search = action('Search', async () => {
+      output.replaceChildren();
+      return show(registerQuery(fields, fields.device.read() ? await fields.device.load() : null));
+    }, true);
+    form.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+        event.preventDefault();
+        search.click();
+      }
+    });
+    form.append(taskHint('Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes.'),
+      taskGrid(...Object.values(fields).map(item => item.label)), taskLine(search));
+  });
+  view.root.setAttribute('open', '');
+  return view;
+}

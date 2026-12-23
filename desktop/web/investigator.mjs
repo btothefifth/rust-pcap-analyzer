@@ -10,7 +10,8 @@ import {$, button, el, facts, jsonPreview, panel} from './ui.mjs';
 import {transactionList} from './transactions.mjs';
 import {transactionPages} from './witnesses.mjs';
 import {qualityPanel} from './quality.mjs';
-import {topologyPanel} from './topology.mjs';
+import {devicePanel, topologyPanel} from './topology.mjs';
+import {registerPanel} from './register-search.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
   const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
@@ -125,7 +126,8 @@ async function workspaceResponse(binding, operation, args, guard) {
     throw failure;
   }
   const responsePin = operation === 'baseline-run' ? result.basis.snapshot : result.snapshot;
-  if (args.snapshot && responsePin !== args.snapshot) throw Error('snapshot_mismatch');
+  // Naming a device answers with the snapshot that holds the new name.
+  if (args.snapshot && operation !== 'annotate' && responsePin !== args.snapshot) throw Error('snapshot_mismatch');
   return result;
 }
 
@@ -155,8 +157,10 @@ export async function investigator(main, binding) {
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel, questionPanel].map(create => create({
+  const snapshotPanels = [registerPanel, questionPanel, devicePanel, qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel].map(create => create({
     current,
+    adopt,
+    openTransaction,
     request: (op, args, guard, active) => workspaceRequest(binding, op, args, guard, active),
     openSession(link) {
       current();
@@ -205,15 +209,52 @@ export async function investigator(main, binding) {
         selected.append(el('p', {class: 'empty'}, 'No supported transaction evidence for this session.'));
         return;
       }
-      transactionList(selected, binding, data.bundles, {payload_bytes_omitted: false}, {
-        link, verification: data.verification, guard,
-        check: (inspection, body, checkGuard) =>
-          workspaceRequest(inspection, 'evidence', {snapshot, link, ...body}, () => {
-            guard();
-            checkGuard();
-          })
-      });
-      selected.scrollIntoView?.({block: 'start'});
+      showTransactions(data, link, guard);
+    } catch (error) {
+      guard();
+      clearSelection();
+      selected.append(workspaceFailure(error));
+    }
+  }
+
+  function showTransactions(data, link, guard, pins = {}) {
+    // The replay already applied its register map, if the workspace had one.
+    const [applied] = data.bundles.flatMap(b => b.interpretations);
+    transactionList(selected, binding, data.bundles, {
+      payload_bytes_omitted: false, register_map_sha256: applied?.map_sha256
+    }, {
+      link, verification: data.verification, guard,
+      check: (inspection, body, checkGuard) =>
+        workspaceRequest(inspection, 'evidence', {snapshot, link, ...pins, ...body}, () => {
+          guard();
+          checkGuard();
+        })
+    });
+    selected.scrollIntoView?.({block: 'start'});
+  }
+
+  // Open the one transaction behind a search row or an answer. Its session may be too
+  // large to show whole.
+  async function openTransaction({analysis_key, bundle_sha256, session}) {
+    current();
+    clearSelection();
+    const request = subject;
+    const guard = () => {
+      current();
+      if (request !== subject) throw new StaleResponse();
+    };
+    selected.textContent = 'Opening evidence…';
+    try {
+      const data = await workspaceRequest(binding, 'open-job', {snapshot, key: analysis_key, bundle_sha256}, guard);
+      guard();
+      const [bundle] = data.bundles ?? [];
+      verifyWorkspaceLink(data.link, snapshot, data.link?.input, session);
+      if (data.key !== analysis_key || bundle?.bundle_sha256 !== bundle_sha256 ||
+          bundle.snapshot_sha256 !== analysis_key) throw Error('snapshot_mismatch');
+      selected.replaceChildren(panel('Transaction evidence', data.verification),
+        el('div', {class: 'ws-actions'}, button('Open the whole session', () =>
+          openSession({identity: session, input: data.link.input, link: data.link}, current))));
+      showTransactions(data, data.link, guard, {analysis_key});
     } catch (error) {
       guard();
       clearSelection();

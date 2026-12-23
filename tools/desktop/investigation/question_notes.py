@@ -1,22 +1,16 @@
-"""An answer is an opaque, non-authoritative note. Never follow its citations here."""
+"""A saved answer is a non-authoritative note. The host asks again before it saves one."""
 
 from pathlib import Path
 
 from tools.schemas import Validator
 
-from . import casefile
+from . import casefile, question, question_claims
 from .common import Problem, canonical, digest, read
 
 _SCHEMA = Path(__file__).resolve().parents[3] / "docs/schemas/investigation-answer.v1.schema.json"
 
 
-def _notes(snapshot, answer):
-    if (
-        Validator(read(_SCHEMA)).errors(answer)
-        or answer["snapshot"] != snapshot
-        or digest(answer["investigation"]) != snapshot
-    ):
-        raise Problem("invalid_answer", "answer.json", "check_request")
+def _notes(answer):
     return [
         dict(
             path="answer.json",
@@ -27,15 +21,35 @@ def _notes(snapshot, answer):
     ]
 
 
+def _consistent(snapshot, answer):
+    """Check what the answer alone can show: its statements follow from its own evidence."""
+    if (
+        Validator(read(_SCHEMA)).errors(answer)
+        or answer["snapshot"] != snapshot
+        or digest(answer["investigation"]) != snapshot
+    ):
+        return False
+    if answer["context_sha256"] is None:
+        return not answer["claims"] and not answer["omitted"]
+    completion = casefile.parse(question.Builtin.complete(canonical(answer)))
+    claims, omitted = question_claims.check(answer, completion)
+    return canonical([claims, omitted]) == canonical([answer["claims"], answer["omitted"]])
+
+
 def verify(manifest, files):
     answer = casefile.document(files, "answer.json")
     casefile.require(files["answer.json"] == canonical(answer), "answer.json")
-    notes = _notes(manifest["snapshot"], answer)
-    casefile.require(canonical(manifest["notes"]) == canonical(notes), "answer.json")
+    casefile.require(_consistent(manifest["snapshot"], answer), "answer.json")
+    casefile.require(canonical(manifest["notes"]) == canonical(_notes(answer)), "answer.json")
 
 
-def revise(raw, expected, answer):
+def revise(workspace, raw, expected, answer):
+    """Save only what this workspace answers now. A changed replay needs a fresh question."""
     identity, manifest, files = casefile.unpack(raw, expected)
-    manifest.update(previous=identity, notes=_notes(manifest["snapshot"], answer))
+    if not _consistent(manifest["snapshot"], answer):
+        raise Problem("invalid_answer", "answer.json", "check_request")
+    if canonical(question.rerun(workspace, answer)) != canonical(answer):
+        raise Problem("answer_mismatch", "answer.json", "ask_again")
+    manifest.update(previous=identity, notes=_notes(answer))
     files["answer.json"] = canonical(answer)
     return casefile.encode(manifest, files)

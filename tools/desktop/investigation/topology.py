@@ -2,12 +2,14 @@
 
 import json
 import re
+from ipaddress import ip_address
 from time import perf_counter_ns
 
 from . import quality, replay, retention, topology_graph, topology_index
 from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal, sync
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
+LISTED = 500
 OPERATIONS = {
     "graph-query",
     "topology",
@@ -15,6 +17,7 @@ OPERATIONS = {
     "select-annotations",
     "delete-annotations",
     "annotations",
+    "endpoints",
 }
 
 
@@ -245,6 +248,29 @@ def operate(workspace, op, request):
         return graph(workspace, snapshot, inputs, request, traversal=traversal)
     if op == "annotations":
         return dict(snapshot=pin, annotations=load(repo, snapshot))
+    if op == "endpoints":
+        rows = topology_graph.endpoints(inputs).values()
+        if "address" in request:
+            rows = [r for r in rows if r["address"] == str(ip_address(request["address"]))]
+        doc = load(repo, snapshot)
+        named = {
+            endpoint
+            for item in (doc["labels"] + doc["assets"] if doc else ())
+            for endpoint in item.get("endpoints", [item.get("endpoint")])
+        }
+
+        def order(row):
+            """Every named endpoint is listed, then those which others contacted over TCP."""
+            return (
+                row["endpoint"] not in named,
+                not row["services"],
+                -row["sessions"],
+                row["address"],
+            )
+
+        rows = sorted(rows, key=order)
+        shown = rows[: max(LISTED, len(named))]
+        return dict(snapshot=pin, total=len(rows), endpoints=shown, annotations=doc)
     if pin != manifest["current_snapshot"]:
         raise Problem("snapshot_mismatch", "annotation_revision", "refresh")
     if op == "annotate":
@@ -258,7 +284,7 @@ def operate(workspace, op, request):
             dict(
                 schema=SCHEMA, revision=revision, labels=request["labels"], assets=request["assets"]
             ),
-            topology_graph.endpoint_ids(inputs),
+            topology_graph.endpoints(inputs),
         )
         path = revision_path(repo, revision)
         seal(path.with_suffix(".sha256"), dict(sha256=digest(doc)))
@@ -285,5 +311,5 @@ def operate(workspace, op, request):
             sync(path.parent)
             return dict(deleted=revision)
         if doc:
-            validate(doc, topology_graph.endpoint_ids(inputs))
+            validate(doc, topology_graph.endpoints(inputs))
     return _publish(repo, manifest, pin, snapshot, doc)

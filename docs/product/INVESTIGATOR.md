@@ -97,6 +97,9 @@ blank to keep the current map, or enter a path under the capture directory.
   **Open local session** or **Export this session**. Structured exports retain
   coverage and links. CSV contains a small set of session fields. Select the
   original format and provide the digest to read an export again.
+- **Find register activity**, **Device names** and **What was written before a
+  shutdown?** are covered by the [search](../search/TRANSACTIONS.md#search-in-the-desktop)
+  and [question](QUESTIONS.md) guides.
 - **Compare capture points** runs a pairwise [sensor comparison](SENSORS.md)
   with exact network scope and up to 16 candidates. The reference point is
   the first selection. Leave the clocks empty to see unresolved timing, or
@@ -132,7 +135,8 @@ python3 -B -m scripts.test_browser
 ```
 
 The test starts an authenticated loopback server with a 512 MiB workspace
-budget. It drives a disposable headless profile on synthetic inputs, checks
+budget. It drives a disposable headless profile on synthetic inputs, names a
+device, searches its registers, asks what was written to it, checks
 clock uncertainty and modeled time, opens the local evidence, compares
 baseline runs, saves and revises an alert case, and reads back an evidence
 export. It also checks the narrow layout for horizontal page overflow.
@@ -141,8 +145,11 @@ or operator data is required.
 
 ## Workspace lifetime and limits
 
-`init` creates an empty offline workspace. The CLI and HTTP server share a
-single owner lock. The service accepts one operation at a time and lets a
+`init` creates an empty offline workspace. A command takes its request as a JSON
+argument, as `@FILE` to read a file, or as `-` to read standard input. An
+operating system can limit one argument to about 128 KiB, so pass larger
+requests such as a saved answer in a file. A request can hold up to 8 MiB. The
+CLI and HTTP server share a single owner lock. The service accepts one operation at a time and lets a
 concurrent `cancel` interrupt copying or indexing. Keep source captures in a
 separate directory. Import a single file with `{"path":"file.pcap"}` and
 an optional `capture_point`. For a rotation, supply the declaration path.

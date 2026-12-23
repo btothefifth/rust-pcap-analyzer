@@ -220,6 +220,21 @@ class Replay:
             digests="digests_consistent",
         )
 
+    def _transaction(self, job, result, wanted):
+        """One transaction stays small enough to show, however busy its connection."""
+        bundles = [b for b in result["bundles"] if b["bundle_sha256"] == wanted]
+        if not bundles:
+            raise Problem("invalid_request", "bundle_sha256", "restart_query")
+        _, chosen = self.selection(job)
+        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
+        (name,) = [k for k, data in inputs.items() if data["entry"] == chosen["entry"]]
+        return dict(
+            {k: result[k] for k in ("state", "snapshot", "key")},
+            link=dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"]),
+            verification=result["export"]["verification"],
+            bundles=bundles,
+        )
+
     def envelope(self, request):
         return self.jobs.envelope(checked(request["key"]), checked(request["snapshot"]))
 
@@ -246,6 +261,8 @@ class Replay:
             result = self.jobs.run(job)
             if result["state"] == "complete":
                 result.update(self.read_result(job))
+                if "bundle_sha256" in request:
+                    return self._transaction(job, result, checked(request["bundle_sha256"]))
             return result
         result = self.jobs.verify(job)
         if result["state"] == "complete":

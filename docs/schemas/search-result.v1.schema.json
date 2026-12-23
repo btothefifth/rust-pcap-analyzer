@@ -216,9 +216,8 @@
               "pattern": "^[a-f0-9]{64}$"
             },
             "after": {
-              "type": "array",
-              "minItems": 7,
-              "maxItems": 7
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             }
           },
           "additionalProperties": false

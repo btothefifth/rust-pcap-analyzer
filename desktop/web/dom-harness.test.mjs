@@ -136,7 +136,42 @@ async function transactionUI(load, check, omitted = false, registerMap = null) {
   return ui;
 }
 
-export {Element, harness, moduleGraph, page, status, transactionUI, walk};
+// One snapshot panel on its own page. `reply` answers each request the panel sends.
+function mountPanel(create, snapshot, reply) {
+  const {document, roots} = page();
+  Object.assign(globalThis, {Node: Element, document});
+  const sent = [], opened = [], adopted = [];
+  const panel = create({
+    current() {},
+    openTransaction: row => { opened.push(row); },
+    adopt: async pin => { adopted.push(pin); panel.adopt(pin, []); },
+    request: async (op, args, guard) => {
+      guard();
+      sent.push([op, args]);
+      return reply(op, args);
+    }
+  });
+  roots.get('main').append(panel.root);
+  panel.adopt(snapshot, []);
+  const all = () => walk(panel.root);
+  const named = name => all().filter(n => n.tag === 'button' && n.textContent === name);
+  return {
+    panel, sent, opened, adopted, all, named,
+    text: () => panel.root.textContent,
+    press: (name, i = 0) => {
+      assert.ok(named(name)[i], 'Missing button ' + name);
+      return named(name)[i].events.get('click')[0]();
+    },
+    fill: (id, value) => {
+      const field = all().find(n => n.attrs.id === id);
+      assert.ok(field, 'Missing field ' + id);
+      field.value = value;
+      for (const handler of field.events.get('input') ?? []) handler();
+    }
+  };
+}
+
+export {Element, harness, moduleGraph, mountPanel, page, status, transactionUI, walk};
 
 // A request and response can both contain registers. Follow the actual pager
 // until the requested role, field name and value are visible in one row.

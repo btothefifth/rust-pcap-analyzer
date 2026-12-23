@@ -21,7 +21,7 @@ class QuestionProvider:
         if (
             not isinstance(self.name, str)
             or not re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", self.name)
-            or self.name in {"none", "fake"}
+            or self.name in {"none", "builtin"}
         ):
             raise ValueError("invalid question provider name")
         if not callable(self.plan) or not callable(self.complete):
