@@ -282,7 +282,8 @@ GATES: tuple[Gate, ...] = (
     Gate("python-lint", "quick", lambda c: ok(ruff("format", "--check", "."), ruff("check", "."))),
     Gate("script-tests", "quick", lambda c: ok(python_tests(research=False)), needs=("test",)),
     Gate("web-tests", "quick", lambda c: ok(
-        ["node", "--test", "desktop/web/model.test.mjs", "desktop/web/app.test.mjs"])),
+        ["node", "--test", *sorted(
+            str(path.relative_to(ROOT)) for path in (ROOT / "desktop/web").glob("*.test.mjs"))])),
     Gate("golden", "quick", lambda c: ok([PYTHON, "scripts/golden.py", "--check"]),
          needs=("test",)),
     Gate("schemas", "quick", lambda c: ok(script("check_schemas")), needs=("test",)),
