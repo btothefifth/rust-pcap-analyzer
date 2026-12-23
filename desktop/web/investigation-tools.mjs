@@ -101,49 +101,213 @@ export function taskPanel({current, request, openSession}, id, name, build) {
   return {root, adopt};
 }
 
+const VISIBILITY = {
+  not_observed_in_covered_interval: name => `${name} recorded this time and does not show it.`,
+  interval_partly_covered: name => `${name} recorded this time only in part, so it may have missed it.`,
+  interval_not_covered: name => `It is unknown whether ${name} recorded this time.`
+};
+const LIMITS = {
+  outside_capture: 'Part of the interval lies outside its files or its clock model.',
+  uncompared_packets: 'It has packets here which could not be compared.',
+  session_not_replayed: 'Its session could not be replayed.',
+  other_copy_recorded: 'It holds other bytes, or a copy from another time, in the same place.',
+  nothing_matched_in_conversation: 'Nothing in this conversation matched. Check the clocks.',
+  endpoints_in_other_scope: 'It shows the same endpoints on another interface, VLAN or tunnel.',
+  drops_reported: 'It reported dropped packets.',
+  clock_unknown: 'A clock model is missing for this time.',
+  time_unresolved: 'The packet has no exact time.'
+};
+const counted = data => Object.entries(data).map(([name, n]) => `${name} ${n}`).join(' · ');
+
+// Names the sensor without a match and everything that limits what its silence means.
+function sensorAbsence(group) {
+  const name = group.missing_at;
+  if (!name) return null;
+  return taskHint([`No match at ${name}.`, VISIBILITY[group.visibility](name),
+    ...group.visibility_reasons.map(reason => LIMITS[reason])].join(' '));
+}
+
+function sensorTime(member) {
+  if (!member.normalized) return 'Reference time unknown' + (member.time_status ? ' · ' + member.time_status : '');
+  const {start_ns: start, end_ns: end} = member.normalized;
+  return `Reference time ${start} to ${end} ns`;
+}
+
+// A case needs one exchange of the cited session. Packets name theirs through the bundle.
+async function sensorBundle(send, snapshot, link, member) {
+  const {bundles} = await send('open', {snapshot, link});
+  const frames = member.packets.map(packet => packet.member + ':' + packet.frame);
+  const found = member.flow === undefined
+    ? bundles.find(item => item.packets.some(packet => frames.includes(packet.member + ':' + packet.frame)))
+    : bundles.find(item => item.flow === member.flow && item.transaction === member.transaction);
+  if (!found) throw Error('No Modbus exchange in this session holds the packet, so a case cannot cite it.');
+  return found.bundle_sha256;
+}
+
+function sensorCase(group, data, links, {snapshot, send, action}) {
+  const consent = el('input', {type: 'checkbox'});
+  const note = el('div');
+  const save = (member, link) => action('Save case from ' + member.capture_point, async () => {
+    if (!consent.checked) throw Error('Confirm that the case may include captured bytes.');
+    const selection = {link, bundle_sha256: await sensorBundle(send, snapshot, link, member),
+      correlation: {version: data.version, page: data.page, group: group.id}};
+    const result = await send('case-export', {snapshot, selections: [selection], include_raw_bytes: true});
+    consent.checked = false;
+    note.replaceChildren(facts({'Case saved': result.file, 'Pinned': result.pin}));
+  });
+  return el('details', {}, el('summary', {}, 'Cite this comparison in a case'),
+    taskLine(el('label', {}, consent, ' Include sensitive packet bytes in this local case'),
+      ...group.members.slice(0, 2).map((member, i) => save(member, links[i]))), note);
+}
+
+function sensorInputs(data) {
+  return Object.entries(data.inputs).map(([name, input]) => el('div', {class: 'ws-detail'},
+    el('strong', {}, name), ` · ${input.observations} compared`,
+    input.coverage.length ? '' : ' · no covered time',
+    Object.keys(input.excluded).length ? taskHint('Not compared: ' + counted(input.excluded)) : null,
+    input.unreplayed_sessions.length
+      ? taskHint(`${input.unreplayed_sessions.length} sessions could not be replayed: ` +
+          [...new Set(input.unreplayed_sessions.map(row => row.reason))].join(', ')) : null,
+    input.drops_reported ? taskHint('This sensor reported dropped packets.') : null));
+}
+
 export function sensorPanel(context) {
-  return taskPanel(context, 'ws-sensors', 'Compare capture points', ({snapshot, inputs, form, output, send, action, session}) => {
+  return taskPanel(context, 'ws-sensors', 'Compare capture points', task => {
+    const {snapshot, inputs, form, output, send, action, session} = task;
     const points = inputs.map(row => [row.input, row.capture_point + ' · ' + row.input.slice(0, 10)]);
     const a = taskInput('Reference point', {choices: points});
     const b = taskInput('Comparison point', {choices: points});
     b.field.value = inputs.find(row => row.capture_point !== inputs[0]?.capture_point)?.input ?? '';
     const basis = taskInput('Compare by', {choices: [['session', 'Session'], ['ip_packet_exact', 'IP packet'],
-      ['transport_segment', 'Transport segment'], ['transaction', 'Modbus transaction']]});
+      ['transport_segment', 'Transport segment'], ['modbus_message', 'Modbus message']]});
     const window = taskInput('Time tolerance · ns', {value: '0'});
+    const ends = taskInput('Only one conversation', {placeholder: '192.0.2.1:41000 192.0.2.2:502'});
+    const from = taskInput('From · reference time in ns');
+    const until = taskInput('Before · reference time in ns');
     const clocks = taskInput('Clock models · JSON array', {rows: 3, id: 'ws-clocks', placeholder: '[]'});
     const version = taskInput('Saved comparison · SHA-256');
+    const saved = el('div');
+    let mapped = [];
+    const named = field => inputs.find(row => row.input === field.read())?.capture_point;
+
+    function selected() {
+      const selection = {};
+      if (ends.read()) selection.tuple = ends.read().split(/[\s,]+/);
+      if (from.read() || until.read()) selection.time_ns = [from.read(), until.read()];
+      return Object.keys(selection).length ? {selection} : {};
+    }
+    // Reopening a comparison restores its settings, so that running it again repeats it.
+    function restore({profile, clocks: models}) {
+      mapped = profile.scope_equivalences;
+      basis.field.value = profile.basis;
+      window.field.value = profile.window_ns;
+      ends.field.value = profile.selection?.tuple?.join(' ') ?? '';
+      [from.field.value, until.field.value] = profile.selection?.time_ns ?? ['', ''];
+      clocks.field.value = models.length ? JSON.stringify(models, null, 1) : '';
+      if (profile.inputs.length !== 2) return;
+      a.field.value = inputs.find(row => row.capture_point === profile.reference
+        && profile.inputs.includes(row.input))?.input ?? a.read();
+      b.field.value = profile.inputs.find(input => input !== a.read());
+    }
+    const turn = (label, data, page) => action(label, async () =>
+      display(await send('sensor-correlation', {version: data.version, page})));
+    function scopes(data) {
+      const names = Object.keys(data.inputs);
+      const keys = names.map(name => data.inputs[name].scopes.map(row => JSON.stringify(row.scope)));
+      if (names.length !== 2 || !mapped.length && keys[0].join() === keys[1].join()) return null;
+      const text = scope => `interface ${scope.interface} · VLAN ${scope.vlans.join(', ') || 'none'}` +
+        (scope.tunnel_path.length ? ' · tunnel ' + scope.tunnel_path.join(' / ') : '');
+      const picks = names.map((name, i) => taskInput('Network at ' + name,
+        {choices: keys[i].map(key => [key, text(JSON.parse(key))])}));
+      return el('details', {class: 'ws-detail'},
+        el('summary', {}, `Same network at both points · ${mapped.length} declared`),
+        taskHint('Sensors can see one network on different interfaces or VLANs. Declare it only if you know it.'),
+        taskGrid(...picks.map(pick => pick.label)), taskLine(
+          action('Treat as the same network', async () => {
+            const pair = Object.fromEntries(names.map((name, i) => [name, JSON.parse(picks[i].read())]));
+            await compare([...mapped, pair]);
+          }),
+          action('Forget declared networks', () => compare([]))));
+    }
+    function sender(data, group) {
+      const {capture_point: name, session: identity} = group.members[0];
+      const end = data.sessions[name][identity].endpoints[group.direction];
+      return end ? `from ${end.address} port ${end.port} · ` : '';
+    }
+    function draw(data, group) {
+      const links = group.members.map(member => ({snapshot, session: member.session,
+        input: data.inputs[member.capture_point].input}));
+      return el('article', {class: 'ws-detail'},
+        el('strong', {class: group.status === 'candidate' ? '' : 'tx-caution'}, group.status),
+        ' · ', counted(group.counts), ' · ', sender(data, group), counted(group.key),
+        sensorAbsence(group),
+        group.order === 'order_unknown' ? null : taskHint(`${group.order.before} before ${group.order.after}`),
+        group.more ? taskHint('Only the first observations are shown. The counts include all of them.') : null,
+        transactionPages(group.members, (member, i) => taskLine(
+          session('Open session at ' + member.capture_point, links[i]),
+          el('code', {}, 'frame ' + member.packets[0].frame), sensorTime(member))),
+        sensorCase(group, data, links, task),
+        taskDetails('Packets, time bounds and matching evidence', group));
+    }
     function display(data) {
       if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
       version.field.value = data.version;
-      output.replaceChildren(facts({'Version': data.version, 'Groups': data.groups.length,
-        'Comparisons': data.comparisons}), taskDetails('Applied profile, clocks and inputs',
-        {profile: data.profile, clocks: data.clocks, inputs: data.inputs}),
-        transactionPages(data.groups, group => el('article', {class: 'ws-detail'},
-          el('strong', {}, group.status), ' · ', group.basis, ' · ', Object.keys(group.counts).join(' / '),
-          group.visibility && taskHint(group.visibility),
-          group.more ? taskHint('Additional matches exceeded the candidate limit.') : null,
-          transactionPages(group.members, member => taskLine(
-            session('Open session at ' + member.capture_point, member.link),
-            el('code', {}, member.link.session.slice(0, 14)), member.time_status ?? 'Clock model applied')),
-          taskDetails('Packet origins, time bounds and matching evidence', group))));
+      restore(data);
+      const total = data.pages.length;
+      const jumps = Object.entries(data.statuses).map(([status, n]) =>
+        turn(`${status} ${n}`, data, data.pages.findIndex(page => page.status === status) + 1));
+      output.replaceChildren(el('div', {}, facts({'Version': data.version,
+        'Groups': data.pages.reduce((sum, page) => sum + page.groups, 0)}),
+        ...sensorInputs(data), scopes(data),
+        taskDetails('Applied profile, clocks and inputs',
+          {profile: data.profile, clocks: data.clocks, inputs: data.inputs}),
+        taskLine(...jumps), total ? taskLine(
+          data.page > 1 ? turn('Previous page', data, data.page - 1) : null,
+          el('small', {}, `Page ${data.page} of ${total} · ${data.status}`),
+          data.page < total ? turn('Next page', data, data.page + 1) : null)
+          : taskHint('Nothing in this selection could be compared.'),
+        transactionPages(data.groups, group => draw(data, group))));
     }
-    async function compare() {
-      const reference = inputs.find(row => row.input === a.read())?.capture_point;
-      if (!reference || !b.read() || reference === inputs.find(row => row.input === b.read())?.capture_point) {
+    async function compare(networks = mapped) {
+      const reference = named(a);
+      if (!reference || !named(b) || reference === named(b)) {
         throw Error('Choose two different named capture points.');
       }
       const profile = {schema: 'pcap-evidence.correlation-profile.v1', inputs: [a.read(), b.read()],
-        reference, basis: basis.read(), window_ns: window.read(), candidates: 16, scope_equivalences: []};
-      display(await send('correlate-sensors', {snapshot, profile, clocks: taskJSON(clocks, [])}));
+        reference, basis: basis.read(), window_ns: window.read(), candidates: 16,
+        scope_equivalences: networks, ...selected()};
+      try {
+        display(await send('correlate-sensors', {snapshot, profile, clocks: taskJSON(clocks, [])}));
+      } catch (error) {
+        if (!error.message.startsWith('correlation_limit')) throw error;
+        throw Error('Too much to compare at once. Choose one conversation or a shorter time. ' + error.message);
+      }
     }
-    form.append(taskHint('Compare two named inputs with identical network scope. Without explicit clock models, timing remains unknown.'),
-      taskGrid(a.label, b.label, basis.label, window.label), clocks.label,
-      taskLine(action('Compare points', compare, true)), taskGrid(version.label),
-      taskLine(action('Open comparison', async () => {
-        const result = await send('sensor-correlation', {version: version.read()});
-        if (result.version !== version.read()) throw Error('Comparison version mismatch');
-        display(result);
-      })));
+    // The empty fields are for the user to state. The workspace refuses them as they are.
+    function template() {
+      clocks.field.value = JSON.stringify([...new Set([named(a), named(b)])].map(point => ({
+        schema: 'pcap-evidence.clock-model.v1', capture_point: point, reference: named(a),
+        intervals: [{start_ns: '0', end_ns: '9000000000000000000', offset_ns: '0', uncertainty_ns: '', basis: ''}]
+      })), null, 1);
+    }
+    async function list() {
+      const found = await send('sensor-correlations', {snapshot});
+      const others = found.other_snapshots;
+      saved.replaceChildren(taskHint(`${found.total} saved for this snapshot` +
+        (others ? ` · ${others} for other snapshots` : '')),
+      transactionPages(found.correlations, row => taskLine(
+        turn('Open ' + row.version.slice(0, 10), row, 1),
+        el('span', {}, `${row.capture_points.join(' / ')} · ${row.profile.basis} · ${counted(row.statuses)}`))));
+    }
+    form.append(taskHint('Compare what named inputs recorded. Without a clock model for each point, timing stays unknown.'),
+      taskGrid(a.label, b.label, basis.label, window.label), taskGrid(ends.label, from.label, until.label),
+      clocks.label, taskLine(action('Fill in a clock template', template), action('Compare points', () => compare(), true)),
+      taskGrid(version.label), taskLine(
+        action('Open comparison', async () => {
+          const result = await send('sensor-correlation', {version: version.read()});
+          if (result.version !== version.read()) throw Error('Comparison version mismatch');
+          display(result);
+        }), action('List saved comparisons', list)), saved);
   });
 }
 

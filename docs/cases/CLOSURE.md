@@ -41,8 +41,8 @@ before comparing the finding's claims.
 | `analysis` | Keep the profile digest and each executable role's digest from the investigation snapshot. |
 
 Only findings using extensions list them. An `annotations` dependency identifies
-the cited revision. A `correlation` dependency covers the result, clock models
-and correlation profile. A `baseline` dependency covers the frozen run and its
+the cited revision. A `correlation` dependency covers the cited group and its
+page, the result, the clock models and the correlation profile. A `baseline` dependency covers the frozen run and its
 rules. The producer supplies each dependency's complete list of content digests.
 The verifier checks all listed artifacts against the verified inventory.
 Disposable search and display projections do not supply evidence.

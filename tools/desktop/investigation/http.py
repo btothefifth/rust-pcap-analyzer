@@ -23,6 +23,7 @@ OPERATIONS = frozenset(
         "question-preview",
         "correlate-sensors",
         "sensor-correlation",
+        "sensor-correlations",
         "baseline-run",
         "baseline-review",
         "case-export",
@@ -79,7 +80,6 @@ class Endpoint:
             raise Problem("invalid_operation", "request", "check_request")
         if operation in (
             "import-observations",
-            "correlate-sensors",
             "baseline-run",
             "evidence-export",
         ):
@@ -91,17 +91,20 @@ class Endpoint:
             output = min(bound, limits.get("output_bytes", bound))
             request = dict(request, limits=dict(limits, output_bytes=output))
         if operation == "case-export":
-            # The browser may pin one baseline citation, never arbitrary attachment paths.
+            # The browser may pin one baseline or sensor citation, never arbitrary paths.
             items = request.get("selections")
             if (
                 request.keys() != {"snapshot", "selections", "include_raw_bytes"}
                 or not isinstance(items, list)
                 or len(items) != 1
                 or not isinstance(items[0], dict)
-                or items[0].keys() != {"link", "bundle_sha256", "baseline"}
-                or not isinstance(items[0]["baseline"], dict)
+                or not any(
+                    items[0].keys() == {"link", "bundle_sha256", kind}
+                    and isinstance(items[0][kind], dict)
+                    for kind in ("baseline", "correlation")
+                )
             ):
-                raise Problem("invalid_request", "baseline_case", "check_request")
+                raise Problem("invalid_request", "case", "check_request")
         if self.bin_dir is None:
             raise Problem("workspace_unavailable", "engine", "configure_engine")
         with self.idle:

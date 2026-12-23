@@ -234,6 +234,84 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(page["rows"]), 2)
         self.assertNotIn('"test"', json.dumps(page))
 
+    def test_sensor_comparison_is_listed_reopened_and_cited(self):
+        from tools.tests.captures import START, Plant
+
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        url = "/api/workspace/"
+        for op in ("correlate-sensors", "sensor-correlation", "sensor-correlations"):
+            self.assertEqual(self.request(url + op, {}, auth=False)[0], 403)
+        inputs, clocks = [], []
+        for name, lost in (("A", ()), ("B", (1,))):
+            plant = Plant().connect("c")
+            for value, missing in ((7, ()), (8, lost), (9, ())):
+                plant.read("c", 100, value, lost=missing)
+            (self.captures / f"{name}.pcap").write_bytes(plant.pcap())
+            _, row = self.request(url + "import", dict(path=f"{name}.pcap", capture_point=name))
+            inputs.append(dict(input=row["input"], capture_point=name))
+            interval = dict(start_ns="0", end_ns=str(2 * START), offset_ns="0", uncertainty_ns="0")
+            clocks.append(
+                dict(
+                    schema="pcap-evidence.clock-model.v1",
+                    capture_point=name,
+                    reference="A",
+                    intervals=[dict(interval, basis="synthetic")],
+                )
+            )
+        pin = self.request(url + "refresh", {})[1]["snapshot"]
+        profile = dict(
+            schema="pcap-evidence.correlation-profile.v1",
+            inputs=[row["input"] for row in inputs],
+            reference="A",
+            basis="modbus_message",
+            window_ns="1000",
+            candidates=16,
+            scope_equivalences=[],
+        )
+        replies = {}
+
+        def send(operation, **args):
+            status, reply = self.request(url + operation, args)
+            self.assertEqual(status, 200, reply)
+            replies.setdefault(operation, []).append(reply)
+            return reply
+
+        result = send("correlate-sensors", snapshot=pin, profile=profile, clocks=clocks)
+        self.assertEqual(result["statuses"], {"candidate": 5, "partial_visibility": 1})
+        (group,) = result["groups"]
+        (member,) = group["members"]
+        link = dict(input=inputs[0]["input"], session=member["session"], snapshot=pin)
+        opened = send("open", snapshot=pin, link=link)
+        (bundle,) = (
+            row
+            for row in opened["bundles"]
+            if (row["flow"], row["transaction"]) == (member["flow"], member["transaction"])
+        )
+        citation = dict(version=result["version"], page=1, group=group["id"])
+        selection = dict(link=link, bundle_sha256=bundle["bundle_sha256"], correlation=citation)
+        export = dict(snapshot=pin, selections=[selection], include_raw_bytes=True)
+        self.assertTrue(send("case-export", **export)["file"].endswith(".zip"))
+        (saved,) = send("sensor-correlations", snapshot=pin)["correlations"]
+        reopened = send("sensor-correlation", version=saved["version"], page=1)
+        self.assertEqual(reopened, result)
+        # The panel must ask the same things of the same replies.
+        rendered = subprocess.run(
+            ["node", "desktop/web/sensors-dom.test.mjs", "workspace"],
+            cwd=ROOT,
+            input=json.dumps(dict(snapshot=pin, inputs=inputs, replies=replies)).encode(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stderr[-2000:])
+        sent = dict(json.loads(rendered.stderr))
+        self.assertEqual(sent["open"], dict(snapshot=pin, link=link))
+        self.assertEqual(sent["case-export"], export)
+        self.assertEqual(sent["sensor-correlation"], dict(version=result["version"]))
+
     def test_transaction_search_and_pinned_result_share_workspace_checks(self):
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-session.exe" if os.name == "nt" else "pcap-session"

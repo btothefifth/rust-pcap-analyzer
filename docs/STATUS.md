@@ -144,7 +144,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   remapped interfaces and preserves original packet and field coordinates.
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
   and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
-  and compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md).
+  and compare [baselines](product/BASELINES.md).
+  [Sensor comparison](product/SENSORS.md) matches packets, segments, Modbus
+  messages and sessions of up to eight capture points. It names the sensor
+  without a match and what limits that answer. Measured on synthetic captures up
+  to 40,000 packets or 10,000 polls for each sensor. Real clocks, address
+  translation and citing sessions without Modbus remain open.
   In the desktop, [find register reads and writes](search/TRANSACTIONS.md#search-in-the-desktop)
   by device, address, value, outcome and time, name devices, and
   [list what was written before a shutdown](product/QUESTIONS.md). Fixed rules

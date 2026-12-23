@@ -140,7 +140,7 @@ class WorkspaceHttpTests(unittest.TestCase):
         with patch.object(routes, "Workspace") as service:
             call = service.return_value.call
             call.return_value = {"sha256": "b" * 64}
-            for operation in ("correlate-sensors", "baseline-run", "import-observations"):
+            for operation in ("baseline-run", "import-observations"):
                 self.ok(operation, {"snapshot": snapshot})
                 ceiling = 8 << 20
                 if operation == "import-observations":
@@ -152,11 +152,12 @@ class WorkspaceHttpTests(unittest.TestCase):
             self.assertEqual(
                 self.ok("evidence-export", {"snapshot": snapshot})["snapshot"], snapshot
             )
-            item = {"link": {}, "bundle_sha256": "c" * 64, "baseline": {}}
-            case = {"snapshot": snapshot, "selections": [item], "include_raw_bytes": True}
-            self.assertEqual(self.ok("case-export", case)["snapshot"], snapshot)
+            for kind in ("baseline", "correlation"):
+                item = {"link": {}, "bundle_sha256": "c" * 64, kind: {}}
+                case = {"snapshot": snapshot, "selections": [item], "include_raw_bytes": True}
+                self.assertEqual(self.ok("case-export", case)["snapshot"], snapshot)
             call.reset_mock()
-            for extra in ({"attachments": {}}, {"analysis_key": "a" * 64}):
+            for extra in ({"attachments": {}}, {"analysis_key": "a" * 64}, {"baseline": {}}):
                 self.refused("case-export", dict(case, selections=[item | extra]))
             self.refused("case-export", dict(case, selections=[item, item]))
             self.refused("case-export", dict(case, full_sources=True))

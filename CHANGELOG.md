@@ -29,6 +29,11 @@
   keep. They replace `delete-annotations`, which could break an earlier view.
 - A workspace left locked by a stopped process now says which file to check
   and delete. Ctrl+C, SIGTERM and a closed terminal release it.
+- [Sensor comparison](docs/product/SENSORS.md) compares the bytes of raw Modbus
+  messages, reports what each sensor's files cover, keeps true counts and saves
+  results in pages. It accepts one conversation or time, and the desktop lists,
+  reopens and cites results. The basis `transaction` is now `modbus_message`
+  and the request has no `limits`. Compare again to replace saved results.
 - A damaged migrated copy is quarantined under its own identity. Migrating to
   another verified copy makes the original readable again.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,

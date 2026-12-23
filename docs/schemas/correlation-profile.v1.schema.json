@@ -33,7 +33,7 @@
         "session",
         "ip_packet_exact",
         "transport_segment",
-        "transaction"
+        "modbus_message"
       ]
     },
     "window_ns": {
@@ -51,6 +51,30 @@
         "type": "object"
       },
       "maxItems": 256
+    },
+    "selection": {
+      "$comment": "One pair of endpoints as address:port, and a half-open range of reference time.",
+      "type": "object",
+      "properties": {
+        "tuple": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "time_ns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false
