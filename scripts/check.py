@@ -115,6 +115,8 @@ def feature_steps(_: Context) -> list[Step]:
             if features:
                 command += ["--features", features]
             steps.append((command, 0))
+    # Leave the complete binaries behind for the later gates and for the next desktop start.
+    steps.append((cargo("build", "--workspace", *CARGO_FLAGS), 0))
     return steps
 
 
