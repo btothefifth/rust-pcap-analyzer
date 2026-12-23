@@ -52,6 +52,10 @@ Open **Investigator → Find register activity**. All fields are optional.
 - **Outcome** tells apart requests that were accepted, rejected with an exception
   code or left without a captured reply. **Reply uncertain** means that several
   messages share a transaction ID, and **Reply unknown** that packets are missing.
+- **Matched by order** marks a reply from a client that sends every request with
+  one transaction ID. It is the first reply after its request, and nothing in
+  the connection contradicts that order. The [pairing rules](../streaming/CONTRACT.md#transactions)
+  say what this cannot rule out.
 - **From** and **Until** are UTC times, written as the date and time in the empty
   fields show. The end is not included.
 

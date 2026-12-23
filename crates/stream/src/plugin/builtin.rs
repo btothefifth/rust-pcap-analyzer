@@ -257,8 +257,10 @@ fn modbus_close_window(
             context: transaction::Context {
                 flow: flows[&flow_key(&unit.context)],
                 direction: usize::from(unit.context.direction),
-                // Transport loss qualifies a pair instead of preventing it.
-                ambiguous: unit.context.ambiguous_beyond_loss,
+                // Transport loss qualifies a pair instead of preventing it. A
+                // clock that ran backwards only leaves the message order open.
+                ambiguous: unit.context.competing_analyzers || unit.context.untimed,
+                order_uncertain: unit.context.ambiguous_beyond_loss,
                 transport_loss: unit.context.transport_loss
                     || unread.contains(&flow_key(&unit.context)),
                 boundary_verified: unit.context.boundary_verified,
@@ -331,7 +333,7 @@ fn modbus_pair_fields(
         return TransactionDetail::None;
     };
     let detail = match verdict {
-        Verdict::Pair | Verdict::PairUnverifiedBoundary => a
+        verdict if verdict.is_pair() => a
             .read_mapping(
                 &b,
                 verdict,
@@ -1113,6 +1115,7 @@ fn iec104_close_window(
                 flow: flows[&flow_key(&unit.context)],
                 direction: usize::from(unit.context.direction),
                 ambiguous: unit.context.ambiguous,
+                order_uncertain: unit.context.ambiguous_beyond_loss,
                 transport_loss: unit.context.transport_loss,
                 boundary_verified: unit.context.boundary_verified,
             },

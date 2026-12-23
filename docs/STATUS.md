@@ -451,10 +451,12 @@ arithmetic assumes independent chains and needs a parallel measurement.
   rotation. `pcap-index`, `pcap-search` and the packet inspector take far
   larger files, but transaction search, timelines, baselines and cases work
   only inside the Investigator.
-- A Modbus client that reuses a transaction identifier within one connection
-  gets no pairs for it (`identifier_reuse`), even when each response arrived
-  before the next request. A client that always sends the same identifier has
-  no paired transactions at all.
+- A Modbus client that sends every request with one transaction identifier is
+  paired by order only on a connection without lost bytes. One lost segment
+  leaves all its transactions in that decode unpaired (`identifier_reuse`).
+- DNP3 has 16 application sequence numbers, so a connection with more than 16
+  exchanges between two stations repeats them. Exchanges that share a number
+  stay `identifier_reuse`. Pairing by order covers Modbus only.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with

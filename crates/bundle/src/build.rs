@@ -399,7 +399,7 @@ impl Context<'_> {
         };
         let verdict = t.map(|t| t.verdict);
         let status = match verdict {
-            Some(Verdict::Pair | Verdict::PairUnverifiedBoundary) => "paired",
+            Some(verdict) if verdict.is_pair() => "paired",
             Some(Verdict::Ambiguous(_)) => "ambiguous",
             _ => "unpaired",
         };

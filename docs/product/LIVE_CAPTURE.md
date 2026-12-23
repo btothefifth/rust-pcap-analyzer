@@ -170,10 +170,10 @@ and event counts and statistics seen so far. It never emits
 the read. Discard the result on any error or missing end marker and retry
 once more records are available. The file can disappear at publication.
 
-Even a successful preview can change. A later request can reuse a transaction
-ID, or the provider can fail and discard the run. Keep preview references
-within that single reading. Use the committed files for evidence, indexing
-and replay.
+Even a successful preview can change. A second response can carry the same
+transaction ID, or the provider can fail and discard the run. Keep preview
+references within that single reading. Use the committed files for evidence,
+indexing and replay.
 
 ## What a reader can trust
 

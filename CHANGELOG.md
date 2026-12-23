@@ -43,6 +43,10 @@
   `modbus_framing_lost` instead of `analyzer_rejected`. It also reads the chunks
   of a Modbus connection that start or end inside a message, which it used to
   leave out without qualifying the missing side.
+- Modbus clients that send every request with one transaction identifier now get
+  pairs. Where each response came before the next request, the two are matched
+  by order, with the reason `matched_by_order`. Register search shows it.
+- A capture clock that ran backwards no longer unpairs a whole Modbus connection.
 - Transaction bundles report Modbus bytes that belong to no message even when
   their packet also carries one. Baselines and searches count them as undecoded.
 - [Baselines](docs/product/BASELINES.md) count every Modbus request, compare

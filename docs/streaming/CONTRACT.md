@@ -230,8 +230,19 @@ rendered `transaction:unit:function` text.
   bytes may hold another message with its identifiers. An unmatched request or response on
   such a flow is `incomplete` with `response_may_lie_in_transport_loss` or
   `request_may_lie_in_transport_loss`, never unanswered or orphaned. Other ambiguity keeps
-  a message out of pairing as `ambiguous_stream_context`: a flow anomaly (such as a capture
-  clock reversal) in both engines, or more than one selected analyzer in the stream engine.
+  a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
+  both engines, or more than one selected analyzer in the stream engine. A capture clock that
+  ran backwards does so too, except for Modbus, whose unique identifiers pair without an order.
+- Modbus messages which share a unit, transaction identifier and function are paired by their
+  order in the capture (`matched_by_order`), because some clients send every request with one
+  identifier. An exchange counts when every earlier request with the same identifiers has its
+  response, and the next such message is the response to this one. Requests which overlap
+  stay `identifier_reuse`, and so does everything after a request that never gets a response.
+  No message of the group is paired by order if the flow lost bytes or its packet times reverse
+  or are missing, or if the group has a response too many or one that does not fit its request.
+- Without the start of the connection the reason is `matched_by_order_unverified_boundary`. A
+  device that was already one answer behind when the capture began looks the same, and each
+  value would then belong to the request before.
 - IEC 104 and the message records of other plugins do not pair on such a flow. The
   transaction reason is `transport_discontinuity`.
 - Both engines frame a contiguous run of Modbus bytes with one walker,
@@ -270,6 +281,8 @@ status and reason.
 |---|---|---|
 | pair | `candidate` | `matching_identifiers_not_causality` |
 | pair, unverified boundary | `candidate` | `candidate_unverified_boundary` |
+| pair by order (Modbus) | `candidate` | `matched_by_order` |
+| pair by order, unverified boundary (Modbus) | `candidate` | `matched_by_order_unverified_boundary` |
 | inconsistent | `rejected` | `inconsistent_response` |
 | competing observation | `ambiguous` | `competing_observation` |
 | identifier reuse | `ambiguous` | `identifier_reuse` |

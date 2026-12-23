@@ -102,6 +102,8 @@ pub struct Context {
     pub ambiguous_beyond_loss: bool,
     /// More than one analyzer was selected for these bytes.
     pub competing_analyzers: bool,
+    /// A packet of the flow has no exact capture time.
+    pub untimed: bool,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.

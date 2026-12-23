@@ -354,6 +354,76 @@ fn dnp3_clock_reversal(repository: &Path) -> Vec<u8> {
     bytes
 }
 
+/// One Modbus connection whose client gives every request the identifier 7, or
+/// each its own. `back` is the frame stamped before the first one.
+fn modbus_polls(reused: bool, handshake: bool, back: Option<usize>) -> Vec<u8> {
+    use pcap_evidence_testkit::{
+        modbus::adu,
+        tiny_capture::{capture, tcp},
+    };
+    let mut frames = vec![tcp(false, 100, 0, 2, &[]), tcp(true, 500, 101, 0x12, &[])];
+    if !handshake {
+        frames.clear();
+    }
+    let (mut client, mut server) = (101, 501);
+    for poll in 0..3u8 {
+        let id = if reused { 7 } else { u16::from(poll) };
+        let request = adu(id, 1, &[3, 0, 100, 0, 1]);
+        let response = adu(id, 1, &[3, 2, 0, poll]);
+        frames.push(tcp(false, client, server, 0x18, &request));
+        client += request.len() as u32;
+        frames.push(tcp(true, server, client, 0x18, &response));
+        server += response.len() as u32;
+    }
+    let mut bytes = capture(&frames);
+    if let Some(back) = back {
+        let at = capture(&frames[..back]).len();
+        bytes[at..at + 8].fill(0);
+    }
+    bytes
+}
+
+#[test]
+fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
+    let base = Config {
+        tunnels: Some(Tunnels::default()),
+        modbus_ports: vec![2000],
+        ..Config::default()
+    };
+    let stream_options = stream_config(&base);
+    let rows = allowlist::rows();
+    for (reused, handshake, back, reason) in [
+        (false, true, None, "matching_identifiers_not_causality"),
+        (true, true, None, "matched_by_order"),
+        (true, false, None, "matched_by_order_unverified_boundary"),
+        // A clock that ran backwards leaves only the order open.
+        (false, true, Some(5), "matching_identifiers_not_causality"),
+        (true, true, Some(5), "identifier_reuse"),
+    ] {
+        let bytes = modbus_polls(reused, handshake, back);
+        let name = format!("reused {reused}, handshake {handshake}, back {back:?}");
+        let analysis = pcap_evidence::engine::analyze(&bytes, base.clone()).unwrap();
+        let reasons: Vec<_> = analysis
+            .transactions
+            .iter()
+            .map(|t| t.verdict.reason())
+            .collect();
+        let groups = if reason == "identifier_reuse" { 1 } else { 3 };
+        assert_eq!(reasons, vec![reason; groups], "{name}");
+        let comparison = diff::compare(
+            &snapshot::reduce(&bytes, &base),
+            &stream::reduce(&bytes, &stream_options),
+        );
+        assert!(comparison.subjects > 0, "{name}: nothing compared");
+        for difference in comparison.differences {
+            assert!(
+                allowlist::explain(&rows, "modbus_polls", &difference).is_ok(),
+                "{name}: {difference:?}"
+            );
+        }
+    }
+}
+
 /// Review reproductions outside the fixture corpus: both engines reach the same
 /// verdicts under the same names.
 #[test]

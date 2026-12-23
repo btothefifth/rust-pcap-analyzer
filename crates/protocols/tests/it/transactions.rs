@@ -33,6 +33,7 @@ fn context(direction: usize) -> Context {
         flow: 0,
         direction,
         ambiguous: false,
+        order_uncertain: false,
         transport_loss: false,
         boundary_verified: true,
     }
@@ -558,4 +559,125 @@ fn r5_modbus_issue_names_distinguish_boundary_support_and_truncation() {
     let mut adu_cut = read.clone();
     adu_cut.extend_from_slice(&read[..read.len() - 1]);
     assert_eq!(modbus_issues(&adu_cut, true), ["truncated_modbus_adu"]);
+}
+
+/// Messages of a client which sends every request with one identifier, a frame
+/// each, numbered from 1 in the result: `R` is a request, `S` its response, `W` a
+/// response of another length and `X` an exception.
+fn one_identifier(
+    messages: &str,
+    start_seen: bool,
+    context: impl Fn(usize) -> Context,
+) -> Vec<(String, Verdict)> {
+    let message = |pdu: &[u8], role, frame| {
+        let raw = bytes(&modbus::adu(0, 1, pdu), frame);
+        ModbusMessage::from_adu(raw, role, 0, start_seen).expect("Modbus ADU")
+    };
+    let decoded: Vec<_> = messages
+        .chars()
+        .zip(1..)
+        .map(|(kind, frame)| match kind {
+            'R' => (message(&READ, Role::Request, frame), 0),
+            'S' => (message(&DATA, Role::Response, frame), 1),
+            'W' => (message(&[3, 4, 0, 42, 0, 1], Role::Response, frame), 1),
+            'X' => (message(&[0x83, 2], Role::Response, frame), 1),
+            _ => panic!("unknown message {kind}"),
+        })
+        .collect();
+    let mut inputs: Vec<_> = decoded.iter().map(|(m, d)| (m, context(*d))).collect();
+    // Applications list one direction after the other.
+    inputs.sort_by_key(|(_, c)| c.direction);
+    let frame = |r: &usize| inputs[*r].0.raw().spans()[0].packet.frame.to_string();
+    modbus_transactions(&inputs)
+        .iter()
+        .map(|t| {
+            let side = |refs: &[usize]| refs.iter().map(frame).collect::<Vec<_>>().join("+");
+            (
+                format!("{}>{}", side(&t.requests), side(&t.responses)),
+                t.verdict,
+            )
+        })
+        .collect()
+}
+
+const REUSE: Verdict = Verdict::Ambiguous(Ambiguity::IdentifierReuse);
+
+fn named(expected: &[(&str, Verdict)]) -> Vec<(String, Verdict)> {
+    expected.iter().map(|(n, v)| (n.to_string(), *v)).collect()
+}
+
+#[test]
+fn a_repeated_identifier_pairs_by_order_when_each_request_waits_for_its_response() {
+    use Verdict::{Orphan, PairByOrder, PairByOrderUnverifiedBoundary, Unanswered};
+    let run = |messages| one_identifier(messages, true, context);
+    assert_eq!(
+        run("RSRSRX"),
+        named(&[
+            ("1>2", PairByOrder),
+            ("3>4", PairByOrder),
+            ("5>6", PairByOrder)
+        ])
+    );
+    // The last request has no response yet, and the pairs before it stand.
+    assert_eq!(
+        run("RSRSR"),
+        named(&[
+            ("1>2", PairByOrder),
+            ("3>4", PairByOrder),
+            ("5>", Unanswered)
+        ])
+    );
+    // Overlapping requests stay together. Later exchanges are clear again.
+    assert_eq!(
+        run("RSRRSSRS"),
+        named(&[
+            ("1>2", PairByOrder),
+            ("3+4>5+6", REUSE),
+            ("7>8", PairByOrder)
+        ])
+    );
+    // A request that never gets a response leaves every later response open.
+    assert_eq!(
+        run("RSRRSRS"),
+        named(&[("1>2", PairByOrder), ("3+4+6>5+7", REUSE)])
+    );
+    // A capture that starts within the connection may start with a response, and
+    // cannot show that the device was not already one answer behind.
+    assert_eq!(
+        one_identifier("SRSRS", false, context),
+        named(&[
+            (">1", Orphan),
+            ("2>3", PairByOrderUnverifiedBoundary),
+            ("4>5", PairByOrderUnverifiedBoundary),
+        ])
+    );
+}
+
+#[test]
+fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
+    for (messages, start_seen) in [
+        // One response too many: each may belong to the request before.
+        ("RSRSS", true),
+        ("RSSRS", false),
+        ("SRSRS", true),
+        // A response that does not fit shows that the order is off.
+        ("RSRWRS", true),
+    ] {
+        let found = one_identifier(messages, start_seen, context);
+        assert_eq!(found.len(), 1, "{messages}: {found:?}");
+        assert_eq!(found[0].1, REUSE, "{messages}");
+    }
+    let uncertain = |direction| Context {
+        order_uncertain: true,
+        ..context(direction)
+    };
+    for open in [lossy as fn(usize) -> Context, uncertain] {
+        let found = one_identifier("RSRS", true, open);
+        assert_eq!(found, named(&[("1+3>2+4", REUSE)]));
+    }
+    // A unique identifier needs no order.
+    assert_eq!(
+        one_identifier("RS", true, uncertain),
+        named(&[("1>2", Verdict::Pair)])
+    );
 }

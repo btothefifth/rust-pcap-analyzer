@@ -209,6 +209,7 @@ fn transactions(
                         || failed
                             .get(&(d.session, d.window, d.generation))
                             .is_some_and(|captures| captures.contains(&None)),
+                    order_uncertain: d.ambiguous_beyond_loss,
                     transport_loss: d.transport_loss,
                     boundary_verified: d.boundary_verified,
                 },
@@ -802,6 +803,7 @@ mod tests {
             ambiguous: false,
             ambiguous_beyond_loss: false,
             competing_analyzers: false,
+            untimed: false,
             transport_loss: false,
             boundary_verified: true,
         };

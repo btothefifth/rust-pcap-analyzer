@@ -308,7 +308,7 @@ fn modbus_pair_fields(
     let [req, rsp] = &pair.refs;
     match verdict {
         Verdict::Inconsistent => Some(("disagreeing_fields", a.disagreeing_fields(b)?)),
-        Verdict::Pair | Verdict::PairUnverifiedBoundary => Some((
+        verdict if verdict.is_pair() => Some((
             "read_mapping",
             a.read_mapping(b, verdict, reference(req), reference(rsp))?,
         )),
@@ -632,8 +632,7 @@ fn snapshot_fields(
             P::array(value.transactions.iter().filter_map(move |t| {
                 let pair = bound_modbus_pair(value, t);
                 let needs_binding = t.modbus_pair.is_some()
-                    || (t.protocol == "modbus"
-                        && matches!(t.verdict, Verdict::Pair | Verdict::PairUnverifiedBoundary));
+                    || (t.protocol == "modbus" && t.verdict.is_pair());
                 if needs_binding && pair.is_none() {
                     return None;
                 }

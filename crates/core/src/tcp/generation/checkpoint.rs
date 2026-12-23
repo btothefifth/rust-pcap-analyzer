@@ -1,10 +1,10 @@
 //! Persist the header state that drives ownership, independently of the
 //! driver's tuple keys, ledger and outer checkpoint format.
-use super::{Frontier, GenerationState};
+use super::{Frontier, GenerationState, REVERSED, UNTIMED};
 use crate::codec::{Decoder, Dialect, Encoder};
 use crate::{Error, Result};
 
-const ANOMALIES: [&str; 2] = ["capture_clock_reversal", "packet_time_unavailable"];
+const ANOMALIES: [&str; 2] = [REVERSED, UNTIMED];
 
 impl GenerationState {
     /// Write the v1 ownership state of one recorded generation.

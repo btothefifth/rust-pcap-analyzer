@@ -48,7 +48,8 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
   const request = row(3, {source_function: 23, operation: 'read_write', client: {address: '192.0.2.1', port: 42000},
     read: {start: 100, quantity: 1}, write: {start: 101, quantity: 2}, outcome: 'unanswered'});
   delete request.value;
-  const answer = row(4, {operation: 'read', request_time_ns: null, response_time_ns: '1700000001000000000'});
+  const answer = row(4, {operation: 'read', request_time_ns: null, response_time_ns: '1700000001000000000',
+    pairing_reason: 'matched_by_order_unverified_boundary'});
   const ui = form(() => result([row(1), rejected, request, answer], {maps: [
     {row_id: row(1).id, status: 'interpreted', name: 'setpoint', value: '25', unit: 'psi'}]}));
   await ui.press('Search');
@@ -56,7 +57,8 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
   assert.match(text[0], /^2023-11-14 22:13:20\.005000001 UTCWrite 2500 to holding register 100setpoint 25 psi192\.0\.2\.2 · Unit 1 · Function 6Accepted/);
   assert.match(text[1], /Rejected · code 2/);
   assert.match(text[2], /Read holding register 100 and write holding registers 101 to 102192\.0\.2\.1 → 192\.0\.2\.2.*No reply captured/);
-  assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 from holding register 100.*Answered/);
+  assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 from holding register 100.*Matched by orderAnswered/);
+  assert.doesNotMatch(text.slice(0, 3).join(), /Matched by order/);
   assert.match(ui.text(), /1 to 4 of 4, oldest first.*2 sessions searched in full/);
   await ui.press('Show evidence', 1);
   assert.deepEqual(ui.opened, [rejected]);

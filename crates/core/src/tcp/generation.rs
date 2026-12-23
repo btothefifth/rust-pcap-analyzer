@@ -9,6 +9,10 @@ use crate::wire::{Endpoint, Scope, TcpSegment};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
+// The names in `FlowResult::anomalies`.
+const REVERSED: &str = "capture_clock_reversal";
+const UNTIMED: &str = "packet_time_unavailable";
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct FlowKey {
     pub scope: Scope,
@@ -135,6 +139,11 @@ impl FlowResult {
                 .iter()
                 .flatten()
                 .any(|s| !s.gaps.is_empty() || !s.conflicts.is_empty())
+    }
+    /// Whether a packet of the flow has no exact capture time. Unlike a clock
+    /// that ran backwards, this leaves what the packet says without a time.
+    pub fn has_untimed_packet(&self) -> bool {
+        self.anomalies.contains(&UNTIMED)
     }
 }
 /// A tracker capacity that admitting a segment would exceed. The tracker is
@@ -345,12 +354,12 @@ impl GenerationState {
         }
         if let Some(now) = when {
             if self.last_ns.is_some_and(|last| now < last) {
-                self.anomaly("capture_clock_reversal");
+                self.anomaly(REVERSED);
             }
             self.first_ns = Some(self.first_ns.map_or(now, |first| first.min(now)));
             self.last_ns = Some(self.last_ns.map_or(now, |last| last.max(now)));
         } else {
-            self.anomaly("packet_time_unavailable");
+            self.anomaly(UNTIMED);
         }
         if !segment.payload.is_empty() {
             self.first_payload_at.get_or_insert(ordinal);
