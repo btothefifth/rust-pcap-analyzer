@@ -39,12 +39,30 @@ def _sessions(inputs):
             yield key, data, session, row
 
 
-def endpoint_ids(inputs):
-    return {
-        endpoint_id(data["entry"]["capture_point"], row["scope"], row[side]["address"])
-        for _, data, _, row in _sessions(inputs)
-        for side in ("initiator", "responder")
-    }
+def endpoints(inputs):
+    """Every observed address by endpoint, with the TCP ports it was the responder on."""
+    found = {}
+    for _, data, _, row in _sessions(inputs):
+        point = data["entry"]["capture_point"]
+        for side in ("initiator", "responder"):
+            address = row[side]["address"]
+            key = endpoint_id(point, row["scope"], address)
+            node = found.setdefault(
+                key,
+                dict(
+                    endpoint=key,
+                    address=address,
+                    capture_point=point,
+                    scope=row["scope"],
+                    sessions=0,
+                    services=[],
+                ),
+            )
+            node["sessions"] += 1
+            port = row[side]["port"]
+            if side == "responder" and row["transport"] == "tcp" and port not in node["services"]:
+                node["services"].append(port)
+    return found
 
 
 def _need(condition, field):

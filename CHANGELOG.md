@@ -10,6 +10,16 @@
   outcome of each request and an `exchanges` relation covering every Modbus
   function. A missing rotated file and messages of unknown role now make an
   answer incomplete.
+- Added a [register search form](docs/search/TRANSACTIONS.md#search-in-the-desktop)
+  and [device names](docs/product/TOPOLOGY.md) to the desktop.
+- [Write questions](docs/product/QUESTIONS.md) now cover coils, mask writes and
+  all units, state each reply and name what they leave out. Saving an answer
+  to a case asks the question again and refuses a different answer. Question
+  providers need the digest of the approved preview, and the built-in one is
+  now named `builtin`.
+- Transaction search accepts `order`, `covers`, `selector.address` and
+  `selector.capture_point`. `open-job` can return one transaction. Workspace
+  commands read a request from `@FILE` or standard input.
 - [Backup and restore](docs/product/DEPLOYMENT.md#back-up-or-restore-an-offline-investigation)
   moved to `python3 -m tools.desktop.backup`. It refuses damaged evidence and
   names it, accepts any investigation the workspace accepts, and ships with

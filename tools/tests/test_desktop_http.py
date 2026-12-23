@@ -110,11 +110,9 @@ class HttpTests(unittest.TestCase):
         return result
 
     def test_offline_questions_enforce_workspace_boundary(self):
-        from tools.desktop.investigation.topology_graph import endpoint_id
-
         endpoint = self.manager.investigation
         endpoint.bin_dir = require_binary(self).parent
-        for op in ("question", "question-preview"):
+        for op in ("question", "question-preview", "annotate", "endpoints"):
             path = "/api/workspace/" + op
             for kwargs in (
                 {"auth": False},
@@ -129,15 +127,18 @@ class HttpTests(unittest.TestCase):
             (self.captures / name).write_bytes((ROOT / "fixtures/semantics" / name).read_bytes())
         endpoint.call("import", dict(path=stem + ".pcap", capture_point="local"))
         pin = endpoint.call("refresh", dict(register_map=stem + ".map.json"))["snapshot"]
-        scope = dict(section=0, interface=0, link_interface=None, vlans=[], tunnel_path=[])
-        server = endpoint_id("local", scope, "192.0.2.2")
+        status, view = self.request("/api/workspace/endpoints", dict(snapshot=pin))
+        self.assertEqual(status, 200, view)
+        server = next(e["endpoint"] for e in view["endpoints"] if e["address"] == "192.0.2.2")
         label = dict(endpoint=server, name="pressure controller", aliases=[], roles=[])
-        pin = endpoint.service.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))[
-            "snapshot"
-        ]
+        status, named = self.request(
+            "/api/workspace/annotate", dict(snapshot=pin, labels=[label], assets=[])
+        )
+        self.assertEqual(status, 200, named)
+        pin = named["snapshot"]
         args = dict(
             snapshot=pin,
-            provider="fake",
+            provider="builtin",
             unit_id=1,
             shutdown_ns="1700000015000000000",
             question="Writes to the pressure controller before the shutdown",
@@ -261,6 +262,18 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200, analysis)
         self.assertEqual(analysis["digests"], "digests_consistent")
         self.assertIn(hit["value_reference"], json.dumps(analysis["bundles"]))
+        # The page opens the one exchange behind a row, without the rest of its session.
+        status, result = self.request(
+            search, dict(snapshot=pin, relation="exchanges", where={"operation": "read_write"})
+        )
+        self.assertEqual(status, 200, result)
+        (exchange,) = result["rows"]
+        status, one = self.request(
+            prefix + "open-job",
+            dict(snapshot=pin, key=exchange["analysis_key"], bundle_sha256=hit["bundle_sha256"]),
+        )
+        self.assertEqual(status, 200, one)
+        self.assertEqual([b["bundle_sha256"] for b in one["bundles"]], [exchange["bundle_sha256"]])
 
     def job(self, capture="test.pcap"):
         status, data = self.request(

@@ -1,0 +1,173 @@
+"""What the desktop's register search needs: device names, addresses, time order and evidence."""
+
+import unittest
+from unittest.mock import patch
+
+from tools.desktop.investigation import replay, topology
+from tools.desktop.investigation.common import Problem, canonical, read
+from tools.tests import ROOT
+from tools.tests.captures import CLIENT, SERVER, Plant, Site
+
+QUERIES = ROOT / "tools/tests/fixtures/register_search_queries.json"
+
+
+def values(result):
+    return [row["value"] for row in result["rows"]]
+
+
+class RegisterSearch(unittest.TestCase):
+    def test_pages_follow_time_across_sessions_in_both_directions(self):
+        plant = Plant().connect("a").connect("b")
+        for second in range(6):
+            plant.at(1 + second).write("ab"[second % 2], 100, second)
+        found = Site(self, {("x.pcap", "local"): plant.close("a").close("b")})
+        for order, expected in (("time", list(range(6))), ("latest", [5, 4, 3, 2, 1, 0])):
+            seen, cursor = [], None
+            found.search()
+            while True:
+                page = dict(cursor=cursor) if cursor else {}
+                result = found.search("available", order=order, page_size=4, **page)
+                seen += values(result)
+                cursor = result["next_cursor"]
+                if cursor is None:
+                    break
+            self.assertEqual(seen, expected)
+        self.assertNotEqual(values(found.search("available")), list(range(6)))
+        first = found.search("available", order="time", page_size=4)["next_cursor"]
+        with self.assertRaisesRegex(Problem, "invalid_query|invalid_request"):
+            found.search("available", order="latest", page_size=4, cursor=first)
+
+    def test_a_request_is_found_by_any_address_it_covers(self):
+        plant = Plant().connect("a")
+        plant.read("a", 100, 1, 2, 3)
+        plant.exchange("a", "0f0013000a02cd01", "0f0013000a")
+        plant.exchange("a", "17006400010065000204000a000b", "17020005")
+        plant.exchange("a", None, "0600080009")
+        plant.exchange("a", "11", None)
+        found = Site(self, {("x.pcap", "local"): plant.close("a")})
+
+        def functions(**where):
+            result = found.search(relation="exchanges", where=where)
+            return [row["source_function"] for row in result["rows"]], result["counts"][
+                "unknown_predicate"
+            ]
+
+        self.assertEqual(functions(covers=100), ([3, 23], 1))
+        self.assertEqual(functions(covers=102), ([3, 23], 1))
+        self.assertEqual(functions(covers=103), ([], 1))
+        self.assertEqual(functions(covers=28), ([15], 1))
+        self.assertEqual(functions(covers_ne=100), ([15, 17], 1))
+        for request in (
+            dict(relation="exchanges", where=dict(covers_ge=1)),
+            dict(where=dict(covers=1)),
+        ):
+            with self.assertRaisesRegex(Problem, "invalid_query"):
+                found.search(**request)
+
+    def test_a_device_narrows_the_sessions_searched(self):
+        def poll(server):
+            return Plant().connect("a", server=server).write("a", 100, 1).close("a")
+
+        found = Site(
+            self, {("x.pcap", "north"): poll(SERVER), ("y.pcap", "south"): poll("192.0.2.9")}
+        )
+        for selector, sessions in (
+            ({}, 2),
+            (dict(address=SERVER), 1),
+            (dict(address=CLIENT), 2),
+            (dict(address=CLIENT, capture_point="south"), 1),
+            (dict(capture_point="west"), 0),
+        ):
+            result = found.search(selector=selector)
+            self.assertEqual(result["counts"]["candidates"], sessions, selector)
+
+    def test_a_replay_that_failed_is_not_reported_as_pending(self):
+        plant = Plant().connect("a").write("a", 100, 1).close("a")
+        found = Site(self, {("x.pcap", "local"): plant})
+        self.assertEqual(found.search("available")["reasons"], ["pending"])
+        for code, reason in (
+            ("limit_exceeded", "replay_limit"),
+            ("native_failure", "replay_failed"),
+            # A slow machine may finish on the next attempt.
+            ("job_time_budget", "pending"),
+        ):
+            with patch.object(replay.drilldown, "replay", side_effect=Problem(code, "", "")):
+                found.search()
+            self.assertEqual(found.search("available")["reasons"], [reason])
+        self.assertEqual(found.search()["coverage"], "complete")
+        self.assertEqual(found.search("available")["coverage"], "complete")
+
+    def test_one_transaction_opens_without_the_rest_of_its_connection(self):
+        plant = Plant().connect("a")
+        for n in range(20):
+            plant.write("a", 100, n)
+        found = Site(self, {("x.pcap", "local"): plant.close("a")})
+        (row,) = found.search(where=dict(value=7))["rows"]
+        request = dict(snapshot=found.pin, key=row["analysis_key"])
+        whole = found.call("open-job", request)
+        one = found.call("open-job", dict(request, bundle_sha256=row["bundle_sha256"]))
+        (bundle,) = one["bundles"]
+        self.assertIn(bundle, whole["bundles"])
+        self.assertEqual(bundle["bundle_sha256"], row["bundle_sha256"])
+        self.assertIn(row["value_reference"], [f["reference"] for f in bundle["fields"]])
+        self.assertLess(20 * len(canonical(one)), 2 * len(canonical(whole)))
+        with self.assertRaisesRegex(Problem, "invalid_request"):
+            found.call("open-job", dict(request, bundle_sha256="c" * 64))
+
+    def test_endpoints_can_be_listed_named_and_renamed(self):
+        plant = Plant().connect("a").write("a", 100, 1).close("a")
+        plant.connect("b", client="192.0.2.7").close("b")
+        found = Site(self, {("x.pcap", "local"): plant})
+
+        def listed(**request):
+            return found.call("endpoints", dict(snapshot=found.pin, **request))
+
+        view = listed()
+        # Addresses which others contacted over TCP come first, since devices are among them.
+        self.assertEqual(
+            [(e["address"], e["sessions"], e["services"]) for e in view["endpoints"]],
+            [(SERVER, 2, [502]), (CLIENT, 1, []), ("192.0.2.7", 1, [])],
+        )
+        self.assertEqual((view["total"], view["annotations"]), (3, None))
+        device = view["endpoints"][0]["endpoint"]
+        for revision, name in (("1", "PLC-1"), ("2", "Boiler")):
+            label = dict(endpoint=device, name=name, aliases=["pump"], roles=[])
+            request = dict(snapshot=found.pin, labels=[label], assets=[])
+            found.pin = found.call("annotate", request)["snapshot"]
+            held = listed()["annotations"]
+            self.assertEqual((held["revision"], held["labels"]), (revision, [label]))
+        with patch.object(topology, "LISTED", 1):
+            self.assertEqual((listed()["total"], len(listed()["endpoints"])), (3, 1))
+            (other,) = listed(address="192.0.2.7")["endpoints"]
+            self.assertEqual(other["address"], "192.0.2.7")
+            # A named device is listed however many there are, so its name can be used.
+            asset = dict(id="a" * 64, name="HMI", aliases=[], roles=[], valid_from_ns="0")
+            asset.update(valid_until_ns="1", endpoints=[other["endpoint"]])
+            request = dict(snapshot=found.pin, labels=[label], assets=[asset])
+            found.pin = found.call("annotate", request)["snapshot"]
+            self.assertEqual(
+                {e["address"] for e in listed()["endpoints"]}, {SERVER, other["address"]}
+            )
+
+    def test_searches_the_desktop_form_sends_find_what_they_describe(self):
+        """desktop/web/register-search.test.mjs checks that the form sends these searches."""
+        plant = Plant().connect("a").connect("b", server="192.0.2.9")
+        plant.at(1).read("a", 100, 7)
+        plant.at(2).write("a", 100, 2500)
+        plant.at(3).write("b", 100, 9)
+        plant.at(4).exchange("a", "16006500f20025", "16006500f20025")
+        plant.at(5).exchange("a", "0100000008", "010155")
+        plant.at(6).exchange("a", "060007000a", "8602")
+        plant.at(7).exchange("a", "17006400010065000204000a000b", "17020005")
+        found = Site(self, {("x.pcap", "local"): plant.close("a").close("b")})
+        found.search()
+        for case in read(QUERIES)["searches"]:
+            with self.subTest(case["form"]):
+                result = found.search("available", order="time", **case["sent"])
+                self.assertEqual(
+                    [r["transaction_id"] for r in result["rows"]], case["transactions"]
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

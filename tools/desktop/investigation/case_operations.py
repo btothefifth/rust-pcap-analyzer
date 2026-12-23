@@ -258,7 +258,7 @@ def operate(workspace, op, request, current=None):
 
             if "note" in request:
                 raise Problem("invalid_request", "note", "check_request")
-            updated, raw = question_notes.revise(raw, identity, request["answer"])
+            updated, raw = question_notes.revise(workspace, raw, identity, request["answer"])
         else:
             updated, raw = casefile.revise(raw, identity, request["note"])
         return _store(

@@ -1,0 +1,145 @@
+{
+  "directory": {
+    "total": 2,
+    "endpoints": [
+      {
+        "endpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "address": "192.0.2.2",
+        "capture_point": "local",
+        "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+        "sessions": 1,
+        "services": [502]
+      },
+      {
+        "endpoint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "address": "192.0.2.9",
+        "capture_point": "local",
+        "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+        "sessions": 1,
+        "services": [502]
+      }
+    ],
+    "annotations": {
+      "labels": [
+        {
+          "endpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "name": "PLC-1",
+          "aliases": ["pump"],
+          "roles": []
+        }
+      ],
+      "assets": [
+        {
+          "id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "name": "Skid",
+          "aliases": [],
+          "roles": [],
+          "endpoints": [
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          ],
+          "valid_from_ns": "1700000003000000000",
+          "valid_until_ns": "1700000006000000000"
+        }
+      ]
+    }
+  },
+  "searches": [
+    {
+      "form": {},
+      "sent": {"relation": "items", "selector": {}, "where": {}},
+      "transactions": [1, 2, 3, 6, 7, 7, 7]
+    },
+    {
+      "form": {"device": "PUMP", "activity": "write", "address": "100", "compare": "gt", "value": "0x10"},
+      "sent": {
+        "relation": "items",
+        "selector": {
+          "capture_point": "local",
+          "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+          "address": "192.0.2.2"
+        },
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+                  "server": "192.0.2.2"
+                }
+              ]
+            },
+            {"operation": "write"},
+            {"address": 100},
+            {"value_gt": 16}
+          ]
+        }
+      },
+      "transactions": [2]
+    },
+    {
+      "form": {"relation": "exchanges", "device": "192.0.2.2", "unit": "1", "activity": "write", "address": "101"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"address": "192.0.2.2"},
+        "where": {
+          "and": [
+            {"server": "192.0.2.2"},
+            {"unit_id": 1},
+            {"or": [{"operation": "write"}, {"operation": "read_write"}]},
+            {"covers": 101}
+          ]
+        }
+      },
+      "transactions": [4, 7]
+    },
+    {
+      "form": {"relation": "exchanges", "outcome": "exception"},
+      "sent": {"relation": "exchanges", "selector": {}, "where": {"and": [{"outcome": "exception"}]}},
+      "transactions": [6]
+    },
+    {
+      "form": {"device": "skid"},
+      "sent": {
+        "relation": "items",
+        "selector": {},
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+                  "server": "192.0.2.2"
+                },
+                {
+                  "capture_point": "local",
+                  "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+                  "server": "192.0.2.9"
+                }
+              ],
+              "request_time_ns_ge": "1700000003000000000",
+              "request_time_ns_lt": "1700000006000000000"
+            }
+          ]
+        }
+      },
+      "transactions": [3]
+    },
+    {
+      "form": {"relation": "exchanges", "from": "2023-11-14 22:13:22", "until": "2023-11-14 22:13:25.5"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"time_ns": ["1700000002000000000", "1700000005500000000"]},
+        "where": {
+          "and": [
+            {"request_time_ns_ge": "1700000002000000000"},
+            {"request_time_ns_lt": "1700000005500000000"}
+          ]
+        }
+      },
+      "transactions": [2, 3, 4, 5]
+    }
+  ]
+}

@@ -1,396 +1,419 @@
-"""Questions against real pinned native results and adversarial in-process providers."""
+"""Questions about writes, asked of captures with a known history."""
 
-import hashlib
+import copy
 import json
-import tempfile
+import shutil
+import subprocess
+import sys
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
-from scripts import fixture_builder as build
 from scripts.timeline_fixture import NAME
-from tools.desktop.investigation import (
-    derivations,
-    question,
-    question_claims,
-    retention,
-    topology_graph,
-)
+from tools.desktop.investigation import casefile, question, replay
 from tools.desktop.investigation.common import Problem, canonical, digest, read
-from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
 from tools.tests import ROOT
+from tools.tests.captures import SECOND, SERVER, START, Plant, Site, register_map
 from tools.tests.native import binary
 
-FIXTURES = ROOT / "fixtures/semantics"
 EXAMPLE = ROOT / "tools/tests/fixtures/schema_samples/investigation-answer.v1.json"
 SCHEMA = ROOT / "docs/schemas/investigation-answer.v1.schema.json"
-SEARCH = "modbus_transaction_search"
-QUESTION = "Writes to the pressure controller before the shutdown"
+CHAIN = ROOT / "fixtures/semantics"
+QUESTION = "Writes to the {} before the shutdown"
+CUTOFF = str(START + 60 * SECOND)
 OTHER = "c" * 64
 
 
-def workspace(folder, name, *, root=FIXTURES):
-    ws = Workspace(folder, root, binary().parent)
-    ws.call("import", dict(path=name + ".pcap", capture_point="local"))
-    pin = ws.call("refresh", dict(register_map=NAME + ".map.json"))["snapshot"]
-    scope = dict(
-        section=0,
-        interface=0,
-        link_interface=None,
-        vlans=[10] if name == SEARCH else [],
-        tunnel_path=[],
+def valid(answer):
+    return Validator(read(SCHEMA)).errors(answer)
+
+
+def endpoint(site, point, *vlans):
+    rows = site.call("endpoints", dict(snapshot=site.pin, address=SERVER))["endpoints"]
+    (row,) = [r for r in rows if r["capture_point"] == point and r["scope"]["vlans"] == list(vlans)]
+    return row["endpoint"]
+
+
+def label(site, *labels, assets=()):
+    labels = [dict(dict(roles=[], aliases=[]), **item) for item in labels]
+    request = dict(snapshot=site.pin, labels=labels, assets=list(assets))
+    site.pin = site.call("annotate", request)["snapshot"]
+
+
+def site(test, *plants, prepare=True, model=None):
+    """A workspace whose device at SERVER is called PLC-1, or `pump`."""
+    captures = {(f"{n}.pcap", f"tap-{n}"): plant for n, plant in enumerate(plants)}
+    found = Site(test, captures, model=model)
+    label(found, dict(endpoint=endpoint(found, "tap-0"), name="PLC-1", aliases=["pump"]))
+    if prepare:
+        found.search(include_quality=False)
+    return found
+
+
+def asking(site, name="pump", **request):
+    base = dict(
+        snapshot=site.pin,
+        provider="builtin",
+        question=QUESTION.format(name),
+        shutdown_ns=CUTOFF,
     )
-    endpoint = topology_graph.endpoint_id("local", scope, "192.0.2.2")
-    label = dict(endpoint=endpoint, name="A", aliases=["pressure controller"], roles=[])
-    pin = ws.call("annotate", dict(snapshot=pin, assets=[], labels=[label]))["snapshot"]
-    req = dict(
-        snapshot=pin,
-        provider="fake",
-        question=QUESTION,
-        shutdown_ns="1700000015000000000",
-        unit_id=1,
-    )
-    return ws, req
+    return dict(base, **request)
 
 
-def project(ws, req):
-    return ws.call(
-        "search-transactions",
-        dict(snapshot=req["snapshot"], mode="complete", include_quality=False),
-    )
+def ask(site, name="pump", op="question", **request):
+    return site.call(op, asking(site, name, **request))
 
 
-def files(ws):
-    return {
-        p: hashlib.sha256(p.read_bytes()).digest() for p in ws.repo.path.rglob("*") if p.is_file()
-    }
+def writes(answer):
+    return [claim["text"] for claim in answer["claims"] if claim["kind"] == "write"]
 
 
-def graph(span):
-    chain = [span]
-    for _ in range(32):
-        node = dict(
-            schema=span["schema"],
-            type="derived",
-            kind="field",
-            component="test",
-            version="1",
-            profile_sha256=OTHER,
-            inputs=[chain[-1]["sha256"]],
-            model=None,
-            parameters=[],
-            output_sha256=OTHER,
-        )
-        node["sha256"] = hashlib.sha256(
-            derivations._domain(span["schema"]) + derivations._derived(node)
-        ).hexdigest()
-        chain.append(node)
-    return chain
+def plant(*values, name="a", start=0, **options):
+    """One connection which writes each value to register 100."""
+    out = Plant().at(start).connect(name)
+    for value in values:
+        out.write(name, 100, value, **options)
+    return out.close(name)
 
 
 class Questions(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        cls.ws, cls.req = workspace(cls.root / "timeline", NAME)
-        cls.pending = cls.ws.call("question", cls.req)
-        project(cls.ws, cls.req)
-        cls.answer = cls.ws.call("question", cls.req)
-
-    def test_sample_and_real_answer(self):
-        sample = read(EXAMPLE)
+    def test_every_kind_of_write_is_told_in_time_order_with_its_reply(self):
+        two = Plant().connect("a").connect("b")
+        two.at(1).write("a", 100, 2500)
+        two.at(2).write("b", 100, 1, 2, 3)
+        two.at(3).exchange("a", "05000aff00", "05000aff00")
+        two.at(4).exchange("b", "0f0013000a02cd01", "0f0013000a")
+        two.at(5).exchange("a", "16000400f20025", "16000400f20025")
+        two.at(6).exchange("b", "060007000a", "8602")
+        two.at(7).exchange("a", "17006400010065000204000a000b", "17020005")
+        two.at(8).exchange("b", "0600080009", None)
+        two.at(9).read("a", 100, 7)
+        two.at(60).write("a", 100, 9999)
+        found = site(self, two.close("a").close("b"), model=register_map())
+        answer = ask(found)
+        accepted = "The device replied that it accepted the request."
         self.assertEqual(
-            digest(sample), "0820d996d1f04046dde679e55fc76efb251189adbad3c3999706b0bb47d2e93b"
-        )
-        validator = Validator(read(SCHEMA))
-        for answer in [sample, self.answer, self.pending]:
-            self.assertEqual([], validator.errors(answer))
-            self.assertEqual(answer["snapshot"], digest(answer["investigation"]))
-            completion = json.loads(question.Fake.complete(canonical(answer)))
-            self.assertEqual(question_claims.check(answer, completion, None), answer["claims"])
-        self.assertTrue(self.pending["partial"])
-        self.assertEqual(self.pending["coverage"]["counts"]["pending"], 9)
-        self.assertEqual(self.pending["evidence"], [])
-        self.assertEqual(self.pending["claims"][0]["asserted"], 0)
-        self.assertEqual(
-            [e["write"] for e in self.answer["evidence"]], [e["write"] for e in sample["evidence"]]
-        )
-        empty = self.ws.call("question", dict(self.req, shutdown_ns="0"))
-        self.assertEqual(empty["coverage"]["counts"]["matched"], 0)
-        self.assertEqual([c["kind"] for c in empty["claims"]], ["count"])
-        unanswered = self.ws.call("question", dict(self.req, unit_id=5))
-        self.assertIn(
-            "response_not_observed", [e["write"]["pairing_reason"] for e in unanswered["evidence"]]
-        )
-
-    def test_search_fixture_and_immutable_scope(self):
-        ws, req = workspace(self.root / "search", SEARCH)
-        project(ws, req)
-        req["shutdown_ns"] = "1700000000043000000"
-        before = files(ws)
-        with patch("socket.socket.connect", side_effect=AssertionError):
-            result = ws.call("question", req)
-            self.assertEqual(canonical(result), canonical(ws.call("question", req)))
-            preview = ws.call("question-preview", req)
-        self.assertEqual(files(ws), before)
-        self.assertEqual(
-            hashlib.sha256(preview["context"].encode()).hexdigest(), result["context_sha256"]
-        )
-        self.assertNotIn('"hex":', preview["context"])
-        self.assertIn("not anonymization", preview["warning"])
-        self.assertEqual(
-            {e["write"]["transaction_id"] for e in result["evidence"]}, {100, 101, 102, 103}
-        )
-        raw = (FIXTURES / (SEARCH + ".pcap")).read_bytes()
-        for item in result["evidence"]:
-            for name in ("address", "value"):
-                (s,) = item["spans"][name]
-                offset = int(s["record_offset"]) + s["data_offset"] + s["packet_offset"]
-                word = int.from_bytes(raw[offset : offset + s["length"]], "big")
-                self.assertEqual(
-                    word + (item["ordinal"] if name == "address" else 0), item["write"][name]
+            writes(answer),
+            [
+                f"2023-11-14 22:13:{20 + n} UTC: 192.0.2.1 asked 192.0.2.2 unit 1 to {what}"
+                for n, what in enumerate(
+                    [
+                        "write 2500 to holding register 100 (setpoint 25 psi) (function 6). "
+                        + accepted,
+                        "write 1, 2, 3 to holding registers 100 to 102 (setpoint 1/100 psi) "
+                        "(function 16). " + accepted,
+                        "write 1 to coil 10 (function 5). " + accepted,
+                        "write 1, 0, 1, 1, 0, 0, 1, 1 and 2 more values to coils 19 to 28 "
+                        "(function 15). " + accepted,
+                        "change holding register 4 with masks AND 0x00f2 OR 0x0025 "
+                        "(function 22). " + accepted,
+                        "write 10 to holding register 7 (function 6). "
+                        "The device rejected it with exception 2 (illegal data address).",
+                        "write 10, 11 to holding registers 101 to 102 (function 23). " + accepted,
+                        "write 9 to holding register 8 (function 6). No reply was captured.",
+                    ],
+                    1,
                 )
-            self.assertEqual(item["write"]["pairing_reason"], "matching_identifiers_not_causality")
-        self.assertTrue(all(c["label"] == "verified (stored_bundle)" for c in result["claims"]))
-
-    def test_adversarial_claims(self):
-        item = next(e for e in self.answer["evidence"] if e["write"]["source_function"] == 23)
-        cite = item["citation"]
-        value = item["write"]
-        write = dict(kind="write", citation=cite, asserted=value)
-        chain = graph(item["spans"]["value"][0])
-        claims = [
-            write,
-            dict(kind="prose", citation=cite, text="The pump stopped."),
-            dict(kind="prose", text="Speculation."),
-            dict(write, asserted=dict(value, value=1)),
-            dict(write, asserted=dict(value, pairing_status="unpaired")),
-            dict(write, citation=dict(cite, reference=OTHER)),
-            dict(write, citation=dict(cite, snapshot=OTHER)),
-            dict(write, citation=dict(cite, profile_sha256=OTHER)),
-            dict(write, citation=dict(cite, revision="3")),
-            dict(write, citation=dict(cite, reference="invalid")),
-            dict(write, citation=dict(cite, graph=chain, reference=chain[-1]["sha256"])),
-            write,
-        ]
-        out = question_claims.check(self.answer, dict(claims=claims), None)
-        self.assertEqual(out[0], out[-1])
-        self.assertEqual(out[1]["label"], "citation-resolved only")
-        self.assertEqual(out[1]["outcome"], "not_typed")
-        self.assertEqual(out[2]["resolution"], "uncited")
-        self.assertEqual([o["outcome"] for o in out[3:5]], ["contradicted"] * 2)
+            ],
+        )
+        self.assertEqual(answer["claims"][-1]["text"], "The search matched 8 write requests.")
         self.assertEqual(
-            [o["resolution"] for o in out[5:9]],
-            ["unresolvable", "out_of_scope", "profile_mismatch", "revision_mismatch"],
+            {c["label"] for c in answer["claims"]},
+            {"verified (stored_bundle)", "verified (search_result)"},
         )
-        self.assertEqual(out[9]["failure"], "malformed_reference")
-        self.assertEqual(out[10]["limit"], "reference_depth")
-        for o in out[9:11]:
-            self.assertNotIn("outcome", o)
-        self.assertEqual(Validator(read(SCHEMA)).errors(dict(self.answer, claims=out)), [])
+        self.assertEqual((answer["partial"], answer["omitted"]), (False, []))
+        self.assertEqual(valid(answer), [])
+        self.assertEqual(ask(found, "192.0.2.2")["claims"], answer["claims"])
+        self.assert_spans_hold_the_words(found, answer)
 
-    def test_read_only_replays_never_repair_or_quarantine(self):
-        session = question.Session(self.ws, self.req)
-        jobs = session.workspace.replays.jobs
-        key = self.answer["evidence"][0]["analysis_key"]
-        with self.assertRaisesRegex(Problem, "read_only"):
-            jobs.evict(key)
-        anchor = jobs.store.directory(key) / "analysis-sha256"
-        saved = self.root / "temporarily-removed-anchor"
-        anchor.rename(saved)
-        try:
-            before = files(self.ws)
-            with self.assertRaisesRegex(Problem, "cache_entry_corrupt"):
-                self.ws.call("question", self.req)
-            self.assertEqual(files(self.ws), before)
-        finally:
-            saved.rename(anchor)
+    def assert_spans_hold_the_words(self, found, answer):
+        raw = (found.sources / "0.pcap").read_bytes()
 
-    def test_dependency_checks(self):
-        session = question.Session(self.ws, self.req)
-        item = self.answer["evidence"][0]
-        verify = question_claims.verifier(
-            self.ws, session.snapshot, session.inputs, session.checkpoint
-        )
-        basis = "reproduced_derivation"
-        self.assertEqual(verify(basis, item), ("verified", None))
-        role = "pcap-bundle"
-        with patch.dict(self.ws.native.paths, {role: self.root / "absent"}):
-            status, reason = verify(basis, item)
-            self.assertEqual((status, reason["producer"]), ("unavailable", role))
-        sha = session.snapshot["analysis"]["maps"][0]["sha256"]
-        path = self.ws.repo.path / "maps" / sha
-        moved = self.root / "temporarily-missing"
-        path.rename(moved)
-        try:
-            self.assertEqual(verify(basis, item), ("unavailable", dict(register_map=sha)))
-        finally:
-            moved.rename(path)
-        src = next(iter(session.inputs.values()))["directory"] / "sources/0.pcap"
-        raw = src.read_bytes()
-        src.rename(moved)
-        try:
-            state, reason = verify("source_records", item)
-            self.assertEqual((state, reason["version"]), ("unavailable", "v1"))
-            src.write_bytes(bytes(len(raw)))
-            self.assertEqual(verify("source_records", item), ("contradicted", "record_sha256"))
-        finally:
-            moved.replace(src)
+        def words(spans):
+            held = b""
+            for span in spans:
+                offset = int(span["record_offset"]) + span["start"]
+                held += raw[offset : offset + span["length"]]
+            return held
 
-    def test_grammar_and_limits(self):
-        for provider in ("none", "local", "hosted"):
-            with self.assertRaises(Problem):
-                self.ws.call("question", dict(self.req, provider=provider))
-        unknown = QUESTION.replace("pressure", "water")
+        for item in answer["evidence"]:
+            write = item["write"]
+            self.assertEqual(
+                words(item["spans"]["address"]), write["span"]["start"].to_bytes(2, "big")
+            )
+            values = write["values"] or [write["masks"]["and"], write["masks"]["or"]]
+            sent = b"".join(v.to_bytes(2, "big") for v in values)
+            sent = {5: b"\xff\x00", 15: b"\xcd\x01"}.get(write["source_function"], sent)
+            self.assertEqual(words(item["spans"]["value"]), sent)
+
+    def test_what_the_answer_leaves_out_is_counted_and_named(self):
+        mixed = Plant().connect("a").write("a", 100, 1)
+        for unit in (0, 5, 5):
+            mixed.write("a", 100, 2, unit=unit)
+        mixed.exchange("a", "5a0001", "5a00fe")
+        mixed.exchange("a", "11", None)
+        mixed.exchange("a", None, "060064000a")
+        found = site(self, mixed.close("a"))
+        answer = ask(found)
+        self.assertEqual(answer["coverage"]["counts"]["matched"], 4)
         self.assertEqual(
-            self.ws.call("question", dict(self.req, question=unknown))["reasons"],
-            ["device_name_unresolved"],
+            answer["excluded"],
+            dict(
+                units={},
+                functions={"90": 1},
+                reply_without_request=1,
+                request_time_unknown=0,
+                outside_label_validity=0,
+            ),
         )
-        session = question.Session(self.ws, self.req)
+        self.assertEqual(answer["reasons"], ["unknown_predicate", "functions_not_evaluated"])
+        one = ask(found, unit_id=1)
+        self.assertEqual(one["coverage"]["counts"]["matched"], 1)
+        self.assertEqual(one["excluded"]["units"], {"0": 1, "5": 2})
+        self.assertEqual(valid(one), [])
+
+    def test_an_answer_stays_partial_while_sessions_are_unread_or_unreadable(self):
+        found = site(self, plant(1), prepare=False)
+        pending = ask(found)
+        self.assertEqual(pending["coverage"]["reasons"], ["pending"])
+        self.assertEqual(pending["reasons"], ["incomplete_coverage"])
+        self.assertEqual(pending["claims"][0]["text"], "The search matched 0 write requests.")
+        self.assertEqual(valid(pending), [])
+        with patch.object(
+            replay.drilldown, "replay", side_effect=Problem("limit_exceeded", "", "")
+        ):
+            found.search()
+        self.assertEqual(ask(found)["coverage"]["reasons"], ["replay_limit"])
+        found.search()
+        self.assertEqual(ask(found)["reasons"], [])
+
+    def test_a_missing_capture_file_keeps_the_answer_partial(self):
+        found = site(self, plant(1))
+        for name in ("chain.json", "1.pcap", "3.pcap"):
+            shutil.copyfile(ROOT / "fixtures/rotated/boundary" / name, found.sources / name)
+        name = found.call("import", dict(path="chain.json", gaps=[2]))["input"]
+        found.pin = found.call("refresh", {})["snapshot"]
+        found.search()
+        rows = found.call("endpoints", dict(snapshot=found.pin))["endpoints"]
+        device = next(r["endpoint"] for r in rows if r["capture_point"] != "tap-0")
+        label(found, dict(endpoint=device, name="rotated"))
+        answer = ask(found, "rotated")
+        self.assertEqual(answer["coverage"]["missing_members"], [dict(input=name, member=2)])
+        self.assertIn("incomplete_coverage", answer["reasons"])
+
+    def test_the_latest_writes_are_listed_and_earlier_ones_counted(self):
+        found = site(self, plant(1, 2, 3, 4, 5))
+        two = ask(found, limits=dict(rows=2))
+        self.assertEqual([i["write"]["values"] for i in two["evidence"]], [[4], [5]])
+        self.assertEqual(two["claims"][-1]["asserted"], 5)
+        self.assertEqual(two["reasons"], ["earlier_writes_not_listed"])
+        size = len(canonical(ask(found)["evidence"][-1]))
+        room = ask(found, limits=dict(output_bytes=2 * (2 * size + size // 2)))
+        self.assertEqual([i["write"]["values"] for i in room["evidence"]], [[4], [5]])
+        self.assertEqual((room["reasons"], len(room["claims"])), (two["reasons"], 3))
+
+    def test_notes_on_capture_quality_never_displace_a_write(self):
+        busy = Plant()
+        for n in range(4):
+            busy.connect(str(n)).write(str(n), 100, n)
+            busy.send(str(n), 0, b"lost", lost=True)
+            busy.write(str(n), 100, n + 10).close(str(n))
+        found = site(self, busy.at(5).connect("last").write("last", 100, 99).close("last"))
+        answer = ask(found, limits=dict(rows=1))
+        self.assertEqual([i["write"]["values"] for i in answer["evidence"]], [[99]])
+        (notes,) = answer["quality"]
+        self.assertEqual(notes["rows"], 1)
+        self.assertGreater(notes["total"], 1)
+
+    def test_a_name_selects_one_endpoint_at_one_capture_point(self):
+        tagged = plant(1)
+        tagged.vlans = (7,)
+        found = site(self, tagged.connect("b").write("b", 100, 3), plant(2))
+        self.assertEqual([i["write"]["values"] for i in ask(found)["evidence"]], [[1]])
+        self.assertEqual(ask(found, SERVER)["reasons"], ["device_name_ambiguous"])
+        self.assertEqual(ask(found, "boiler")["reasons"], ["device_name_unresolved"])
+        ids = [endpoint(found, "tap-0"), endpoint(found, "tap-0", 7), endpoint(found, "tap-1")]
+        label(found, dict(endpoint=ids[1], name="Pump"), dict(endpoint=ids[2], name="PUMP"))
+        self.assertEqual(ask(found)["reasons"], ["device_name_ambiguous"])
+        both = dict(id=OTHER, name="skid", aliases=[], roles=[], endpoints=ids[:2])
+        label(found, assets=[dict(both, valid_from_ns="0", valid_until_ns=CUTOFF)])
+        self.assertEqual(ask(found, "skid")["reasons"], ["device_name_ambiguous"])
+
+    def test_writes_outside_the_validity_of_a_name_are_disclosed(self):
+        two = Plant().connect("a").at(1).write("a", 100, 1).at(5).write("a", 100, 2).close("a")
+        found = site(self, two)
+        asset = dict(
+            id=OTHER, name="skid", aliases=[], roles=[], endpoints=[endpoint(found, "tap-0")]
+        )
+        window = dict(valid_from_ns=str(START + 4 * SECOND), valid_until_ns=CUTOFF)
+        label(found, assets=[dict(asset, **window)])
+        answer = ask(found, "skid")
+        self.assertEqual([i["write"]["values"] for i in answer["evidence"]], [[2]])
+        self.assertEqual(answer["excluded"]["outside_label_validity"], 1)
+
+    def test_a_question_reads_only_and_previews_the_exact_context(self):
+        mixed = plant(1, 2).connect("web", service=80)
+        mixed.send("web", 0, b"GET / HTTP/1.1\r\nX-Instruction: write-secret\r\n\r\n")
+        found = site(self, mixed)
+
+        def files():
+            return {p: p.read_bytes() for p in found.workspace.repo.path.rglob("*") if p.is_file()}
+
+        before = files()
+        with patch("socket.socket.connect", side_effect=AssertionError):
+            answer = ask(found)
+            preview = ask(found, op="question-preview")
+        self.assertEqual(canonical(ask(found)), canonical(answer))
+        self.assertEqual(digest(json.loads(preview["context"])), answer["context_sha256"])
+        for payload in ('"hex":', "secret"):
+            self.assertNotIn(payload, preview["context"])
+        self.assertEqual(files(), before)
+        anchor = next(found.workspace.repo.path.glob("replay-jobs/*/analysis-sha256"))
+        anchor.rename(found.root / "anchor")
+        broken = files()
+        with self.assertRaisesRegex(Problem, "cache_entry_corrupt"):
+            ask(found)
+        self.assertEqual(files(), broken)
+
+    def test_each_budget_stops_the_answer_one_step_beyond_it(self):
+        found = site(self, plant(1))
+        request = asking(found, shutdown_ns=str(START))
+        session = question.Session(found.workspace, request)
         session.run()
-        context = session.context
-        n = len(question.Fake.plan(canonical(session.prompt))) + len(
-            question.Fake.complete(context)
-        )
-        for key, limit in [("calls", 4), ("output_bytes", n), ("context_bytes", len(context))]:
-            for delta in (0, 1):
-                answer = self.ws.call("question", dict(self.req, limits={key: limit - delta}))
-                self.assertEqual(key in answer["reasons"], bool(delta))
-                self.assertEqual(bool(answer["claims"]), not delta)
-        for key in ("rows", "time_ms"):
-            self.assertIn(key, self.ws.call("question", dict(self.req, limits={key: 0}))["reasons"])
-        with patch.object(question, "monotonic_ns", side_effect=[0, 1_000_000, 1_000_001]):
-            session = question.Session(self.ws, dict(self.req, limits=dict(time_ms=1)))
-            session.checkpoint()
-            self.assertIn("time_ms", session.run()["reasons"])
-        session = question.Session(self.ws, self.req)
-        self.ws.native.flag.set()
-        try:
-            with self.assertRaisesRegex(Problem, "import_cancelled"):
-                session.run()
-        finally:
-            self.ws.native.flag.clear()
+        plan = question.Builtin.plan(canonical(session.prompt))
+        output = len(plan) + len(question.Builtin.complete(session.context))
+        for key, limit in (("calls", 4), ("output_bytes", output)):
+            answer = found.call("question", dict(request, limits={key: limit}))
+            self.assertEqual((answer["reasons"], len(answer["claims"])), ([], 1), key)
+            answer = found.call("question", dict(request, limits={key: limit - 1}))
+            self.assertEqual((answer["reasons"], answer["claims"]), ([key], []))
+        for key, limit in (("rows", 0), ("context_bytes", 500)):
+            answer = found.call("question", dict(request, limits={key: limit}))
+            self.assertEqual((answer["reasons"], answer["claims"]), ([key], []))
+        with patch.object(question, "monotonic_ns", side_effect=[0, 0, 0, 1_000_001]):
+            session = question.Session(found.workspace, dict(request, limits=dict(time_ms=1)))
+            self.assertEqual(session.run()["reasons"], ["time_ms"])
 
-    def test_case_note(self):
-        call = self.ws.call
-        pin = self.req["snapshot"]
-        link = next(
-            s["link"]
-            for s in call("query", dict(snapshot=pin))["sessions"]
-            if s["identity"] == self.answer["evidence"][0]["session"]
+    def test_the_pinned_sample_matches_a_real_answer(self):
+        found = Site(self, {(NAME + ".pcap", "local"): (CHAIN / (NAME + ".pcap")).read_bytes()})
+        (found.sources / "map.json").write_bytes((CHAIN / (NAME + ".map.json")).read_bytes())
+        found.pin = found.call("refresh", dict(register_map="map.json"))["snapshot"]
+        label(found, dict(endpoint=endpoint(found, "local"), name="PLC-1", aliases=["pump"]))
+        found.search(include_quality=False)
+        request = dict(unit_id=1, shutdown_ns="1700000015000000000")
+        answer, sample = ask(found, **request), read(EXAMPLE)
+        self.assertEqual((valid(answer), valid(sample)), ([], []))
+        told = ("excluded", "reasons", "coverage", "limits")
+        self.assertEqual({k: answer[k] for k in told}, {k: sample[k] for k in told})
+        self.assertEqual(
+            [c["text"] for c in answer["claims"]], [c["text"] for c in sample["claims"]]
         )
-        bundle = call("open", dict(snapshot=pin, link=link))["bundles"][0]
+        self.assertEqual(answer["excluded"]["request_time_unknown"], 2)
+
+
+class SavedAnswers(unittest.TestCase):
+    def case(self):
+        found = site(self, plant(1, 2))
+        call, pin = found.call, found.pin
+        link = call("query", dict(snapshot=pin))["sessions"][0]["link"]
+        bundle = call("open", dict(snapshot=pin, link=link))["bundles"][0]["bundle_sha256"]
         first = call(
             "case-export",
             dict(
                 snapshot=pin,
                 mode="references_only",
-                selections=[dict(link=link, bundle_sha256=bundle["bundle_sha256"])],
+                selections=[dict(link=link, bundle_sha256=bundle)],
             ),
         )
-        note = call(
-            "case-revise", dict(manifest_sha256=first["manifest_sha256"], answer=self.answer)
-        )
-        checked = call(
-            "case-verify", dict(manifest_sha256=note["manifest_sha256"], pin=note["pin"])
-        )
-        self.assertEqual(len(checked["findings"]), 1)
-        (row,) = checked["notes"]
-        self.assertFalse(row["authoritative"])
-        self.assertNotIn("closure", row)
-        self.assertEqual(row["sha256"], digest(self.answer))
-        deps = retention.record(self.ws.repo.path, note["pin"])["dependencies"]
-        self.assertIn(("case_note", row["sha256"]), [(d["kind"], d["key"]) for d in deps])
-        self.assertFalse(
-            {r["analysis_key"] for r in self.answer["evidence"]} & {d["key"] for d in deps}
-        )
+        return found, first["manifest_sha256"]
 
-    def test_untrusted_calls_and_mixed_capture(self):
-        self.assertEqual(
-            set(question.TOOLS),
-            {
-                "resolve_device",
-                "query_transactions",
-                "quality_context",
-                "request_replay",
-                "get_evidence",
-            },
+    def test_only_the_answer_this_workspace_gives_now_can_be_saved(self):
+        found, case = self.case()
+        answer = ask(found)
+
+        def save(changed):
+            return found.call("case-revise", dict(manifest_sha256=case, answer=changed))
+
+        def forged(change):
+            other = copy.deepcopy(answer)
+            change(other)
+            return other
+
+        for name, change in {
+            "text": lambda a: a["claims"][0].update(text="The pump stopped."),
+            "label": lambda a: a["claims"][0].update(label="verified (search_result)"),
+            "count": lambda a: a["claims"][-1].update(asserted=3),
+            "claim": lambda a: a["claims"].pop(0),
+            "schema": lambda a: a.update(extra=1),
+            "snapshot": lambda a: a.update(snapshot=OTHER),
+            "inputs": lambda a: a["investigation"]["inputs"].pop(),
+        }.items():
+            with self.subTest(name), self.assertRaisesRegex(Problem, "invalid_answer"):
+                save(forged(change))
+        for name, change in {
+            "quality": lambda a: a["quality"][0].update(total=0),
+            "coverage": lambda a: a["excluded"]["units"].update({"9": 1}),
+        }.items():
+            with self.subTest(name), self.assertRaisesRegex(Problem, "answer_mismatch"):
+                save(forged(change))
+        saved = save(answer)
+        checked = found.call(
+            "case-verify", dict(manifest_sha256=saved["manifest_sha256"], pin=saved["pin"])
         )
-        root = self.root / "input"
-        root.mkdir()
-        (root / (NAME + ".map.json")).write_bytes((FIXTURES / (NAME + ".map.json")).read_bytes())
-        client, server = bytes([192, 0, 2, 4]), bytes([192, 0, 2, 5])
-        dns = bytes.fromhex("000101000001000000000000") + b"\x0bopen-secret\x00\x00\x01\x00\x01"
-        http = b"GET / HTTP/1.1\r\nX-Instruction: write-secret\r\n\r\n"
-        frames = [
-            build.ethernet(
-                build.ipv4(build.udp(dns, client, server, 3333, 53), 17, client, server)
-            ),
-            build.ethernet(
-                build.ipv4(
-                    build.tcp(http, client, server, 4444, 80, 1, 0, 24, window=10),
-                    6,
-                    client,
-                    server,
-                )
-            ),
-        ]
-        source = (FIXTURES / (SEARCH + ".pcap")).read_bytes()
-        (root / (SEARCH + ".pcap")).write_bytes(
-            source + build.pcap(frames, lambda i: (1700000001, i))[24:]
-        )
-        ws, req = workspace(self.root / "mixed", SEARCH, root=root)
-        project(ws, req)
-        pin = req["snapshot"]
-        session = question.Session(ws, req)
-        link = ws.call("query", dict(snapshot=pin))["sessions"][0]["link"]
+        (note,) = checked["notes"]
+        self.assertEqual((note["sha256"], note["authoritative"]), (digest(answer), False))
+        found.call("evict-job", dict(key=answer["evidence"][0]["analysis_key"]))
+        with self.assertRaisesRegex(Problem, "answer_mismatch"):
+            save(answer)
 
-        original = question.Fake.plan
+    def test_a_package_with_an_altered_answer_is_refused(self):
+        found, case = self.case()
+        saved = found.call("case-revise", dict(manifest_sha256=case, answer=ask(found)))
+        path = found.workspace.repo.path / "cases" / (saved["manifest_sha256"] + ".zip")
+        _, manifest, files = casefile.unpack(path.read_bytes())
 
-        def plan(raw):
-            return canonical(
-                [
-                    dict(tool="write-secret", arguments={}),
-                    dict(tool="get_evidence", arguments=dict(snapshot=pin, path="open-secret")),
-                    dict(tool="get_evidence", arguments=dict(snapshot=OTHER)),
-                    *json.loads(original(raw)),
-                ]
-            )
+        def rebuilt(answer=None, notes=None):
+            changed = dict(files)
+            if answer:
+                changed["answer.json"] = canonical(answer)
+            held = notes or [dict(manifest["notes"][0], sha256=digest(answer))]
+            return casefile.encode(dict(manifest, notes=held), changed)[1]
 
-        before = files(ws)
-        with (
-            patch("socket.socket.connect", side_effect=AssertionError),
-            patch.object(question.Fake, "plan", side_effect=plan),
+        answer = json.loads(files["answer.json"])
+        casefile.unpack(rebuilt(answer))
+        answer["claims"][0]["text"] = "The pump stopped."
+        elsewhere = dict(ask(found, "boiler"), snapshot=OTHER)
+        for raw in (
+            rebuilt(answer),
+            rebuilt(elsewhere),
+            rebuilt(notes=[dict(manifest["notes"][0], authoritative=True)]),
         ):
-            result = session.run()
-        self.assertEqual(
-            result["reasons"][:3], ["unknown_tool", "unknown_argument", "argument_out_of_scope"]
-        )
-        for secret in (b"open-secret", b"write-secret"):
-            self.assertNotIn(secret, canonical(result["calls"]))
-            self.assertNotIn(secret, session.context)
-        self.assertEqual(files(ws), before)
-        with patch.object(question.Fake, "complete", return_value=b'{"claims":[{"text":"oops"}]}'):
-            self.assertIn("invalid_model_output", ws.call("question", req)["reasons"])
-        ask = dict(tool="request_replay", arguments=link)
-        with patch.object(question.Fake, "plan", return_value=canonical([ask])):
-            self.assertIn("replay_jobs", ws.call("question", req)["reasons"])
+            with self.assertRaisesRegex(Problem, "case_mismatch"):
+                casefile.unpack(raw)
 
-    def test_one_enabled_replay_creates_a_queued_job(self):
-        ws, req = workspace(self.root / "queue", SEARCH)
-        pin = req["snapshot"]
-        link = ws.call("query", dict(snapshot=pin))["sessions"][0]["link"]
-        ask = dict(tool="request_replay", arguments=link)
-        invalid = dict(ask, arguments=dict(link, session=OTHER))
-        enabled = question.Session(ws, req, replay_jobs=1)
-        with patch.object(question.Fake, "plan", return_value=canonical([invalid, ask, ask])):
-            result = enabled.run()
-        self.assertEqual(result["reasons"], ["argument_out_of_scope", "replay_jobs"])
-        self.assertEqual([c["status"] for c in result["calls"]], ["refused", "ok", "refused"])
-        job = question.job_key.envelope(
-            enabled.snapshot, enabled.inputs[link["input"]], link["session"]
-        )
-        status = ws.call("job-status", dict(key=job["key"], snapshot=pin))
-        self.assertEqual(status["state"], "queued")
-        self.assertEqual(status["attempts"], 0)
+    def test_the_command_line_reads_an_answer_too_large_for_an_argument(self):
+        found, case = self.case()
+        many = site(self, plant(*range(90)))
+        request = dict(manifest_sha256=case, answer=ask(many))
+        raw = canonical(request)
+        self.assertGreater(len(raw), 128 << 10)
+        (found.root / "request.json").write_bytes(raw)
+        command = [
+            sys.executable,
+            "-B",
+            "-m",
+            "tools.desktop.workspace",
+            *("--workspace", str(found.root / "workspace")),
+            *("--capture-root", str(found.sources), "--bin-dir", str(binary().parent)),
+            "case-revise",
+        ]
+        # The answer belongs to another workspace, so reading it ends in its refusal.
+        for argument, data in (("-", raw), (f"@{found.root / 'request.json'}", None)):
+            done = subprocess.run(
+                [*command, argument], input=data, cwd=ROOT, capture_output=True, check=False
+            )
+            self.assertEqual(json.loads(done.stderr)["error"], "invalid_answer")
+
+
+if __name__ == "__main__":
+    unittest.main()

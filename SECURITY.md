@@ -14,11 +14,37 @@ service, or defects in dependencies/toolchains. Logical caps are not an RSS boun
 Default source analysis is limited to 256 MiB; reports and retained reconstructions
 add memory. OS process memory/CPU/time limits remain recommended for hostile input.
 
-No packet sending, remote execution, secret collection, telemetry or remote
-storage is implemented. Live capture exists only as the opt-in Linux helper
-described in [FFI_LIVE](docs/product/FFI_LIVE.md), which requires
-`--allow-live-capture` and never escalates privileges. Metadata and packet
-payloads can themselves be sensitive. JSON redacts Decryption Secrets Block bytes
+No packet sending, remote execution, secret collection or telemetry is
+implemented. The desktop and the workspace command line send nothing off the
+machine by default. The desktop listens on `127.0.0.1` only. An operator has to
+opt in to the two exceptions: a startup profile that names a PostgreSQL server,
+and the separately installed [shared worker](docs/product/SHARED.md), which uses
+remote storage.
+
+The [question feature](docs/product/QUESTIONS.md) answers with fixed rules and
+contains no language model. A Python program that embeds the workspace can
+register its own provider for it, which might call a model or another service.
+No request, configuration file, command or desktop control can do that. Such a
+provider is trusted code with the host's full rights. It decides what it sends,
+and the workspace can neither see nor limit that. The workspace does guarantee
+the following:
+
+- The provider receives no workspace handle. Planning gets the question, the
+  snapshot digest, the time, the unit and a row limit. Completion gets one text,
+  which `question-preview` returns in full.
+- Completion runs only when the caller passes the SHA-256 of that previewed text
+  and the evidence still produces it.
+- Sentences marked as verified are written by the workspace from its own
+  evidence. Provider text is marked unchecked, and writes that the provider
+  leaves out are listed.
+- A provider's answer cannot be saved to a case.
+
+The previewed text leaves out raw packet bytes but holds addresses, names, times
+and values. It is not anonymized.
+
+Live capture exists only as the opt-in Linux helper described in
+[FFI_LIVE](docs/product/FFI_LIVE.md), which requires `--allow-live-capture` and
+never escalates privileges. Metadata and packet payloads can themselves be sensitive. JSON redacts Decryption Secrets Block bytes
 even with payload export; this is not general secret detection/redaction inside
 packet payloads or metadata.
 `packet` deliberately exports bytes of the selected packet.

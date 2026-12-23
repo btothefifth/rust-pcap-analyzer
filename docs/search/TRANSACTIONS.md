@@ -32,6 +32,37 @@ role (`message_role_unknown`). All 14 sessions were evaluated. Coverage is still
 to see how the item was decoded. A read with no usable request can have
 a value and no address. See the [predicate reference](TRANSACTION_PREDICATES.md).
 
+Each `open-job` result holds a whole session. Add the row's `bundle_sha256` to
+the request to get that one transaction. A busy connection can be too large for
+the desktop's 8 MiB responses otherwise.
+
+## Search in the desktop
+
+Open **Investigator → Find register activity**. All fields are optional.
+
+- **Look for** picks what a row is. **Register values** has one row per register
+  or coil that was read or written, and can compare its value. **Requests and
+  replies** has one row per request. It also covers rejected and unanswered
+  requests, bit reads, mask writes and other functions.
+- **Device** takes a [name](../product/TOPOLOGY.md#name-a-device) or an IP
+  address. It matches the Modbus server.
+- **Address** counts from 0. For requests it matches any request whose range
+  includes the address. **Value** is the raw register value. Both also accept
+  hexadecimal, such as `0x1f4`.
+- **Outcome** tells apart requests that were accepted, rejected with an exception
+  code or left without a captured reply. **Reply uncertain** means that several
+  messages share a transaction ID, and **Reply unknown** that packets are missing.
+- **From** and **Until** are UTC times, written as the date and time in the empty
+  fields show. The end is not included.
+
+Rows are in time order, 25 per page. **Show evidence** opens the one transaction
+with its packets and checks. Above the rows, the page says how many sessions it
+searched and what is missing: sessions not decoded, too large or damaged, lost
+packets, absent capture files, or messages that a filter could not test. Choose
+**Decode and search again** to decode waiting sessions. A long run stops at its
+limit and keeps what it has done, so choose it again to continue. **Search as
+sent** shows the request for use with the commands above.
+
 ## Candidates and coverage
 
 The workspace CLI and the authenticated desktop POST routes
@@ -39,9 +70,10 @@ The workspace CLI and the authenticated desktop POST routes
 service. Provide a snapshot and optionally these inputs.
 
 - `selector` narrows the candidate list using the snapshot's session records.
-  It accepts an input ID, a list of session IDs (`sessions`), exact packet
-  `scope`, endpoint `tuple`, either endpoint's `port`, or half-open `time_ns`
-  bounds as two decimal strings. Repeated segments of one session have
+  It accepts an input ID, a `capture_point`, a list of session IDs
+  (`sessions`), exact packet `scope`, endpoint `tuple`, either endpoint's
+  `address` or `port`, or half-open `time_ns` bounds as two decimal strings.
+  A session it leaves out does not count towards coverage. Repeated segments of one session have
   cumulative counters. Unknown packet times keep the session eligible.
   A port selection sets `narrowed_by_port_rule`. Without one, every TCP port
   remains eligible regardless of the application probe.
@@ -57,7 +89,8 @@ service. Provide a snapshot and optionally these inputs.
   missing sessions within budget. A coverage record names each session,
   epoch, revision, analysis key and receipt set. Missing results are pending,
   older projections with different analysis keys are stale and failures
-  carry a reason. Counts cover the query before paging. Missing predicate
+  carry a reason. Both modes report a decode that failed earlier as
+  `unavailable`, and `complete` tries it again. Counts cover the query before paging. Missing predicate
   values are counted separately from undecoded regions. A rotated file that
   its chain declares and the workspace lacks appears in `missing_members`
   and keeps every answer over that chain incomplete.
@@ -71,9 +104,13 @@ service. Provide a snapshot and optionally these inputs.
   `replay_limit`. The other sessions are still searched. That point is near
   2,500 single-register transactions in one connection.
 - `page_size` defaults to 100 and is capped at 200. Pass `next_cursor` back
-  as `cursor` with the same query. Order follows capture point, epoch,
-  revision, session, first frame, item ordinal and row ID. A changed
-  snapshot, projection manifest or session coverage requires a restart.
+  as `cursor` with the same query. A changed snapshot, projection manifest or
+  session coverage requires a restart.
+- `order` sorts all matches before paging. `session` (default) follows capture
+  point, epoch, revision, session, first frame, item ordinal and row ID. `time`
+  puts the oldest request first and `latest` the newest. A row without a
+  request time uses its response time, and rows without either come last.
+
 The cursor binds the available sessions, including changes after eviction.
 Pass the cursor through unchanged.
 

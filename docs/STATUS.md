@@ -144,10 +144,12 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   remapped interfaces and preserves original packet and field coordinates.
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
   and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
-  compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md),
-  or [ask a question](product/QUESTIONS.md) with a deterministic stub.
-  Python hosts can [supply callbacks](product/QUESTIONS.md#supply-your-own-question-adapter).
-  An LLM integration is deferred.
+  and compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md).
+  In the desktop, [find register reads and writes](search/TRANSACTIONS.md#search-in-the-desktop)
+  by device, address, value, outcome and time, name devices, and
+  [list what was written before a shutdown](product/QUESTIONS.md). Fixed rules
+  write that answer. No model is included. Python hosts can
+  [supply their own](product/QUESTIONS.md#supply-your-own-question-adapter).
   The [offline demo and migration rehearsal](product/DEPLOYMENT.md) use
   synthetic workspaces. A [movable desktop](product/DEPLOYMENT.md#stage-a-movable-desktop)
   reproduced a replay from a fresh home directory. The [pilot kit](product/PILOT.md)

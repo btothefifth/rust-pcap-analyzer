@@ -1,6 +1,7 @@
 // Communication observed in one investigation. Layout is a display choice only.
 import {StaleResponse} from './state.mjs';
 import {button, el, facts} from './ui.mjs';
+import {taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 import {transactionPages} from './witnesses.mjs';
 
 const TOPOLOGY_PAGE = Object.freeze({max_nodes: 24, max_edges: 32, page_size: 12});
@@ -140,6 +141,47 @@ function topologyView(data, load, guard) {
       el('summary', {}, 'Wire identities and operator annotations · ', data.nodes.length),
       transactionPages(data.nodes, topologyWire)),
     transactionPages(data.edges, communicationRow, 6));
+}
+
+// Names are operator statements. Saving one publishes a new snapshot over the same captures.
+export function devicePanel(context) {
+  let listed = null;
+  return taskPanel(context, 'ws-devices', 'Device names', ({snapshot, form, output, send, action}) => {
+    const address = taskInput('Address', {id: 'ws-device-address', value: listed ?? '', placeholder: 'All addresses'});
+    async function show() {
+      const wanted = address.read();
+      const data = await send('endpoints', {snapshot, ...(wanted && {address: wanted})});
+      listed = wanted;
+      const labels = data.annotations?.labels ?? [], assets = data.annotations?.assets ?? [];
+      const held = new Map(labels.map(label => [label.endpoint, label]));
+      output.replaceChildren(el('div', {},
+        data.total > data.endpoints.length ? taskHint(
+          `${data.endpoints.length} of ${data.total} endpoints listed. Enter an address to find another.`) : null,
+        data.total ? transactionPages(data.endpoints, node => {
+          const label = held.get(node.endpoint);
+          const name = taskInput('Name', {value: label?.name ?? '', placeholder: 'Not named'});
+          const aliases = taskInput('Other names · separate with commas', {value: label?.aliases.join(', ') ?? ''});
+          const save = action('Save name', async () => {
+            const words = [...new Set(aliases.read().split(',').map(word => word.trim()).filter(Boolean))];
+            if (!name.read() && words.length) throw Error('Enter a name as well as the other names.');
+            const kept = labels.filter(item => item.endpoint !== node.endpoint);
+            if (name.read()) kept.push({endpoint: node.endpoint, name: name.read(), aliases: words, roles: label?.roles ?? []});
+            const saved = await send('annotate', {snapshot, labels: kept, assets});
+            await context.adopt(saved.snapshot);
+          });
+          return el('div', {class: 'ws-detail', 'data-endpoint': node.endpoint},
+            el('strong', {}, node.address), el('small', {}, ' ', topologyScope(node), ' · ',
+              node.sessions, node.sessions === 1 ? ' session' : ' sessions',
+              node.services.length ? ' · Contacted on TCP ' + node.services.slice(0, 8).join(', ') : ''),
+            taskGrid(name.label, aliases.label), taskLine(save));
+        }) : taskHint('No session in this snapshot has this address.')));
+    }
+    form.append(taskHint('Give an address a name to use in searches and questions. ' +
+      'Clear the name to remove it. The capture and its evidence do not change.'),
+    taskGrid(address.label), taskLine(action('List devices', show)));
+    // Saving a name adopts a new snapshot, which rebuilds this panel. Show the list again.
+    if (listed !== null) show().catch(() => {});
+  });
 }
 
 export function topologyPanel({request, current, openSession}) {

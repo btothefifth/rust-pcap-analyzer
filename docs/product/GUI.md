@@ -172,6 +172,12 @@ current workspace, and inspector actions retain the job that produced their even
   over. The error names the file and the process that wrote it. See
   [recovery](DEPLOYMENT.md#recover-from-an-interrupted-run). Interrupted jobs
   retain partial/provisional state.
+- The page loads nothing from other sites and the server opens no outgoing
+  connection by default. A [startup profile](PORTABLE_STORAGE.md) can name a
+  PostgreSQL server.
+- No language model is included. Only a Python program that embeds the workspace
+  can add a [question provider](QUESTIONS.md#supply-your-own-question-adapter).
+  This server starts without one, and no request can select or load one.
 - The SQLite projection is rebuildable, not the evidence authority. Completing an
   event hash chain and checking source bytes does not authenticate the producer or
   establish semantic replay. These statuses remain separate in the UI.
@@ -189,7 +195,7 @@ virtual-range arithmetic. `desktop/web/app.test.mjs` drives the controller with
 small DOM and transport doubles for two-job request races and two-page receipt
 navigation. The optional [investigation test](INVESTIGATOR.md) drives
 Chrome against the local server. It checks narrow-screen layout, filters,
-keyboard selection, split Modbus fields and both sides of the session pivot.
+device names, register search, the question about writes, keyboard selection, split Modbus fields and both sides of the session pivot.
 Set `PCAP_HEADED=1` for a visible test window. The headed run passed on
 Linux KDE Plasma with Wayland. Windows, macOS and GNOME need native testing.
 
@@ -214,10 +220,22 @@ digest. Use **Remove register map** to return to wire evidence alone.
 Authenticated HTTP tests send actual native output through the Node DOM
 harness. There is no automated real-browser test for this view.
 
-## Register search
+## Find register reads and writes
 
-The [register search guide](../search/TRANSACTIONS.md) covers the offline command,
-the desktop API, evidence links and incomplete results.
+In **Investigator**, **Find register activity** searches the Modbus TCP traffic
+of a snapshot by device, unit, address, value, outcome and time. It says what it
+could not search and what to do about it. The
+[register search guide](../search/TRANSACTIONS.md#search-in-the-desktop)
+describes the form and the command behind it.
+
+**Device names** gives an address a name that searches and questions accept.
+Names are [operator annotations](TOPOLOGY.md#name-a-device), and saving one
+moves the page to a new snapshot. The evidence stays the same.
+
+**What was written before a shutdown?** lists the write requests a device
+received before a time, each with its reply and its packets. Fixed rules on this
+computer write the answer. The [question guide](QUESTIONS.md) explains what an
+answer covers and leaves out.
 
 ## Visibility
 

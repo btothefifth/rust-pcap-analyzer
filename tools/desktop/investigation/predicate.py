@@ -51,6 +51,7 @@ _LIMIT = {
     "transaction_id": 65535,
     "server_port": 65535,
     "client_port": 65535,
+    "covers": 65535,
     "section": 2**32 - 1,
     "interface": 2**32 - 1,
     "link_interface": 2**32 - 1,
@@ -81,7 +82,7 @@ _ITEM = {
     "frame",
 } | {f"map_{k}" for k in ("id", "version", "sha256", "name", "unit", "reason", "value")}
 _ITEM |= {"map_conversion", "map_status"}
-_EXCHANGE = {"client", "client_port"}
+_EXCHANGE = {"client", "client_port", "covers"}
 
 
 def _need(ok, code="invalid_query"):
@@ -190,7 +191,7 @@ def _literal(field, value):
 
 
 def _compare(field, op, literal):
-    _need(field in _NUMERIC or op in ("eq", "ne"))
+    _need(op in ("eq", "ne") or field in _NUMERIC and field != "covers")
     target = _literal(field, literal)
     comparison = _OPS[op]
 
@@ -224,6 +225,11 @@ def _compare(field, op, literal):
             value = model[field if field in ("map_id", "map_sha256") else field[4:]]
         elif field == "device":
             value = {k: row[k] for k in target}
+        elif field == "covers":
+            spans = [span for span in (row["read"], row["write"]) if span]
+            if not spans and row["space"]:
+                return None  # A reply alone does not say which addresses were asked for.
+            return comparison(any(0 <= target - s["start"] < s["quantity"] for s in spans), True)
         elif field in _SCOPE or field == "vlan":
             value = row["scope"]["vlans" if field == "vlan" else field]
         elif field in ("server", "server_port", "client", "client_port"):

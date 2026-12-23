@@ -8,8 +8,6 @@ from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 
-from tools.research.contract import decode_json
-
 from .investigation import case_operations, drilldown, replay, repository, snapshots, views
 from .investigation.common import (
     MAX_BYTES,
@@ -22,6 +20,7 @@ from .investigation.common import (
     canonical,
     check_cancel,
     digest,
+    parse,
 )
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
@@ -123,6 +122,7 @@ class Workspace:
                 "open-job",
                 "job-status",
                 "annotations",
+                "endpoints",
                 "verify-job",
                 "case-verify",
                 "replay",
@@ -350,17 +350,29 @@ class Workspace:
             )
 
 
+def _request(text):
+    """One command line argument holds about 128 KiB, less than a saved answer needs."""
+    if text == "-":
+        return sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+    if text.startswith("@"):
+        with open(text[1:], "rb") as stream:
+            return stream.read(REQUEST_LIMIT + 1)
+    return text.encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("workspace", "capture-root", "bin-dir"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--disk-bytes", type=int, default=1 << 30)
     parser.add_argument("operation")
-    parser.add_argument("request", nargs="?", default="{}")
+    parser.add_argument(
+        "request", nargs="?", default="{}", help="JSON, @FILE to read a file, or - for stdin"
+    )
     parser.add_argument("--profile", type=Path)
     options = parser.parse_args()
     try:
-        request = decode_json(options.request.encode(), REQUEST_LIMIT)
+        request = parse(_request(options.request), REQUEST_LIMIT)
         from .providers import load
 
         bindings = load(options.profile)
