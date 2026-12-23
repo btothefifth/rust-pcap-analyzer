@@ -221,14 +221,21 @@ async function exercise(browser, {origin, token, storage}) {
 
     const baseline = await panel('#ws-baselines');
     await baseline.getByLabel('Capture point').selectOption('local');
-    await baseline.getByLabel('Baseline start').fill('1700000000000000000');
+    await baseline.getByLabel('Baseline start').fill('2023-11-14 22:13:20');
+    await baseline.getByLabel('Baseline end').fill('2023-11-14 22:13:24');
     await baseline.getByLabel('Comparison start').fill('1700000004000000000');
-    await baseline.getByLabel('Exclusive end').fill('1700000005000000000');
+    await baseline.getByLabel('Comparison end').fill('2023-11-14T22:13:25Z');
     await click(baseline, 'Run baseline');
+    await contains(baseline, 'Start and end each window on a whole bin');
+    await baseline.getByLabel('Bin width').fill('1');
+    await click(baseline, 'Run baseline');
+    await contains(baseline, 'Client 192.0.2.3 · Server 192.0.2.2:502');
     await contains(baseline, 'write_rate_above_threshold');
     const run = await baseline.getByLabel('Selected run').inputValue();
     assert.match(run, /^[0-9a-f]{64}$/);
     const alert = baseline.locator('article').filter({hasText: 'write_rate_above_threshold'}).first();
+    await contains(alert, 'Writes in this bin: 3; most in one baseline bin: 1');
+    await contains(alert, '4 of 4 baseline bins covered. Not covered: 2023-11-14 22:13:24.000 UTC');
     await alert.getByText('Review this alert in a case').click();
     await click(alert, 'Save alert case');
     await contains(baseline, 'Confirm that the case may include captured bytes');
@@ -245,13 +252,14 @@ async function exercise(browser, {origin, token, storage}) {
     await contains(baseline, 'Changed inputs');
     assert.equal(await baseline.locator('dd').last().textContent(), '0');
 
-    await baseline.getByLabel('Comparison start').fill('1700000003000000000');
-    await baseline.getByLabel('Exclusive end').fill('1700000004000000000');
+    await baseline.getByLabel('Baseline end').fill('2023-11-14 22:13:23');
+    await baseline.getByLabel('Comparison start').fill('2023-11-14 22:13:23');
+    await baseline.getByLabel('Comparison end').fill('2023-11-14 22:13:24');
     await click(baseline, 'Run baseline');
-    await contains(baseline, 'Covered baseline bins');
+    await contains(baseline, '3 of 3 baseline bins covered');
     assert.notEqual(await baseline.getByLabel('Selected run').inputValue(), run);
     await click(baseline, 'Compare runs');
-    await contains(baseline, 'removed');
+    await contains(baseline, 'not_compared');
     await baseline.getByLabel('Selected run').fill(run);
     await click(baseline, 'Open selected run');
     await contains(baseline, 'write_rate_above_threshold');

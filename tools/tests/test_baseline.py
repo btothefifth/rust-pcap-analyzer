@@ -1,364 +1,944 @@
-"""Native baseline comparisons on a synthetic, timestamped Modbus conversation."""
+"""Baseline comparisons over real captures, and the exact edges of their rules."""
 
-import tempfile
+import hashlib
+import json
+import re
+import struct
 import threading
 import unittest
 from copy import deepcopy
-from pathlib import Path
 from unittest.mock import patch
 
-from scripts import timeline_fixture as fixture
-from tools.desktop.investigation import baseline, case_reader, casefile, retention
+from scripts import baseline_fixture as guide
+from scripts import timeline_fixture
+from tools.desktop.investigation import (
+    baseline,
+    baseline_inputs,
+    case_operations,
+    case_reader,
+    casefile,
+    retention,
+    semantic_search,
+)
 from tools.desktop.investigation import baseline_rules as rules
 from tools.desktop.investigation.common import Problem, canonical, digest, read
-from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.native import binary
+from tools.tests.captures import SECOND, START, Plant, Site, build, register, register_map
 
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
-RULES = read(SAMPLES / "baseline-rules.v1.json")
-TIMES = [fixture.START + i * fixture.SECOND for i in range(5)]
+SEMANTICS = ROOT / "fixtures/semantics"
+INTRUDER = "192.0.2.9"
+OTHER = "192.0.2.5"
 
 
-def capture(normal=False):
-    c = fixture.Capture()
-    c.start("pump")
-    for i, v in enumerate((100, 150, 150, 80, 150 if normal else 500)):
-        c.now = TIMES[i] + 10**7
-        c.exchange("pump", str(i), "0300640001", f"0302{v:04x}")
-        for j in range(1 if i < 4 else 2):
-            c.exchange("pump", f"{i}-{j}", "06006409c4", "06006409c4")
-    c.end("pump")
-    if normal:
-        return bytes(c.raw)
-    with patch.object(fixture, "CLIENT", bytes([192, 0, 2, 3])):
-        c.start("second")
-        c.exchange("second", "new", "17006400010007000102009c", "17020064")
-        c.end("second")
-    return bytes(c.raw)
+def rule(feature, baseline=(0, 4), held_out=(4, 5), *, width=1, point="local", **changes):
+    """One rule. Windows and bins are in seconds after START."""
+
+    def window(pair):
+        return [str(START + round(n * SECOND)) for n in pair]
+
+    return dict(
+        dict(
+            id=feature,
+            version=1,
+            feature=feature,
+            scope=dict(capture_point=point, protocol="modbus"),
+            baseline=window(baseline),
+            held_out=window(held_out),
+            bin_ns=round(width * SECOND),
+            denominator="covered_bins",
+            threshold=guide.THRESHOLDS[feature],
+            exclusions=[],
+        ),
+        **changes,
+    )
 
 
-def validator(name):
-    return Validator(read(rules.SCHEMAS / (name + ".schema.json")))
+def rule_set(*features, **options):
+    return dict(
+        schema=rules.RULES, rules=[rule(f, **options) for f in features or guide.THRESHOLDS]
+    )
 
 
-class Baseline(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        root = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        source = root / "captures"
-        source.mkdir()
-        (source / "map.json").write_bytes(canonical(fixture.model()))
-        (source / "sample.pcap").write_bytes(capture())
-        cls.ws = Workspace(root / "ws", source, binary().parent, max_bytes=400 << 20)
-        cls.ws.call("import", dict(path="sample.pcap", capture_point="local"))
-        cls.pin = cls.ws.call("refresh", dict(register_map="map.json"))["snapshot"]
-        cls.request = dict(snapshot=cls.pin, rules=RULES)
-        cls.run1 = cls.ws.call("baseline-run", cls.request)
-        cls.alerts = {r["rule"]["id"]: r for r in cls.run1["results"] if r["alert"]}
+def interval(start, end):
+    return dict(interval=[str(START + round(n * SECOND)) for n in (start, end)])
 
-    def test_native_alerts_and_evidence(self):
-        self.assertEqual(set(self.alerts), set(rules.REASONS))
-        self.assertEqual(validator("anomaly-run.v1").errors(self.run1), [])
-        self.assertEqual(self.ws.call("baseline-run", self.request), self.run1)
-        rate = self.alerts["write_rate"]
-        self.assertEqual((rate["baseline"], rate["observed"], rate["evidence_count"]), (1, 3, 3))
-        self.assertEqual(self.alerts["new_function_code"]["feature_key"]["function"], 23)
-        self.assertEqual(self.alerts["new_peer"]["observed"], 1)
-        self.assertEqual(self.alerts["process_range"]["observed"]["maximum"], "5")
-        for result in self.run1["results"]:
-            self.assertEqual(result["denominator"], 4)
-            self.assertEqual(
-                result["coverage"]["baseline"], dict(unknown=0, partial=0, covered=4, uncovered=[])
-            )
-            if not result["alert"]:
-                self.assertEqual(result["outcome"], "no_alert")
-            for e in result["evidence"]:
-                detail = self.ws.call("topology", dict(snapshot=self.pin, edge=e["edge"]))
-                self.assertIn(e["link"], [d["link"] for d in detail["sessions"]])
-                opened = self.ws.call("open", dict(snapshot=self.pin, link=e["link"]))
-                (b,) = [
+
+def polling(plant=None, name="poll", during=None, **ends):
+    """One read and one write a second from 0 to 6. `during` adds to second n + 0.5."""
+    plant = plant or Plant()
+    plant.at(0).connect(name, **ends)
+    for second in range(6):
+        plant.at(second + 0.1).read(name, 100, 2000 + second).write(name, 100, 2500)
+        if second in (during or {}):
+            during[second](plant.at(second + 0.5))
+    plant.at(6).read(name, 100, 2000)
+    return plant
+
+
+def in_order(plant):
+    plant.records.sort(key=lambda record: record[0])
+    return plant
+
+
+class Case(unittest.TestCase):
+    validator = Validator(read(rules.SCHEMAS / "anomaly-run.v1.schema.json"))
+
+    def compare(self, site, document=None, **options):
+        document = document or rule_set()
+        run = site.call("baseline-run", dict(snapshot=site.pin, rules=document, **options))
+        self.assertEqual(self.validator.errors(run), [])
+        return run
+
+    def rows(self, run, feature, **key):
+        found = [
+            row
+            for row in rules.comparisons(run)
+            if row["rule"]["feature"] == feature
+            and all(row["feature_key"].get(k) == v for k, v in key.items())
+        ]
+        self.assertTrue(found, (feature, key))
+        return found
+
+    def row(self, run, feature, **key):
+        (found,) = self.rows(run, feature, **key)
+        return found
+
+    def outcome(self, run, feature, **key):
+        row = self.row(run, feature, **key)
+        return row["outcome"], row["reason"]
+
+    def uncovered(self, row, window="baseline"):
+        """Seconds after START and the reasons of each uncovered interval."""
+        return [
+            (*((int(u[k]) - START) / SECOND for k in ("start_ns", "end_ns")), *u["reasons"])
+            for u in row["coverage"][window]["uncovered"]
+        ]
+
+
+class Observations(Case):
+    def test_every_request_counts_whatever_its_function_or_its_answer(self):
+        plant = polling()
+        plant.at(0.5).connect("quiet", client="192.0.2.7")
+        for second in range(4):
+            plant.at(second + 0.5)
+            plant.exchange("quiet", "0100000008", "0101ff").exchange("quiet", "0400640001", "8402")
+        plant.at(4.5).read("quiet", 100, 2000).read("quiet", 100, 1, function=4)
+        plant.connect("coil", client=INTRUDER).exchange("coil", "0500640000", None)
+        plant.connect("mask", client="192.0.2.8").exchange("mask", "16006400f20025", "9602")
+        plant.connect("ping", client="192.0.2.6").exchange("ping", "080000abcd", "080000abcd")
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+
+        clients = {
+            row["feature_key"]["client"]: row["outcome"] for row in self.rows(run, "new_peer")
+        }
+        known = dict.fromkeys(("192.0.2.1", "192.0.2.7"), "no_alert")
+        new = dict.fromkeys((INTRUDER, "192.0.2.8", "192.0.2.6"), "alert")
+        self.assertEqual(clients, known | new)
+        functions = {
+            row["feature_key"]["function"]: row["outcome"]
+            for row in self.rows(run, "new_function_code")
+        }
+        # Function 4 was asked for in the baseline, though the server always rejected it.
+        known = dict.fromkeys((1, 3, 4, 6), "no_alert")
+        self.assertEqual(functions, known | dict.fromkeys((5, 8, 22), "alert"))
+        rate = self.row(run, "write_rate")
+        self.assertEqual((rate["baseline"], rate["observed"], rate["outcome"]), (1, 3, "alert"))
+        self.assertEqual(run["skipped"][0]["reason"], "register_not_mapped")
+
+    def test_an_alert_names_who_did_what_and_links_to_its_bytes(self):
+        plant = polling()
+        plant.at(4.5).connect("write", client=INTRUDER).write("write", 7, 11, 12, unit=3)
+        site = Site(self, {("a.pcap", "local"): in_order(plant)}, model=register_map())
+        run = self.compare(site)
+        alert = self.row(run, "new_peer", client=INTRUDER)
+        self.assertEqual(alert["reason"], "peer_not_in_baseline")
+        server = dict(address="192.0.2.2", port=502)
+        self.assertEqual(
+            (alert["feature_key"]["server"], alert["feature_key"]["unit_id"]), (server, 3)
+        )
+        (evidence,) = alert["evidence"]
+        expected = dict(
+            server=server,
+            client=dict(address=INTRUDER, port=42001),
+            unit_id=3,
+            function=16,
+            outcome="answered",
+            write=dict(start=7, quantity=2),
+            read=None,
+            written=[11, 12],
+            time_ns=str(START + 4_503_000_000),
+        )
+        self.assertEqual({k: evidence[k] for k in expected}, expected)
+        self.assertEqual(alert["clients"], [dict(address=INTRUDER, count=1)])
+        # The panel's writes to unit 1 are no baseline for unit 3.
+        self.assertEqual(self.row(run, "write_rate", unit_id=3)["baseline"], 0)
+        for row in rules.comparisons(run):
+            for item in row.get("evidence", ()):
+                opened = site.call("open", dict(snapshot=site.pin, link=item["link"]))
+                (bundle,) = [
                     b
                     for b in opened["bundles"]
-                    if int(b["flow"]) == e["flow"] and int(b["transaction"]) == e["transaction"]
+                    if (int(b["flow"]), int(b["transaction"]))
+                    == (item["flow"], item["transaction"])
                 ]
-                self.assertTrue(set(e["references"]) <= {r["sha256"] for r in b["references"]})
-        self.assertNotRegex(canonical(self.run1).decode(), r"attack|malicious|intent")
+                wire = {r["sha256"] for r in bundle["references"]}
+                self.assertLessEqual(set(item["references"]), wire)
+        self.assertNotRegex(canonical(run).decode(), r"attack|malicious|intent|suspicious")
 
-    def test_synthetic_labels(self):
-        new_peer = baseline.topology_graph.endpoint_id(
-            "local",
-            dict(section=0, interface=0, vlans=[], tunnel_path=[], link_interface=None),
-            "192.0.2.3",
+    def test_a_burst_keeps_a_sample_of_its_evidence_and_the_true_count(self):
+        plant = Plant().at(0).connect("poll")
+        for second in range(4):
+            plant.at(second + 0.1).read("poll", 100, 2000, 7).write("poll", 100, 1)
+        plant.at(4.1)
+        for _ in range(40):
+            plant.write("poll", 100, 1)
+        for _ in range(4):
+            plant.read("poll", 100, *[2000] * 125)
+        plant.read("poll", 100, 9000).read("poll", 101, 3).at(5).read("poll")
+        model = register_map(register("level", 100), register("low", 101))
+        run = self.compare(Site(self, {("a.pcap", "local"): plant}, model=model))
+        rate = self.row(run, "write_rate")
+        self.assertEqual((rate["outcome"], rate["observed"]), ("alert", 40))
+        self.assertEqual((len(rate["evidence"]), rate["evidence_count"]), (16, 40))
+        times = [int(e["time_ns"]) for e in rate["evidence"]]
+        self.assertEqual(times, sorted(times))
+        # The one reading above the range comes first, not the four before it.
+        level = self.row(run, "process_range", address=100)
+        self.assertEqual(
+            level["observed"], dict(minimum="20", maximum="90", readings=5), level["reason"]
         )
-        scored = {feature: [] for feature in rules.REASONS}
-        for row in self.run1["results"]:
-            key = row["feature_key"]
-            feature = row["rule"]["feature"]
-            label = {
-                "new_peer": key.get("peer") == new_peer,
-                "new_function_code": key.get("function") == 23,
-                "write_rate": True,
-                "process_range": key.get("address") == 100,
-            }[feature]
-            scored[feature].append((label, row["outcome"] == "alert"))
-        for feature, pairs in scored.items():
-            true_positive = pairs.count((True, True))
-            self.assertEqual(true_positive, 1, feature)
-            self.assertEqual(pairs.count((False, True)), 0, feature)
-            self.assertEqual(pairs.count((True, False)), 0, feature)
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        src = root / "inputs"
-        src.mkdir()
-        (src / "normal.pcap").write_bytes(capture(normal=True))
-        (src / "map.json").write_bytes(canonical(fixture.model()))
-        ws = Workspace(root / "normal", src, binary().parent, max_bytes=400 << 20)
-        ws.call("import", dict(path="normal.pcap", capture_point="local"))
-        pin = ws.call("refresh", dict(register_map="map.json"))["snapshot"]
-        normal = ws.call("baseline-run", dict(self.request, snapshot=pin))
-        self.assertEqual({r["rule"]["feature"] for r in normal["results"]}, set(scored))
-        self.assertEqual({r["outcome"] for r in normal["results"]}, {"no_alert"})
+        self.assertEqual([e["value"] for e in level["evidence"]], ["90", "20", "20", "20", "20"])
+        low = self.row(run, "process_range", address=101)
+        self.assertEqual((low["baseline"]["minimum"], low["outcome"]), ("7/100", "alert"))
+        self.assertEqual([e["value"] for e in low["evidence"]], ["20"] * 4 + ["3/100"])
 
-    def test_exact_native_limits(self):
-        results = self.run1["results"]
-        limits = dict(
-            feature_keys=len(results),
-            bins=5 * len(results),
-            evidence_links=max(r["evidence_count"] for r in results),
-            state_bytes=self.run1["state_bytes"],
-            alerts=len(self.alerts),
+    def test_a_value_below_its_range_is_outside_it(self):
+        plant = Plant().at(0).connect("poll")
+        for second in range(6):
+            plant.at(second + 0.1).read("poll", 100, 2000)
+            if second == 4:
+                plant.read("poll", 100, 1999)
+        run = self.compare(Site(self, {("a.pcap", "local"): plant}, model=register_map()))
+        row = self.row(run, "process_range")
+        self.assertEqual((row["baseline"]["minimum"], row["outcome"]), ("20", "alert"))
+        self.assertEqual(row["evidence"][0]["value"], "1999/100")
+
+    def test_values_compare_only_under_one_map_version_and_unit(self):
+        # The map changes 15 seconds after START. A counter spans two registers.
+        plant = Plant().at(10).connect("poll")
+        for second in range(11, 17):
+            plant.at(second + 0.1).read("poll", 100, 100 if second < 15 else 900)
+            plant.read("poll", 110, 0, second)
+        plant.at(15.5).read("poll", 100, 900, unit=5).at(17).read("poll", 100, 900)
+        site = Site(self, {("a.pcap", "local"): in_order(plant)}, model=timeline_fixture.model())
+        run = self.compare(site, rule_set("process_range", baseline=(11, 15), held_out=(15, 16)))
+        found = {
+            (
+                r["feature_key"]["unit_id"],
+                r["feature_key"]["model"]["name"],
+                r["feature_key"]["model"]["version"],
+            ): r
+            for r in rules.comparisons(run)
+        }
+        self.assertEqual(
+            set(found),
+            {(1, "setpoint", v) for v in "12"}
+            | {(1, "counter", v) for v in "12"}
+            | {(5, "setpoint", "1")},
         )
-        actual = self.ws.call("baseline-run", dict(self.request, limits=limits))
-        self.assertEqual([r["outcome"] for r in results], [r["outcome"] for r in actual["results"]])
-        for name, size in limits.items():
-            with (
-                self.subTest(name=name),
-                self.assertRaisesRegex(Problem, "baseline_limit") as issue,
-            ):
-                self.ws.call("baseline-run", dict(self.request, limits={name: size - 1}))
-            self.assertEqual(issue.exception.artifact, name)
+        self.assertEqual({r["outcome"] for r in found.values()}, {"insufficient_data"})
+        self.assertEqual({r["reason"] for r in found.values()}, {"no_comparable_value"})
+        # The second word of a counter belongs to it. It is no register without a map.
+        self.assertEqual(run["skipped"], [])
+        self.assertEqual(found[1, "counter", "1"]["baseline"]["readings"], 4)
 
-    def test_exclusions_threshold_and_diff(self):
-        modified = deepcopy(RULES)
-        peer, fn, rate, process = modified["rules"]
-        peer["exclusions"] = [dict(peer=self.alerts["new_peer"]["feature_key"]["peer"])]
-        fn["exclusions"] = [dict(function=23)]
-        rate["exclusions"] = [dict(interval=rate["held_out"])]
-        process["version"] += 1
-        result = self.ws.call("baseline-run", dict(self.request, rules=modified))
-        removed = {}
-        for row in result["results"]:
-            if row["excluded"] and row["excluded"][0]["removed"]:
-                self.assertEqual(row["outcome"], "no_alert")
-                removed[row["rule"]["id"]] = row["excluded"][0]["removed"]
-        self.assertEqual(removed, dict(new_peer=1, new_function_code=1, write_rate=3))
-        old, new = self.run1["run"], result["run"]
-        for a, b, outcome in ((old, new, "removed"), (new, old, "added")):
-            diff = self.ws.call("baseline-diff", dict(old=a, new=b))
-            self.assertEqual(diff["changed_inputs"], ["rules_sha256"])
-            self.assertCountEqual(
-                [c["outcome"] for c in diff["changes"]], [outcome] * 3 + ["changed"]
+    def test_readings_without_a_mapped_value_are_counted_and_never_compared(self):
+        site = Site(self, {("a.pcap", "local"): polling()})
+        run = self.compare(site, rule_set("process_range"))
+        row = self.row(run, "process_range")
+        self.assertEqual((row["outcome"], row["reason"]), ("uninterpreted", "no_usable_value"))
+        self.assertEqual(self.uncovered(row), [(0, 4, "register_not_mapped")])
+        self.assertEqual(
+            run["skipped"], [dict(rule="process_range", reason="register_not_mapped", count=5)]
+        )
+
+    def test_a_request_without_an_exact_time_leaves_its_rules_undecided(self):
+        capture = timeline_fixture.Capture()
+        capture.start("poll")
+        for second in range(6):
+            capture.now = START + second * SECOND + 10**8
+            capture.exchange("poll", f"w{second}", "06006409c4", "06006409c4", fine=second == 2)
+        with patch.object(timeline_fixture, "CLIENT", bytes([192, 0, 2, 9])):
+            capture.now = START + 4 * SECOND + 5 * 10**8
+            capture.start("late")
+            capture.exchange("late", "l", "06006409c4", "06006409c4")
+        run = self.compare(Site(self, {("a.pcap", "local"): bytes(capture.raw)}))
+        rate = self.row(run, "write_rate")
+        self.assertEqual((rate["unknown_time"], rate["reason"]), (1, "unknown_time"))
+        # Whenever it was sent, the panel's request keeps the panel known.
+        self.assertEqual(self.row(run, "new_peer", client="192.0.2.1")["unknown_time"], 1)
+        self.assertEqual(self.outcome(run, "new_peer", client="192.0.2.1")[0], "no_alert")
+
+
+class Coverage(Case):
+    def test_connections_of_other_services_and_open_ends_leave_coverage_alone(self):
+        plant = polling()
+        plant.at(1.5).connect("web", client=OTHER, server="192.0.2.80", service=80)
+        plant.send("web", 0, b"GET / HTTP/1.0\r\n\r\n")
+        plant.send("web", 1, b"not modbus", lost=True)
+        plant.send("web", 1, b"either")
+        plant.close("web")
+        for n in range(70):
+            plant.connect(f"empty{n}", client=OTHER)
+        # No FIN ends this conversation, nor the polling one.
+        plant.at(4.5).connect("new", client=INTRUDER).read("new")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)}, model=register_map())
+        # Connections without a byte use up no replay.
+        with patch.dict(semantic_search.MAXIMUM, replay_jobs=2):
+            run = self.compare(site)
+        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "alert")
+        self.assertEqual({r["denominator"] for r in rules.comparisons(run)}, {4})
+        self.assertEqual(run["not_evaluated"], [])
+
+    def test_a_bin_is_covered_by_captured_time_and_not_by_one_packet(self):
+        plant = Plant().at(0.8).connect("poll")
+        for second in (0.9, 3.5, 5.0):
+            plant.at(second).read("poll")
+        plant.at(4.5).connect("new", client=INTRUDER).read("new").at(5.2).read("new")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        strict = self.compare(site, rule_set("new_peer", held_out=(4, 7)))
+        first, second, third = self.rows(strict, "new_peer", client=INTRUDER)
+        self.assertEqual(first["denominator"], 3)
+        self.assertEqual(self.uncovered(first), [(0, 1, "partly_captured")])
+        self.assertEqual(
+            self.uncovered(first, "held_out"), [(5, 6, "partly_captured"), (6, 7, "not_captured")]
+        )
+        self.assertEqual(
+            (first["outcome"], first["reason"]), ("partial_scope", "baseline_coverage")
+        )
+        self.assertEqual((third["outcome"], third["observed"]), ("insufficient_data", None))
+        # What was seen stands, though its bin was captured in part.
+        document = rule_set("new_peer", held_out=(4, 7))
+        document["rules"][0]["minimum_coverage"] = dict(numerator=3, denominator=4)
+        run = self.compare(site, document)
+        outcomes = [r["outcome"] for r in self.rows(run, "new_peer", client=INTRUDER)]
+        self.assertEqual(outcomes, ["alert", "alert", "insufficient_data"])
+        # A peer already seen is known, however little of the baseline is covered.
+        known = self.rows(strict, "new_peer", client="192.0.2.1")[0]
+        self.assertEqual((known["observed"], known["outcome"]), (0, "no_alert"))
+        (capture,) = run["captures"]
+        self.assertEqual(capture["files"], ["a.pcap"])
+        self.assertEqual(
+            (int(capture["first_ns"]), int(capture["last_ns"])),
+            (START + 800_000_000, START + 5_201_000_000),
+        )
+
+    def test_a_lost_segment_uncovers_only_what_it_may_have_carried(self):
+        plant = polling(during={1: lambda p: p.read("poll", lost=(0,))})
+        polling(plant, name="other", client=OTHER)
+        polling(plant, name="elsewhere", client=OTHER, server="192.0.2.3")
+        plant.records += polling(Plant(vlans=[20])).records
+        plant.at(4.5).connect("new", client=INTRUDER)
+        for function in (5, 22):
+            plant.exchange("new", f"{function:02x}00640000" + "0000" * (function == 22), None)
+        model = register_map()
+        model["maps"] += register_map(server="192.0.2.3", identifier="b")["maps"]
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}, model=model))
+
+        def row(feature, server="192.0.2.2", vlans=(), **key):
+            scope = dict(interface=0, link_interface=None, tunnel_path=[], vlans=list(vlans))
+            server = dict(address=server, port=502)
+            return self.row(run, feature, server=server, scope=scope, **key)
+
+        # The packets on either side of it are a second apart.
+        gap = [(1, 3, "missing_capture_bytes")]
+        self.assertEqual(self.uncovered(row("new_peer", client="192.0.2.1")), gap)
+        # Only the panel's own connection lost bytes. The new host was never seen before.
+        new = row("new_peer", client=INTRUDER)
+        self.assertEqual((self.uncovered(new), new["outcome"]), ([], "alert"))
+        # The lost request may have used any function of that server.
+        coil = row("new_function_code", function=5)
+        self.assertEqual((self.uncovered(coil), coil["outcome"]), (gap, "partial_scope"))
+        self.assertEqual(self.uncovered(row("write_rate")), gap)
+        # Its responses cannot be paired any more, so no bin shows every value.
+        self.assertEqual(row("process_range")["denominator"], 0)
+        self.assertIn("response_not_paired", [skip["reason"] for skip in run["skipped"]])
+        # Nothing was lost at the other server, nor in the other VLAN.
+        for place in (dict(server="192.0.2.3"), dict(vlans=[20])):
+            for feature in ("write_rate", "process_range"):
+                self.assertEqual(row(feature, **place)["denominator"], 4)
+
+    def test_bytes_that_no_message_explains_and_cut_frames_uncover_their_bins(self):
+        plant = polling()
+        plant.at(1.5).connect("noise", client=OTHER).send("noise", 0, b"\0\1\0\5noise")
+        site = Site(self, {("noise.pcap", "local"): in_order(plant)})
+        run = self.compare(site)
+        noise = [(1, 2, "no_framed_message")]
+        self.assertEqual(self.uncovered(self.row(run, "write_rate")), noise)
+        self.assertEqual(self.uncovered(self.row(run, "new_peer", client="192.0.2.1")), [])
+        # A frame cut short before its connection is known may have been anyone's.
+        plant = polling()
+        plant.at(2.5).connect("cut", client=OTHER)
+        plant.send("cut", 0, build.modbus_adu(bytes.fromhex("0500640000"), 9, 1), snap=54)
+        run = self.compare(Site(self, {("cut.pcap", "local"): in_order(plant)}))
+        for feature in ("new_peer", "new_function_code", "write_rate"):
+            for row in self.rows(run, feature):
+                self.assertEqual(self.uncovered(row), [(2, 3, "cut_frame")])
+
+    def test_a_gap_before_the_first_byte_reaches_back_to_the_start_of_its_connection(self):
+        plant = Plant().at(0).connect("poll").exchange("poll", "0500640000", None, lost=(0,))
+        for second in range(2, 6):
+            plant.at(second + 0.5).read("poll")
+        run = self.compare(Site(self, {("a.pcap", "local"): plant}), rule_set("write_rate"))
+        self.assertEqual(
+            self.uncovered(self.row(run, "write_rate")), [(0, 3, "missing_capture_bytes")]
+        )
+
+    def test_frames_in_no_connection_are_counted_and_uncover_the_ones_they_may_belong_to(self):
+        plant = polling()
+        # Both connections use one pair of ports and the same sequence numbers.
+        for name in ("first", "second"):
+            plant.at(1.2 if name == "first" else 1.4)
+            plant.connect(name, client=OTHER, port=43000).read(name).close(name)
+        plant.at(1.8).read("second")
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+        self.assertEqual(self.uncovered(self.row(run, "new_peer", client="192.0.2.1")), [])
+        row = self.row(run, "write_rate")
+        self.assertEqual(self.uncovered(row), [(1, 2, "unassigned_frame")])
+        self.assertIn("ambiguous_tcp_generation", run["captures"][0]["unassigned"])
+
+    def test_a_file_without_times_is_named_and_covers_nothing(self):
+        raw = polling().pcap()
+        site = Site(self, {("a.pcap", "local"): raw, ("empty.pcap", "local"): raw[:24]})
+        run = self.compare(site)
+        named = [(row["file"], row["reason"]) for row in run["missing_files"]]
+        self.assertEqual(named, [("empty.pcap", "no_packet_time")])
+        self.assertEqual([row["files"] for row in run["captures"]], [["a.pcap"]])
+
+    def test_a_request_from_before_the_capture_is_counted_and_uncovers_its_bin(self):
+        plant = Plant().at(0).connect("poll", handshake=False)
+        plant.exchange("poll", None, "03020001")
+        for second in range(6):
+            plant.at(second + 0.5).read("poll")
+        run = self.compare(Site(self, {("a.pcap", "local"): plant}), rule_set("new_function_code"))
+        row = self.row(run, "new_function_code")
+        self.assertEqual(self.uncovered(row), [(0, 1, "request_not_observed")])
+        self.assertEqual(
+            run["skipped"], [dict(rule="new_function_code", reason="request_not_observed", count=1)]
+        )
+
+    def test_a_connection_too_large_to_replay_is_named_and_uncovers_its_own_time(self):
+        plant = polling()
+        plant.at(1.2).connect("busy", client=OTHER)
+        for _ in range(60):
+            plant.read("busy")
+        plant.at(4.5).connect("new", client=INTRUDER).read("new")
+        plant.connect("odd", client="192.0.2.6", service=1502).read("odd")
+        plant.connect("both", client="192.0.2.7", port=502).read("both")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        with patch.object(semantic_search.job_key, "MAX_RESULT", 1 << 20):
+            run = self.compare(site)
+        named = {
+            (row["initiator"]["address"], row["responder"]["port"]): row["reason"]
+            for row in run["not_evaluated"]
+        }
+        # Only one end on port 502 says which side is the server.
+        roles = dict.fromkeys([("192.0.2.6", 1502), ("192.0.2.7", 502)], "message_role_unknown")
+        self.assertEqual(named, {(OTHER, 502): "replay_limit", **roles})
+        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "alert")
+        self.assertEqual(self.uncovered(self.row(run, "write_rate")), [(1, 2, "replay_limit")])
+        # Nothing else was in the way, so a later run reads it.
+        self.assertEqual(self.row(self.compare(site), "write_rate")["denominator"], 4)
+
+    def test_a_run_that_spent_its_replay_budget_continues_when_repeated(self):
+        plant = polling(polling(), name="other", client=OTHER)
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        with patch.dict(semantic_search.DEFAULTS, replay_bytes=1_000_000):
+            first, second = (self.compare(site, rule_set("write_rate")) for _ in range(2))
+        self.assertEqual([row["reason"] for row in first["not_evaluated"]], ["replay_budget"])
+        self.assertEqual(self.row(first, "write_rate")["denominator"], 0)
+        self.assertEqual(second["not_evaluated"], [])
+        self.assertEqual(self.row(second, "write_rate")["denominator"], 4)
+        diff = site.call("baseline-diff", dict(old=first["run"], new=second["run"]))
+        self.assertEqual(diff["changed_inputs"], ["sources_sha256"])
+        self.assertEqual([row["change"] for row in diff["changes"]], ["coverage_gained"])
+
+    def test_a_rule_without_a_matching_request_reports_its_true_coverage(self):
+        plant = Plant().at(0).connect("poll")
+        for second in range(6):
+            plant.at(second + 0.5).read("poll")
+        site = Site(self, {("a.pcap", "local"): plant})
+        row = self.row(self.compare(site, rule_set("write_rate")), "write_rate")
+        self.assertEqual(row["feature_key"], dict(capture_point="local"))
+        self.assertEqual((row["denominator"], row["baseline"], row["observed"]), (4, 0, 0))
+        self.assertEqual(row["outcome"], "no_alert")
+
+    def test_provider_drops_uncover_every_bin_of_a_live_recording(self):
+        site = Site(self, {("a.pcap", "local"): polling()})
+        repo = site.workspace.repo
+        _, inputs = repo.open_snapshot(repo.load(), site.pin)
+        ((name, data),) = inputs.items()
+        for drops, reasons in ((None, set()), ("0", set()), ("3", {"capture_drops"})):
+            live = dict(statistics=dict(isb_ifdrop=drops, isb_osdrop=None))
+            point = baseline_inputs.Point()
+            baseline_inputs._captures(
+                dict(data, live=live), name, semantic_search.sessions(data), point
             )
-        self.assertEqual(self.ws.call("baseline-evict", dict(run=new))["outcome"], "evicted")
-        self.assertEqual(self.ws.call("baseline-open", dict(run=old)), self.run1)
-        rate["threshold"]["numerator"] = 3
-        rate["exclusions"] = []
-        other = self.ws.call("baseline-run", dict(self.request, rules=modified))
-        self.assertEqual(
-            next(r["outcome"] for r in other["results"] if r["rule"]["id"] == "write_rate"),
-            "no_alert",
-        )
+            self.assertEqual({loss.reason for loss in point.losses}, reasons)
 
-    def test_case_closure_review_and_pin(self):
-        r = self.alerts["write_rate"]
-        e = r["evidence"][0]
-        opened = self.ws.call("open", dict(snapshot=self.pin, link=e["link"]))
-        (bundle,) = [
-            b
-            for b in opened["bundles"]
-            if int(b["flow"]) == e["flow"] and int(b["transaction"]) == e["transaction"]
+
+class Files(Case):
+    def test_two_days_from_one_point_compare_as_the_guide_shows(self):
+        captures = {
+            (path.name, "plant"): path.read_bytes()
+            for path in sorted(SEMANTICS.glob("modbus_baseline_day?.pcap"))
+        }
+        document = read(SEMANTICS / "modbus_baseline.rules.json")
+        site = Site(self, captures, model=guide.register_map())
+        run = self.compare(site, document)
+        alerts = [
+            (row["reason"], row["clients"][0]["address"], row["baseline"], row["observed"])
+            for row in rules.comparisons(run)
+            if row["outcome"] == "alert"
         ]
-        ref = dict(run=self.run1["run"], alert=r["alert"])
-        selection = dict(link=e["link"], bundle_sha256=bundle["bundle_sha256"], baseline=ref)
-        request = dict(snapshot=self.pin, selections=[selection], include_raw_bytes=True)
-        receipt = self.ws.call("case-export", request)
-        pin = retention.record(self.ws.repo.path, receipt["pin"])
-        held = {(d["kind"], d["key"]) for d in pin["dependencies"]}
-        self.assertIn(("rule_set", digest(RULES)), held)
-        self.assertIn(("anomaly_run", digest(self.run1)), held)
         self.assertEqual(
-            self.ws.call("baseline-evict", dict(run=ref["run"]))["outcome"],
-            "retained_pinned_by_case",
+            alerts,
+            [
+                ("peer_not_in_baseline", INTRUDER, 0, 2),
+                ("function_not_in_baseline", INTRUDER, 0, 1),
+                ("function_not_in_baseline", INTRUDER, 0, 1),
+                ("write_rate_above_threshold", "192.0.2.1", 1, 5),
+                (
+                    "outside_baseline_range",
+                    "192.0.2.1",
+                    dict(minimum="4", maximum="22/5", readings=15),
+                    dict(minimum="43/10", maximum="9", readings=3),
+                ),
+            ],
         )
-        original = self.ws.repo.path.parent / receipt["file"]
+        self.assertEqual({r["denominator"] for r in rules.comparisons(run)}, {5})
+        others = {r["outcome"] for r in rules.comparisons(run) if "alert" not in r}
+        self.assertEqual(others, {"no_alert"})
+        self.assertEqual([c["files"] for c in run["captures"]], [[n] for n, _ in captures])
+        # The checked-in example is this run. Only its digests depend on the build.
+        golden = read(SAMPLES / "anomaly-run.v1.json")
+        self.assertEqual(anonymous(golden), anonymous(run))
+        self.assertEqual(self.validator.errors(golden), [])
+        baseline._check(golden, golden["run"])
+        self.assertEqual(read(SAMPLES / "baseline-rules.v1.json"), document)
+
+    def test_files_that_overlap_are_disclosed_and_raise_no_write_alert(self):
+        plant = polling(during={4: lambda p: p.write("poll", 100, 1).write("poll", 100, 1)})
+        plant.at(4.7).connect("new", client=INTRUDER).read("new")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        self.assertEqual(self.outcome(self.compare(site), "write_rate")[0], "alert")
+        late = Plant()
+        late.records = [record for record in plant.records if record[0] >= START + 4 * SECOND]
+        site = Site(self, {("a.pcap", "local"): plant, ("late.pcap", "local"): late})
+        run = self.compare(site)
+        (overlap,) = run["overlaps"]
+        self.assertEqual((int(overlap["first_ns"]) - START) // SECOND, 4)
+        rate = self.row(run, "write_rate")
+        self.assertEqual((rate["reason"], rate["observed"]), ("overlapping_files", None))
+        self.assertEqual(self.uncovered(rate, "held_out"), [(4, 5, "overlapping_files")])
+        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "alert")
+
+    def test_another_point_or_vlan_is_no_baseline_for_this_one(self):
+        def visits(plant, *seconds):
+            for second in seconds:
+                plant.at(second).connect(second, client=INTRUDER).read(second)
+            return plant
+
+        relay = visits(polling(), 1.5)
+        tagged = visits(Plant(vlans=[20]), 2.5)
+        local = visits(polling(), 4.5)
+        local.records += tagged.records
+        site = Site(
+            self, {("a.pcap", "local"): in_order(local), ("b.pcap", "relay"): in_order(relay)}
+        )
+        run = self.compare(site)
+        found = {
+            tuple(row["feature_key"]["scope"]["vlans"]): row["outcome"]
+            for row in self.rows(run, "new_peer", client=INTRUDER)
+        }
+        self.assertEqual(found, {(): "alert", (20,): "no_alert"})
+        document = rule_set("new_peer", baseline=(1, 4), point="relay")
+        row = self.row(self.compare(site, document), "new_peer", client=INTRUDER)
+        self.assertEqual((row["baseline"], row["outcome"]), (1, "no_alert"))
+
+    def test_a_rotation_is_one_capture_until_a_file_is_missing(self):
+        whole = polling()
+        whole.at(4.5).connect("new", client=INTRUDER).read("new")
+        parts = [Plant() for _ in range(3)]
+        for record in in_order(whole).records:
+            second = (record[0] - START) / SECOND
+            parts[0 if second < 1.6 else 1 if second < 2.4 else 2].records.append(record)
+        for missing in (False, True):
+            site = Site(self, {("b.pcap", "relay"): polling()})
+            folder = site.sources / "rotation"
+            folder.mkdir()
+            chain = rotation([part.pcap() for part in parts])
+            (folder / "chain.json").write_bytes(canonical(chain))
+            for n, part in enumerate(parts, 1):
+                if not missing or n != 2:
+                    (folder / f"{n}.pcap").write_bytes(part.pcap())
+            site.call("import", dict(path="rotation/chain.json", gaps=[2] if missing else []))
+            site.pin = site.call("refresh", {})["snapshot"]
+            run = self.compare(site)
+            row = self.row(run, "new_peer", client=INTRUDER)
+            if missing:
+                gap = [(1, 2, "partly_captured"), (2, 3, "not_captured"), (3, 4, "partly_captured")]
+                self.assertEqual([m["file"] for m in run["missing_files"]], ["tap.pcap v2"])
+                self.assertEqual(self.uncovered(row), gap)
+                self.assertEqual(row["outcome"], "partial_scope")
+            else:
+                self.assertEqual((row["outcome"], row["denominator"]), ("alert", 4))
+                (capture,) = run["captures"]
+                self.assertEqual(capture["files"], [f"tap.pcap v{n}" for n in (1, 2, 3)])
+
+
+def anonymous(run):
+    return json.loads(re.sub(r"[0-9a-f]{64}", "#", canonical(run).decode()))
+
+
+def rotation(parts):
+    """A capture-chain.v1 declaration for files of one interface at the point `local`."""
+
+    def sized(data):
+        return struct.pack("<I", len(data)) + data
+
+    epoch = digest(len(parts))
+    header = b"pcap-evidence.capture-chain.header.v1\0" + sized(b"local") + bytes.fromhex(epoch)
+    members = []
+    for n, raw in enumerate(parts, 1):
+        source = hashlib.sha256(raw).digest()
+        member = b"pcap-evidence.capture-chain.member.v1\0" + struct.pack("<I", n)
+        member += b"".join(map(sized, (b"local", b"tap.pcap", f"v{n}".encode())))
+        member += b"\1" + source + struct.pack("<IIII", 1, 0, 0, 7)
+        members.append(
+            dict(
+                sequence=n,
+                object=dict(store="local", key="tap.pcap", version=f"v{n}"),
+                expected_sha256=source.hex(),
+                mappings=[dict(section=0, interface=0, logical=7)],
+                sha256=hashlib.sha256(member).hexdigest(),
+            )
+        )
+    return dict(
+        schema="pcap-evidence.capture-chain.v1",
+        header=dict(
+            capture_point="local",
+            epoch=epoch,
+            interfaces=[dict(id=7, link_type=1, name=None)],
+            sha256=hashlib.sha256(header + struct.pack("<IIIB", 1, 7, 1, 0)).hexdigest(),
+        ),
+        members=members,
+    )
+
+
+class Runs(Case):
+    @classmethod
+    def setUpClass(cls):
+        plant = polling()
+        plant.at(2.5).connect("service", client=OTHER).read("service", 100, 2002)
+        plant.at(4.5).connect("new", client=INTRUDER)
+        plant.exchange("new", "0500640000", "0500640000").write("new", 100, 1)
+        plant.at(4.7).connect("again", client=OTHER, port=43000).write("again", 100, 1)
+        cls.site = Site(cls, {("a.pcap", "local"): in_order(plant)}, model=register_map())
+        cls.run1 = cls.site.call("baseline-run", dict(snapshot=cls.site.pin, rules=rule_set()))
+
+    addCleanup = classmethod(lambda cls, *args, **kw: cls.addClassCleanup(*args, **kw))
+
+    def changed(self, feature, **changes):
+        document = rule_set()
+        for item in document["rules"]:
+            if item["feature"] == feature:
+                item.update(changes)
+        return self.compare(self.site, document)
+
+    def test_an_exclusion_counts_what_it_removed_from_each_window(self):
+        run = self.changed("new_peer", exclusions=[dict(client=INTRUDER), dict(function=6)])
+        row = self.row(run, "new_peer", client=INTRUDER)
+        self.assertEqual((row["outcome"], row["observed"]), ("no_alert", 0))
+        self.assertEqual(
+            [(e["baseline"], e["held_out"]) for e in row["excluded"]], [(0, 2), (0, 0)]
+        )
+        row = self.row(run, "new_peer", client="192.0.2.1")
+        self.assertEqual(
+            [(e["baseline"], e["held_out"]) for e in row["excluded"]], [(0, 0), (4, 1)]
+        )
+        run = self.changed("write_rate", exclusions=[interval(4, 5)])
+        row = self.row(run, "write_rate")
+        self.assertEqual((row["outcome"], row["excluded"][0]["held_out"]), ("no_alert", 4))
+
+    def test_a_peer_seen_only_in_an_excluded_interval_is_not_new(self):
+        known = self.row(self.run1, "new_peer", client=OTHER)
+        self.assertEqual((known["baseline"], known["outcome"]), (1, "no_alert"))
+        for minimum in ({}, dict(minimum_coverage=dict(numerator=3, denominator=4))):
+            run = self.changed("new_peer", exclusions=[interval(2, 3)], **minimum)
+            row = self.row(run, "new_peer", client=OTHER)
+            self.assertEqual(
+                (row["outcome"], row["reason"]), ("partial_scope", "baseline_coverage")
+            )
+            self.assertEqual(self.uncovered(row), [(2, 3, "excluded_interval")])
+            self.assertEqual(row["excluded"][0]["baseline"], 1)
+        # With three of four bins required, a host never seen at all is still new.
+        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "alert")
+
+    def test_a_diff_names_what_changed_and_never_reports_lost_coverage_as_removed(self):
+        def diff(other):
+            return self.site.call("baseline-diff", dict(old=self.run1["run"], new=other["run"]))
+
+        def changes(result, rule):
+            return {
+                (row["feature_key"].get("client"), row["change"])
+                for row in result["changes"]
+                if row["rule"] == rule
+            }
+
+        self.assertEqual(diff(self.run1)["changes"], [])
+        # The baseline now begins a second before the capture does.
+        start = str(START - SECOND)
+        lost = diff(self.changed("new_peer", baseline=[start, str(START + 4 * SECOND)]))
+        self.assertEqual(changes(lost, "new_peer"), {(INTRUDER, "coverage_lost")})
+        self.assertEqual(lost["changed_inputs"], ["rules_sha256"])
+        (row,) = lost["changes"]
+        self.assertEqual(row["feature_key"]["server"]["address"], "192.0.2.2")
+        self.assertEqual(int(row["start_ns"]), START + 4 * SECOND)
+        self.assertEqual((row["old"]["outcome"], row["new"]["outcome"]), ("alert", "partial_scope"))
+        self.assertEqual((row["new"]["denominator"], row["new"]["baseline_bins"]), (4, 5))
+        gone = diff(self.changed("new_peer", exclusions=[dict(client=INTRUDER)]))
+        self.assertEqual(changes(gone, "new_peer"), {(INTRUDER, "removed")})
+        window = [str(START + n * SECOND) for n in (5, 6)]
+        moved = diff(self.changed("write_rate", held_out=window))
+        self.assertEqual(changes(moved, "write_rate"), {(None, "not_compared")})
+        self.assertIsNone(moved["changes"][0]["new"])
+        back = self.site.call("baseline-diff", dict(old=gone["new"], new=gone["old"]))
+        self.assertEqual(changes(back, "new_peer"), {(INTRUDER, "added")})
+        wider = diff(self.changed("write_rate", threshold=dict(numerator=3, denominator=2)))
+        self.assertEqual(changes(wider, "write_rate"), {(None, "changed")})
+
+    def test_a_case_cites_an_alert_and_keeps_each_review_beside_the_note(self):
+        call, repo = self.site.call, self.site.workspace.repo
+        alert = self.row(self.run1, "write_rate")
+        first = alert["evidence"][0]
+        opened = call("open", dict(snapshot=self.site.pin, link=first["link"]))
+        (bundle,) = [b for b in opened["bundles"] if int(b["transaction"]) == first["transaction"]]
+        ref = dict(run=self.run1["run"], alert=alert["alert"])
+        selection = dict(link=first["link"], bundle_sha256=bundle["bundle_sha256"], baseline=ref)
+        note = "Pump 3 was in maintenance."
+        receipt = call(
+            "case-export",
+            dict(snapshot=self.site.pin, selections=[selection], include_raw_bytes=True, note=note),
+        )
+        held = {
+            (d["kind"], d["key"])
+            for d in retention.record(repo.path, receipt["pin"])["dependencies"]
+        }
+        self.assertLessEqual(
+            {("rule_set", digest(rule_set())), ("anomaly_run", digest(self.run1))}, held
+        )
+        self.assertEqual(
+            call("baseline-evict", dict(run=ref["run"]))["outcome"], "retained_pinned_by_case"
+        )
+        other = dict(first["link"], snapshot=digest("other"))
         with self.assertRaisesRegex(Problem, "invalid_request"):
-            baseline.citation(self.ws.repo, dict(e["link"], snapshot=digest("other")), ref, bundle)
-        raw = original.read_bytes()
+            baseline.citation(repo, other, ref, bundle)
+        path = repo.path.parent / receipt["file"]
+        raw = path.read_bytes()
         identity, manifest, files = casefile.unpack(raw)
-        name = "findings/0/attachments/" + digest(RULES)
-        del files[name]
+        del files["findings/0/attachments/" + digest(rule_set())]
         _, tampered = casefile.encode(manifest, files)
         with self.assertRaisesRegex(Problem, "closure_claim_unsupported") as issue:
             case_reader.verify(tampered)
         self.assertIn("baseline", issue.exception.details["categories"])
+        stored = repo.path / "baselines" / ref["run"]
+        before = stored.read_bytes()
+        current, lines = identity, [note]
         for label in ("useful", "benign", "unknown", "dismissed"):
-            revised = self.ws.call(
-                "baseline-review", dict(manifest_sha256=identity, alert=r["alert"], label=label)
+            revised = call(
+                "baseline-review",
+                dict(manifest_sha256=current, alert=alert["alert"], label=label),
             )
-            newer = (self.ws.repo.path.parent / revised["file"]).read_bytes()
-            _, m, contents = casefile.unpack(newer)
-            self.assertEqual(m["previous"], identity)
-            self.assertIn(label.encode(), contents["note.txt"])
-        self.assertEqual(original.read_bytes(), raw)
-        self.assertEqual(self.ws.call("baseline-open", dict(run=ref["run"])), self.run1)
+            _, manifest, files = casefile.unpack((repo.path.parent / revised["file"]).read_bytes())
+            self.assertEqual(manifest["previous"], current)
+            current = revised["manifest_sha256"]
+            lines.append(canonical(dict(alert=alert["alert"], review=label)).decode())
+            self.assertEqual(files["note.txt"].decode().splitlines(), lines)
+        self.assertEqual((path.read_bytes(), stored.read_bytes()), (raw, before))
         self.assertEqual(case_reader.verify(raw)["manifest_sha256"], identity)
 
-    def test_budget_and_cancellation_before_publication(self):
-        folder = self.ws.repo.path / "baselines"
+    def test_a_run_is_repeatable_and_an_unpinned_one_can_be_evicted(self):
+        self.assertEqual(self.compare(self.site), self.run1)
+        self.assertEqual(self.site.call("baseline-open", dict(run=self.run1["run"])), self.run1)
+        other = self.changed("write_rate", version=2)
+        alerts = [
+            {r["alert"] for r in rules.comparisons(run) if "alert" in r}
+            for run in (self.run1, other)
+        ]
+        self.assertFalse(alerts[0] & alerts[1])
+        self.assertEqual(
+            self.site.call("baseline-evict", dict(run=other["run"]))["outcome"], "evicted"
+        )
+        with self.assertRaisesRegex(Problem, "snapshot_dependency_missing"):
+            self.site.call("baseline-open", dict(run=other["run"]))
+
+    def test_a_run_whose_parts_disagree_is_refused_though_its_digest_is_right(self):
+        def sources(run):
+            run["not_evaluated"].append(dict(reason="hidden"))
+
+        def rule_text(run):
+            for row in [*run["rules"]["rules"], *(r["rule"] for r in run["results"])]:
+                row["bin_ns"] = 9
+
+        def finding(run):
+            next(b for r in run["results"] for b in r["bins"] if "alert" in b)["alert"] = "0" * 64
+
+        def outcome(run):
+            for row in run["results"]:
+                for item in row["bins"]:
+                    item["outcome"] = "no_alert"
+
+        for change in (sources, rule_text, finding, outcome):
+            forged = deepcopy(self.run1)
+            change(forged)
+            forged["run"] = digest({k: v for k, v in forged.items() if k != "run"})
+            with self.subTest(change=change.__name__), self.assertRaises(Problem):
+                baseline._check(forged, forged["run"])
+
+    def test_a_limit_or_a_cancellation_publishes_nothing(self):
+        folder = self.site.workspace.repo.path / "baselines"
         before = set(folder.iterdir())
-        for limit in (
-            "feature_keys",
-            "bins",
-            "evidence_links",
-            "state_bytes",
-            "alerts",
-            "output_bytes",
-            "time_ms",
-        ):
+        for limit in ("feature_keys", "bins", "state_bytes", "alerts", "output_bytes", "time_ms"):
             with (
                 self.subTest(limit=limit),
                 self.assertRaisesRegex(Problem, "baseline_limit") as issue,
             ):
-                self.ws.call("baseline-run", dict(self.request, limits={limit: 0}))
+                self.compare(self.site, limits={limit: 0})
             self.assertEqual(issue.exception.artifact, limit)
         original = baseline.seal
 
         def cancel(path, run):
             original(path, run)
-            self.assertTrue(path.is_file())
-            self.assertTrue(self.ws.call("cancel", {})["requested"])
+            self.assertTrue(self.site.call("cancel", {})["requested"])
 
-        with patch.object(baseline, "seal", side_effect=cancel):
-            with self.assertRaisesRegex(Problem, "import_cancelled"):
-                self.ws.call("baseline-run", dict(self.request, limits={"alerts": 5}))
+        with (
+            patch.object(baseline, "seal", side_effect=cancel),
+            self.assertRaisesRegex(Problem, "import_cancelled"),
+        ):
+            self.compare(self.site, limits=dict(alerts=5))
         self.assertEqual(set(folder.iterdir()), before)
+
+    def test_fewer_evidence_links_shorten_the_sample_and_not_the_run(self):
+        run = self.compare(self.site, limits=dict(evidence_links=1))
+        rate = self.row(run, "write_rate")
+        self.assertEqual((len(rate["evidence"]), rate["evidence_count"]), (1, 4))
+        self.assertEqual([c["count"] for c in rate["clients"]], [2])
 
 
 class Rules(unittest.TestCase):
-    def test_resource_boundaries(self):
-        flag = threading.Event()
-        for name, limit in rules.DEFAULTS.items():
-            with self.subTest(name=name):
-                budget = rules.Budget({}, flag)
-                budget.charge(name, limit)
-                with self.assertRaisesRegex(Problem, "baseline_limit") as issue:
-                    budget.charge(name)
-                self.assertEqual(issue.exception.artifact, name)
-        with patch.object(rules.time, "monotonic_ns", side_effect=[0, 1000000, 1000001]):
-            budget = rules.Budget(dict(time_ms=1), flag)
-            budget.check()
-            with self.assertRaisesRegex(Problem, "baseline_limit"):
-                budget.check()
+    """Edges that need exact times. The observations are written by hand."""
 
-    def test_goldens_and_strict_rules(self):
-        for name in ("baseline-rules.v1", "anomaly-run.v1"):
-            path = SAMPLES / (name + ".json")
-            doc = read(path)
-            self.assertEqual(path.read_bytes(), canonical(doc) + b"\n")
-            self.assertEqual(validator(name).errors(doc), [])
-        baseline._check(doc, doc["run"])
-        for field, value in (
-            ("bin_ns", 0),
-            ("threshold", False),
-            ("minimum_coverage", {"numerator": 2, "denominator": 1}),
-            ("execute", "not data"),
-            ("held_out", ["0", "1"]),
-        ):
-            bad = deepcopy(RULES)
-            bad["rules"][0][field] = value
-            with self.assertRaises(Problem):
-                rules.validate(bad)
-
-    def evaluate(
-        self,
-        feature,
-        times=TIMES,
-        *,
-        bands=(),
-        unknown=False,
-        unmapped=False,
-        minimum=None,
-        other_point=False,
-    ):
-        rule = next(r for r in RULES["rules"] if r["feature"] == feature)
-        if minimum:
-            rule = dict(rule, minimum_coverage=dict(numerator=minimum, denominator=4))
-        rows = []
-        for i, stamp in enumerate(TIMES):
-            time = None if unknown and not i else str(stamp)
-            rows.append(
+    def evaluate(self, feature, times, **changes):
+        point = baseline_inputs.Point()
+        point.captures.append(
+            dict(input="a", files=["a"], interfaces=[0], first=START, last=START + 9 * SECOND)
+        )
+        for n, seconds in enumerate(times):
+            point.requests.append(
                 dict(
-                    input="a",
-                    capture_point="elsewhere" if other_point and i < 4 else "local",
-                    scope={},
-                    service="service",
+                    at=START + round(seconds * SECOND) if seconds < 9 else START + int(seconds),
+                    scope=dict(interface=0),
+                    server=dict(address="192.0.2.2", port=502),
                     unit_id=1,
-                    operation="read" if feature == "process_range" else "write",
-                    address=1,
-                    model=None if unmapped else "same",
-                    value=None if unmapped else "5",
-                    space="holding_register",
-                    peer="peer",
+                    client="192.0.2.1",
                     function=6,
-                    request=digest(i),
-                    request_ns=time,
-                    response_ns=time,
-                    evidence={},
+                    write=True,
+                    evidence=dict(id=str(n)),
                 )
             )
-        return rules.evaluate(
-            dict(rules=[rule]),
-            rows,
-            {("a", fixture.SECOND, digest({})): (set(times), bands)},
-            digest(0),
-            rules.Budget({}, threading.Event()),
-        )[0]
+        document = dict(rules=[rule(feature, **changes)])
+        budget = rules.Budget({}, threading.Event())
+        (result,), _ = rules.evaluate(document, dict(local=point), digest(0), budget)
+        return result, [item["outcome"] for item in result["bins"]]
 
-    def test_coverage_and_boundaries(self):
-        def band(kind):
-            return [dict(kind=kind, reason="cut", from_ns=str(TIMES[-1]), to_ns=str(TIMES[-1]))]
+    def test_windows_include_their_start_and_exclude_their_end(self):
+        last_ns = 1 / SECOND
+        for times, baseline_count, observed in (
+            ((0, 4), 1, 1),
+            ((4 - last_ns, 4), 1, 1),
+            ((4, 5 - last_ns), 0, 2),
+            ((3, 5), 1, 0),
+        ):
+            result, _ = self.evaluate("new_peer", times)
+            self.assertEqual(result["baseline"], baseline_count, times)
+            self.assertEqual(result["bins"][0]["observed"], observed, times)
 
-        for feature in rules.REASONS:
-            missing = self.evaluate(feature, TIMES[:-1])
-            self.assertEqual(missing["outcome"], "insufficient_data")
-            self.assertIsNone(missing["observed"])
-            none = self.evaluate(feature, TIMES[-1:])
-            self.assertEqual((none["outcome"], none["baseline"]), ("insufficient_data", None))
-            self.assertEqual(self.evaluate(feature, TIMES[1:])["outcome"], "partial_scope")
-            self.assertEqual(self.evaluate(feature, unknown=True)["outcome"], "partial_scope")
-            for kind, expected in (
-                ("informational", "no_alert"),
-                ("reconstruction-limiting", "insufficient_data"),
-                (
-                    "pairing-limiting",
-                    "insufficient_data" if feature == "process_range" else "no_alert",
-                ),
-            ):
-                self.assertEqual(self.evaluate(feature, bands=band(kind))["outcome"], expected)
-        for feature in ("write_rate", "process_range"):
-            row = self.evaluate(feature, TIMES[1:], minimum=3)
-            self.assertEqual(
-                (row["outcome"], row["denominator"], row["baseline_bins"]), ("no_alert", 3, 4)
+    def test_an_exclusion_counts_each_request_in_the_window_it_lies_in(self):
+        result, _ = self.evaluate("new_peer", (3, 4, 5), exclusions=[dict(function=6)])
+        (excluded,) = result["excluded"]
+        self.assertEqual((excluded["baseline"], excluded["held_out"]), (1, 1))
+
+    def test_an_excluded_interval_excludes_its_own_end(self):
+        result, _ = self.evaluate("write_rate", (1, 1.5, 2, 4), exclusions=[interval(1, 2)])
+        self.assertEqual(result["excluded"][0]["baseline"], 2)
+        self.assertEqual(result["baseline"], 1)
+
+    def test_a_write_rate_alerts_strictly_above_the_exact_threshold(self):
+        base = (0.1, 0.2, 1.1, 2.1, 3.1)
+        for count, outcome in ((3, "no_alert"), (4, "alert")):
+            times = (*base, *(4 + n / 10 for n in range(count)))
+            _, outcomes = self.evaluate(
+                "write_rate", times, threshold=dict(numerator=3, denominator=2)
             )
-            self.assertEqual(
-                self.evaluate(feature, TIMES[2:], minimum=3)["outcome"], "partial_scope"
+            self.assertEqual(outcomes, [outcome])
+
+    def test_the_last_nanosecond_of_a_bin_must_be_captured(self):
+        for last, covered in ((4 * SECOND - 1, 4), (4 * SECOND - 2, 3)):
+            point = baseline_inputs.Point()
+            point.captures.append(
+                dict(input="a", files=["a"], interfaces=[0], first=START, last=START + last)
             )
-        self.assertEqual(self.evaluate("process_range", unmapped=True)["outcome"], "uninterpreted")
-        self.assertEqual(self.evaluate("new_peer", other_point=True)["outcome"], "alert")
-        gap = dict(
-            kind="reconstruction-limiting", reason="chain_gap", from_ns=str(TIMES[-1]), to_ns=None
+            counts, _, _ = rules.coverage(
+                rule("new_peer"), {}, point, (), rules.Budget({}, threading.Event())
+            )
+            self.assertEqual(counts["baseline"]["covered"], covered)
+
+    def test_a_rules_document_is_checked_before_anything_runs(self):
+        document = rule_set()
+        rules.validate(document)
+        for field, value, name in (
+            ("bin_ns", 0, "rules"),
+            ("execute", "not data", "rules"),
+            ("threshold", "outside_range", "threshold"),
+            ("minimum_coverage", dict(numerator=5, denominator=4), "minimum_coverage"),
+            ("held_out", ["0", "1"], "windows"),
+            ("bin_ns", 3 * SECOND, "bin_alignment"),
+            ("exclusions", [interval(2, 2)], "interval"),
+            ("exclusions", [dict(client="pump")], "client"),
+        ):
+            bad = deepcopy(document)
+            bad["rules"][0][field] = value
+            with self.subTest(field=field), self.assertRaises(Problem) as issue:
+                rules.validate(bad)
+            self.assertEqual(issue.exception.artifact, name)
+        with self.assertRaises(Problem) as issue:
+            rules.validate(dict(document, rules=[document["rules"][0]] * 2))
+        self.assertEqual(issue.exception.artifact, "rule_id")
+
+    def test_budgets_stop_at_their_limit(self):
+        for name, limit in rules.DEFAULTS.items():
+            budget = rules.Budget({}, threading.Event())
+            budget.charge(name, limit)
+            with self.assertRaisesRegex(Problem, "baseline_limit") as issue:
+                budget.charge(name)
+            self.assertEqual(issue.exception.artifact, name)
+        self.assertLessEqual(
+            case_operations.PEAK, semantic_search.peak({}) + rules.DEFAULTS["output_bytes"]
         )
-        row = self.evaluate("write_rate", bands=[gap])
-        self.assertEqual(row["coverage"]["held_out"]["unknown"], 1)
-        self.assertIsNone(row["observed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

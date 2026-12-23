@@ -8,140 +8,41 @@ from tools.schemas import Validator
 
 from . import (
     archive,
+    baseline_inputs,
     baseline_rules,
     case_operations,
     case_writer,
     casefile,
     closure,
-    quality,
     retention,
-    semantic_search,
     snapshots,
-    timeline_service,
-    topology_graph,
 )
-from .baseline_rules import RUN, SCHEMAS, Budget, evaluate, validate
+from .baseline_rules import RUN, SCHEMAS, Budget, comparisons, evaluate, overlaps, validate
 from .common import Problem, canonical, checked, digest, need, read, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {"baseline-run", "baseline-open", "baseline-diff", "baseline-evict", "baseline-review"}
 
 
-def _quality(workspace, snapshot, inputs, report, rules, rows, budget):
-    """Align bins with the receipt pass and apply the timeline's exact gap witnesses."""
-    views, sources = {}, []
-    points = {r["scope"]["capture_point"] for r in rules["rules"]}
-    need(
-        points
-        <= {
-            i["entry"]["capture_point"]
-            for i in inputs.values()
-            if isinstance(i["entry"]["capture_point"], str)
-        },
-        "capture_point",
-    )
-    for name, data in sorted(inputs.items()):
-        point = data["entry"]["capture_point"]
-        widths = {r["bin_ns"] for r in rules["rules"] if r["scope"]["capture_point"] == point}
-        for width in sorted(widths):
-            budget.check()
-            view = quality.build(workspace, snapshot, data, bin_ns=width)
-            sources.append(dict(input=name, bin_ns=width, view_sha256=digest(view)))
-            scopes = {digest(r["scope"]): r["scope"] for r in rows if r["input"] == name}
-            for token, scope in scopes.items():
-                timed = {
-                    int(r["bin_start_ns"])
-                    for r in view["rows"]
-                    if r["scope"] == "packet_scope"
-                    and r["packet_scope"] == scope
-                    and r["metric"] == "time"
-                    and r["reason"] == "timed"
-                }
-                bands = [
-                    b for b in report["bands"] if b["input"] == name and b["scope"] in (None, scope)
-                ]
-                views[name, width, token] = timed, bands
-    return views, sources
+def _points(workspace, pin, snapshot, inputs, rules, budget):
+    points = {}
+    for name in sorted({r["scope"]["capture_point"] for r in rules}):
+        chosen = {k: d for k, d in inputs.items() if d["entry"]["capture_point"] == name}
+        need(chosen, "capture_point")
+        windows = [
+            int(n)
+            for r in rules
+            if r["scope"]["capture_point"] == name
+            for n in r["baseline"] + r["held_out"]
+        ]
+        window = min(windows), max(windows)
+        points[name] = baseline_inputs.collect(workspace, pin, snapshot, chosen, window, budget)
+    return points
 
 
-def _observations(inputs, report, search):
-    times = {
-        r["transaction_row_id"]: r
-        for r in report["rows"]
-        if r["kind"] in ("write_requested", "value_reported", "raw_value")
-    }
-    maps = {m["row_id"]: m for m in report["interpretations"]}
-    continuation = {ref for model in maps.values() for ref in model["field_references"][1:]}
-    sessions = {k: semantic_search.sessions(d) for k, d in inputs.items()}
-    for row in search["rows"]:
-        event = times[row["id"]]
-        point, scope = row["capture_point"], row["scope"]
-        name = event["input"]
-        endpoints = sessions[name][row["session"]]
-        server = row["server"]
-        need(server in (endpoints["initiator"], endpoints["responder"]), "server")
-        client = (
-            endpoints["initiator"] if server == endpoints["responder"] else endpoints["responder"]
-        )
-        peer = topology_graph.endpoint_id(point, scope, client["address"])
-        node = topology_graph.endpoint_id(point, scope, server["address"])
-        service = digest(["service_endpoint", node, "tcp", server["port"], row["unit_id"]])
-        mapped = maps.get(event["id"])
-        value = model = None
-        if (
-            event["kind"] == "value_reported"
-            and row["pairing_status"] == "paired"
-            and mapped
-            and mapped["status"] == "interpreted"
-            and mapped["value"] is not None
-        ):
-            value = mapped["value"]
-            model = {k: mapped[k] for k in ("map_id", "map_sha256", "version", "name", "unit")}
-        wire_references = sorted(
-            {
-                row[k]
-                for k in (
-                    "value_reference",
-                    "function_reference",
-                    "request_reference",
-                    "response_reference",
-                    "unit_reference",
-                )
-                if row[k]
-            }
-        )
-        link = dict(snapshot=report["snapshot"], input=name, session=row["session"])
-        evidence = dict(
-            link=link,
-            edge=report["edges"][row["session"]],
-            transaction_row_id=row["id"],
-            transaction_id=row["transaction_id"],
-            flow=event["flow"],
-            transaction=event["transaction"],
-            analysis_key=row["analysis_key"],
-            references=wire_references,
-            pairing_status=row["pairing_status"],
-            bundle_sha256=row["bundle_sha256"],
-        )
-        yield dict(
-            input=name,
-            capture_point=point,
-            scope=scope,
-            peer=peer,
-            service=service,
-            unit_id=row["unit_id"],
-            function=row["source_function"],
-            operation=row["operation"],
-            address=row["address"],
-            space=row["space"],
-            model=model,
-            value=value,
-            continuation=row["value_reference"] in continuation,
-            request=row["request_reference"],
-            request_ns=row["request_time_ns"],
-            response_ns=row["response_time_ns"],
-            evidence=evidence,
-        )
+def _span(point, row):
+    row = dict(row, capture_point=point, first_ns=str(row["first"]), last_ns=str(row["last"]))
+    return {k: v for k, v in row.items() if k not in ("first", "last", "interfaces")}
 
 
 def _run(workspace, request, budget):
@@ -151,72 +52,64 @@ def _run(workspace, request, budget):
     pin = checked(request["snapshot"])
     repo = workspace.repo
     snapshot, inputs = repo.open_snapshot(repo.load(), pin)
-    need(len(inputs) <= 8, "inputs")
-    budget.check()
     if snapshots.executable_hashes(workspace.native.paths) != snapshot["analysis"]["executables"]:
         raise Problem("snapshot_dependency_missing", "analysis", "restore_dependency")
-    report = timeline_service.operate(workspace, "timeline", dict(snapshot=pin))
-    budget.check()
-    search = semantic_search.search(
-        workspace, dict(snapshot=pin, include_quality=False, page_size=200), read_only=True
+    points = _points(workspace, pin, snapshot, inputs, rules["rules"], budget)
+    sources = dict(
+        captures=[_span(k, row) for k, p in points.items() for row in p.captures],
+        overlaps=[_span(k, row) for k, p in points.items() for row in overlaps(p.captures)],
+        missing_files=[dict(row, capture_point=k) for k, p in points.items() for row in p.missing],
+        not_evaluated=[
+            dict(row, capture_point=k) for k, p in points.items() for row in p.not_evaluated
+        ],
     )
-    if (
-        search["next_cursor"]
-        or search["exhausted"]
-        or any(r["status"] != "projected" for r in search["sessions"])
-    ):
-        raise Problem("baseline_incomplete", "transactions", "reduce_input")
-    rows = list(_observations(inputs, report, search))
-    views, sources = _quality(workspace, snapshot, inputs, report, rules, rows, budget)
-    builder = digest(
-        {path.name: file_hash(path) for path in map(Path, (__file__, baseline_rules.__file__))}
-    )
+    modules = (__file__, baseline_inputs.__file__, baseline_rules.__file__)
     basis = dict(
         snapshot=pin,
         inputs=snapshot["inputs"],
         projections=snapshot["projections"],
         rules_sha256=digest(rules),
-        builder_sha256=builder,
+        builder_sha256=digest({path.name: file_hash(path) for path in map(Path, modules)}),
         limits=budget.limits,
-        timeline_sha256=report["key"],
-        quality=sources,
-        transactions_sha256=digest(search["sessions"]),
+        sources_sha256=digest(sources),
     )
     key = digest(basis)
-    results = evaluate(rules, rows, views, key, budget)
+    results, skipped = evaluate(rules, points, key, budget)
     body = dict(
         schema=RUN,
         basis=basis,
         key=key,
         rules=rules,
+        **sources,
+        skipped=skipped,
         results=results,
-        state_bytes=budget.usage["state_bytes"],
-        aggregates_sha256=digest(results),
     )
     return dict(body, run=digest(body))
 
 
 def _check(run, version):
     body = run.copy()
+    sources = {k: run[k] for k in ("captures", "overlaps", "missing_files", "not_evaluated")}
     if (
         body.pop("run") != checked(version)
         or digest(body) != version
         or run["schema"] != RUN
         or run["key"] != digest(run["basis"])
         or run["basis"]["rules_sha256"] != digest(run["rules"])
-        or run["aggregates_sha256"] != digest(run["results"])
+        or run["basis"]["sources_sha256"] != digest(sources)
     ):
         raise Problem("identity_mismatch", "baseline", "restore_dependency")
     rules = {r["id"]: r for r in run["rules"]["rules"]}
-    for result in run["results"]:
-        rule = result["rule"]
+    for row in comparisons(run):
+        rule = row["rule"]
         need(rule == rules[rule["id"]], "rule")
-        need(result["evidence_count"] == len(result["evidence"]), "evidence")
-        if result["outcome"] == "alert":
+        need(("alert" in row) == (row["outcome"] == "alert"), "alert")
+        if "alert" in row:
             expected = digest(
-                [run["key"], rule["id"], rule["version"], result["feature_key"], result["start_ns"]]
+                [run["key"], rule["id"], rule["version"], row["feature_key"], row["start_ns"]]
             )
-            need(result["alert"] == expected, "alert")
+            need(row["alert"] == expected, "alert")
+            need(1 <= len(row["evidence"]) <= row["evidence_count"], "evidence")
     return run
 
 
@@ -224,25 +117,46 @@ def _load(repo, version):
     return _check(read(repo.path / "baselines" / checked(version)), version)
 
 
-def _compare(left, right):
-    def alerts(run):
-        return {
-            digest([r["rule"]["id"], r["feature_key"], r["start_ns"]]): r
-            for r in run["results"]
-            if r["alert"]
-        }
+def _change(old, new):
+    """A finding that is gone because it could not be decided again was not refuted."""
+    if new is None:
+        return "not_compared"
+    if "alert" in new:
+        return "changed" if old and "alert" in old else "added"
+    if new["outcome"] != "no_alert":
+        return "coverage_lost"
+    return "removed" if old and "alert" in old else "coverage_gained"
 
-    a, b = alerts(left), alerts(right)
+
+def _compare(left, right):
+    a, b = (
+        {
+            (r["rule"]["id"], canonical(r["feature_key"]), int(r["start_ns"])): r
+            for r in comparisons(run)
+        }
+        for run in (left, right)
+    )
+    shown = ("outcome", "reason", "observed", "baseline", "denominator", "baseline_bins")
     changes = []
     for key in sorted(a.keys() | b.keys()):
-        old, new = a.get(key), b.get(key)
-        if old and new and dict(old, alert=None) == dict(new, alert=None):
+        pair = old, new = a.get(key), b.get(key)
+        alerts = [row for row in pair if row and "alert" in row]
+        if alerts:
+            if len(alerts) == 2 and dict(old, alert=None) == dict(new, alert=None):
+                continue
+        elif None in pair or old["outcome"] == new["outcome"]:
             continue
+        row = old or new
         changes.append(
             dict(
-                outcome="added" if not old else "removed" if not new else "changed",
-                old=old and old["alert"],
-                new=new and new["alert"],
+                change=_change(old, new),
+                rule=row["rule"]["id"],
+                feature_key=row["feature_key"],
+                start_ns=row["start_ns"],
+                **{
+                    side: r and dict({k: r[k] for k in shown}, alert=r.get("alert"))
+                    for side, r in zip(("old", "new"), pair, strict=True)
+                },
             )
         )
     return dict(
@@ -269,7 +183,11 @@ def _review(workspace, request):
             if ref.get("alert") == alert:
                 found = True
     need(found, "alert")
-    note = canonical(dict(alert=alert, review=request["label"])).decode()
+    # The analyst's text stays as it is. Each review adds one line after it.
+    note = files["note.txt"].decode()
+    if note and not note.endswith("\n"):
+        note += "\n"
+    note += canonical(dict(alert=alert, review=request["label"])).decode() + "\n"
     return case_operations.operate(
         workspace, "case-revise", dict(manifest_sha256=identity, note=note)
     )
@@ -317,13 +235,12 @@ def operate(workspace, op, request):
 
 def _bind(run, link, choice, bundle):
     need(choice.keys() == {"run", "alert"} and checked(choice["run"]) == run["run"], "run")
-    need(link["snapshot"] == run["basis"]["snapshot"], "snapshot")
     wire_references = {r["sha256"] for r in bundle["references"]}
     alert = checked(choice["alert"])
     matches = [
         e
-        for r in run["results"]
-        if r["alert"] == alert and r["outcome"] == "alert"
+        for r in comparisons(run)
+        if r.get("alert") == alert
         for e in r["evidence"]
         if e["link"] == link
         and int(bundle["flow"]) == e["flow"]

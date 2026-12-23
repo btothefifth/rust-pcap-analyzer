@@ -143,8 +143,11 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
-  and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
-  and compare [baselines](product/BASELINES.md).
+  and [Zeek](product/ZEEK.md) data and [import observations](product/INTEROP.md).
+  [Baselines](product/BASELINES.md) compare two times at one capture point for
+  new clients, new functions, write bursts and values out of range, across
+  separate files or a rotation. They name uncovered time and connections that
+  were not read, such as those of more than about 2,000 small reads.
   [Sensor comparison](product/SENSORS.md) matches packets, segments, Modbus
   messages and sessions of up to eight capture points. It names the sensor
   without a match and what limits that answer. Measured on synthetic captures up

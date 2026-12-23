@@ -1,3 +1,5 @@
+import {endpoint} from './packets.mjs';
+import {sessionWhen} from './session-explorer.mjs';
 import {StaleResponse} from './state.mjs';
 import {button, el, facts, jsonPreview} from './ui.mjs';
 import {transactionPages} from './witnesses.mjs';
@@ -379,6 +381,82 @@ export function observationPanel(context) {
   });
 }
 
+// Bins are exact, so a time stays an integer count of nanoseconds.
+function utcNanoseconds(text) {
+  if (/^(0|-?[1-9]\d*)$/.test(text)) return BigInt(text);
+  const parts = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?)?\s*(?:Z|UTC)?$/.exec(text);
+  const date = parts && new Date(`${parts[1]}T${parts[2] ?? '00:00'}:${parts[3] ?? '00'}Z`);
+  if (!date || Number.isNaN(date.getTime()) || !date.toISOString().startsWith(parts[1])) {
+    throw Error('Enter a UTC time such as 2023-11-14 22:13:00, or Unix nanoseconds.');
+  }
+  return BigInt(date.getTime()) * 1000000n + BigInt((parts[4] ?? '').padEnd(9, '0'));
+}
+
+// Values are exact fractions. One without a finite decimal form stays a fraction.
+function decimal(value) {
+  const [top, bottom = '1'] = value.split('/').map(BigInt);
+  const divisor = BigInt(bottom);
+  for (let places = 0; places < 19; places++) {
+    if (10n ** BigInt(places) % divisor) continue;
+    const digits = String((top < 0n ? -top : top) * 10n ** BigInt(places) / divisor).padStart(places + 1, '0');
+    const at = digits.length - places;
+    return (top < 0n ? '-' : '') + digits.slice(0, at) + (places ? '.' + digits.slice(at) : '');
+  }
+  return value;
+}
+
+const modbusEnd = ({address, port}) => endpoint(address, port);
+
+function baselineSubject(key) {
+  if (!key.server) return 'No matching request at ' + key.capture_point;
+  return [key.client && 'Client ' + key.client, key.function !== undefined && 'Function ' + key.function,
+    key.model && `${key.model.name} (${key.space.replace('_', ' ')} ${key.address})`,
+    'Server ' + modbusEnd(key.server), 'Unit ' + key.unit_id,
+    key.scope.vlans.length > 0 && 'VLAN ' + key.scope.vlans.join('/')].filter(Boolean).join(' · ');
+}
+
+function baselineValues({rule, feature_key: key, observed, baseline}) {
+  if (rule.feature === 'process_range') {
+    const range = row => row ? [...new Set([row.minimum, row.maximum].map(decimal))].join(' to ') + ' ' + key.model.unit : 'no value';
+    return `Observed ${range(observed)}; baseline ${range(baseline)}`;
+  }
+  const [noun, before] = rule.feature === 'write_rate'
+    ? ['Writes', 'most in one baseline bin'] : ['Requests', 'in the baseline'];
+  return `${noun} in this bin: ${observed ?? 'unknown'}; ${before}: ${baseline ?? 'unknown'}`;
+}
+
+function baselineWitness({time_ns: time, client, server, function: code, read, write, written, value, outcome, exception_code: exception}) {
+  const part = (name, range) => range && `${name} ${range.start}${range.quantity > 1 ? '–' + (range.start + range.quantity - 1) : ''}`;
+  return [sessionWhen(time), modbusEnd(client) + ' → ' + modbusEnd(server), 'function ' + code, part('read', read),
+    part('write', write) && part('write', write) + (written.length ? ' = ' + written.join(', ') : ''),
+    value !== null && 'value ' + decimal(value), outcome + (exception ? ' ' + exception : '')].filter(Boolean).join(' · ');
+}
+
+// Everything the run could not use, next to what it did use.
+function baselineSources(data) {
+  const span = row => sessionWhen(row.first_ns) + ' to ' + sessionWhen(row.last_ns);
+  const lines = [
+    ...data.captures.map(row => `Captured at ${row.capture_point}: ${row.files.join(', ')} · ${span(row)}` +
+      Object.entries(row.unassigned).map(([reason, frames]) => ` · frames in no connection: ${frames} (${reason})`).join('')),
+    ...data.missing_files.map(row => `No captured time at ${row.capture_point} from ${row.file} · ${row.reason}`),
+    ...data.overlaps.map(row => `Two files overlap at ${row.capture_point}: ${span(row)}`),
+    ...data.not_evaluated.map(row =>
+      `Not evaluated: ${modbusEnd(row.initiator)} → ${modbusEnd(row.responder)} · ${span(row)} · ${row.reason}`),
+    ...data.skipped.map(row => `Skipped by ${row.rule}: ${row.count} · ${row.reason}`)
+  ];
+  const incomplete = lines.length > data.captures.length;
+  return el('details', {class: 'ws-detail', open: incomplete},
+    el('summary', {}, incomplete ? 'Captured times and omissions' : 'Captured times'), transactionPages(lines, taskHint));
+}
+
+function baselineCoverage(row) {
+  const gaps = Object.values(row.coverage).flatMap(window => window.uncovered);
+  const shown = gaps.slice(0, 3).map(gap =>
+    `${sessionWhen(gap.start_ns)} to ${sessionWhen(gap.end_ns)} (${gap.reasons.join(', ')})`);
+  return `${row.denominator} of ${row.baseline_bins} baseline bins covered` + (shown.length ? '. Not covered: ' + shown.join('; ') : '') +
+    (gaps.length > 3 ? `; and ${gaps.length - 3} more` : '');
+}
+
 function baselineReview(row, run, {snapshot, send, action, session}) {
   const manifest = taskInput('Citing case · manifest SHA-256');
   const label = taskInput('Review label', {choices: [['unknown', 'Unknown'], ['useful', 'Useful'],
@@ -404,10 +482,11 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
     note.replaceChildren(facts({'Review saved': label.read(), 'New case revision': result.file, 'Previous': manifest.read()}));
     manifest.field.value = result.manifest_sha256;
   }
-  return el('div', {}, transactionPages(row.evidence, e =>
-    taskLine(session('Inspect transaction ' + e.transaction + ' · ' + e.pairing_status, e.link))),
+  return el('div', {}, taskHint(`${row.evidence.length} of ${row.evidence_count} contributing transactions. Clients: ` +
+    row.clients.map(client => `${client.address} (${client.count})`).join(', ')),
+  transactionPages(row.evidence, e => taskLine(session(baselineWitness(e), e.link)), 3),
   el('details', {}, el('summary', {}, 'Review this alert in a case'),
-    taskHint('Save a case citing the first contributing transaction, or supply an existing case that cites this alert. Reviews create new revisions.'),
+    taskHint('Save a case citing the first contributing transaction, or supply an existing case that cites this alert. A review creates a new revision and adds one line below its note.'),
     taskLine(el('label', {}, consent, ' Include sensitive packet bytes in this local case'),
       action('Save alert case', create)),
     taskGrid(manifest.label, label.label), taskLine(action('Save review', review)), note));
@@ -418,40 +497,44 @@ export function baselinePanel(context) {
     const {snapshot, inputs, form, output, send, action} = task;
     const points = [...new Set(inputs.map(row => row.capture_point))];
     const point = taskInput('Capture point', {choices: points.map(name => [name, name])});
-    const start = taskInput('Baseline start · Unix ns');
-    const split = taskInput('Comparison start · Unix ns');
-    const end = taskInput('Exclusive end · Unix ns');
-    const width = taskInput('Bin width · ns', {value: '1000000000'});
+    const windows = ['Baseline start', 'Baseline end', 'Comparison start', 'Comparison end'].map(name =>
+      taskInput(name + ' · UTC', {placeholder: '2023-11-14 22:13:00'}));
+    const width = taskInput('Bin width · seconds', {value: '60'});
+    const minimum = taskInput('Baseline bins that must be covered', {choices: [['3/4', 'Three quarters'], ['1/1', 'All'], ['1/2', 'Half']]});
     const custom = taskInput('Override all fields with a versioned rules document · JSON', {id: 'ws-rules', rows: 4});
     const old = taskInput('Earlier run · SHA-256');
     const latest = taskInput('Selected run · SHA-256');
     function rules() {
       if (custom.read()) return taskJSON(custom);
       if (!point.read()) throw Error('Import a capture with a named point.');
-      const bounds = [start.read(), split.read(), end.read()];
-      const validBound = /^(0|-?[1-9]\d*)$/;
-      if (!bounds.every(v => validBound.test(v)) || !/^[1-9]\d*$/.test(width.read()) ||
-          !Number.isSafeInteger(Number(width.read()))) throw Error('Enter integer nanosecond bounds and a positive bin width.');
+      const bounds = windows.map(field => utcNanoseconds(field.read()));
+      const size = Math.round(Number(width.read()) * 1e9);
+      if (!Number.isSafeInteger(size) || size < 1) throw Error('Enter a positive bin width in seconds.');
+      if (bounds.some(time => time % BigInt(size))) throw Error('Start and end each window on a whole bin, counted from 1970-01-01 00:00 UTC.');
+      const [numerator, denominator] = minimum.read().split('/').map(Number);
       const thresholds = {new_peer: 'absent', new_function_code: 'absent',
         write_rate: {numerator: 2, denominator: 1}, process_range: 'outside_range'};
       return {schema: 'pcap-evidence.baseline-rules.v1',
         rules: Object.entries(thresholds).map(([feature, threshold]) => ({
           id: feature, feature, threshold, version: 1, exclusions: [],
           scope: {capture_point: point.read(), protocol: 'modbus'}, denominator: 'covered_bins',
-          baseline: bounds.slice(0, 2), held_out: bounds.slice(1), bin_ns: Number(width.read())
+          baseline: bounds.slice(0, 2).map(String), held_out: bounds.slice(2).map(String), bin_ns: size,
+          minimum_coverage: {numerator, denominator}
         }))};
     }
     function display(data) {
       if (data.basis.snapshot !== snapshot) throw Error('snapshot_mismatch');
       if (latest.read() && latest.read() !== data.run) old.field.value = latest.read();
       latest.field.value = data.run;
-      const alerts = data.results.filter(r => r.alert);
-      const rows = [...alerts, ...data.results.filter(r => !r.alert)];
-      output.replaceChildren(facts({'Run': data.run, 'Alerts': alerts.length, 'Results': rows.length}),
-        taskDetails('Applied rules and inputs', {rules: data.rules, basis: data.basis}),
+      const all = data.results.flatMap(({bins, ...basis}) => bins.map(bin => ({...basis, ...bin})));
+      const alerts = all.filter(r => r.alert);
+      const rows = [...alerts, ...all.filter(r => !r.alert)];
+      output.replaceChildren(facts({'Run': data.run, 'Alerts': alerts.length, 'Compared bins': rows.length}),
+        baselineSources(data), taskDetails('Applied rules and inputs', {rules: data.rules, basis: data.basis}),
         transactionPages(rows, row => el('article', {class: 'ws-detail'},
           el('strong', {class: row.alert ? 'tx-caution' : ''}, row.outcome), ' · ', row.rule.id, ' · ', el('span', {}, row.reason),
-          taskHint('Bin starts at ' + row.start_ns + ' ns · ' + row.denominator + ' covered baseline bins'),
+          el('p', {}, baselineSubject(row.feature_key)), el('p', {}, baselineValues(row)),
+          taskHint('Bin starts at ' + sessionWhen(row.start_ns) + ' · ' + baselineCoverage(row)),
           taskDetails('Counts, exclusions and evidence', row),
           row.alert ? baselineReview(row, data.run, task) : null)));
     }
@@ -460,10 +543,15 @@ export function baselinePanel(context) {
       if (data.old !== old.read() || data.new !== latest.read()) throw Error('Comparison mismatch');
       output.replaceChildren(facts({'Earlier': data.old, 'Selected': data.new,
         'Changed inputs': data.changed_inputs.join(', ') || 'None', 'Changes': data.changes.length}),
-        transactionPages(data.changes, item => taskDetails(item.outcome, item)));
+        transactionPages(data.changes, item => {
+          const side = row => row ? `${row.outcome} (${row.reason}), ${row.denominator} of ${row.baseline_bins} baseline bins covered` : 'bin or key not present';
+          return el('article', {class: 'ws-detail'}, el('strong', {}, item.change), ' · ', item.rule,
+            el('p', {}, baselineSubject(item.feature_key)), taskHint('Bin starts at ' + sessionWhen(item.start_ns)),
+            taskHint('Earlier: ' + side(item.old)), taskHint('Selected: ' + side(item.new)), taskDetails('Values', item));
+        }));
     }
-    form.append(taskHint('Compare adjacent, whole bins. Check for new peers, new functions, writes above twice the earlier peak and changes outside mapped ranges.'),
-      taskGrid(point.label, start.label, split.label, end.label, width.label),
+    form.append(taskHint('Compare two times at one capture point. Checks for new clients, new functions, more than twice the earlier peak of writes, and values outside their earlier range.'),
+      taskGrid(point.label, ...windows.map(field => field.label), width.label, minimum.label),
       el('details', {}, el('summary', {}, 'Custom rules'), custom.label),
       taskLine(action('Run baseline', async () => display(await send('baseline-run', {snapshot, rules: rules()})), true)),
       taskGrid(old.label, latest.label), taskLine(action('Open selected run', async () => {

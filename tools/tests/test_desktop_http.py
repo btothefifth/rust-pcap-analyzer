@@ -188,6 +188,39 @@ class HttpTests(unittest.TestCase):
             report["rows"][0],
         )
 
+    def test_baseline_routes_need_authorization_and_return_the_local_run(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-history.exe" if os.name == "nt" else "pcap-history"
+        ).parent
+        path = "/api/workspace/baseline-"
+        for route in ("run", "open", "diff", "review"):
+            self.assertEqual(self.request(path + route, {}, auth=False)[0], 403)
+        for name in ("Host", "Origin"):
+            other = {name: "other.example"}
+            self.assertEqual(self.request(path + "run", {}, headers=other)[0], 403)
+        for file in (ROOT / "fixtures/semantics").glob("modbus_baseline*"):
+            (self.captures / file.name).write_bytes(file.read_bytes())
+        for day in ("day1", "day2"):
+            request = dict(path=f"modbus_baseline_{day}.pcap", capture_point="plant")
+            self.assertEqual(self.request("/api/workspace/import", request)[0], 200)
+        request = dict(register_map="modbus_baseline.map.json")
+        pin = self.request("/api/workspace/refresh", request)[1]["snapshot"]
+        request = dict(
+            snapshot=pin,
+            rules=read_json(self.captures / "modbus_baseline.rules.json"),
+            limits=dict(output_bytes=1 << 20),
+        )
+        status, run = self.request(path + "run", request)
+        self.assertEqual(status, 200, run)
+        self.assertEqual(sum("alert" in b for row in run["results"] for b in row["bins"]), 5)
+        self.assertEqual(run, self.manager.investigation.service.call("baseline-run", request))
+        self.assertEqual(self.request(path + "open", dict(run=run["run"])), (200, run))
+        status, diff = self.request(path + "diff", dict(old=run["run"], new=run["run"]))
+        self.assertEqual((status, diff["changes"]), (200, []))
+        request["rules"]["rules"][0]["bin_ns"] += 1
+        status, problem = self.request(path + "run", request)
+        self.assertEqual((status, problem["artifact"]), (400, "bin_alignment"))
+
     def test_topology_requires_local_authorization_and_matches_export(self):
         import shutil
 

@@ -34,6 +34,11 @@
   results in pages. It accepts one conversation or time, and the desktop lists,
   reopens and cites results. The basis `transaction` is now `modbus_message`
   and the request has no `limits`. Compare again to replace saved results.
+- [Baselines](docs/product/BASELINES.md) count every Modbus request, compare
+  separate files from one capture point and name the addresses, functions and
+  values in each alert. Coverage follows the captured time and the losses that
+  matter to each rule. Rules exclude a `client` address instead of a peer
+  digest. Earlier rules and runs must be created again.
 - A damaged migrated copy is quarantined under its own identity. Migrating to
   another verified copy makes the original readable again.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
