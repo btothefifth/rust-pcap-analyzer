@@ -1,0 +1,92 @@
+{
+  "schema": "pcap-evidence.baseline-rules.v1",
+  "rules": [
+    {
+      "id": "new_peer",
+      "version": 1,
+      "feature": "new_peer",
+      "scope": {
+        "capture_point": "plant",
+        "protocol": "modbus"
+      },
+      "baseline": [
+        "1700000040000000000",
+        "1700000340000000000"
+      ],
+      "held_out": [
+        "1700086440000000000",
+        "1700086740000000000"
+      ],
+      "bin_ns": 60000000000,
+      "denominator": "covered_bins",
+      "threshold": "absent",
+      "exclusions": []
+    },
+    {
+      "id": "new_function_code",
+      "version": 1,
+      "feature": "new_function_code",
+      "scope": {
+        "capture_point": "plant",
+        "protocol": "modbus"
+      },
+      "baseline": [
+        "1700000040000000000",
+        "1700000340000000000"
+      ],
+      "held_out": [
+        "1700086440000000000",
+        "1700086740000000000"
+      ],
+      "bin_ns": 60000000000,
+      "denominator": "covered_bins",
+      "threshold": "absent",
+      "exclusions": []
+    },
+    {
+      "id": "write_rate",
+      "version": 1,
+      "feature": "write_rate",
+      "scope": {
+        "capture_point": "plant",
+        "protocol": "modbus"
+      },
+      "baseline": [
+        "1700000040000000000",
+        "1700000340000000000"
+      ],
+      "held_out": [
+        "1700086440000000000",
+        "1700086740000000000"
+      ],
+      "bin_ns": 60000000000,
+      "denominator": "covered_bins",
+      "threshold": {
+        "numerator": 2,
+        "denominator": 1
+      },
+      "exclusions": []
+    },
+    {
+      "id": "process_range",
+      "version": 1,
+      "feature": "process_range",
+      "scope": {
+        "capture_point": "plant",
+        "protocol": "modbus"
+      },
+      "baseline": [
+        "1700000040000000000",
+        "1700000340000000000"
+      ],
+      "held_out": [
+        "1700086440000000000",
+        "1700086740000000000"
+      ],
+      "bin_ns": 60000000000,
+      "denominator": "covered_bins",
+      "threshold": "outside_range",
+      "exclusions": []
+    }
+  ]
+}

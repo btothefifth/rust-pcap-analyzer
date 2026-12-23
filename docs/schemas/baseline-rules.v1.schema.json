@@ -127,13 +127,14 @@
         {
           "type": "object",
           "properties": {
-            "peer": {
+            "client": {
               "type": "string",
-              "pattern": "^[a-f0-9]{64}$"
+              "minLength": 1,
+              "maxLength": 64
             }
           },
           "required": [
-            "peer"
+            "client"
           ],
           "additionalProperties": false
         },

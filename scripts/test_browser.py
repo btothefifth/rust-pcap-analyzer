@@ -7,12 +7,29 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts import timeline_fixture
 from scripts.compare_neighbor import DISCOVERY
 from scripts.product_fixtures import conversation, pcap
-from scripts.timeline_fixture import model
 from tools.desktop.server import Manager, Server
-from tools.tests.test_baseline import capture
+
+
+def sample():
+    """One client polls and writes once a second. In the fifth second a second one writes too."""
+    capture = timeline_fixture.Capture()
+    capture.start("pump")
+    for second, value in enumerate((100, 150, 150, 80, 500)):
+        capture.now = timeline_fixture.START + second * timeline_fixture.SECOND + 10**7
+        capture.exchange("pump", f"r{second}", "0300640001", f"0302{value:04x}")
+        for n in range(2 if second == 4 else 1):
+            capture.exchange("pump", f"w{second}-{n}", "06006409c4", "06006409c4")
+    capture.end("pump")
+    with patch.object(timeline_fixture, "CLIENT", bytes([192, 0, 2, 3])):
+        capture.start("second")
+        capture.exchange("second", "new", "17006400010007000102009c", "17020064")
+        capture.end("second")
+    return bytes(capture.raw)
 
 
 def run(binary, root):
@@ -35,8 +52,8 @@ def run(binary, root):
     (sources / "split.pcap").write_bytes(
         conversation([(True, connect[:11]), (True, connect[11:])], 1883)
     )
-    (sources / "sample.pcapng").write_bytes(capture())
-    (sources / "map.json").write_text(json.dumps(model()), encoding="utf-8")
+    (sources / "sample.pcapng").write_bytes(sample())
+    (sources / "map.json").write_text(json.dumps(timeline_fixture.model()), encoding="utf-8")
     (sources / "saved.ndjson").write_text(
         json.dumps(
             {

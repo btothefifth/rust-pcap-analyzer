@@ -214,9 +214,13 @@ class Workspace:
             "baseline-evict",
             "baseline-review",
         ):
-            from .investigation import baseline
+            from .investigation import baseline, semantic_search
 
-            with self.reserve(case_operations.PEAK):
+            # A run replays connections like a search does, then publishes its report.
+            peak = case_operations.PEAK
+            if op == "baseline-run":
+                peak = semantic_search.peak({}) + MAX_DOC
+            with self.reserve(peak):
                 repo.prepare()
                 return baseline.operate(self, op, request)
         if op in (

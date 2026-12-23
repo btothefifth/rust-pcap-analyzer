@@ -540,6 +540,16 @@
       "path": "modbus_setpoint_timeline.pcap",
       "bytes": 10724,
       "sha256": "ca6a9b312a8c610ed596074d8b5dc566bd4553c38ce99a229f2d65f1371ebb7d"
+    },
+    {
+      "path": "modbus_baseline_day1.pcap",
+      "bytes": 3662,
+      "sha256": "8151e360cdaf73b3e0f6be3ab3b0b549a88359adf8d1c7f50d1c1598e78e83e0"
+    },
+    {
+      "path": "modbus_baseline_day2.pcap",
+      "bytes": 4532,
+      "sha256": "2b91f4e752cef532f062d2a15cde2e6f9ce55f9b7846feb9e7cb569355c60918"
     }
   ],
   "rights": "original synthetic test bytes; MIT project license",
