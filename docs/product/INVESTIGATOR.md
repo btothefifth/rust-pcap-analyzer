@@ -104,14 +104,16 @@ blank to keep the current map, or enter a path under the capture directory.
   Other point combinations, scope mappings and candidate limits are available
   in the CLI. Reopen a comparison by its version digest under the same snapshot.
 - **Compare Modbus behavior** uses [four rules](BASELINES.md). Supply a named
-  point, two adjoining windows and a bin width. All times are Unix nanoseconds
-  and each end is exclusive. The default rate rule compares against twice the
-  covered peak. A custom rules document overrides the form. Keep the run
-  digest to reopen or compare results. An alert links to the contributing
-  sessions. To review it, save a case with a citation to the first contributing
-  transaction, or enter the digest of an existing case that cites this alert.
-  The checkbox authorizes saving captured bytes to the local case. Each
-  review creates a new revision and preserves the prior one.
+  point, two windows and a bin width. Times are UTC, such as `22:14` after a
+  date, or Unix nanoseconds, and each end is exclusive. The form asks for three
+  quarters of the baseline bins to be covered and alerts on more than twice the
+  busiest bin of writes. A custom rules document overrides the form. Keep the run
+  digest to reopen or compare results. An alert shows who did what, and each
+  contributing transaction opens its session. To review it, save a case with a
+  citation to the first contributing transaction, or enter the digest of an
+  existing case that cites this alert. The checkbox authorizes saving captured
+  bytes to the local case. Each review creates a new revision, adds one line
+  below its note and preserves the prior revision.
 
 Saved files are relative to the workspace. Results are paged for display.
 A snapshot refresh clears the tools. **Cancel task** applies to the active
