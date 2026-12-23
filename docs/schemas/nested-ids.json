@@ -348,7 +348,6 @@
     "pcap-evidence.clock-model.v1",
     "pcap-evidence.correlation-profile.v1"
   ],
-  "pcap-evidence.sensor-map.v1": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
   "pcap-evidence.session-record.v1": [],
@@ -366,7 +365,5 @@
   "pcap-evidence.transaction-row.v1": [],
   "pcap-evidence.unassigned-frame.v1": [],
   "pcap-evidence.workspace-manifest.v1": [],
-  "pcap-evidence.zeek-comparison.v1": [],
-  "pcap-evidence.zeek-contract.v1": [],
-  "pcap-evidence.zeek-projection.v1": []
+  "pcap-evidence.zeek-comparison.v1": []
 }

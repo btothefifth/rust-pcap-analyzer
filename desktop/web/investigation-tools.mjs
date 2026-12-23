@@ -33,6 +33,9 @@ function taskJSON(field, fallback) {
   }
 }
 
+/** An input imported without a name has its stored object as its capture point. */
+const pointName = point => typeof point === 'string' ? point : 'Unnamed · ' + point.key;
+
 export function taskPanel({current, request, openSession}, id, name, build) {
   const root = el('details', {class: 'ws-section ws-tool', id}, el('summary', {}, name));
   const container = el('div');
@@ -315,12 +318,14 @@ export function sensorPanel(context) {
 
 export function observationPanel(context) {
   return taskPanel(context, 'ws-observations', 'Saved observations and evidence exports', ({snapshot, inputs, form, output, send, action, session}) => {
-    const source = taskInput('Saved format', {choices: [['zeek/1/conn', 'Zeek connections · JSON lines'],
-      ['zeek/1/modbus', 'Zeek Modbus · JSON lines'], ['arkime/7/sessions', 'Arkime sessions · JSON']]});
-    const path = taskInput('Path under capture directory', {placeholder: 'saved/conn.ndjson'});
-    const sensor = taskInput('External sensor name', {placeholder: 'Name in the saved records'});
-    const point = taskInput('Local capture point', {choices: [['', 'Leave unmapped'],
-      ...[...new Set(inputs.map(row => row.capture_point))].map(name => [name, name])]});
+    const source = taskInput('Written by', {choices: [['zeek', 'Zeek · a log with connection columns'],
+      ['arkime', 'Arkime · a saved session list']]});
+    const path = taskInput('Path under capture directory', {id: 'ws-observed', placeholder: 'saved/conn.log'});
+    const points = [...new Map(inputs.map(row => [JSON.stringify(row.capture_point), row.capture_point])).values()];
+    const point = taskInput('Local capture point', {id: 'ws-observed-point', choices: [['', 'Not known · suggest only'],
+      ...points.map((value, i) => [String(i), pointName(value)])]});
+    const node = taskInput('Only this Arkime node', {id: 'ws-observed-node', placeholder: 'All nodes'});
+    const tolerance = taskInput('Clock tolerance · ns', {value: '0'});
     const format = taskInput('Evidence format', {choices: [['ndjson', 'NDJSON'], ['json', 'JSON'],
       ['csv', 'CSV · session fields only']]});
     const saved = taskInput('Saved export · SHA-256');
@@ -356,23 +361,52 @@ export function observationPanel(context) {
       return el('section', {class: 'ws-detail'}, el('code', {}, identity), taskLine(resolve), detail);
     }
     const observations = el('div');
-    async function ingest() {
-      const [system, version, log] = source.read().split('/');
-      if (point.read() && !sensor.read()) throw Error('Enter the external sensor name to bind a capture point.');
-      const bindings = point.read() ? {[sensor.read()]: {capture_point: point.read()}} : {};
-      const args = {snapshot, system, version, log, path: path.read(),
-        sensor_map: {schema: 'pcap-evidence.sensor-map.v1', bindings}};
-      if (sensor.read()) args.sensor = sensor.read();
-      const result = await send('import-observations', args);
-      observations.replaceChildren(facts({'Observations': result.observations.length, 'Saved file': result.file}),
-        transactionPages(result.observations, item => el('article', {class: 'ws-detail'},
-          el('strong', {}, 'Record ', item.origin.position, ' · ', item.status), ' · ', item.reason ?? '',
-          taskDetails('External claim and match basis', item),
-          transactionPages(item.candidates, candidate))));
+    const difference = item => el('li', {}, item.field + ': ' + JSON.stringify(item.external) + ' there, ' +
+      JSON.stringify(item.local) + ' here');
+    function observation(item, current) {
+      const group = item.group_records > 1 ? ' · one of ' + item.group_records + ' records for the same sessions' : '';
+      return el('article', {class: 'ws-detail'},
+        el('strong', {}, 'Record ' + item.position + ' · ' + item.status),
+        [item.reason, item.field].filter(Boolean).map(text => ' · ' + text), group,
+        item.differences.length ? el('ul', {}, item.differences.map(difference)) : null,
+        taskDetails('Record and claim', item),
+        transactionPages(item.candidates, row => current && row.link ? candidate(row)
+          : taskHint('Local session ' + row.session + ' at ' + pointName(row.capture_point))));
     }
-    form.append(taskHint('External records suggest local evidence. Unmapped sensors cannot establish links.'),
-      taskGrid(path.label, source.label, sensor.label, point.label),
-      taskLine(action('Import observations', ingest, true)), observations,
+    function showObservations(page, shown = {}) {
+      const current = page.snapshot === snapshot;
+      const {sha256} = page;
+      const open = more => async () => {
+        const selection = {...shown, ...more};
+        showObservations(await send('read-observations', {sha256, ...selection}), selection);
+      };
+      const states = Object.entries(page.counts);
+      observations.replaceChildren(facts({'File': page.source.path, 'Records': page.records,
+        'Capture point': page.capture_point === null ? 'Not known' : pointName(page.capture_point), 'Saved as': sha256}),
+      ...(current ? [] : [taskHint('Made under another snapshot. Import the file again to open its sessions.')]),
+      taskLine(...states.map(([status, total]) => action(total + ' ' + status, open({status, offset: 0})))),
+      transactionPages(page.observations, item => observation(item, current)),
+      ...(page.next_offset === null ? [] : [action('More records', open({offset: page.next_offset}))]));
+    }
+    async function ingest() {
+      observations.replaceChildren();
+      const args = {snapshot, system: source.read(), path: path.read(), tolerance_ns: Number(tolerance.read())};
+      if (point.read()) args.capture_point = points[Number(point.read())];
+      if (node.read()) args.node = node.read();
+      showObservations(await send('import-observations', args));
+    }
+    async function listObservations() {
+      observations.replaceChildren();
+      const {saved: files} = await send('list-observations', {});
+      observations.replaceChildren(files.length ? transactionPages(files, file => el('article', {class: 'ws-detail'},
+        el('strong', {}, file.source.path), ' · ', file.records + ' records · ',
+        file.snapshot === snapshot ? 'this snapshot' : 'another snapshot',
+        taskLine(action('Open import', async () => showObservations(
+          await send('read-observations', {sha256: file.sha256})))))) : taskHint('No saved imports.'));
+    }
+    form.append(taskHint('Match what Zeek or Arkime recorded to local sessions. Name the capture point which saw the same traffic.'),
+      taskGrid(path.label, source.label, point.label, node.label, tolerance.label),
+      taskLine(action('Import observations', ingest, true), action('List saved imports', listObservations)), observations,
       taskHint('Exports stay in this workspace. Structured formats include coverage and evidence links.'),
       taskGrid(format.label, saved.label), taskLine(
         action('Read saved export', async () => renderExport(await send('read-evidence-export',

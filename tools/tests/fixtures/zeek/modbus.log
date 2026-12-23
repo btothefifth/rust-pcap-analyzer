@@ -1,0 +1,14 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	modbus
+#open	2023-11-14-22-13-20
+#fields	ts	uid	id.orig_h	id.orig_p	id.resp_h	id.resp_p	tid	unit	func	pdu_type	exception
+#types	time	string	addr	port	addr	port	count	count	string	string	string
+1700000000.006000	CuKFds250kxFgkhh8f	192.0.2.1	41009	192.0.2.2	502	7	1	WRITE_SINGLE_REGISTER	REQ	-
+1700000000.009000	CFpYi11mqZu7J2Tcb	192.0.2.1	41000	192.0.2.2	502	42	1	READ_WRITE_MULTIPLE_REGISTERS	REQ	-
+1700000000.013000	CtPZjS20MLrsMUOJi2	192.0.2.1	41001	192.0.2.2	502	42	1	READ_HOLDING_REGISTERS	REQ	-
+1700000000.014000	CtPZjS20MLrsMUOJi2	192.0.2.1	41001	192.0.2.2	502	42	1	READ_HOLDING_REGISTERS	RESP	-
+1700000000.016000	CFpYi11mqZu7J2Tcb	192.0.2.1	41000	192.0.2.2	502	42	1	READ_WRITE_MULTIPLE_REGISTERS	RESP	-
+#close	2023-11-14-22-13-22

@@ -431,11 +431,11 @@ fn modbus_exception_is_not_successful_execution() {
         json::document(r.json().unwrap().encode()).any_member("device_effect_established", &false)
     );
 }
-/// Diagnostics (8) and Unity (0x5a) have no request grammar here, but any
-/// function can be refused with the same two bytes.
+/// Diagnostics (8), Unity (0x5a) and a scan of function 0 have no request
+/// grammar here, but any function can be refused with the same two bytes.
 #[test]
 fn modbus_exception_code_is_read_for_every_function() {
-    for function in [8, 0x5a] {
+    for function in [0, 8, 0x5a] {
         let b = adu(&[function | 0x80, 11]);
         let r = modbus::decode(&b, Role::Response, Limits::default()).unwrap();
         assert_eq!(values(&r, "exception_code"), vec![&Value::Unsigned(11)]);

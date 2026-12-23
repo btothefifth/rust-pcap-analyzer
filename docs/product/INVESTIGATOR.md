@@ -90,13 +90,14 @@ when comparing the same traffic from several locations. A chain supplies its
 own name. Use **Refresh snapshot** after importing. Leave **Register map**
 blank to keep the current map, or enter a path under the capture directory.
 
-- **Saved observations and evidence exports** reads [saved Arkime or Zeek
-  records](INTEROP.md). To map a sensor, supply its exact external name and
-  pick a local point. An unmapped observation cannot establish a link.
-  Choose **Check candidate** to verify the link and export manifest, then
-  **Open local session** or **Export this session**. Structured exports retain
-  coverage and links. CSV contains a small set of session fields. Select the
-  original format and provide the digest to read an export again.
+- **Saved observations and evidence exports** reads [Zeek logs and saved Arkime
+  session lists](INTEROP.md). Name the capture point that saw the same traffic.
+  Without one, records only suggest sessions. Pick a status to see its records.
+  **List saved imports** opens an earlier import again. Choose **Check candidate**
+  to verify the link and export manifest, then **Open local session** or
+  **Export this session**. Structured exports retain coverage and links. CSV
+  contains a small set of session fields. Select the original format and provide
+  the digest to read an export again.
 - **Find register activity**, **Device names** and **What was written before a
   shutdown?** are covered by the [search](../search/TRANSACTIONS.md#search-in-the-desktop)
   and [question](QUESTIONS.md) guides.
@@ -125,9 +126,8 @@ blank to keep the current map, or enter a path under the capture directory.
 Saved files are relative to the workspace. Results are paged for display.
 A snapshot refresh clears the tools. **Cancel task** applies to the active
 request and may arrive after publication. The loopback server limits bodies
-to 8 MiB. It sets an output limit of 8 MiB for runs and exports and reserves
-1 KiB of that allowance for the import receipt. The baseline limit is part
-of the run identity. Use the same limits when comparing a CLI run.
+to 8 MiB. It sets an output limit of 8 MiB for baseline runs and evidence
+exports. The baseline limit is part of the run identity. Use the same limits when comparing a CLI run.
 
 ## Check the loopback workflow in Chrome
 
@@ -205,8 +205,10 @@ then name the ones to discard:
 `only_here_bytes` is the space that snapshot alone keeps, without its replay
 results. `held_by` says why a snapshot must stay: it is current, a pin names
 it, or a saved baseline, comparison, observation import or evidence export
-cites it. A held snapshot is refused with `snapshot_in_use`. Release the pin
-or delete the saved result first.
+cites it. A held snapshot is refused with `snapshot_in_use`. First release the
+pin, or remove the saved result with `baseline-evict` or
+`delete-sensor-correlation`. For an observation import or an evidence export,
+delete the `file` that `held_by` names.
 
 Discarding cannot be undone. It removes captures, indexes, replay results,
 labels and session views that no remaining snapshot uses. Later requests for

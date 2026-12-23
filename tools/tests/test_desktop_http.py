@@ -30,6 +30,8 @@ from tools.research.adapters import container_normalize, execute
 from tools.research.bundle import verify
 from tools.research.contract import read_json
 from tools.tests import ROOT
+from tools.tests.captures import START, Plant
+from tools.tests.external import conn, json_log
 from tools.tests.native import require_binary
 
 # Only replace the binary launch prefix. Exercise the owned-process cap and the
@@ -268,8 +270,6 @@ class HttpTests(unittest.TestCase):
         self.assertNotIn('"test"', json.dumps(page))
 
     def test_sensor_comparison_is_listed_reopened_and_cited(self):
-        from tools.tests.captures import START, Plant
-
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
         ).parent
@@ -344,6 +344,50 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(sent["open"], dict(snapshot=pin, link=link))
         self.assertEqual(sent["case-export"], export)
         self.assertEqual(sent["sensor-correlation"], dict(version=result["version"]))
+
+    def test_saved_observations_and_evidence_links_stay_inside_the_workspace(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        url = "/api/workspace/"
+        operations = ("import-observations", "list-observations", "read-observations")
+        for operation in (*operations, "resolve-evidence-link", "evidence-export"):
+            for kwargs in (
+                {"auth": False},
+                {"headers": {"Host": "other.example"}},
+                {"headers": {"Origin": "https://other.example"}},
+            ):
+                self.assertEqual(self.request(url + operation, {}, **kwargs)[0], 403, operation)
+
+        def call(operation, **request):
+            status, result = self.request(url + operation, request)
+            self.assertEqual(status, 200, result)
+            return result
+
+        (self.captures / "plant.pcap").write_bytes(
+            Plant().connect("a", port=41000).read("a").pcap()
+        )
+        rows = [conn("C1", 41000, 0, "0.004", (3, 2)), {"uid": "C2"}]
+        (self.captures / "conn.log").write_bytes(json_log(rows))
+        call("import", path="plant.pcap", capture_point="tap")
+        request = dict(path="conn.log", system="zeek", capture_point="tap")
+        request["snapshot"] = pin = call("refresh")["snapshot"]
+        page = call("import-observations", **request)
+        self.assertEqual(page["counts"], dict(matched=1, not_comparable=1))
+        (saved,) = call("list-observations")["saved"]
+        reopened = call("read-observations", sha256=saved["sha256"], status="matched")
+        self.assertEqual(reopened["observations"], page["observations"][:1])
+        link = page["observations"][0]["candidates"][0]["link"]
+        opened = call("resolve-evidence-link", snapshot=pin, link=link)
+        self.assertEqual(len(opened["export"]["packets"]), 5)
+        for operation, wrong, error in (
+            ("resolve-evidence-link", dict(link, workspace="0" * 64), "identity_mismatch"),
+            ("resolve-evidence-link", "file:///etc/passwd", "invalid_request"),
+        ):
+            status, result = self.request(url + operation, dict(snapshot=pin, link=wrong))
+            self.assertEqual((status, result["error"]), (400, error))
+        status, result = self.request(url + "import-observations", request | {"path": "../x"})
+        self.assertEqual((status, result["error"]), (400, "path_outside_root"))
 
     def test_transaction_search_and_pinned_result_share_workspace_checks(self):
         self.manager.investigation.bin_dir = require_binary(

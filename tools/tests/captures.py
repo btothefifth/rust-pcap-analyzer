@@ -43,11 +43,19 @@ class Plant:
         self.now += 1_000_000
 
     def connect(
-        self, name, client=CLIENT, server=SERVER, *, port=None, service=502, handshake=True
+        self,
+        name,
+        client=CLIENT,
+        server=SERVER,
+        *,
+        port=None,
+        service=502,
+        handshake=True,
+        sequence=(1000, 5000),
     ):
         port = port or 42000 + len(self.connections)
         self.connections[name] = dict(
-            ends=((client, port), (server, service)), sequence=[1000, 5000]
+            ends=((client, port), (server, service)), sequence=list(sequence)
         )
         if handshake:
             self.send(name, 0, flags=SYN)
@@ -172,7 +180,10 @@ class Site:
     """A workspace over captures, removed when the test ends."""
 
     def __init__(self, test, captures, *, model=None, max_bytes=512 << 20):
-        """`captures` holds a Plant, or raw bytes, by (file name, capture point)."""
+        """`captures` holds a Plant, or raw bytes, by (file name, capture point).
+
+        Without any, the test imports and refreshes for itself.
+        """
         self.root = Path(tempfile.mkdtemp())
         test.addCleanup(shutil.rmtree, self.root)
         self.sources = self.root / "captures"
@@ -189,7 +200,7 @@ class Site:
         if model is not None:
             (self.sources / "map.json").write_bytes(canonical(model))
             options = dict(register_map="map.json")
-        self.pin = self.call("refresh", options)["snapshot"]
+        self.pin = self.call("refresh", options)["snapshot"] if captures else None
 
     def search(self, mode="complete", **request):
         return self.call("search-transactions", dict(dict(snapshot=self.pin, mode=mode), **request))

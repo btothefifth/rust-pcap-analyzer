@@ -28,6 +28,8 @@ OPERATIONS = frozenset(
         "baseline-review",
         "case-export",
         "import-observations",
+        "list-observations",
+        "read-observations",
         "evidence-export",
         "baseline-open",
         "baseline-diff",
@@ -78,13 +80,8 @@ class Endpoint:
     def call(self, operation, request):
         if operation not in OPERATIONS:
             raise Problem("invalid_operation", "request", "check_request")
-        if operation in (
-            "import-observations",
-            "baseline-run",
-            "evidence-export",
-        ):
-            # Leave space for the import receipt’s path and digest before publication.
-            bound = HTTP_BYTES - (1024 if operation == "import-observations" else 0)
+        if operation in ("baseline-run", "evidence-export"):
+            bound = HTTP_BYTES
             limits = request.get("limits", {})
             if not isinstance(limits, dict) or type(limits.get("output_bytes", bound)) is not int:
                 raise Problem("invalid_request", "limits", "check_request")

@@ -11,7 +11,6 @@
     "session",
     "entry",
     "record_sha256",
-    "basis",
     "target",
     "identifier",
     "analysis_manifest_sha256"
@@ -46,9 +45,6 @@
     "record_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
-    },
-    "basis": {
-      "type": "object"
     },
     "target": {
       "enum": [

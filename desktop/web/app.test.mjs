@@ -1227,14 +1227,21 @@ test('a queued import cannot cancel a running export or receive its late cancell
   assert.match(main.textContent, /export_cancelled/);
 });
 
+function observedPage(data, changes = {}, item = {}) {
+  const {snapshot, link} = data;
+  const candidate = {input: link.input, session: link.session, capture_point: 'tap',
+    link: {...link, id: 'a'.repeat(64)}};
+  const row = {position: 9, status: 'different', reason: null, field: null, record: {note: '<img>'}, group_records: 1,
+    differences: [{field: 'packets', external: 9000, local: 5}], candidates: [candidate], ...item};
+  return {snapshot, sha256: 'c'.repeat(64), source: {path: 'conn.log'}, records: 1, capture_point: 'tap',
+    counts: {different: 1}, observations: [row], next_offset: null, ...changes};
+}
+
 test('saved observations require a validated local link before drill-down and expire with their snapshot', async () => {
   const data = workspaceSample('modbus');
-  const {snapshot, link} = data;
-  const claim = {status: 'ambiguous', fields: {supplied: '<img>'}, origin: {position: 1},
-    candidates: [{input: link.input, session: link.session, link: {...link, id: 'a'.repeat(64)}}]};
   const ui = await workspaceUI(data, (op, args) => {
-    if (op === 'import-observations') return {snapshot, observations: [claim]};
-    if (op === 'resolve-evidence-link') return {snapshot, link: {...args.link, id: 'b'.repeat(64)}};
+    if (op === 'import-observations') return observedPage(data);
+    if (op === 'resolve-evidence-link') return {snapshot: data.snapshot, link: {...args.link, id: 'b'.repeat(64)}};
     if (op === 'refresh') {
       Object.assign(data, workspaceSample('modbus', 'f'.repeat(64)));
       return {snapshot: data.snapshot};
@@ -1242,7 +1249,7 @@ test('saved observations require a validated local link before drill-down and ex
   });
   await ui.action('Import observations');
   const main = ui.roots.get('main');
-  assert.match(main.textContent, /ambiguous/);
+  assert.match(main.textContent, /Record 9 · different.*packets: 9000 there, 5 here/);
   assert.ok(!walk(main).some(n => n.tag === 'img'));
   const prior = ui.button('main', 'Check candidate');
   await ui.click(prior);
@@ -1255,6 +1262,52 @@ test('saved observations require a validated local link before drill-down and ex
   await ui.click(prior);
   assert.equal(ui.calls.length, count);
   assert.doesNotMatch(main.textContent, /Check candidate|Evidence link mismatch/);
+});
+
+test('an unnamed capture point can be chosen, and a failed import leaves no earlier records', async () => {
+  const data = workspaceSample('modbus');
+  const unnamed = {store: 'local', key: 'plain.pcap', version: 'v1'};
+  let fail = false;
+  const ui = await workspaceUI(data, op => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs: [{input: 'd'.repeat(64), capture_point: unnamed}]};
+    if (op !== 'import-observations') return;
+    if (fail) throw Error('unreadable_export');
+    return observedPage(data, {capture_point: unnamed});
+  });
+  const main = ui.roots.get('main');
+  const choices = walk(main).find(n => n.attrs.id === 'ws-observed-point');
+  assert.equal(choices.textContent, 'Not known · suggest onlyUnnamed · plain.pcap');
+  ui.fill('observed', 'conn.log');
+  ui.fill('observed-point', '0');
+  await ui.action('Import observations');
+  assert.deepEqual(ui.calls.at(-1)[1],
+    {snapshot: data.snapshot, system: 'zeek', path: 'conn.log', tolerance_ns: 0, capture_point: unnamed});
+  assert.match(main.textContent, /Record 9/);
+  fail = true;
+  await ui.action('Import observations');
+  assert.match(main.textContent, /unreadable_export/);
+  assert.doesNotMatch(main.textContent, /Record 9/);
+});
+
+test('saved imports are listed, reopened by page and status, and offer no links from another snapshot', async () => {
+  const data = workspaceSample('modbus');
+  const older = {snapshot: 'e'.repeat(64), next_offset: 200};
+  const {sha256, ...header} = observedPage(data, older);
+  const ui = await workspaceUI(data, op => {
+    if (op === 'list-observations') return {saved: [{...header, sha256}]};
+    if (op === 'read-observations') return observedPage(data, older);
+  });
+  const main = ui.roots.get('main');
+  await ui.action('List saved imports');
+  assert.match(main.textContent, /conn.log · 1 records · another snapshot/);
+  await ui.action('Open import');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256}]);
+  assert.match(main.textContent, /Record 9[^]*Local session \w+ at tap/);
+  assert.doesNotMatch(main.textContent, /Check candidate/);
+  await ui.action('1 different');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256, status: 'different', offset: 0}]);
+  await ui.action('More records');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256, status: 'different', offset: 200}]);
 });
 
 test('a baseline report under another snapshot is never displayed', async () => {

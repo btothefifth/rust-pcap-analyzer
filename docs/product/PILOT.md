@@ -56,7 +56,7 @@ unassigned packet. A member transition alone is not a gap.
 Use the same task and time window for a second run with the established
 workflow. Counterbalance the run order across participants. Record tool
 builds, source and map digests, query scope and clock precision. Follow the
-[saved Arkime](ARKIME.md) and [saved Zeek](ZEEK.md) comparison contracts.
+[Arkime](ARKIME.md) and [Zeek](ZEEK.md) comparison guides.
 Preserve missing exports and unexplained differences as open findings.
 
 For each run record completion, elapsed seconds, tool switches, unsupported

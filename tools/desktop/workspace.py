@@ -240,6 +240,8 @@ class Workspace:
                 return baseline.operate(self, op, request)
         if op in (
             "import-observations",
+            "list-observations",
+            "read-observations",
             "resolve-evidence-link",
             "evidence-export",
             "read-evidence-export",
