@@ -1,0 +1,15 @@
+#separator \x09
+#set_separator	,
+#empty_field	(empty)
+#unset_field	-
+#path	conn
+#open	2023-11-14-22-13-20
+#fields	ts	uid	id.orig_h	id.orig_p	id.resp_h	id.resp_p	proto	service	duration	orig_bytes	resp_bytes	conn_state	local_orig	local_resp	missed_bytes	history	orig_pkts	orig_ip_bytes	resp_pkts	resp_ip_bytes	tunnel_parents	vlan	inner_vlan
+#types	time	string	addr	port	addr	port	enum	string	interval	count	count	string	bool	bool	count	string	count	count	count	count	set[string]	int	int
+1700000000.000000	CFpYi11mqZu7J2Tcb	192.0.2.1	41000	192.0.2.2	502	tcp	modbus	0.018000	24	13	S1	T	T	0	ShADd	6	240	4	160	-	-	-
+1700000000.001000	CRe9VD3ynC9YVjVtlk	192.0.2.1	41000	192.0.2.2	502	tcp	-	0.010000	24	13	S1	T	T	0	ShA	2	80	1	40	-	42	-
+1700000000.002000	CtPZjS20MLrsMUOJi2	192.0.2.1	41001	192.0.2.2	502	tcp	modbus	0.012000	24	13	S1	T	T	0	ShADd	3	120	2	80	-	-	-
+1700000000.004000	CuKFds250kxFgkhh8f	192.0.2.1	41009	192.0.2.2	502	tcp	modbus	0.006000	24	13	S1	T	T	0	ShADd	3	120	2	80	-	-	-
+1700000000.010000	CHhAvVGS1DHFjwGM9	192.0.2.1	41000	192.0.2.2	502	udp	-	-	-	-	S0	T	T	0	D	1	40	0	0	-	-	-
+1700000001.019000	CmES5u32sYpV7JYN	192.0.2.1	41000	192.0.2.2	502	tcp	-	0.002000	24	13	S1	T	T	0	ShA	3	120	1	40	-	-	-
+#close	2023-11-14-22-13-22

@@ -1,107 +1,136 @@
-# Compare a saved Arkime query with native evidence
+# Compare an Arkime query with local sessions
 
-Run `python3 -m tools.compare_arkime spec.json > comparison.json` from
-the repository root. Supply saved files. This command has no Arkime client.
-The comparison profile pins API version 7. It expects the field names below,
-so record the exact Arkime build alongside your measurements.
+Save the answer of one Arkime session query. The command reports which of its
+sessions agree with one local snapshot, which differ, and what only one side
+has. It can also compare PCAPs that Arkime exported. It never contacts Arkime.
 
-## Prepare one query
+To look up single sessions and open their packets, [import the list](INTEROP.md)
+instead. Both use the same readers and the same matching.
 
-Save the response to `/api/sessions` as a JSON array or a JSON object with
-a `data` array. The CSV alternative uses `/api/sessions/csv` with the same
-field names in the header. Request the fields in the example. Use `rootId`
-to associate documents when the capture process split a connection.
-Optional `network.community_id`, `vlan` and an operator-supplied `scope`
-object narrow the match. Represent a VLAN stack as an ordered JSON array.
-Use dotted names and the same JSON types for protocol fields on both sides.
+## Run the example
 
-For the same capture point and time window collect the native session
-records from [committed runs](../index/CONTRACT.md). For a rotation,
-concatenate the selected segments from all relevant members of the committed
-chain. Keep one row per identity and member. Supply the matched query
-population, including any sessions you want to check at the window edges.
-Use a directory containing only copies of the files you intend to compare.
-Paths resolve inside the directory containing the specification.
+Run this from the root of the checkout, with the debug binaries of the
+[workspace walkthrough](INVESTIGATOR.md). The session list is synthetic. It was
+written to fit the capture, with one session too many and one wrong count.
 
-```json
-{
-  "api_version": "7",
-  "settings": {
-    "tcpTimeout": 480, "udpTimeout": 60, "tcpSaveTimeout": 480,
-    "maxPackets": 10000, "freeSpaceG": "5%", "s3ExpireDays": null,
-    "metadataOnly": false, "rules": []
-  },
-  "queries": [{
-    "capture_point": "local",
-    "arkime": "saved.json",
-    "segments": "segments.ndjson",
-    "parameters": {
-      "expression": "", "length": 100, "bounding": "last", "strictly": false,
-      "startTime": 1700000000, "stopTime": 1700000100,
-      "fields": ["id", "rootId", "source.ip", "source.port", "destination.ip",
-                 "destination.port", "ipProtocol", "firstPacket", "lastPacket"]
-    }
-  }]
-}
+```bash
+demo=$(mktemp -d)
+at=(--workspace "$demo/workspace" --capture-root "$PWD"
+    --bin-dir "${CARGO_TARGET_DIR:-target}/debug")
+python3 -B -m tools.desktop.workspace "${at[@]}" import \
+  '{"path":"fixtures/rotated/modbus/chain.json"}'
+pin=$(python3 -B -m tools.desktop.workspace "${at[@]}" refresh |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["snapshot"])')
+python3 -B -m tools.compare_arkime "${at[@]}" --snapshot "$pin" --capture-point local \
+  --sessions tools/tests/fixtures/arkime/sessions.json \
+  --query 'startTime=1700000000&stopTime=1700000060&length=100' --output "$demo/arkime.json"
 ```
 
-Replace the settings and query with the values actually used. Native overlap
-uses an inclusive start and exclusive stop in epoch seconds. The comparator
-records possible range differences for first, last and strictly bounded
-queries. Relative `date` queries need a saved absolute window to resolve
-edges. Supply separate queries per capture point and verify that the saved
-results include all pages.
+It writes the full [report](../schemas/arkime-comparison.v1.schema.json) to
+`arkime.json`. It writes a summary to `arkime.md` beside it and prints the same
+text. Neither file may exist before.
 
-The session match uses both endpoints, protocol, the first timestamp floored
-to milliseconds and all supplied scope components. The report keeps every
-candidate when time precision or missing scope prevents a unique match.
-Two independent roots competing for the same native identity stay unresolved.
-A linked root with several documents and one native identity is a split.
-A merged root requires one unique native start for each distinct document
-start, identical scope and nonoverlapping native intervals. A single long
-record spanning distinct sessions still needs manual review. To compare decoded fields,
-include `native_fields` keyed by native identity with the corresponding flat
-`modbus.*` or `dnp3.*` fields. Missing fields and unequal values are separate
-outcomes. CSV fields outside the normalized tuple and time columns are text.
-
-## Sample packet content
-
-An optional `samples` object on each query maps a native session identity to
-an object like this one.
-
-```json
-{
-  "manifest": "export/manifest.json", "export": "export/session.pcapng",
-  "sources": {"1": "1.pcap", "2": "2.pcap"},
-  "pcap": "arkime.pcapng", "positions": null
-}
+```text
+| Compared | Status | Count |
+| --- | --- | ---: |
+| Arkime records | different | 1 |
+| Arkime records | matched | 5 |
+| Arkime records | only_in_arkime | 1 |
+| Local sessions | different | 1 |
+| Local sessions | matched | 4 |
+| Modbus fields | matched | 4 |
 ```
 
-Use a [single-session export](../export/CONTRACT.md) and the original
-capture members. The comparator checks the manifest digest of the export,
-session membership, source hashes, object versions, record hashes and offsets,
-and the packet bytes, original lengths and clocks. Archive the trusted
-manifest independently. Files provided together cannot authenticate each
-other. On the Arkime side save the entire connection with segments included
-and record file positions where available. For missing packets supply
-`{"unavailable":"expired"}` or the applicable retention reason.
+The capture and the Arkime sensor must see the same place in the network. Name
+the local side with `--capture-point`. Use `--node` when the list holds several
+Arkime nodes. `--tolerance-ns` accepts a difference between the two clocks.
+Close the desktop first, because one process owns a workspace.
 
-The packet comparison counts copies of each content digest, original length
-and timestamp. It reports the first occurrence of each unequal count.
-Clock normalization floors both sides to the coarsest tick in the sample
-after applying interface offsets. Matches that depend on rounding report
-both raw clocks. Equal packet sets say nothing about order or decoding.
+## Save the session list
 
-The input allowance is 128 MiB including repeated reads, with 100 queries,
-10,000 rows per side per query, 100,000 candidate comparisons per query,
-65,536 packets per export and a 16 MiB encoded report. Use smaller selections
-if necessary.
+Save the JSON reply of `/api/sessions` unchanged. Arkime leaves out VLANs and
+Modbus unless you ask for them, so send these `fields`.
+
+```text
+ipProtocol,rootId,firstPacket,lastPacket,source.packets,destination.packets,
+network.packets,network.vlan.id,modbus.unitid,modbus.funccode,
+modbus.exccode,modbus.transactionid
+```
+
+- Give `startTime` and `stopTime` in epoch seconds, or `date=-1` for
+  everything. A relative time does not tell what the answer should hold.
+- Set `length` above the number of sessions. Arkime returns 100 by default.
+- Leave out `expression` and `view` when you want to learn what Arkime lacks.
+- Pass the query string you sent as `--query`. The command uses it to tell a
+  missing session from one the query had no reason to return.
+
+CSV is not read. It has no session IDs.
+
+## Read the result
+
+Every record and every local session is counted once.
+
+| Status | Meaning |
+| --- | --- |
+| `matched` | Both sides have it, with the same packet counts and times. |
+| `different` | Both sides have it, and `differences` lists both values. |
+| `partial` | Arkime returned a part of it, and `reason` says why. |
+| `only_in_arkime` | A local input has sessions from before the record to after it, and none fits. |
+| `only_here` | The query had to return it and did not. |
+| `not_comparable` | Nothing can be decided. `reason` says why. |
+
+[The import guide](INTEROP.md#how-a-record-is-matched) describes the matching
+and most reasons. These belong to the query.
+
+| Reason | Meaning |
+| --- | --- |
+| `export_truncated` | The list is cut off by `length`. |
+| `query_window` | The time window, with its `bounding`, does not have to return all of it. |
+| `query_expression` | An `expression` or a `view` may have left it out. |
+| `relative_window` | The query has no absolute time. |
+| `earlier_segment_not_exported` | The records are later segments, and the first one is not in the list. |
+
+Arkime saves a long connection as several linked records. They are added up and
+compared with the local session as one. Both ends of a time window belong to
+it. Arkime selects by the last packet unless `bounding` says otherwise.
+
+**Modbus fields.** `unitid`, `funccode`, `exccode` and `transactionid` are
+compared as sets over all records of a connection. Arkime keeps functions and
+transaction IDs of requests, and exception codes of responses. DNP3 fields are
+not compared.
+
+## Compare packets
+
+Export the PCAP of a session from Arkime, with all its segments. Add
+`--pcap ID=FILE` for each, where `ID` is the Arkime `id` in the list.
+
+Each packet is compared by its bytes, its original length and its time, as
+often as it occurs. The local side is a fresh export that was checked against
+the capture. When the two clocks have different ticks, both sides are cut to the
+coarser one, and a match that needed this is `matched_after_normalization`.
+`contained` means that every Arkime packet is here and more are, as for one
+segment of several. The report lists the first 20 packets that do not agree.
+
+A file that is missing, empty, cut off or no capture gives `not_comparable`
+with a reason. The rest of the report is not affected.
+
+## Limits
+
+- The list may have 64 MiB and 50,000 records, and each PCAP 64 MiB and 65,536
+  packets.
+- A local session of more than about 16,000 packets is too large to export for a
+  packet comparison and gives `limit_exceeded`.
+- Modbus fields need a replay of each session that has them. A thousand
+  transactions take about 6 seconds and 50 MB. Raise `--disk-bytes` above its
+  default of 1 GiB for long captures.
 
 ## Deployment decision
 
-Keep the decision open until the operator explains every query difference,
-verifies or explains every sampled packet difference and supplies a cost
-ceiling. Record seal-to-search p50, p95 and maximum, CPU seconds, peak RSS
-and storage per GiB, plus requests and bytes per export for both systems.
-The optional `measurements` object carries these operator figures unchanged.
-Require p95 no slower than Arkime and costs within the agreed bound.
+This is left for the owner. Only synthetic lists in the format of Arkime 7 were
+tested, and never against a running Arkime.
+
+- Which dashboard queries must give the same answer, and a run of each.
+- An explanation for every difference those runs report.
+- A bound on cost: the time from capture to search, CPU, memory, and storage
+  per GiB, for both systems.
+- A run on the live feed.

@@ -90,13 +90,14 @@ when comparing the same traffic from several locations. A chain supplies its
 own name. Use **Refresh snapshot** after importing. Leave **Register map**
 blank to keep the current map, or enter a path under the capture directory.
 
-- **Saved observations and evidence exports** reads [saved Arkime or Zeek
-  records](INTEROP.md). To map a sensor, supply its exact external name and
-  pick a local point. An unmapped observation cannot establish a link.
-  Choose **Check candidate** to verify the link and export manifest, then
-  **Open local session** or **Export this session**. Structured exports retain
-  coverage and links. CSV contains a small set of session fields. Select the
-  original format and provide the digest to read an export again.
+- **Saved observations and evidence exports** reads [Zeek logs and saved Arkime
+  session lists](INTEROP.md). Name the capture point that saw the same traffic.
+  Without one, records only suggest sessions. Pick a status to see its records.
+  **List saved imports** opens an earlier import again. Choose **Check candidate**
+  to verify the link and export manifest, then **Open local session** or
+  **Export this session**. Structured exports retain coverage and links. CSV
+  contains a small set of session fields. Select the original format and provide
+  the digest to read an export again.
 - **Compare capture points** runs a pairwise [sensor comparison](SENSORS.md)
   with exact network scope and up to 16 candidates. The reference point is
   the first selection. Leave the clocks empty to see unresolved timing, or

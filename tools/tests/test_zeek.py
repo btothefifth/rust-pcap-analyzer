@@ -1,178 +1,255 @@
-"""Inventory, saved comparisons and real workspace evidence without running Zeek."""
+"""Stock conn.log and modbus.log against native sessions and their decoded messages."""
 
-import hashlib
+import io
 import json
-import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
+from contextlib import redirect_stderr, redirect_stdout
 
-from scripts import fixture_builder as build
-from tools import compare_zeek as z
-from tools.desktop.investigation.common import canonical, digest, read
-from tools.desktop.workspace import Workspace
-from tools.schemas import Validator
+from tools import compare_zeek
+from tools import comparison_report as shared
 from tools.tests import ROOT
+from tools.tests.captures import Plant, Site
+from tools.tests.external import conn, documented, json_log, modbus, stable, table_log, validate
 from tools.tests.native import binary
 
-LOGS = z.EXAMPLE.parent.parent / "zeek"
-FIXTURE = ROOT / "fixtures/semantics/modbus_fc23_split.pcap"
+LOGS = ROOT / "tools/tests/fixtures/zeek"
+SAMPLE = ROOT / "tools/tests/fixtures/schema_samples/zeek-comparison.v1.json"
+READ, WRITE = "READ_HOLDING_REGISTERS", "WRITE_SINGLE_REGISTER"
 
 
-def validate(document):
-    name = document["schema"].removeprefix("pcap-evidence.")
-    errors = Validator(read(ROOT / f"docs/schemas/{name}.schema.json")).errors(document)
-    if errors:
-        raise AssertionError(errors)
+def both(uid, port, first, tid, func, *, answered=1, **extra):
+    """The two rows of one exchange. The response comes `answered` milliseconds later."""
+    last = first + answered
+    return [
+        modbus(uid, port, first, tid, func),
+        modbus(uid, port, last, tid, func, "RESP", **extra),
+    ]
 
 
 class Zeek(unittest.TestCase):
-    def setUp(self):
-        self.contract = read(z.EXAMPLE)
-        self.projection = read(z.EXAMPLE.with_name("zeek-projection.v1.json"))
-        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-
-    def saved(self, conn=None, modbus=None):
-        manifest = read(LOGS / "run.json")
-        for name, records in (("conn", conn), ("modbus", modbus)):
-            path = name + ".ndjson"
-            raw = (
-                (LOGS / path).read_bytes()
-                if records is None
-                else b"".join(canonical(o) + b"\n" for o in records)
+    def compared(self, site, rows, messages=None, *, tolerance=0, table=False):
+        """The report on these rows, its summary, and the listed Modbus rows in brief."""
+        paths = []
+        for name, found in (("conn", rows), ("modbus", messages)):
+            if found is not None:
+                path = site.sources / f"{name}.log"
+                path.write_bytes(table_log(name, found) if table else json_log(found))
+                paths.append(path)
+        local = shared.Local(site.workspace, site.pin, "tap", tolerance)
+        report, page = compare_zeek.compare(local, *paths)
+        validate(self, report)
+        listed = [
+            (
+                row["records"],
+                row["status"],
+                row["reason"] or row["field"] or [d["field"] for d in row["differences"]],
             )
-            (self.folder / path).write_bytes(raw)
-            manifest["files"][name] = hashlib.sha256(raw).hexdigest()
-        (self.folder / "run.json").write_bytes(canonical(manifest))
-        return z.compare(self.projection, self.folder, self.contract)
-
-    def test_examples_and_contract(self):
-        for doc in (self.contract, self.projection):
-            validate(doc)
-        self.assertEqual(
-            digest(self.contract),
-            "9a4e7c5120335c68967b404abe6777fae2944ad6b1696e3dd6b30c6d0aa98e81",
-        )
-        report = self.saved()
-        validate(report)
-        self.assertEqual(report, read(z.EXAMPLE.with_name("zeek-comparison.v1.json")))
-        self.assertEqual(report["counts"], dict(agreement=2))
-        self.assertFalse(report["deployment_qualified"])
-        self.assertEqual(report["checksum_mode"], "ignore_-C")
-        for field in self.contract["fields"]:
-            for category in ("exact", "derivable", "other"):
-                fields = dict(self.contract["fields"])
-                fields[field] = dict(fields[field], category=category)
-                with self.assertRaises(ValueError):
-                    z.validate(dict(self.contract, fields=fields))
-        for fields in ({}, dict(self.contract["fields"], unknown={})):
-            with self.assertRaises(ValueError):
-                z.validate(dict(self.contract, fields=fields))
-
-    def test_scoped_correlation_never_guesses(self):
-        c = self.projection["conn"][0]
-        saved = read(LOGS / "conn.ndjson")
-        late = dict(
-            c,
-            uid=digest("late"),
-            first_timestamp_ns="1700000001000000000",
-            last_timestamp_ns="1700000002000000000",
-        )
-        other = dict(c, uid=digest("sensor"), capture_point="other")
-        for key, value in (("vlans", [20]), ("tunnel_path", ["example"])):
-            scoped = dict(c, uid=digest(key), scope={**c["scope"], key: value})
-            self.projection["conn"] = [c, scoped, late, other]
-            report = self.saved()
-            self.assertEqual(report["rows"][0]["candidates"], [c["uid"]])
-            partial = dict(saved["scope"])
-            partial.pop(key)
-            report = self.saved(conn=[dict(saved, scope=partial)])
-            self.assertEqual(report["rows"][0]["candidates"], [c["uid"], scoped["uid"]])
-            self.assertEqual(report["rows"][0]["status"], "ambiguous")
-            self.assertEqual(report["rows"][1]["status"], "unresolved_parent")
-        self.projection["conn"] = [c]
-        report = self.saved(conn=[dict(saved, scope={})])
-        self.assertEqual(report["rows"][0]["status"], "insufficient_scope_or_time")
-        report = self.saved(conn=[saved, dict(saved, uid="collision")])
-        self.assertEqual(report["counts"]["ambiguous"], 2)
-
-    def test_differences_missing_and_wrong_checksum_mode(self):
-        conn = read(LOGS / "conn.ndjson")
-        conn.pop("resp_pkts")
-        report = self.saved([dict(conn, orig_pkts=7)], [])
-        self.assertEqual(report["counts"], dict(disagreement=1, missing_saved=1))
-        diff = report["rows"][0]["differences"]
-        self.assertEqual([d["reason"] for d in diff], ["different_value", "missing_field"])
-        report = self.saved(modbus=[dict(read(LOGS / "modbus.ndjson"), trans_id=44)])
-        self.assertEqual(report["counts"]["missing_native"], 1)
-        changed = dict(
-            self.contract,
-            configuration=dict(self.contract["configuration"], checksum_mode="validate"),
-        )
-        with self.assertRaisesRegex(ValueError, "configuration"):
-            z.saved(LOGS, changed)
-        with self.assertRaisesRegex(ValueError, "unknown log field"):
-            self.saved([dict(conn, unknown=True)])
-        with patch.object(z, "MAX_ROWS", 1), self.assertRaisesRegex(ValueError, "input limit"):
-            z.saved(LOGS, self.contract)
-        with (
-            patch.object(z, "MAX_PAIRS", 0),
-            self.assertRaisesRegex(ValueError, "comparison limit"),
-        ):
-            self.saved()
-        with self.assertRaisesRegex(ValueError, "log digest"):
-            (self.folder / "conn.ndjson").write_bytes(b"")
-            z.saved(self.folder, self.contract)
-
-    def test_native_projection_links_and_cli(self):
-        ws = Workspace(self.folder, FIXTURE.parent, binary().parent)
-        ws.call("import", dict(path=FIXTURE.name, capture_point="local"))
-        pin = ws.call("refresh", {})["snapshot"]
-        pending = z.project(ws.repo, pin, self.contract)
-        self.assertEqual(pending["conn"][0]["registers"], "pending")
-        self.assertEqual(z.compare(pending, LOGS, self.contract)["counts"]["coverage_unknown"], 1)
-        ws.call("search-transactions", dict(snapshot=pin, mode="complete", include_quality=False))
-        with patch("socket.socket.connect", side_effect=AssertionError):
-            actual = z.project(ws.repo, pin, self.contract)
-        validate(actual)
-        (join,) = self.contract["joins"]
-        self.assertEqual([join["left"], join["right"]], ["conn.uid", "modbus.uid"])
-        (conn,) = actual["conn"]
-        (item,) = actual["modbus"]
-        self.assertEqual(item["uid"], conn["uid"])
-        self.assertNotEqual(item["uid"], read(LOGS / "conn.ndjson")["uid"])
-        self.assertEqual(item["function"], 23)
-        self.assertEqual(conn["community_id"], self.projection["conn"][0]["community_id"])
-        result = ws.call("open-job", dict(snapshot=pin, key=item["analysis_key"]))
-        self.assertIn(item["request_reference"], json.dumps(result["bundles"]))
-        cmd = [
-            sys.executable,
-            "-B",
-            "-m",
-            "tools.compare_zeek",
-            "--workspace",
-            str(self.folder),
-            "--snapshot",
-            pin,
-            "--saved",
-            str(LOGS),
+            for row in (report["modbus"] or dict(rows=[]))["rows"]
         ]
-        raw = subprocess.run(cmd, cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=15).stdout
-        self.assertEqual(json.loads(raw), z.compare(actual, LOGS, self.contract))
-        self.assertEqual(json.loads(raw)["counts"], dict(agreement=2))
+        return report, page, listed
 
-    def test_udp_and_bad_checksum_do_not_imply_missed_bytes(self):
-        a, b = bytes([192, 0, 2, 1]), bytes([192, 0, 2, 2])
-        datagram = bytearray(build.udp(b"test", a, b, 1000, 2000))
-        datagram[-1] ^= 1
-        frame = build.ethernet(build.ipv4(bytes(datagram), 17, a, b))
-        (self.folder / "bad.pcap").write_bytes(build.pcap([frame], lambda i: (10, 0)))
-        ws = Workspace(self.folder / "store", self.folder, binary().parent)
-        ws.call("import", dict(path="bad.pcap", capture_point="local"))
-        pin = ws.call("refresh", {})["snapshot"]
-        row = z.project(ws.repo, pin, self.contract)["conn"][0]
-        self.assertEqual(row["proto"], "udp")
-        self.assertNotIn("missed_bytes", row)
-        self.assertEqual(self.contract["fields"]["conn.missed_bytes"]["category"], "different")
+    def test_reads_writes_and_exceptions_agree_with_zeek(self):
+        plant = Plant().connect("a", port=41000).read("a", 1, 2).write("a", 5, 9)
+        plant.exchange("a", "0300ff0001", "8302").exchange("a", "0500ff0000", "0500ff0000")
+        site = Site(self, {("a.pcap", "tap"): plant.close("a")})
+        rows = [conn("C1", 41000, 0, "0.013", (8, 6))]
+        messages = [
+            *both("C1", 41000, 3, 1, READ),
+            *both("C1", 41000, 5, 2, WRITE),
+            modbus("C1", 41000, 7, 3, READ),
+            modbus(
+                "C1", 41000, 8, 3, READ + "_EXCEPTION", "RESP", exception="ILLEGAL_DATA_ADDRESS"
+            ),
+            *both("C1", 41000, 9, 4, "WRITE_SINGLE_COIL"),
+        ]
+        for table in (False, True):
+            report, page, listed = self.compared(site, rows, messages, table=table)
+            self.assertEqual(listed, [])
+            self.assertEqual(
+                report["modbus"]["counts"], dict(records=dict(matched=8), messages=dict(matched=8))
+            )
+            self.assertEqual([r["status"] for r in report["sessions"]], ["matched"])
+        self.assertIn("| modbus.log rows | matched | 8 |", page)
+        self.assertNotIn("to look at", page)
+
+    def test_each_wrong_value_of_a_message_is_named(self):
+        plant = Plant().connect("a", port=41000)
+        for _ in range(4):
+            plant.read("a")
+        site = Site(self, {("a.pcap", "tap"): plant.exchange("a", "0300ff0001", "8302")})
+        rows = [
+            both(
+                "C1",
+                41000,
+                3 + 2 * n,
+                n + 1,
+                READ,
+                exception="ILLEGAL_FUNCTION" if n == 4 else None,
+            )
+            for n in range(5)
+        ]
+        rows[0][0]["func"] = "READ_INPUT_REGISTERS"
+        rows[1][1]["unit"] = 9
+        rows[2][0]["ts"] = "1700000009.5"
+        rows[3][0]["func"] = READ + "_EXCEPTION"
+        rows[4][1]["func"] = READ + "_EXCEPTION"
+        report, page, listed = self.compared(site, [], sum(rows, []))
+        self.assertEqual(
+            sorted(listed),
+            [
+                # The local message which record 5 should have named.
+                ([], "only_here", []),
+                ([1], "different", ["function"]),
+                ([4], "different", ["unit_id"]),
+                ([5], "not_comparable", "time_mismatch"),
+                ([7], "different", ["exception"]),
+                ([10], "different", ["exception_code"]),
+            ],
+        )
+        self.assertIn("modbus.log record 4, session", page)
+        self.assertIn("unit_id 9 there, 1 here", page)
+
+    def test_a_message_is_paired_by_time_and_a_reused_transaction_id_is_not_guessed(self):
+        plant = Plant().connect("a", port=41000)
+        for at in (1, 2, 4.5):
+            plant.at(at).read("a", tid=7)
+        site = Site(self, {("a.pcap", "tap"): plant})
+        rows = [both("C1", 41000, at, 7, READ) for at in (1000, 2000, 4500)]
+        conns = [conn("C1", 41000, 0, "4.501", (6, 3))]
+        report, _, listed = self.compared(site, conns, sum(rows, []))
+        self.assertEqual((listed, report["modbus"]["counts"]["records"]), ([], dict(matched=6)))
+        # One missing row does not shift the others.
+        _, _, listed = self.compared(site, conns, rows[0] + rows[2])
+        self.assertEqual(listed, [([], "only_here", [])] * 2)
+        # Zeek logs a request in several segments when its last one arrives.
+        rows[1][0]["ts"] = rows[1][1]["ts"]
+        _, _, listed = self.compared(site, conns, sum(rows, []))
+        self.assertEqual(listed, [])
+        # Far from every local message with this ID, a row could be any of the two left.
+        rows[1][0]["ts"] = rows[1][1]["ts"] = "1700000003.9"
+        del rows[2][0]
+        _, _, listed = self.compared(site, conns, sum(rows, []))
+        self.assertEqual(
+            sorted(listed),
+            [
+                ([], "not_comparable", "transaction_id_reused"),
+                ([], "not_comparable", "transaction_id_reused"),
+                ([3], "not_comparable", "transaction_id_reused"),
+                ([4], "different", ["timestamp_ns"]),
+            ],
+        )
+
+    def test_rows_zeek_writes_twice_or_we_cannot_read_are_listed_with_their_reason(self):
+        plant = Plant().connect("a", port=41000).exchange("a", "0300ff0001", "8302")
+        site = Site(self, {("a.pcap", "tap"): plant})
+        name = READ + "_EXCEPTION"
+        rows = [
+            modbus("C1", 41000, 3, 1, READ),
+            modbus("C1", 41000, 4, 1, "unknown-131", "RESP"),
+            modbus("C1", 41000, 4, 1, name, "RESP", exception="ILLEGAL_DATA_ADDRESS"),
+            modbus("C1", 41000, 4, 1, "SOMETHING_NEW"),
+            {k: v for k, v in modbus("C1", 41000, 4, 1, READ).items() if k != "pdu_type"},
+            modbus("C1", 41000, 3, 9, READ),
+            modbus("C2", 41999, 3, 1, READ),
+            dict(modbus("C1", 41000, 3, 1, READ), uid=None),
+        ]
+        report, _, listed = self.compared(site, [conn("C1", 41000, 0, "0.004", (3, 2))], rows)
+        self.assertEqual(
+            sorted(listed),
+            [
+                ([2], "not_comparable", "repeated_row"),
+                ([4], "not_comparable", "unknown_name"),
+                ([5], "not_comparable", "missing_field"),
+                ([6], "only_in_zeek", []),
+                ([7], "only_in_zeek", "endpoints_not_found"),
+                ([8], "not_comparable", "missing_field"),
+            ],
+        )
+        counts = report["modbus"]["counts"]
+        self.assertEqual(sum(counts["records"].values()), len(rows))
+        self.assertEqual(counts["messages"], dict(matched=2))
+
+    def test_a_message_we_lost_is_not_called_missing_and_the_others_still_compare(self):
+        plant = Plant().connect("a", port=41000).read("a").read("a", lost=(0,))
+        plant.exchange("a", "0300ff0001", "8302").read("a")
+        site = Site(self, {("a.pcap", "tap"): plant})
+        rows = sum((both("C1", 41000, 3 + 2 * n, n + 1, READ) for n in range(4)), [])
+        rows[5].update(func=READ + "_EXCEPTION", exception="ILLEGAL_DATA_ADDRESS")
+        report, _, listed = self.compared(site, [conn("C1", 41000, 0, "0.010", (7, 5))], rows)
+        self.assertEqual(listed, [([3], "not_comparable", "missing_capture_bytes")])
+        counts = report["modbus"]["counts"]
+        self.assertEqual(counts["records"], dict(matched=7, not_comparable=1))
+
+    def test_a_session_we_did_not_read_as_modbus_makes_no_claim_about_its_messages(self):
+        # The engine takes this client port for DNP3 and decodes no Modbus.
+        site = Site(self, {("a.pcap", "tap"): Plant().connect("a", port=20000).read("a")})
+        _, _, listed = self.compared(site, [], both("C1", 20000, 3, 1, READ))
+        self.assertEqual({row[1:] for row in listed}, {("not_comparable", "no_modbus_decoded")})
+
+    def test_the_connection_row_settles_which_vlan_a_message_belongs_to(self):
+        plant = Plant()
+        for vlan, count in ((10, 1), (20, 2)):
+            plant.at(0).vlans = (vlan,)
+            plant.connect(vlan, port=41000)
+            for n in range(count):
+                plant.read(vlan, function=3 if vlan == 10 else 4, tid=n + 1)
+        plant.records.sort(key=lambda record: record[0])
+        site = Site(self, {("a.pcap", "tap"): plant})
+        conns = [
+            conn("C1", 41000, 0, "0.004", (3, 2), vlan=10),
+            conn("C2", 41000, 0, "0.006", (4, 3), vlan=20),
+        ]
+        rows = both("C2", 41000, 3, 1, "READ_INPUT_REGISTERS")
+        rows += both("C2", 41000, 5, 2, "READ_INPUT_REGISTERS") + both("C1", 41000, 3, 1, READ)
+        report, _, listed = self.compared(site, conns, rows)
+        self.assertEqual((listed, report["modbus"]["counts"]["records"]), ([], dict(matched=6)))
+        _, _, listed = self.compared(site, conns[:0], rows[:1])
+        self.assertIn(([1], "not_comparable", "several_sessions"), listed)
+
+    def test_what_the_logs_do_not_cover_is_not_called_missing(self):
+        plant = Plant().connect("a", port=41000).read("a").at(5).connect("b", port=41001).read("b")
+        plant.at(20).connect("c", port=41002).read("c")
+        site = Site(self, {("a.pcap", "tap"): plant})
+        rows = [conn("C1", 41000, 0, "0.004", (3, 2)), conn("C9", 41009, 6000, "0.5")]
+        report, page, listed = self.compared(site, rows, both("C1", 41000, 3, 1, READ))
+        self.assertEqual(
+            report["counts"],
+            dict(
+                records=dict(matched=1, only_in_zeek=1),
+                sessions=dict(matched=1, only_here=1, not_comparable=1),
+            ),
+        )
+        self.assertIn("| conn.log | not_comparable | outside_log_time | 1 |", page)
+        self.assertEqual(listed, [([], "not_comparable", "outside_log_time")] * 4)
+
+    def test_the_documented_example_and_its_pinned_report(self):
+        site = documented(self)
+        output = site.root / "zeek.json"
+        command = f"--workspace {site.root / 'workspace'} --capture-root {site.sources}"
+        command += f" --bin-dir {binary().parent} --snapshot {site.pin} --capture-point local"
+        command += f" --conn {LOGS / 'conn.log'} --modbus {LOGS / 'modbus.log'} --output {output}"
+        printed, failed = io.StringIO(), io.StringIO()
+        with redirect_stdout(printed), redirect_stderr(failed):
+            self.assertEqual(compare_zeek.main(command.split()), 0, failed.getvalue())
+        report = json.loads(output.read_bytes())
+        self.assertEqual(stable(report) + b"\n", SAMPLE.read_bytes())
+        self.assertEqual(printed.getvalue(), output.with_suffix(".md").read_text())
+        for line in ("| conn.log rows | matched | 4 |", "| modbus.log rows | only_in_zeek | 1 |"):
+            self.assertIn(line, printed.getvalue())
+        # Nothing is overwritten, and a workspace in use is left alone.
+        with redirect_stderr(failed):
+            self.assertEqual(compare_zeek.main(command.split()), 1)
+            self.assertIn("must name a new", failed.getvalue())
+            elsewhere = command.replace("--capture-point local", "--capture-point tap")
+            again = elsewhere.replace("zeek.json", "again.json").split()
+            self.assertEqual(compare_zeek.main(again), 1)
+            self.assertIn('no input has the capture point tap, only "local"', failed.getvalue())
+            (site.root / "workspace/.owner.lock").touch()
+            again = command.replace("zeek.json", "again.json").split()
+            self.assertEqual(compare_zeek.main(again), 1)
+        self.assertIn("in use", failed.getvalue())
+        self.assertFalse((site.root / "again.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -140,12 +140,9 @@ class WorkspaceHttpTests(unittest.TestCase):
         with patch.object(routes, "Workspace") as service:
             call = service.return_value.call
             call.return_value = {"sha256": "b" * 64}
-            for operation in ("correlate-sensors", "baseline-run", "import-observations"):
+            for operation in ("correlate-sensors", "baseline-run"):
                 self.ok(operation, {"snapshot": snapshot})
-                ceiling = 8 << 20
-                if operation == "import-observations":
-                    ceiling -= 1024
-                self.assertEqual(call.call_args.args[1]["limits"]["output_bytes"], ceiling)
+                self.assertEqual(call.call_args.args[1]["limits"]["output_bytes"], 8 << 20)
                 self.ok(operation, {"snapshot": snapshot, "limits": {"output_bytes": 11}})
                 self.assertEqual(call.call_args.args[1]["limits"]["output_bytes"], 11)
             self.refused("baseline-run", {"limits": {"output_bytes": False}})

@@ -123,7 +123,6 @@ def _rows(workspace, snapshot, inputs, query, limits):
     pin = digest(snapshot)
     kinds = set(query["kinds"])
     wanted = None if query["sessions"] is None else set(query["sessions"])
-    basis = dict(source="ledger", query_sha256=digest(query))
     structured = not query["fields"]
     seen = set()
 
@@ -168,7 +167,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
             if structured and (
                 "session" in kinds or ("coverage" in kinds and s["transport"] == "tcp")
             ):
-                token = link(workspace, pin, key, data, s, basis)
+                token = link(workspace, pin, key, data, s)
             add("session", key, s, link=token)
             if s["transport"] != "tcp" or not kinds.intersection({"transaction", "coverage"}):
                 continue
@@ -188,27 +187,21 @@ def _rows(workspace, snapshot, inputs, query, limits):
                     if not structured:
                         add("transaction", key, row)
                         continue
-                    tx = link(
-                        workspace,
-                        pin,
-                        key,
-                        data,
-                        s,
-                        basis,
-                        target="transaction",
-                        identifier=row["id"],
-                        manifest=manifest,
-                    )
-                    ref = link(
-                        workspace,
-                        pin,
-                        key,
-                        data,
-                        s,
-                        basis,
-                        target="reference",
-                        identifier=row["value_reference"],
-                        manifest=manifest,
+                    tx, ref = (
+                        link(
+                            workspace,
+                            pin,
+                            key,
+                            data,
+                            s,
+                            target=target,
+                            identifier=row[name],
+                            manifest=manifest,
+                        )
+                        for target, name in (
+                            ("transaction", "id"),
+                            ("reference", "value_reference"),
+                        )
                     )
                     add("transaction", key, row, link=tx, value_link=ref)
     need(wanted is None or seen == wanted, "sessions")

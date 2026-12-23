@@ -1,42 +1,568 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.arkime-comparison.v1",
+  "title": "One saved Arkime session list against the sessions of one snapshot",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "api_version", "settings", "measurements", "queries"],
+  "required": [
+    "schema",
+    "snapshot",
+    "capture_point",
+    "tolerance_ns",
+    "node",
+    "query",
+    "source",
+    "records_filtered",
+    "truncated",
+    "counts",
+    "sessions",
+    "modbus",
+    "packets"
+  ],
   "properties": {
-    "schema": {"const": "pcap-evidence.arkime-comparison.v1"},
-    "api_version": {"const": "7"},
-    "settings": {
-      "type": "object",
-      "required": ["tcpTimeout", "udpTimeout", "tcpSaveTimeout", "maxPackets", "freeSpaceG", "s3ExpireDays", "metadataOnly", "rules"]
+    "schema": {
+      "const": "pcap-evidence.arkime-comparison.v1"
     },
-    "measurements": {"type": ["object", "null"]},
-    "queries": {
-      "type": "array", "minItems": 1, "maxItems": 100,
-      "items": {
-        "type": "object",
-        "required": ["parameters", "capture_point", "native_window", "sessions"],
-        "additionalProperties": false,
-        "properties": {
-          "parameters": {"type": "object", "required": ["expression", "fields", "length", "bounding", "strictly"]},
-          "capture_point": {"type": "string", "minLength": 1},
-          "native_window": {"const": "overlap_half_open"},
-          "sessions": {"type": "array", "items": {
-            "type": "object",
-            "required": ["status"],
-            "properties": {
-              "status": {"enum": ["matched", "only_in_arkime", "only_here", "unresolved", "split", "merged", "range_semantics", "outside_window", "missing_time", "unresolved_relative_time", "check_bounding"]},
-              "candidates": {"type": "array", "items": {"type":"string","pattern":"^[0-9a-f]{64}$"}},
-              "packets": {
-                "type": "object",
-                "required": ["status"],
-                "properties": {"status": {"enum": ["matched", "matched_after_normalization", "different", "packets_unavailable", "failed_provenance"]}}
-              }
-            }
-          }}
+    "snapshot": {
+      "$ref": "#/$defs/hash"
+    },
+    "capture_point": {
+      "$ref": "#/$defs/text"
+    },
+    "tolerance_ns": {
+      "$ref": "#/$defs/count"
+    },
+    "node": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "query": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256",
+        "records"
+      ],
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/text"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        },
+        "records": {
+          "$ref": "#/$defs/count"
         }
       }
+    },
+    "records_filtered": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/count"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "records",
+        "sessions"
+      ],
+      "properties": {
+        "records": {
+          "$ref": "#/$defs/counts"
+        },
+        "sessions": {
+          "$ref": "#/$defs/counts"
+        }
+      }
+    },
+    "sessions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/row"
+      },
+      "description": "Every record and every local session at the capture point appears here."
+    },
+    "modbus": {
+      "$ref": "#/$defs/modbus"
+    },
+    "packets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/sample"
+      }
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "matched": {
+          "$ref": "#/$defs/position"
+        },
+        "different": {
+          "$ref": "#/$defs/position"
+        },
+        "partial": {
+          "$ref": "#/$defs/position"
+        },
+        "only_in_arkime": {
+          "$ref": "#/$defs/position"
+        },
+        "only_here": {
+          "$ref": "#/$defs/position"
+        },
+        "not_comparable": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    "difference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "external",
+        "local"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/text"
+        },
+        "external": {},
+        "local": {}
+      }
+    },
+    "external": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packets",
+        "first_timestamp_ns",
+        "last_timestamp_ns"
+      ],
+      "properties": {
+        "packets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_timestamp_ns": {
+          "$ref": "#/$defs/nanoseconds"
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "local": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packets",
+        "ambiguous_packets",
+        "first_timestamp_ns",
+        "last_timestamp_ns"
+      ],
+      "properties": {
+        "packets": {
+          "$ref": "#/$defs/count"
+        },
+        "ambiguous_packets": {
+          "$ref": "#/$defs/count"
+        },
+        "first_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "modbus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counts",
+        "rows"
+      ],
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/counts"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modbus_row"
+          }
+        }
+      },
+      "description": "Matched fields are counted and not listed."
+    },
+    "modbus_row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "records",
+        "sessions",
+        "status",
+        "reason",
+        "field",
+        "differences"
+      ],
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/position"
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input",
+              "session"
+            ],
+            "properties": {
+              "input": {
+                "$ref": "#/$defs/hash"
+              },
+              "session": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        },
+        "status": {
+          "enum": [
+            "different",
+            "not_comparable"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        }
+      }
+    },
+    "nanoseconds": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "reason": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "records",
+        "sessions",
+        "status",
+        "reason",
+        "field",
+        "differences",
+        "ids",
+        "external",
+        "local"
+      ],
+      "properties": {
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/position"
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input",
+              "session"
+            ],
+            "properties": {
+              "input": {
+                "$ref": "#/$defs/hash"
+              },
+              "session": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        },
+        "status": {
+          "enum": [
+            "matched",
+            "different",
+            "partial",
+            "only_in_arkime",
+            "only_here",
+            "not_comparable"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "external": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/external"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/local"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "sample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "file",
+        "records",
+        "sessions",
+        "status",
+        "reason",
+        "field",
+        "differences"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/text"
+        },
+        "file": {
+          "$ref": "#/$defs/text"
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/position"
+          }
+        },
+        "sessions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "input",
+              "session"
+            ],
+            "properties": {
+              "input": {
+                "$ref": "#/$defs/hash"
+              },
+              "session": {
+                "$ref": "#/$defs/hash"
+              }
+            }
+          }
+        },
+        "status": {
+          "enum": [
+            "matched",
+            "matched_after_normalization",
+            "contained",
+            "different",
+            "not_comparable"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "type": "null"
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "local_packets": {
+          "$ref": "#/$defs/count"
+        },
+        "arkime_packets": {
+          "$ref": "#/$defs/count"
+        },
+        "clock_seconds": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(/[1-9][0-9]*)?$"
+        },
+        "unequal": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "packet_sha256",
+              "original_length",
+              "timestamp_ns",
+              "local",
+              "arkime"
+            ],
+            "properties": {
+              "packet_sha256": {
+                "$ref": "#/$defs/hash"
+              },
+              "original_length": {
+                "$ref": "#/$defs/count"
+              },
+              "timestamp_ns": {
+                "$ref": "#/$defs/nanoseconds"
+              },
+              "local": {
+                "$ref": "#/$defs/count"
+              },
+              "arkime": {
+                "$ref": "#/$defs/count"
+              }
+            }
+          },
+          "description": "At most the first 20 packets whose counts are unequal."
+        }
+      }
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
     }
   }
 }

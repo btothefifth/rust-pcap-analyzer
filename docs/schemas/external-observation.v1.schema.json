@@ -1,330 +1,585 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.external-observation.v1",
+  "title": "Saved Zeek or Arkime records matched to the sessions of one snapshot",
   "type": "object",
+  "additionalProperties": false,
   "required": [
     "schema",
-    "origin",
     "snapshot",
-    "fields",
-    "candidates",
-    "unscoped_suggestions",
-    "excluded",
-    "status",
-    "reason",
-    "claim",
-    "basis"
+    "source",
+    "capture_point",
+    "node",
+    "tolerance_ns",
+    "counts",
+    "records",
+    "observations",
+    "next_offset",
+    "sha256"
   ],
   "properties": {
     "schema": {
       "const": "pcap-evidence.external-observation.v1"
     },
-    "origin": {
+    "snapshot": {
+      "$ref": "#/$defs/hash"
+    },
+    "source": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
-        "sha256",
         "system",
-        "version",
-        "log",
-        "position"
+        "path",
+        "sha256"
       ],
       "properties": {
-        "sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
         "system": {
-          "type": "string"
+          "enum": [
+            "zeek",
+            "arkime"
+          ]
         },
-        "version": {
-          "type": "string"
+        "path": {
+          "$ref": "#/$defs/text"
         },
-        "log": {
-          "type": "string"
+        "sha256": {
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "capture_point": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/point"
         },
-        "position": {
-          "type": "integer",
-          "minimum": 1
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "node": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tolerance_ns": {
+      "$ref": "#/$defs/count"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "matched": {
+          "$ref": "#/$defs/position"
+        },
+        "different": {
+          "$ref": "#/$defs/position"
+        },
+        "not_found": {
+          "$ref": "#/$defs/position"
+        },
+        "not_comparable": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    "records": {
+      "$ref": "#/$defs/count"
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/observation"
+      }
+    },
+    "next_offset": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/position"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sha256": {
+      "$ref": "#/$defs/hash"
+    },
+    "file": {
+      "$ref": "#/$defs/text"
+    }
+  },
+  "description": "One page of a saved import. The saved file has the header on its first line and one observation on each line after it.",
+  "$defs": {
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session",
+        "input",
+        "capture_point",
+        "scope",
+        "packets",
+        "first_timestamp_ns",
+        "last_timestamp_ns",
+        "link"
+      ],
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/hash"
+        },
+        "input": {
+          "$ref": "#/$defs/hash"
+        },
+        "capture_point": {
+          "$ref": "#/$defs/point"
+        },
+        "scope": {
+          "type": "object"
+        },
+        "packets": {
+          "$ref": "#/$defs/count"
+        },
+        "first_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "link": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "schema",
+                "id"
+              ],
+              "properties": {
+                "schema": {
+                  "const": "pcap-evidence.evidence-link.v1"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "transport",
+        "endpoints",
+        "vlans",
+        "first_timestamp_ns",
+        "last_timestamp_ns",
+        "precision_ns",
+        "end_may_be_early",
+        "packets",
+        "packet_count"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "session",
+            "event"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/text"
+        },
+        "node": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "root": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transport": {
+          "enum": [
+            "tcp",
+            "udp",
+            null
+          ]
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "address",
+              "port"
+            ],
+            "properties": {
+              "address": {
+                "$ref": "#/$defs/text"
+              },
+              "port": {
+                "$ref": "#/$defs/port"
+              }
+            }
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "vlans": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4095
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_timestamp_ns": {
+          "$ref": "#/$defs/nanoseconds"
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "precision_ns": {
+          "$ref": "#/$defs/position"
+        },
+        "end_may_be_early": {
+          "type": "boolean"
+        },
+        "packets": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/count"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "packet_count": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
-      "additionalProperties": false
+      "description": "What the record says, in local terms. Null means that it does not say."
     },
-    "snapshot": {
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "difference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "external",
+        "local"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/text"
+        },
+        "external": {},
+        "local": {}
+      }
+    },
+    "external": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packets",
+        "first_timestamp_ns",
+        "last_timestamp_ns"
+      ],
+      "properties": {
+        "packets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "first_timestamp_ns": {
+          "$ref": "#/$defs/nanoseconds"
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "hash": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
-    "fields": {
+    "local": {
       "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "required": [
-          "status",
-          "value"
-        ],
-        "properties": {
-          "status": {
-            "enum": [
-              "mapped",
-              "unmapped",
-              "unsupported"
-            ]
-          },
-          "value": {}
+      "additionalProperties": false,
+      "required": [
+        "packets",
+        "ambiguous_packets",
+        "first_timestamp_ns",
+        "last_timestamp_ns"
+      ],
+      "properties": {
+        "packets": {
+          "$ref": "#/$defs/count"
         },
-        "additionalProperties": false
+        "ambiguous_packets": {
+          "$ref": "#/$defs/count"
+        },
+        "first_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "last_timestamp_ns": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nanoseconds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
       }
     },
-    "candidates": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "session",
-          "input",
-          "capture_point",
-          "scope",
-          "first_timestamp_ns",
-          "last_timestamp_ns",
-          "time",
-          "packets",
-          "count",
-          "link"
-        ],
-        "properties": {
-          "session": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "input": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "capture_point": {
-            "type": [
-              "object",
-              "string"
-            ]
-          },
-          "scope": {
-            "type": "object"
-          },
-          "first_timestamp_ns": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "last_timestamp_ns": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "time": {
-            "enum": [
-              "overlap",
-              "time_unresolved"
-            ]
-          },
-          "packets": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "count": {
-            "enum": [
-              "not_stated",
-              "count_differs",
-              "same_count"
-            ]
-          },
-          "link": {
-            "type": "object",
-            "required": [
-              "schema",
-              "id"
-            ],
-            "properties": {
-              "schema": {
-                "const": "pcap-evidence.evidence-link.v1"
-              },
-              "id": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{64}$"
-              }
+    "nanoseconds": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "position",
+        "record",
+        "used_fields",
+        "claim",
+        "field",
+        "status",
+        "reason",
+        "external",
+        "local",
+        "differences",
+        "session_count",
+        "candidates",
+        "group",
+        "group_records"
+      ],
+      "properties": {
+        "position": {
+          "$ref": "#/$defs/position"
+        },
+        "record": {
+          "description": "The record as read. Decimal numbers are kept as text."
+        },
+        "used_fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/text"
+          }
+        },
+        "claim": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/claim"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "field": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "enum": [
+            "matched",
+            "different",
+            "not_found",
+            "not_comparable"
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "external": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/external"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "local": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/local"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "session_count": {
+          "$ref": "#/$defs/count"
+        },
+        "candidates": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        },
+        "group": {
+          "$ref": "#/$defs/position",
+          "description": "Position of the first record in the group which describes the same sessions."
+        },
+        "group_records": {
+          "$ref": "#/$defs/position"
+        }
+      }
+    },
+    "point": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/text"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "store",
+            "key",
+            "version"
+          ],
+          "properties": {
+            "store": {
+              "$ref": "#/$defs/text"
+            },
+            "key": {
+              "$ref": "#/$defs/text"
+            },
+            "version": {
+              "$ref": "#/$defs/text"
             }
           }
-        },
-        "additionalProperties": false
-      },
-      "maxItems": 256
-    },
-    "unscoped_suggestions": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "session",
-          "input",
-          "capture_point",
-          "scope",
-          "first_timestamp_ns",
-          "last_timestamp_ns",
-          "time",
-          "packets",
-          "count"
-        ],
-        "properties": {
-          "session": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "input": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
-          },
-          "capture_point": {
-            "type": [
-              "object",
-              "string"
-            ]
-          },
-          "scope": {
-            "type": "object"
-          },
-          "first_timestamp_ns": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "last_timestamp_ns": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "time": {
-            "enum": [
-              "overlap",
-              "time_unresolved"
-            ]
-          },
-          "packets": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "count": {
-            "enum": [
-              "not_stated",
-              "count_differs",
-              "same_count"
-            ]
-          }
-        },
-        "additionalProperties": false
-      },
-      "maxItems": 256
-    },
-    "excluded": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "integer",
-        "minimum": 0
-      }
-    },
-    "status": {
-      "enum": [
-        "unsupported",
-        "no_candidate",
-        "linked",
-        "ambiguous"
+        }
       ]
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "position": {
+      "type": "integer",
+      "minimum": 1
     },
     "reason": {
-      "type": [
-        "string",
-        "null"
-      ]
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
     },
-    "claim": {
-      "const": "external"
-    },
-    "basis": {
-      "type": [
-        "object",
-        "null"
-      ]
+    "text": {
+      "type": "string",
+      "minLength": 1
     }
-  },
-  "additionalProperties": false,
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "unsupported"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "candidates": {
-            "minItems": 0,
-            "maxItems": 0
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "no_candidate"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "candidates": {
-            "minItems": 0,
-            "maxItems": 0
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "linked"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "candidates": {
-            "minItems": 1,
-            "maxItems": 1
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "status": {
-            "const": "ambiguous"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "candidates": {
-            "minItems": 2,
-            "maxItems": 256
-          }
-        }
-      }
-    }
-  ]
+  }
 }

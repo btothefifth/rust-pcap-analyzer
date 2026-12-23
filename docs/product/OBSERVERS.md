@@ -18,8 +18,8 @@ One mixed file contributes 13,152 packets. The sample represents specific
 protocols and boundary cases. It cannot establish a site's traffic mix,
 capture loss, Viewer search latency, packet retrieval cost or sustained rate.
 Keep the [Arkime deployment decision](ARKIME.md#deployment-decision) open.
-The [enriched Zeek contract](ZEEK.md) also needs the operator's scripts,
-scope fields and policy. Stock logs lack some of those fields.
+A [comparison with Zeek logs](ZEEK.md) also needs the operator's scripts and
+policy. Stock logs carry VLANs only when a policy script adds them.
 
 Within **each file**, group by IP protocol and unordered address/port
 endpoints. In the CSV, `keys` counts those groups. `counts` counts groups
@@ -220,8 +220,8 @@ counts. For this Arkime version take each `sessions3[].body` and its
 `--tests` is version-specific. [Dry run](https://arkime.com/settings)
 bypasses database publication. Read Zeek `conn.log` and `modbus.log`
 as JSON lines. Repeat Zeek in a separate directory without `-C` to
-check policy sensitivity. Keep the saved-query and enriched-log
-comparators separate from this offline count audit.
+check policy sensitivity. The [Arkime](ARKIME.md) and [Zeek](ZEEK.md)
+comparisons match single sessions and are separate from this offline count audit.
 
 ## Capture architecture
 
