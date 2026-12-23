@@ -72,12 +72,29 @@ def take(root):
 
 
 @contextmanager
-def ownership(root):
-    path = take(root)
+def _uninterrupted():
+    """Let a request to stop wait until the end of this block."""
+    if os.name != "posix":
+        yield
+        return
+    stops = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
     try:
         yield
     finally:
-        path.unlink()
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+@contextmanager
+def ownership(root):
+    path = None
+    try:
+        with _uninterrupted():
+            path = take(root)
+        yield
+    finally:
+        if path is not None:
+            path.unlink()
 
 
 def interruptible():

@@ -12,10 +12,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import demo, qualify
-from tools.desktop import backup
+from tools.desktop import backup, storage
 from tools.desktop.investigation import integrity, retention
 from tools.desktop.investigation.common import Problem
-from tools.desktop.storage import OWNER, WorkspaceBusy, ownership
+from tools.desktop.storage import OWNER, WorkspaceBusy, ownership, take
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.native import binary
@@ -141,6 +141,8 @@ class Backup(unittest.TestCase):
         self.assertTrue(marker.exists())
         marker.unlink()
         for number in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) == signal.SIG_IGN:
+                continue  # nohup started these tests, and a backup keeps it ignored.
             child = subprocess.Popen(
                 self.command(self.source, self.copy), stderr=subprocess.PIPE, cwd=ROOT
             )
@@ -152,6 +154,17 @@ class Backup(unittest.TestCase):
             self.assertEqual((child.returncode, b"interrupted" in error), (1, True), error)
             self.assertFalse(marker.exists())
             self.assertFalse((self.copy / "investigation/current").exists())
+
+    def test_a_stop_request_while_taking_the_workspace_releases_it(self):
+        def interrupted(root):
+            path = take(root)
+            signal.raise_signal(signal.SIGINT)
+            return path
+
+        with patch.object(storage, "take", interrupted), self.assertRaises(KeyboardInterrupt):
+            with ownership(self.root):
+                self.fail("the request to stop was lost")
+        self.assertFalse((self.root / OWNER).exists())
 
 
 if __name__ == "__main__":
