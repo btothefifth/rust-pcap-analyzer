@@ -82,7 +82,8 @@ lists all others.
 - `unknown_name` means that the function or exception name is not in Zeek's own
   table for version 7.0.
 - `no_modbus_decoded` means that the session holds no message we could read as
-  Modbus. Other reasons for a whole session come from its replay, such as
+  Modbus. `protocol_ambiguous` means that it could also be another protocol by
+  its ports. Other reasons for a whole session come from its replay, such as
   `limit_exceeded` or `workspace_disk_budget`.
 - Older Zeek versions write no `tid`, `unit` or `pdu_type`. Their rows give
   `missing_field`.

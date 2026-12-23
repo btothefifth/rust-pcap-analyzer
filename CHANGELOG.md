@@ -45,6 +45,8 @@
   [Arkime](docs/product/ARKIME.md) and [Zeek](docs/product/ZEEK.md) use the same
   matching, cover Modbus fields and messages, and account for the query window
   or the log's time. Earlier imported observations must be imported again.
+- A Modbus connection whose client happens to use the DNP3 or IEC 104 port is
+  decoded. A search that cannot decide between protocols is now incomplete.
 - An exception response keeps its code for every Modbus function. Before, a
   refused diagnostic or vendor function had no exception and no outcome.
 - A damaged migrated copy is quarantined under its own identity. Migrating to

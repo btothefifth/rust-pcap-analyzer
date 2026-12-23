@@ -332,7 +332,13 @@ def _build(result, entry, services_only):
         analysis_key=result["key"],
     )
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
-    rows, exchanges, maps, regions, units = [], [], [], {}, {}
+    rows, exchanges, maps, units = [], [], [], {}
+    # The engine decodes nothing when a connection could be two protocols.
+    regions = {
+        ("flow", app["flow"]): "protocol_ambiguous"
+        for app in analysis["applications"]
+        if app["protocol"] == "ambiguous"
+    }
     remaining = MAX_REPLAY
 
     def charge(item, artifact):

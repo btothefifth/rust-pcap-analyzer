@@ -328,6 +328,7 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         _requests(projection, pin, name, point)
         _readings(projection, pin, name, row, point)
         _unreadable(result, row, point)
-        if "message_role_unknown" in projection["undecoded"]:
-            _skip(point, name, row["identity"], row, "message_role_unknown")
+        for reason in ("message_role_unknown", "protocol_ambiguous"):
+            if reason in projection["undecoded"]:
+                _skip(point, name, row["identity"], row, reason)
     return point

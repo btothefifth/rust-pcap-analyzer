@@ -181,10 +181,20 @@ class Zeek(unittest.TestCase):
         self.assertEqual(counts["records"], dict(matched=7, not_comparable=1))
 
     def test_a_session_we_did_not_read_as_modbus_makes_no_claim_about_its_messages(self):
-        # The engine takes this client port for DNP3 and decodes no Modbus.
-        site = Site(self, {("a.pcap", "tap"): Plant().connect("a", port=20000).read("a")})
-        _, _, listed = self.compared(site, [], both("C1", 20000, 3, 1, READ))
-        self.assertEqual({row[1:] for row in listed}, {("not_comparable", "no_modbus_decoded")})
+        # Port 20000 is set for DNP3 and 5020 for nothing. The other one carries no data here.
+        unclear = Plant().connect("a", port=20000, service=5020).read("a")
+        silent = Plant().connect("a", port=20000).close("a")
+        for plant, service, reason in (
+            (unclear, 5020, "protocol_ambiguous"),
+            (silent, 502, "no_modbus_decoded"),
+        ):
+            site = Site(self, {("a.pcap", "tap"): plant})
+            rows = both("C1", 20000, 3, 1, READ)
+            _, _, listed = self.compared(
+                site, [], [dict(r, **{"id.resp_p": service}) for r in rows]
+            )
+            with self.subTest(reason=reason):
+                self.assertEqual({row[1:] for row in listed}, {("not_comparable", reason)})
 
     def test_the_connection_row_settles_which_vlan_a_message_belongs_to(self):
         plant = Plant()

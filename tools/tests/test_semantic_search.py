@@ -279,6 +279,19 @@ class SemanticSearch(unittest.TestCase):
         self.assertEqual((result["coverage"], result["rows"]), ("incomplete", []))
         self.assertEqual([s["reason"] for s in result["sessions"]], ["replay_limit"])
 
+    def test_another_protocols_port_does_not_hide_a_connection(self):
+        """Port 20000 is configured for DNP3 and 5020 for nothing."""
+        for service, coverage, reasons in (
+            (502, "complete", []),
+            (5020, "incomplete", ["protocol_ambiguous"]),
+        ):
+            plant = Plant().connect("poll", port=20000, service=service).read("poll", 100, 7)
+            found = Site(self, {("poll.pcap", "local"): plant}).search()
+            with self.subTest(service=service):
+                self.assertEqual(found["coverage"], coverage)
+                self.assertEqual(found["sessions"][0]["undecoded"], reasons)
+                self.assertEqual([r["value"] for r in found["rows"]], [] if reasons else [7])
+
     def test_result_contract(self):
         from tools.schemas import Validator
 

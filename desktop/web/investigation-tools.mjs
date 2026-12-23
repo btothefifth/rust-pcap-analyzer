@@ -34,6 +34,10 @@ function taskJSON(field, fallback) {
 }
 
 /** An input imported without a name has its stored object as its capture point. */
+// Only a name given at import can be stated in a comparison.
+const withNames = inputs => inputs.filter(row => typeof row.capture_point === 'string');
+const namingHint = (all, named) => named.length === all.length ? []
+  : [taskHint((all.length - named.length) + ' without a capture point name cannot be compared. Give the name at import.')];
 const pointName = point => typeof point === 'string' ? point : 'Unnamed · ' + point.key;
 
 export function taskPanel({current, request, openSession}, id, name, build) {
@@ -178,7 +182,8 @@ function sensorInputs(data) {
 
 export function sensorPanel(context) {
   return taskPanel(context, 'ws-sensors', 'Compare capture points', task => {
-    const {snapshot, inputs, form, output, send, action, session} = task;
+    const {snapshot, form, output, send, action, session} = task;
+    const inputs = withNames(task.inputs);
     const points = inputs.map(row => [row.input, row.capture_point + ' · ' + row.input.slice(0, 10)]);
     const a = taskInput('Reference point', {choices: points});
     const b = taskInput('Comparison point', {choices: points});
@@ -305,6 +310,7 @@ export function sensorPanel(context) {
         el('span', {}, `${row.capture_points.join(' / ')} · ${row.profile.basis} · ${counted(row.statuses)}`))));
     }
     form.append(taskHint('Compare what named inputs recorded. Without a clock model for each point, timing stays unknown.'),
+      ...namingHint(task.inputs, inputs),
       taskGrid(a.label, b.label, basis.label, window.label), taskGrid(ends.label, from.label, until.label),
       clocks.label, taskLine(action('Fill in a clock template', template), action('Compare points', () => compare(), true)),
       taskGrid(version.label), taskLine(
@@ -528,7 +534,8 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
 
 export function baselinePanel(context) {
   return taskPanel(context, 'ws-baselines', 'Compare Modbus behavior', task => {
-    const {snapshot, inputs, form, output, send, action} = task;
+    const {snapshot, form, output, send, action} = task;
+    const inputs = withNames(task.inputs);
     const points = [...new Set(inputs.map(row => row.capture_point))];
     const point = taskInput('Capture point', {choices: points.map(name => [name, name])});
     const windows = ['Baseline start', 'Baseline end', 'Comparison start', 'Comparison end'].map(name =>
@@ -585,6 +592,7 @@ export function baselinePanel(context) {
         }));
     }
     form.append(taskHint('Compare two times at one capture point. Checks for new clients, new functions, more than twice the earlier peak of writes, and values outside their earlier range.'),
+      ...namingHint(task.inputs, inputs),
       taskGrid(point.label, ...windows.map(field => field.label), width.label, minimum.label),
       el('details', {}, el('summary', {}, 'Custom rules'), custom.label),
       taskLine(action('Run baseline', async () => display(await send('baseline-run', {snapshot, rules: rules()})), true)),

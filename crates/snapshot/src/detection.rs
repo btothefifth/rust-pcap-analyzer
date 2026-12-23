@@ -78,13 +78,15 @@ pub fn classify(
         .collect();
     // A configured port is a hint, not a forced answer. If it conflicts with a
     // content match, retain both interpretations so the caller can report an
-    // explicit ambiguity instead of silently trusting either source.
+    // explicit ambiguity instead of silently trusting either source. A client
+    // can happen to use another protocol's port. That is no conflict when the
+    // content matches and is also on its own port.
     let any_content = content.contains(&true);
-    let conflicting_hint =
-        (0..entries.len()).any(|c| content[c] && (0..entries.len()).any(|h| h != c && hinted[h]));
+    let confirmed = (0..entries.len()).any(|i| content[i] && hinted[i]);
     let selected: Vec<usize> = (0..entries.len())
-        .filter(|&index| content[index] || hinted[index])
+        .filter(|&index| content[index] || hinted[index] && !confirmed)
         .collect();
+    let conflicting_hint = any_content && selected.iter().any(|&index| !content[index]);
     let basis = if any_content {
         if conflicting_hint {
             "content_and_configured_port_hint"

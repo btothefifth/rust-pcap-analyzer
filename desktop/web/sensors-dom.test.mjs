@@ -133,3 +133,14 @@ if (process.argv[2] === 'workspace') {
   // The test runner reports on standard output.
   console.error(JSON.stringify(sent));
 }
+
+test('inputs without a point name are counted and not offered', async () => {
+  const data = JSON.parse(readFileSync(new URL(SAMPLE, import.meta.url)));
+  const unnamed = {input: 'c'.repeat(64), capture_point: {key: 'unnamed', version: '1'}};
+  const ui = await sensorsUI(data.snapshot, [unnamed, ...sampleInputs(data)], () => data);
+  assert.match(ui.text(), /1 without a capture point name cannot be compared/);
+  assert.doesNotMatch(ui.text(), /object Object/);
+  await ui.click('Compare points');
+  const [, request] = ui.sent.find(([, args]) => args.profile);
+  assert.deepEqual(plain(request.profile.inputs), sampleInputs(data).map(row => row.input));
+});
