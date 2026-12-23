@@ -138,11 +138,14 @@ class Arkime(unittest.TestCase):
                 (2, None, None),
                 (3, "missing_field", "source.ip"),
                 (4, "unsupported_transport", "ipProtocol"),
-                (5, "bad_time", "lastPacket"),
+                (5, None, None),
                 (6, "not_an_object", None),
                 (7, None, None),
             ],
         )
+        # In a capture out of order, the last packet read can be older than the first.
+        turned = found[4]["claim"]
+        self.assertLess(int(turned["first_timestamp_ns"]), int(turned["last_timestamp_ns"]))
         # A count Arkime did not load is not a count.
         self.assertIsNone(found[-1]["claim"]["packet_count"])
 

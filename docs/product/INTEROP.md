@@ -63,7 +63,9 @@ exports**. See [the desktop guide](INVESTIGATOR.md#compare-observations-in-the-d
 | `arkime` | A saved reply of `/api/sessions`, or the list in its `data` | With or without `flatten=1`. Ask for the fields in [the Arkime guide](ARKIME.md#save-the-session-list). |
 
 Decompress a rotated Zeek log first. The readers follow Zeek 7.0 and Arkime 7
-as their sources write these files. They were not run against a live
+as their sources write these files. They were checked against the expected
+output in the test suites of [Zeek](ZEEK.md#checked-against-zeeks-own-tests) and
+[Arkime](ARKIME.md#checked-against-arkimes-own-tests), and not against a live
 installation of either.
 
 The request takes `snapshot`, `path`, `system` and these options.
@@ -83,24 +85,29 @@ A record and a session belong together when all of these hold.
 - The transport is the same: TCP or UDP.
 - Both endpoints are the same, in either direction.
 - The VLAN tags are the same set, in any order. A record that names no VLAN is
-  not restricted. VLAN 0 is ignored.
+  not restricted. VLAN 0 is ignored. Arkime makes one session of all packets
+  between two endpoints and lists every tag it saw, so its record can also
+  cover several local sessions which have these tags together.
 - Their times overlap. Zeek times are read to one microsecond, whatever their
   number of digits. Arkime times are read to one millisecond.
 
 Packet counts and the first and last packet times then decide between `matched`
 and `different`. Both sides are kept in the result.
 
-- Several records can describe one session, as Arkime's linked segments do.
-  One record can describe several sessions. Either way they must follow each
-  other in time, and their totals are compared. `group` and `group_records`
-  show which records were taken together.
+- Several records can describe one session, and one record several sessions.
+  Either way they must follow each other in time, and their totals are
+  compared. Arkime's linked segments all repeat the time of the first packet,
+  so their shared `rootId` joins them. `group` and `group_records` show which
+  records were taken together.
 - When several sessions fit, one whose count and both times agree exactly is
   chosen. Otherwise nothing is chosen.
 - Zeek leaves the closing packets of a TCP connection out of its duration. An
   earlier end with equal packet counts is not a difference.
 - Packets that can belong to two local sessions, as after a quick reuse of a
-  port, are counted as `ambiguous_packets`. A count is a difference only when
-  no share of them explains it.
+  port, are counted as `ambiguous_packets`. So are packets between the same
+  endpoints that fit no local session: they came after the connection closed,
+  or their sequence number is far from its own. A count is a difference only
+  when no share of them explains it.
 
 Community ID, interfaces, tunnels, `history`, `conn_state` and `missed_bytes`
 are kept with the record and not compared.

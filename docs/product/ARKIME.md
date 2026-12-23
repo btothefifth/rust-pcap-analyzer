@@ -124,10 +124,29 @@ with a reason. The rest of the report is not affected.
   transactions take about 6 seconds and 50 MB. Raise `--disk-bytes` above its
   default of 1 GiB for long captures.
 
+## Checked against Arkime's own tests
+
+Arkime's test suite holds 198 captures with the session documents it expects.
+Of their 730 TCP and UDP sessions, 695 matched. In the one capture with Modbus,
+every field that both sides state matched. The other 35 are these.
+
+- Arkime opens GTP, Geneve and other tunnels that are one outer session here.
+  Its inner sessions are then `only_in_arkime` and the outer one `only_here`.
+  When both open a tunnel, the counts can differ.
+- Arkime counts one packet for a reassembled IP datagram. Here each fragment
+  counts.
+- Arkime joins DHCP packets by their transaction, whatever their addresses.
+- Arkime can turn a session around when the capture starts with an answer. A
+  single packet is then counted for the other side.
+- `several_sessions` or `outside_local_traffic`: overlapping connections with
+  the same endpoints, and link types or tunnels not read here.
+
+These captures and documents are not part of this repository. Arkime itself was
+not run.
+
 ## Deployment decision
 
-This is left for the owner. Only synthetic lists in the format of Arkime 7 were
-tested, and never against a running Arkime.
+This is left for the owner.
 
 - Which dashboard queries must give the same answer, and a run of each.
 - An explanation for every difference those runs report.

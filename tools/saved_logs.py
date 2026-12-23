@@ -171,6 +171,7 @@ def _zeek_claim(row):
         precision_ns=precision,
         # Zeek leaves a TCP connection's closing packets out of its duration.
         end_may_be_early=summary and transport == "tcp",
+        vlans_merged=False,
         packets=None if packets is None or None in packets else packets,
         packet_count=None if packets is None or None in packets else sum(packets),
     )
@@ -185,8 +186,8 @@ def _arkime_claim(row):
         raise Unreadable("unsupported_transport", "ipProtocol")
     endpoints = [row.endpoint(f"{side}.ip", f"{side}.port") for side in ("source", "destination")]
     first, last = (row.number(name, 2**43) for name in ("firstPacket", "lastPacket"))
-    if first > last:
-        raise Unreadable("bad_time", "lastPacket")
+    # The last packet Arkime read can be older than the first, when a capture is out of order.
+    first, last = sorted((first, last))
     packets = [row.count("source.packets"), row.count("destination.packets")]
     total = row.count("network.packets")
     if None in packets:
@@ -205,6 +206,8 @@ def _arkime_claim(row):
         last_timestamp_ns=str(last * MILLISECOND),
         precision_ns=MILLISECOND,
         end_may_be_early=False,
+        # Arkime makes one session of all packets between two endpoints, whatever their VLANs.
+        vlans_merged=True,
         packets=packets,
         packet_count=total,
     )

@@ -108,6 +108,7 @@ class Outer(NamedTuple):
     fragment: bool
     source: bytes
     destination: bytes
+    vlans: tuple
 
 
 class Segment(NamedTuple):
@@ -125,12 +126,14 @@ def _verify(ok):
 
 def _outer(packet):
     raw = packet.data
+    vlans = []
     pos = LINK_HEADER.get(packet.link)
     if pos is None:
         return None
     if packet.link in (1, 113, 276):
         kind = raw[:2] if packet.link == 276 else raw[pos - 2 : pos]
         while kind in (b"\x81\x00", b"\x88\xa8", b"\x91\x00"):
+            vlans.append(int.from_bytes(raw[pos : pos + 2], "big") & 4095)
             pos += 4
             kind = raw[pos - 2 : pos]
         if kind not in (b"\x08\x00", b"\x86\xdd"):
@@ -139,10 +142,10 @@ def _outer(packet):
     if len(ip) >= 20 and ip[0] >> 4 == 4:
         fragment = bool(int.from_bytes(ip[6:8], "big") & 0xBFFF)
         end = int.from_bytes(ip[2:4], "big")
-        return Outer(ip, 4 * (ip[0] & 15), end, ip[9], fragment, ip[12:16], ip[16:20])
+        return Outer(ip, 4 * (ip[0] & 15), end, ip[9], fragment, ip[12:16], ip[16:20], tuple(vlans))
     if len(ip) >= 40 and ip[0] >> 4 == 6:
         end = 40 + int.from_bytes(ip[4:6], "big")
-        return Outer(ip, 40, end, ip[6], False, ip[8:24], ip[24:40])
+        return Outer(ip, 40, end, ip[6], False, ip[8:24], ip[24:40], tuple(vlans))
     return None
 
 

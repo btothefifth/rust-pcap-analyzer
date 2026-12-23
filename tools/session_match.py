@@ -1,21 +1,29 @@
 """Match what another tool recorded to local sessions.
 
-A pair shares its transport, both endpoints in either order, the set of VLANs when the record states
-one, and some time. Packet counts and first and last packet times then decide `matched` or
+A pair shares its transport, both endpoints in either order, the VLANs when the record states them,
+and some time. Packet counts and first and last packet times then decide `matched` or
 `different`. Several records can describe one session, and one record several sessions, when they
 follow each other in time. Anything less certain is `not_comparable` with its reason.
 """
 
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from ipaddress import ip_address
 from itertools import accumulate, pairwise
 
-from tools.desktop.investigation import semantic_search
-from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.investigation import quality_frames, semantic_search, sensor_observations
+from tools.desktop.investigation.common import MAX_BYTES, Problem, canonical
+from tools.evidence.containers import Reader, unix_ns
 
 PAIRS = 500_000
+# The index puts these packets in no session: their connection had closed, or their sequence number
+# fits none. Other tools count them with the connection between the same endpoints.
+UNPLACED = {
+    "closed_generation_requires_syn",
+    "conflicting_syn_for_generation",
+    "sequence_outside_known_generations",
+}
 
 
 def _address(text):
@@ -59,6 +67,41 @@ class Session:
 
 def _ordered(sessions):
     return sorted(sessions, key=lambda s: (s.first or 0, s.row["identity"]))
+
+
+def _unplaced_packets(data):
+    """The endpoints, VLANs and time of each TCP packet that fits no connection."""
+    for obj in data["objects"]:
+        if obj["status"] == "gap":
+            continue
+        _, _, parts = quality_frames._artifacts(data, obj)
+        rows = quality_frames._lines(parts["unassigned-frames.ndjson"], "unassigned-frame")
+        frames = {int(row["frame"]) for row in rows if row["reason"] in UNPLACED}
+        if not frames:
+            continue
+        with (data["directory"] / "sources" / f"{obj['member']}.pcap").open("rb") as stream:
+            for p in Reader(stream, packet_limit=MAX_BYTES, interface_limit=16384).packets():
+                if p.frame not in frames:
+                    continue
+                outer = sensor_observations._outer(p)
+                time = unix_ns(p.ticks, p.resolution, p.offset)
+                if outer is None or time is None or outer.protocol != sensor_observations.TCP:
+                    continue
+                ports = [int.from_bytes(outer.data[outer.size + n :][:2], "big") for n in (0, 2)]
+                ends = zip((outer.source, outer.destination), ports, strict=True)
+                yield ("tcp", frozenset(ends)), set(outer.vlans) - {0}, int(time)
+
+
+def _count_unplaced(data, sessions):
+    """Add each unplaced packet to the last session that had begun between its endpoints."""
+    known = defaultdict(list)
+    for session in sessions:
+        if session.timed and not session.row["scope"]["tunnel_path"]:
+            known[session.keys()].append(session)
+    for key, vlans, time in _unplaced_packets(data):
+        begun = [s for s in known[key] if s.vlans == vlans and s.first <= time]
+        if begun:
+            max(begun, key=lambda s: s.first).ambiguous += 1
 
 
 class _Bucket:
@@ -124,6 +167,7 @@ class Sessions:
         for key, data in sorted(inputs.items()):
             rows = semantic_search.sessions(data)
             sessions = [Session(key, data, rows[name]) for name in sorted(rows)]
+            _count_unplaced(data, sessions)
             point = canonical(data["entry"]["capture_point"])
             self.traffic[point].add(data, sessions)
             for session in sessions:
@@ -201,8 +245,20 @@ class Result:
         return _ordered(found)
 
 
-def _same_vlans(claim, session):
-    return claim["vlans"] is None or set(claim["vlans"]) - {0} == session.vlans
+def _on_vlans(claim, sessions, tolerance=0):
+    """The sessions a record can describe by its VLANs."""
+    if claim["vlans"] is None:
+        return sessions
+    stated = set(claim["vlans"]) - {0}
+    same = [s for s in sessions if s.vlans == stated]
+    if not claim["vlans_merged"]:
+        return same
+    # Each direction can have its own tag, or none. The record names the tags of both.
+    part = [s for s in sessions if s.vlans <= stated]
+    if stated != set().union(*(s.vlans for s in part)):
+        return same
+    whole = all(s.timed for s in part) and not compare([claim], part, tolerance)[2]
+    return part if whole or not same else same
 
 
 def _text(value):
@@ -211,12 +267,12 @@ def _text(value):
 
 def _totals(claims, sessions):
     """What the records state together, and what the sessions hold together."""
-    claims = sorted(claims, key=lambda c: int(c["first_timestamp_ns"]))
     counts = [c["packet_count"] for c in claims]
+    final = max(claims, key=lambda c: int(c["last_timestamp_ns"] or c["first_timestamp_ns"]))
     external = dict(
         packets=None if None in counts else sum(counts),
-        first_timestamp_ns=claims[0]["first_timestamp_ns"],
-        last_timestamp_ns=claims[-1]["last_timestamp_ns"],
+        first_timestamp_ns=min((c["first_timestamp_ns"] for c in claims), key=int),
+        last_timestamp_ns=final["last_timestamp_ns"],
     )
     local = dict(
         packets=sum(sum(s.packets.values()) for s in sessions),
@@ -285,6 +341,8 @@ def compare(claims, sessions, tolerance=0):
 def _agrees(claim, session, tolerance):
     """Counts and both times are stated and agree, which settles a choice between sessions."""
     stated = claim["packet_count"] is not None and claim["last_timestamp_ns"] is not None
+    if claim["vlans"] is not None and set(claim["vlans"]) - {0} != session.vlans:
+        return False
     return stated and session.timed and not compare([claim], [session], tolerance)[2]
 
 
@@ -292,22 +350,46 @@ def _consecutive(spans):
     return all(before[1] <= after[0] for before, after in pairwise(sorted(spans)))
 
 
-def _one_place(sessions):
-    names = ("vlans", "interface", "link_interface", "tunnel_path")
-    return len({canonical([s.row["scope"][name] for name in names]) for s in sessions}) == 1
+def _one_after_another(sessions):
+    """Do they follow each other at one place, or on each VLAN of it?"""
+    names = ("interface", "link_interface", "tunnel_path")
+    places = {canonical([s.row["scope"][name] for name in names]) for s in sessions}
+    vlans = defaultdict(list)
+    for s in sessions:
+        vlans[canonical(s.row["scope"]["vlans"])].append((s.first, s.last))
+    return len(places) == 1 and all(map(_consecutive, vlans.values())), len(vlans)
+
+
+def _link(claim):
+    """What the records of one long Arkime connection share."""
+    if claim.get("root") is None:
+        return None
+    return claim["root"], claim["transport"], frozenset(_end(e) for e in claim["endpoints"])
+
+
+def _segments(claims):
+    """Arkime cuts a long connection into linked records. Each repeats the time of its start."""
+    links = {_link(c) for c in claims}
+    return len(links) == 1 and None not in links
 
 
 def _judge(claims, sessions, sources, tolerance):
     if not all(s.timed for s in sessions):
         return Result("not_comparable", "local_time_unknown")
-    if len(sessions) > 1 and not (
-        _one_place(sessions) and _consecutive((s.first, s.last) for s in sessions)
-    ):
+    ordered, vlans = _one_after_another(sessions)
+    if not ordered or (vlans > 1 and not all(c["vlans_merged"] for c in claims)):
         return Result("not_comparable", "several_sessions")
     windows = [_Window(c, 0) for c in claims]
-    if len(claims) > 1 and not _consecutive((w.first, w.last) for w in windows):
+    if (
+        len(claims) > 1
+        and not _segments(claims)
+        and not _consecutive((w.first, w.last) for w in windows)
+    ):
         return Result("not_comparable", "several_records")
     external, local, differences = compare(claims, sessions, tolerance)
+    if differences and vlans > 1 and any(c["vlans"] is None for c in claims):
+        # Whether the record includes every VLAN is not stated, and the totals do not say so.
+        return Result("not_comparable", "several_sessions")
     reason = None
     if differences:
         low, high = min(w.low for w in windows), max(w.high for w in windows)
@@ -332,7 +414,7 @@ def _miss(sources, elsewhere, claim, point, window, overlapping):
         return Result("not_comparable", "outside_snapshot" if known else "capture_not_imported")
     if outside is not None:
         found = window.near(outside.points(claim)[point])
-        if any(_same_vlans(claim, s) for s in found):
+        if _on_vlans(claim, found):
             return Result("not_comparable", "outside_snapshot")
     traffic = sources.traffic[point]
     if traffic.misses(window.low, window.high):
@@ -351,8 +433,12 @@ def _settle(claims, edges, tolerance):
     """Take exact agreements out first, so that a reused port does not blur two connections."""
     owners = defaultdict(list)
     exact = {}
+    linked = Counter(_link(claims[n]) for n in edges)
     for n, found in edges.items():
-        fits = [s for s in found if _agrees(claims[n], s, tolerance)]
+        link = _link(claims[n])
+        # The rest of a connection's records can be empty. They stay with the one that is not.
+        alone = link is None or linked[link] == 1
+        fits = [s for s in found if alone and _agrees(claims[n], s, tolerance)]
         exact[n] = fits
         for session in fits:
             owners[session].append(n)
@@ -424,7 +510,7 @@ def match(sources, rows, point, tolerance=0, elsewhere=lambda: None):
         window = _Window(claim, tolerance)
         points = sources.points(claim)
         near = window.near(sum(points.values(), []) if point is None else points[point])
-        found = [s for s in near if _same_vlans(claim, s)]
+        found = _on_vlans(claim, near, tolerance)
         size += len(near)
         if size > PAIRS:
             raise Problem("interop_limit", "session_pairs", "reduce_input", limit=PAIRS)

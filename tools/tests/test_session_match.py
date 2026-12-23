@@ -8,7 +8,18 @@ from ipaddress import ip_address
 from scripts import fixture_builder as build
 from tools import saved_logs, session_match
 from tools.tests import ROOT
-from tools.tests.captures import CLIENT, SECOND, SERVER, START, Plant, Site
+from tools.tests.captures import (
+    ACK,
+    CLIENT,
+    FIN,
+    SECOND,
+    SERVER,
+    START,
+    SYN,
+    SYN_ACK,
+    Plant,
+    Site,
+)
 from tools.tests.external import answer, conn, json_log, modbus, session
 
 HOUR = 3600 * SECOND
@@ -198,11 +209,14 @@ class Segments(unittest.TestCase):
         self.site = Site(self, {("a.pcap", "tap"): poll(Plant(), "a", 41000, exchanges=200)})
 
     def documents(self, count):
-        """406 packets, one each millisecond, cut into `count` documents."""
+        """406 packets, one each millisecond, cut into `count` documents.
+
+        Arkime repeats the time of the first packet in each and empties the counts.
+        """
         edges = [406 * n // count for n in range(count + 1)]
         result = []
         for n, (first, stop) in enumerate(zip(edges, edges[1:], strict=False)):
-            row = session(f"3@{n}", 41000, first, stop - 1, (stop - first, 0), rootId="3@0")
+            row = session(f"3@{n}", 41000, 0, stop - 1, (stop - first, 0), rootId="3@0")
             # Only the total is stated, as for sessions whose sides Arkime did not load.
             row["source"]["packets"] = row["destination"]["packets"] = -1
             result.append(row)
@@ -217,17 +231,95 @@ class Segments(unittest.TestCase):
     def test_missing_or_extra_segments_are_a_difference(self):
         first, middle, last = self.documents(3)
         (found, _) = outcomes(self.site, "arkime", middle, last)
-        self.assertEqual(brief([found]), [("different", None, ["packets", "first_timestamp_ns"])])
+        self.assertEqual(brief([found]), [("different", None, ["packets"])])
         found = outcomes(self.site, "arkime", first, last)
         self.assertEqual(brief(found[:1]), [("different", None, ["packets"])])
-        late = dict(session("3@z", 41000, 405, 3_600_000, (5, 5)), rootId="3@0")
+        late = dict(session("3@z", 41000, 0, 3_600_000, (5, 5)), rootId="3@0")
         found = outcomes(self.site, "arkime", *self.documents(2), late)
         self.assertEqual(brief(found), [("different", None, ["packets", "last_timestamp_ns"])] * 3)
+
+    def test_an_empty_last_segment_stays_with_its_connection(self):
+        """Arkime saves a connection once more when it ends, even without another packet."""
+        whole = session("3@0", 41000, 0, 405, (204, 202), rootId="3@0")
+        empty = session("3@1", 41000, 0, 405, (0, 0), rootId="3@0")
+        found = outcomes(self.site, "arkime", whole, empty)
+        self.assertEqual(brief(found), [MATCHED] * 2)
+        self.assertIs(found[0], found[1])
 
     def test_two_records_at_once_for_one_session_are_not_added_up(self):
         half = [session(f"3@{n}", 41000, 0, 405, (101, 102)) for n in range(2)]
         found = outcomes(self.site, "arkime", *half)
         self.assertEqual(brief(found), [("not_comparable", "several_records", [])] * 2)
+
+
+class Unplaced(unittest.TestCase):
+    """Packets the index puts in no session, and other tools count with the connection."""
+
+    def compared(self, plant, last, packets):
+        site = Site(self, {("a.pcap", "tap"): plant})
+        (found,) = outcomes(site, "arkime", session("3@a", 41000, 0, last, packets))
+        return brief([found]), found.local
+
+    def test_a_packet_after_the_connection_closed_explains_one_more(self):
+        plant = poll(Plant(), "a", 41000)
+        plant.at(1).send("a", 0, b"late")
+        found, local = self.compared(plant, 1000, (7, 4))
+        self.assertEqual((local["packets"], local["ambiguous_packets"]), (10, 1))
+        self.assertEqual(found, [MATCHED])
+        self.assertEqual(self.compared(plant, 9, (6, 4))[0], [MATCHED])
+        self.assertEqual(self.compared(plant, 1000, (8, 4))[0][0][0], "different")
+
+    def test_a_packet_with_a_foreign_sequence_number_explains_one_more(self):
+        plant = Plant().connect("a", port=41000).read("a")
+        plant.connections["a"]["sequence"][0] += 1 << 30
+        plant.send("a", 0, flags=4)
+        found, local = self.compared(plant, 5, (4, 2))
+        self.assertEqual((local["packets"], local["ambiguous_packets"]), (5, 1))
+        self.assertEqual(found, [MATCHED])
+
+    def test_it_counts_only_between_its_endpoints_and_on_its_vlan(self):
+        plant = poll(Plant(), "a", 41000)
+        poll(plant, "b", 41001)
+        plant.at(1).send("b", 0, b"late")
+        plant.vlans = (7,)
+        plant.send("a", 0, b"late")
+        self.assertEqual(self.compared(plant, 9, (6, 4))[1]["ambiguous_packets"], 0)
+
+
+class Directions(unittest.TestCase):
+    """A connection whose directions have different VLANs. Arkime makes one session of it."""
+
+    def setUp(self):
+        plant = Plant().connect("a", port=41000, handshake=False)
+        for side, flags in ((0, SYN), (1, SYN_ACK), (0, ACK), (0, FIN), (1, FIN), (0, ACK)):
+            plant.vlans = ((10,), (20,))[side]
+            plant.send("a", side, flags=flags)
+        self.site = Site(self, {("a.pcap", "tap"): plant})
+
+    def found(self, system, row):
+        (found,) = outcomes(self.site, system, row)
+        return brief([found])[0], len(found.sessions)
+
+    def test_an_arkime_session_covers_both(self):
+        for vlans in ([10, 20], [20, 10], None):
+            row = session("3@a", 41000, 0, 5, (4, 2), vlans=vlans)
+            self.assertEqual(self.found("arkime", row), (MATCHED, 2))
+        row = session("3@a", 41000, 0, 5, (5, 2), vlans=[10, 20])
+        self.assertEqual(self.found("arkime", row), (("different", None, ["packets"]), 2))
+        # Without the tags, a wrong total does not tell which directions it is about.
+        row = session("3@a", 41000, 0, 5, (5, 2))
+        self.assertEqual(self.found("arkime", row), (("not_comparable", "several_sessions", []), 2))
+
+    def test_an_arkime_session_of_other_tags_does_not(self):
+        for vlans in ([10, 30], [30]):
+            row = session("3@a", 41000, 0, 5, (4, 2), vlans=vlans)
+            self.assertEqual(self.found("arkime", row)[0][:2], ("not_found", "vlan_mismatch"))
+
+    def test_zeek_keeps_the_directions_apart(self):
+        row = conn("C1", 41000, 0, "0.005", (4, 0), vlan=10)
+        self.assertEqual(self.found("zeek", row), (MATCHED, 1))
+        row = conn("C1", 41000, 0, "0.005", (4, 2))
+        self.assertEqual(self.found("zeek", row), (("not_comparable", "several_sessions", []), 2))
 
 
 class Places(unittest.TestCase):

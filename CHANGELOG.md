@@ -39,6 +39,12 @@
   values in each alert. Coverage follows the captured time and the losses that
   matter to each rule. Rules exclude a `client` address instead of a peer
   digest. Earlier rules and runs must be created again.
+- [Imported observations](docs/product/INTEROP.md) read saved Zeek logs and
+  Arkime session lists, match them to local sessions on endpoints, VLANs, times
+  and packet counts, and say why a record has no match. The comparisons with
+  [Arkime](docs/product/ARKIME.md) and [Zeek](docs/product/ZEEK.md) use the same
+  matching, cover Modbus fields and messages, and account for the query window
+  or the log's time. Earlier imported observations must be imported again.
 - An exception response keeps its code for every Modbus function. Before, a
   refused diagnostic or vendor function had no exception and no outcome.
 - A damaged migrated copy is quarantined under its own identity. Migrating to

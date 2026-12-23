@@ -200,6 +200,7 @@
         "last_timestamp_ns",
         "precision_ns",
         "end_may_be_early",
+        "vlans_merged",
         "packets",
         "packet_count"
       ],
@@ -294,6 +295,10 @@
         },
         "end_may_be_early": {
           "type": "boolean"
+        },
+        "vlans_merged": {
+          "type": "boolean",
+          "description": "True when the tool makes one record of a connection whose directions, or parts, have different VLANs. `vlans` then lists all of them."
         },
         "packets": {
           "anyOf": [

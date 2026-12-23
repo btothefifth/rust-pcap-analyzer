@@ -216,6 +216,9 @@ class Fields(Arkime):
         report, _ = self.compared(site, *halves)
         self.assertEqual(self.brief(report), [([1, 2], "matched", [])])
         self.assertEqual(report["modbus"], dict(counts=dict(matched=4), rows=[]))
+        # Arkime writes the numbers of some lists as text.
+        halves[1]["modbus"].update(funccode=["6", "3"], transactionid=["3", "2"])
+        self.assertEqual(self.compared(site, *halves)[0]["modbus"], report["modbus"])
         halves[1]["modbus"] = {"funccode": [6, 3, 43], "transactionid": [3]}
         report, page = self.compared(site, *halves)
         found = {

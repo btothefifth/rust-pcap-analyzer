@@ -144,6 +144,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   remapped interfaces and preserves original packet and field coordinates.
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
   and [Zeek](product/ZEEK.md) data and [import observations](product/INTEROP.md).
+  Against the expected output of their own test suites, 695 of 730 Arkime
+  sessions and all 16 Zeek connections matched. Messages after lost or
+  malformed bytes still differ from Zeek. Neither tool was run.
   [Baselines](product/BASELINES.md) compare two times at one capture point for
   new clients, new functions, write bursts and values out of range, across
   separate files or a rotation. They name uncovered time and connections that

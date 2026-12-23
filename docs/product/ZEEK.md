@@ -108,9 +108,35 @@ lists all others.
 - A message our own capture lost gives `missing_capture_bytes`. The other
   messages of that connection are still compared.
 
+## Checked against Zeek's own tests
+
+Zeek's test suite holds Modbus captures with the logs it expects. All 16
+connections of the two captures with a `conn.log` matched. These are the
+message rows with the same connection, direction, transaction ID, unit,
+function and exception on both sides.
+
+| Capture | Zeek rows | Same here |
+| --- | ---: | ---: |
+| Modbus and other traffic on port 502 | 12 | 12 |
+| Register reads, fuzzed | 5 | 5 |
+| Polling, with one connection of about 39,700 messages | 39,971 | 315 |
+| Lost segments | 76 | 66 |
+| Lost segments, larger | 83 | 80 |
+| Refused functions, fuzzed | 19 | 10 |
+
+- The long connection gives `limit_exceeded`. Every other row of that capture
+  matched.
+- After lost or malformed bytes the local decoder can stop, or take bytes in
+  the middle of a message for its start. Zeek continues at the next header that
+  fits. Its later rows are then missing here, and a few local messages are not
+  real. Check a message that follows a loss against its bytes.
+
+The published logs have their times removed. Where TShark could supply the
+times, the command itself was run on the rows and gave the same result. These
+captures and logs are not part of this repository. Zeek itself was not run.
+
 ## Left for the owner
 
-Only synthetic logs in the format of Zeek 7.0 were tested. These need a real
-deployment: its Zeek version, packages, scripts and renamed columns, its
+These need a real deployment: its Zeek version, packages, scripts and renamed columns, its
 detections, and a run on live traffic. `conn_state`, `history`, `missed_bytes`
 and byte counts are Zeek's own judgements and are not compared.

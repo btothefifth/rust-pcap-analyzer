@@ -27,7 +27,7 @@
   {
    "id": "3@231114-bbbb",
    "node": "sensor",
-   "firstPacket": 1700000000013,
+   "firstPacket": 1700000000000,
    "lastPacket": 1700000000018,
    "ipProtocol": 6,
    "source": {

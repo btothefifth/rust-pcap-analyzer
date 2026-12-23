@@ -4,6 +4,7 @@ See docs/product/ARKIME.md. Nothing here contacts Arkime.
 """
 
 import math
+import re
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -112,7 +113,8 @@ def _values(records, name):
         value = saved_logs.lookup(record, name)
         if value is not None:
             found.update(value if isinstance(value, list) else [value])
-    return found
+    # Arkime writes the numbers of a longer list as text.
+    return {int(v) if isinstance(v, str) and re.fullmatch("[0-9]{1,5}", v) else v for v in found}
 
 
 def _modbus(result, rows, local):
