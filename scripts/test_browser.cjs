@@ -186,7 +186,7 @@ async function exercise(browser, {origin, token, storage}) {
     }));
     await sensors.getByLabel('Clock models').fill(JSON.stringify(clocks));
     await click(sensors, 'Compare points');
-    await contains(sensors, 'Clock model applied');
+    await contains(sensors, 'Reference time 1');
     assert.notEqual(await sensors.getByLabel('Saved comparison').inputValue(), pin);
     await sensors.getByLabel('Saved comparison').fill(pin);
     await click(sensors, 'Open comparison');

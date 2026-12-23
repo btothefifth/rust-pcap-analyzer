@@ -97,12 +97,16 @@ blank to keep the current map, or enter a path under the capture directory.
   **Open local session** or **Export this session**. Structured exports retain
   coverage and links. CSV contains a small set of session fields. Select the
   original format and provide the digest to read an export again.
-- **Compare capture points** runs a pairwise [sensor comparison](SENSORS.md)
-  with exact network scope and up to 16 candidates. The reference point is
-  the first selection. Leave the clocks empty to see unresolved timing, or
-  supply a JSON array of clock models, including one for the reference.
-  Other point combinations, scope mappings and candidate limits are available
-  in the CLI. Reopen a comparison by its version digest under the same snapshot.
+- **Compare capture points** runs a [sensor comparison](SENSORS.md) of two
+  points. The reference point is the first selection. Without clock models all
+  timing stays unknown. **Fill in a clock template** writes a JSON array to
+  complete, with one model for each point. Limit the work to one conversation
+  or a time if the input is large. If the points see one network on different
+  interfaces or VLANs, open **Same network at both points** in the result and
+  declare it. Each group names the point without a match and what limits that
+  answer. **Cite this comparison in a case** saves it with the exchange.
+  **List saved comparisons** shows those of this snapshot. More than two points
+  at once need the CLI.
 - **Compare Modbus behavior** uses [four rules](BASELINES.md). Supply a named
   point, two adjoining windows and a bin width. All times are Unix nanoseconds
   and each end is exclusive. The default rate rule compares against twice the

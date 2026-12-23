@@ -185,9 +185,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
 
         if mode != "self_contained":
             raise Problem("invalid_request", "correlation", "check_request")
-        docs = sensors.citation(
-            workspace.repo, link, choice["correlation"], bundle["bundle_sha256"]
-        )
+        docs = sensors.citation(workspace.repo, link, choice["correlation"], bundle)
         extensions["correlation"] = sorted(docs)
         files.update({"attachments/" + sha: raw for sha, raw in docs.items()})
     if "quality" in choice:

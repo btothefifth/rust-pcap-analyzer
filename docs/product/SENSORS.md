@@ -1,115 +1,226 @@
-# Compare observations at independent capture points
+# Compare one conversation at two sensors
 
-A comparison keeps each receipt, packet ordinal, clock, session and transaction
-verdict local to its capture point. A candidate means that two observations
-agree under the chosen comparison. It establishes neither physical identity
-nor causation. No stream receives bytes from another input.
+Use this when two sensors recorded the same traffic and you want to know what
+one of them holds and the other lacks. A `candidate` means that two sensors
+hold the same bytes at times which can agree. It does not prove that both saw
+one physical packet, and it says nothing about cause. Bytes from one sensor
+never complete a stream from another.
 
-## Run locally
+## Try it
 
-Use the [workspace CLI](INVESTIGATOR.md) with two independently imported
-chains or two captures with different declared capture points. Run `refresh`
-after importing. The following Python example uses the same workspace API.
-Replace the example names, bounds and offsets with supported operator statements.
-The inputs and clocks are inline documents. No clock or profile field opens a file.
+Start in the checkout root with Bash and the Rust toolchain. The example
+records three register reads at two sensors. Sensor B runs 100 ns fast and
+lacks the second response.
 
-```python
-status = workspace.call("status", {})
-points = {item["capture_point"]: item["input"] for item in status["inputs"]}
+```bash
+cargo build --locked --offline --workspace --bins
+export demo=$(mktemp -d)
+bin="${CARGO_TARGET_DIR:-target}/debug"
+ws=(python3 -B -m tools.desktop.workspace --workspace "$demo/workspace"
+    --capture-root "$demo/captures" --bin-dir "$bin")
+python3 -B - <<'PY'
+import os
+from pathlib import Path
+from tools.tests.captures import START, Plant
+
+captures = Path(os.environ["demo"], "captures")
+captures.mkdir()
+for point, ahead, lost in (("A", 0, ()), ("B", 100, (1,))):
+    plant = Plant(start=START + ahead).connect("plc")
+    plant.read("plc", 100, 7).read("plc", 100, 8, lost=lost).read("plc", 100, 9)
+    (captures / f"{point}.pcap").write_bytes(plant.pcap())
+PY
+"${ws[@]}" init '{}'
+"${ws[@]}" import '{"path":"A.pcap","capture_point":"A"}'
+"${ws[@]}" import '{"path":"B.pcap","capture_point":"B"}'
+"${ws[@]}" refresh '{}'
+"${ws[@]}" status '{}' > "$demo/status.json"
+```
+
+The request holds a snapshot, a profile and one clock model for each sensor.
+All of them are inline documents. No field opens a file.
+
+```bash
+python3 -B - > "$demo/request.json" <<'PY'
+import json, os
+from pathlib import Path
+
+status = json.loads(Path(os.environ["demo"], "status.json").read_bytes())
+points = {row["capture_point"]: row["input"] for row in status["inputs"]}
 profile = dict(
     schema="pcap-evidence.correlation-profile.v1",
     inputs=[points["A"], points["B"]], reference="A",
-    basis="transport_segment", window_ns="1000", candidates=16,
+    basis="modbus_message", window_ns="1000", candidates=16,
     scope_equivalences=[],
 )
 clocks = [
-    dict(schema="pcap-evidence.clock-model.v1", capture_point=name, reference="A",
+    dict(schema="pcap-evidence.clock-model.v1", capture_point=point, reference="A",
          intervals=[dict(start_ns="0", end_ns="1800000000000000000",
                          offset_ns=offset, uncertainty_ns="20",
-                         basis="operator statement for this synthetic example")])
-    for name, offset in [("A", "0"), ("B", "-100")]
+                         basis="operator statement for this example")])
+    for point, offset in (("A", "0"), ("B", "-100"))
 ]
-request = dict(snapshot=status["snapshot"], profile=profile, clocks=clocks)
-result = workspace.call("correlate-sensors", request)
-frozen = workspace.call("sensor-correlation", dict(version=result["version"]))
+print(json.dumps(dict(snapshot=status["snapshot"], profile=profile, clocks=clocks)))
+PY
+"${ws[@]}" correlate-sensors "$(cat "$demo/request.json")" > "$demo/result.json"
+python3 -B - <<'PY'
+import json, os
+from pathlib import Path
+
+result = json.loads(Path(os.environ["demo"], "result.json").read_bytes())
+print(result["statuses"])
+for group in result["groups"]:
+    if group["missing_at"]:
+        print(group["key"], "missing at", group["missing_at"], group["visibility"])
+PY
+"${ws[@]}" sensor-correlations '{}'
 ```
 
-The CLI accepts the same JSON request. Use a snapshot digest from `refresh`
-or `status`. A chain revision by itself cannot identify an investigation.
-Select two to eight distinct named points. Each pair is compared separately.
-The [profile](../schemas/correlation-profile.v1.schema.json) requires exact
-session scope equality by default. To declare an equivalence, add one object
-to `scope_equivalences` mapping point names to the complete observed scopes
-from the members, including interface, VLAN list and tunnel path. No basis
-translates endpoint addresses.
+It prints five `candidate` messages and one `partial_visibility`. The missing
+message is the response with transaction ID 2 at B. In the desktop, use
+**Compare capture points** in the [Investigator](INVESTIGATOR.md).
 
-Each [clock](../schemas/clock-model.v1.schema.json) uses sorted, disjoint raw
-nanosecond intervals `[start_ns, end_ns)`. The reference also requires an
-explicit model with zero offset. Signed offsets are added to raw times.
-Each side widens its own interval by its uncertainty. A separation greater
-than the profile window excludes a match. Raw ticks, resolution (PCAPNG
-encoding) and offset in seconds remain visible. A missing model or validity
-gap yields `clock_unknown`. An observation without exact nanoseconds yields
-`time_unresolved`. In either case key matches remain unresolved. Only
-strictly separated intervals of two timed members establish order.
+## Choose what to compare
 
-## Read the comparison
+Select two to eight inputs with different capture points. A chain counts as one
+input. Each pair is compared separately. The `basis` in the
+[profile](../schemas/correlation-profile.v1.schema.json) selects the unit.
 
-The [result](../schemas/sensor-correlation.v1.schema.json) binds the snapshot,
-per-input receipt sets, quality view digests, profile, clocks, builder and
-ordered groups. A change in available replay evidence can change the quality
-digest. Earlier versions remain readable by digest.
+| Basis | Two observations meet when these agree | Then these bytes decide |
+| --- | --- | --- |
+| `modbus_message` | Direction, transaction ID, unit and function. An exception meets the normal response. | The whole Modbus message, for every function |
+| `transport_segment` | Direction, TCP sequence, acknowledgement, flags and length. For UDP, the payload itself. | The TCP or UDP payload |
+| `ip_packet_exact` | The same as a segment | The whole IP packet. A router changes it. |
+| `session` | Community ID | None. Only the extent in time is compared. |
 
-- `session` compares scoped endpoints, transport, Community ID and time extent.
-- `transport_segment` compares directed ports and addresses, TCP sequence,
-  acknowledgement and flags or UDP length, then hashes the transport payload.
-- `ip_packet_exact` uses the same key and hashes the whole IP datagram.
-  Both packet bases support direct TCP and UDP over unfragmented IPv4 or
-  IPv6 without extension headers. The reader checks each original record
-  against the receipt-bound range index and checks the source digest.
-- `transaction` compares Modbus transaction ID, unit and function, followed
-  by role-specific typed fields from independent native evidence bundles.
-  Each side retains its own pairing verdict. Use the member link with `open`
-  to inspect the original bundle.
+Addresses, ports and the network scope must agree too. The scope is the
+interface, VLANs and tunnel. If the sensors see one network on different
+VLANs or interfaces, declare it in `scope_equivalences`. Each entry maps
+capture points to scopes, such as `{"A": {…}, "B": {…}}`. Copy the scopes from
+`inputs.<point>.scopes` in a result. Address translation is not supported.
 
-Check each input's `excluded` counts before interpreting absence. Unassigned
-packets, unsupported packet layouts and sessions without a comparable
-Modbus transaction have separate counts. A changed digest under the same
-key gives `contradictory`. Several matches give `ambiguous` with per-pair
-statuses. Groups with overlapping candidate sets can share members. Use
-member IDs to count distinct observations. `candidates_exceed_budget`
-shows a canonical prefix and sets `more`. An out-of-window key or unrelated
-conversation gives `no_candidate`.
+The optional `selection` limits the work to one conversation, one time or both:
 
-A missing role or packet within matching conversations can give
-`partial_visibility`. Check `missing_at` and `visibility`. The
-[quality view](QUALITY.md) limits coverage for reconstruction boundaries
-under every basis and for pairing boundaries under transactions. Informational
-boundaries impose no restriction. Missing members and gaps without precise
-times conservatively limit coverage across the affected input or scope.
-`not_observed_in_covered_interval` describes indexed observations within
-the capture extent and available quality evidence. It cannot prove absence
-on the wire or at an endpoint.
+```json
+{"tuple": ["192.0.2.1:42000", "192.0.2.2:502"],
+ "time_ns": ["1700000000000000000", "1700000001000000000"]}
+```
 
-## Limits and cases
+The time is reference time and excludes its end. Observations without a
+reference time are always included. Next to a selected edge, a group of repeated
+observations can be cut short.
 
-Optional request `limits` can lower the 24-hour `window_ns` maximum,
-16 MiB canonical `output_bytes` or 2,000,000 `comparisons`. Defaults for
-`groups`, `state_bytes` and `time_ms` are 4,096, 64 MiB and 60,000.
-Their maxima are 16,384, 128 MiB and 120,000. State charges canonical
-inputs, quality reports, observation data and match records. Interpreter
-overhead and temporary native work use separate workspace limits.
-Time checks are cooperative. Native calls have their own timeout.
-Cancellation or run-wide exhaustion aborts before publication. The separate
-profile cap is 1–256 candidates.
+## State the clocks
 
-For a self-contained `case-export`, add
-`"correlation":{"version":"…","group":"…"}` to a selection containing a
-member link. For transactions select that member's bundle. The case
-includes the group citation, result, profile and each clock model under
-`correlation`. Verification checks their digests and selected link. Native
-reproduction covers the selected sensor finding. The comparison remains a
-frozen projection, with other sensors' original records referenced through
-their own receipts. `delete-sensor-correlation` takes a version and records
-`retained_pinned_by_case` for a held result. Local tests use synthetic
-captures only. Real clock accuracy and throughput remain unqualified.
+Each [clock model](../schemas/clock-model.v1.schema.json) lists intervals of raw
+time `[start_ns, end_ns)` in order. `offset_ns` is added to the raw time to get
+reference time. `uncertainty_ns` is how far that can be wrong either way. The
+reference sensor needs a model too, with offset zero. The tool does not
+estimate clocks. `basis` states why you believe the numbers.
+
+Two observations can match when their time bounds are at most `window_ns` apart.
+Time outside every interval is unknown. It is never treated as zero offset.
+`order` names the earlier sensor only if the bounds are apart.
+
+## Read the result
+
+| Status | Meaning |
+| --- | --- |
+| `contradictory` | The key agrees and the bytes differ. |
+| `partial_visibility` | One sensor has no match. It did record the conversation around this time. |
+| `no_candidate` | One sensor has no match and did not record this conversation around this time. |
+| `ambiguous` | Several observations could match. None is chosen. |
+| `time_unresolved` | A packet has no exact time. |
+| `clock_unknown` | No clock model covers the time. The bytes may agree or differ. |
+| `candidate` | One observation at each sensor, with the same bytes. |
+
+`counts` holds the true number at each sensor. `candidates` in the profile
+only limits how many `members` are shown, and `more` tells when some are not.
+
+If `missing_at` names a sensor, `visibility` says what its silence is worth:
+
+- `not_observed_in_covered_interval`: its files span this time and nothing below
+  applies. This is still no proof of absence on the wire, because a sensor can
+  lose packets without reporting it.
+- `interval_partly_covered`: it recorded this time with the limits listed in
+  `visibility_reasons`.
+- `interval_not_covered`: it is unknown whether it recorded this time.
+
+| Reason | What limits the answer |
+| --- | --- |
+| `outside_capture` | Part of the time is before, after or between its files, or outside its clock model. |
+| `uncompared_packets` | It holds packets here which could not be compared. See `excluded`. |
+| `session_not_replayed` | Its session was too large or could not be replayed. |
+| `other_copy_recorded` | It holds unmatched payload at the same place in the stream, or an unmatched datagram nearby. Receive offload, which joins segments, looks like this. |
+| `nothing_matched_in_conversation` | It holds the conversation and nothing in it matched. Check the clocks, or compare by message. |
+| `endpoints_in_other_scope` | It shows the same endpoints on another interface, VLAN or tunnel. |
+| `drops_reported` | Its PCAPNG statistics report dropped packets. |
+| `clock_unknown`, `time_unresolved` | The time cannot be placed. |
+
+Each entry of `inputs` counts what was compared and what was not.
+`unreplayed_sessions` names sessions that the rest was compared without.
+`coverage` lists the reference time that the sensor's files span. `excluded`
+counts what was left out, by reason:
+
+- `unsupported_layout`: a fragment, a packet in a tunnel or an IPv6 extension
+  header.
+- `payload_without_modbus_message`: payload which completes no message, for
+  example half a response.
+- `message_beyond_selected_time`: a packet of a message which is only partly in
+  the selected time.
+- `non_tcp_session`: a session which the Modbus basis skips.
+- Any other name says why a packet belongs to no session. A cut packet is
+  `link_decode_rejected`.
+
+## Pages, saved comparisons and limits
+
+Groups come in pages of at most 100, one status to a page, in the order of the
+status table. `pages` lists them. `correlate-sensors` returns the first page.
+Read others with `sensor-correlation` and
+`{"version":"…","page":2}`. The [version](../schemas/sensor-correlation.v1.schema.json)
+is the digest of the result. `sensor-correlations` lists the saved ones, and
+`delete-sensor-correlation` removes one by `version`.
+
+A comparison stops with `correlation_limit` and saves nothing when it exceeds
+200,000 compared packets, 120 seconds or 64 MiB of result. Choose one conversation or a
+shorter time then. On one desktop computer with synthetic captures:
+
+| Input at each of two sensors | Basis | Time | Result |
+| --- | --- | --- | --- |
+| 20,060 packets, 20 connections | `transport_segment` | 1.4 s | 29 MB |
+| 40,060 packets, 20 connections | `transport_segment` | 2.8 s | 59 MB |
+| 10,000 polls, 20 connections | `modbus_message` | 24 s | 35 MB |
+| 3,000 polls, 1 connection | `modbus_message` | 6.5 s | 10 MB |
+
+The size of the result was the first limit, at about 45,000 matched packets.
+A connection of 3,000 single-register polls could be replayed and one of 4,000
+could not. A time selection does not shorten a replay. Compare such a connection
+with `transport_segment`.
+
+## Cite a comparison in a case
+
+Add `"correlation":{"version":"…","page":1,"group":"…"}` to a selection of
+[`case-export`](../cases/PACKAGES.md). The group must contain the session
+of the selection's `link`. For `modbus_message` it must also contain the cited
+exchange: take the bundle from `open` whose `flow` and `transaction` equal
+those of the member. The case then holds the page, the result, the profile and
+the clock models. Deleting the comparison returns `retained_pinned_by_case`
+while a case holds it. Verification checks these documents against each other.
+It does not repeat the comparison, and the packets of the other sensor are only
+referenced.
+
+A session without a Modbus exchange cannot be cited, because a case needs one.
+
+## What it cannot tell
+
+- Within a file, coverage runs from the first packet to the last. A sensor that
+  stalled in between looks covered. Between the files of a chain nothing is
+  claimed.
+- One lost TCP segment leaves the Modbus requests and responses of that
+  connection unpaired. Messages are still compared, each with its own `pairing`.
+- A device which rewrites sequence numbers prevents matches by segment.
+  Compare by message.
+- Packets in tunnels are not compared one by one. Sessions and Modbus messages
+  in tunnels are.
+
+The tests use synthetic captures. Real clock accuracy has not been measured.

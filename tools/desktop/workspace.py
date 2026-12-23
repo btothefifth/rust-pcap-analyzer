@@ -236,7 +236,12 @@ class Workspace:
             with self.reserve(MAX_RESULT + RESULT_PEAK):
                 repo.prepare()
                 return question.operate(self, op, request)
-        if op in ("correlate-sensors", "sensor-correlation", "delete-sensor-correlation"):
+        if op in (
+            "correlate-sensors",
+            "sensor-correlation",
+            "sensor-correlations",
+            "delete-sensor-correlation",
+        ):
             from .investigation import sensors
 
             with self.reserve(6 * MAX_BYTES):
