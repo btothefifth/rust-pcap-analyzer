@@ -147,7 +147,18 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
             .map(|t| t.flow)
             .collect();
         let rendered = crate::report::analysis(&snapshot, false).encode();
-        assert_eq!(rendered.matches("\"read_mapping\":").count(), pairs.len());
+        // A disputed payload leaves the exchange mapped, without a clean verdict.
+        let mappings = |reason: &str| {
+            let row =
+                format!("\"read_mapping\":{{\"status\":\"candidate\",\"reason\":\"{reason}\"");
+            rendered.matches(&row).count()
+        };
+        assert_eq!(mappings("matching_identifiers_not_causality"), pairs.len());
+        assert_eq!(
+            mappings("candidate_unverified_boundary"),
+            usize::from(disputed)
+        );
+        assert_eq!(rendered.matches("\"read_mapping\":").count(), 2);
         assert_eq!(pairs, if disputed { vec![1] } else { vec![0, 1] });
     }
 }

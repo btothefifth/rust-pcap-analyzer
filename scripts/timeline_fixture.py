@@ -172,7 +172,7 @@ def files():
                 name + str(i),
                 "0400c80001",
                 f"0402{value:04x}",
-                answer="transport_discontinuity" if name == "gap" else [200, value],
+                answer=[200, value],
             )
             c.now += 100_000_000
         c.end(name)

@@ -100,7 +100,10 @@ contains their SHA-256 digest and packet spans. The unknown-direction decoder re
 role interpretations. Other MEI types remain opaque.
 
 A partial MBAP blocks candidate pairs sharing the captured transaction-ID,
-unit and function prefix. Lost framing leaves the whole connection in doubt.
+unit and function prefix. An invalid header in a run that starts at the SYN
+leaves the whole connection in doubt. After a gap, or in a capture that starts
+mid-connection, decoding resumes at the next message the bytes support, as
+[the streaming contract](../streaming/CONTRACT.md#transactions) describes.
 An exception to FC43 omits the MEI type, so a competing opaque MEI request
 with the same identifiers also prevents a unique pair. A capture clock
 reversal alone preserves snapshot pairs when transport evidence is contiguous.
@@ -115,8 +118,9 @@ exception decoding preserves its original code set.
 Finalized compatible FC1–4 and FC23 reads carry a compact `read_mapping`.
 Value index zero corresponds to the starting address. The quantity bounds the
 meaningful response values, including the final packed octet of a bit read.
-The mapping names both observations and their ADU offsets. Midstream pairs
-carry `candidate_unverified_boundary` on the mapping itself. Exceptions and
+The mapping names both observations and their ADU offsets. Pairs of a
+connection that starts midstream or lost bytes carry
+`candidate_unverified_boundary` on the mapping itself. Exceptions and
 ambiguous groups have no read mapping. History queries retain standalone
 interpretations because a query selects one TCP direction.
 
@@ -170,15 +174,15 @@ as if they came from the new producer. No old evidence is edited by the installe
 Normative edition review, independent expert adjudication, and broad external
 analyzer equivalence are NOT established by this implementation or its case list.
 
-The snapshot and streaming correlators withhold Modbus enrichment for every
-generation that could own an unassigned TCP data segment. When snaplen removes
-transport data but the captured IP and TCP headers identify a plausible
-generation, the same restriction applies, including when the snapped header precedes
+The snapshot and streaming correlators treat every generation that could own an
+unassigned TCP data segment as one that lost bytes, which qualifies its Modbus
+pairs. When snaplen removes transport data but the captured IP and TCP headers
+identify a plausible generation, the same rule applies, including when the snapped header precedes
 the first complete segment. Streaming uses the observed tunnel path to distinguish
 otherwise identical connections. Offset-zero fragments and partial TCP options
 can supply a TCP identity for loss attribution once the first 14 TCP bytes
 are captured. The ordinary decoder requires the complete header and options. A pending first fragment
-counts toward the streaming packet window and withholds enrichment for plausible
+counts toward the streaming packet window and qualifies the pairs of plausible
 generations. When such a header forces a capacity cut, it also applies to the
 closing window. Reassembly resolves its own fragment observations, including
 duplicate fragments in enclosing tunnels. Under strict checksum checking, a

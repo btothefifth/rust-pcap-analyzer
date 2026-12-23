@@ -14,7 +14,7 @@ use pcap_evidence::{
 use pcap_evidence_core::{sealed, tcp::FlowResult, wire};
 use pcap_evidence_export::replay_input;
 use pcap_evidence_index::config::IndexEncoder;
-use pcap_evidence_protocols::transaction::Verdict;
+use pcap_evidence_protocols::{modbus, transaction::Verdict};
 use std::path::Path;
 
 pub fn capture(bytes: &[u8], snapshot: Option<Digest>, omit: bool) -> Result<Vec<Bundle>> {
@@ -77,14 +77,16 @@ fn replay_with(
 #[derive(Default)]
 pub(super) struct Edges {
     reasons: Vec<String>,
-    // Start of an unframed tail and its limiting boundary in each direction.
-    tails: [Option<(i64, &'static str)>; 2],
+    // Stream offsets the decoder left outside frames at either end of a
+    // direction, with the boundary that limits them.
+    unframed: [Vec<(std::ops::Range<i64>, &'static str)>; 2],
 }
 impl Edges {
-    pub(super) fn tail(&self, r: &Range) -> Option<&'static str> {
-        self.tails[r.direction]
-            .filter(|&(start, _)| r.offset >= start)
-            .map(|(_, cause)| cause)
+    pub(super) fn unframed(&self, r: &Range) -> Option<&'static str> {
+        self.unframed[r.direction]
+            .iter()
+            .find(|(offsets, _)| offsets.contains(&r.offset))
+            .map(|&(_, cause)| cause)
     }
 }
 
@@ -175,8 +177,9 @@ fn build(
         let mut book = Book::new(&packets, (MAX_FLOW_RANGES, "flow_ranges"));
         let mut layer = Layer::new();
         let data = raw.remove(&flow.id).unwrap_or_default();
-        for dir in 0..2 {
-            layer.sweep(&mut book, flow, &data, dir)?;
+        let cuts = unframed(&a, flow);
+        for (dir, cuts) in cuts.iter().enumerate() {
+            layer.sweep(&mut book, flow, &data, dir, cuts)?;
         }
         ctx.truncation(flow, &mut layer, &mut book)?;
         if layer.ranges.is_empty() {
@@ -215,6 +218,33 @@ fn build(
         }
     }
     Ok(bundles)
+}
+
+/// Where the bytes of each direction that no Modbus message holds start and end. A
+/// packet can carry them next to a message.
+fn unframed(a: &Analysis, flow: &FlowResult) -> [BTreeSet<i64>; 2] {
+    let mut cuts = [BTreeSet::new(), BTreeSet::new()];
+    for app in a.applications().iter().filter(|app| app.flow == flow.id) {
+        let (ApplicationData::Modbus(m), Some(stream)) = (&app.data, &flow.streams[app.direction])
+        else {
+            continue;
+        };
+        let mut messages = m.messages.iter().peekable();
+        for chunk in &stream.chunks {
+            let end = chunk.offset + chunk.bytes.len() as i64;
+            let mut at = chunk.offset;
+            while let Some(message) = messages.next_if(|m| m.stream_offset() < end) {
+                if message.stream_offset() > at {
+                    cuts[app.direction].extend([at, message.stream_offset()]);
+                }
+                at = message.stream_offset() + message.raw().len() as i64;
+            }
+            if at < end {
+                cuts[app.direction].extend([at, end]);
+            }
+        }
+    }
+    cuts
 }
 
 impl Context<'_> {
@@ -324,15 +354,20 @@ impl Context<'_> {
             };
             for issue in &m.issues {
                 let offset = issue.stream_offset;
-                let cause = match issue.code {
-                    "modbus_framing_lost" if !stream.anchored_by_syn && offset == chunk.offset => {
-                        before
+                let (end, cause) = match issue.code {
+                    modbus::framing::SKIPPED if offset == chunk.offset => {
+                        let resumed = m
+                            .messages
+                            .iter()
+                            .map(modbus::ModbusMessage::stream_offset)
+                            .find(|at| *at > offset);
+                        (resumed.unwrap_or(i64::MAX), before)
                     }
-                    "truncated_modbus_adu" | "truncated_modbus_mbap" => after,
-                    _ => None,
+                    "truncated_modbus_adu" | "truncated_modbus_mbap" => (i64::MAX, after),
+                    _ => continue,
                 };
                 if let Some(reason) = cause {
-                    edges.tails[app.direction] = Some((offset, reason));
+                    edges.unframed[app.direction].push((offset..end, reason));
                 }
             }
         }
@@ -382,7 +417,7 @@ impl Context<'_> {
                 "missing" => "missing_capture_bytes",
                 "conflicting" => "conflicting_capture_bytes",
                 "truncated" => "truncated_capture_record",
-                _ => match edges.tail(r) {
+                _ => match edges.unframed(r) {
                     Some(cause) => cause,
                     None if t.is_none() => "no_framed_message",
                     None => continue,

@@ -25,6 +25,7 @@ use pcap_evidence_protocols::{
     ProbeInput, ProbeResult, ProbeTransport, ProtocolId,
 };
 use std::any::Any;
+use std::collections::BTreeSet;
 
 mod builtin;
 mod correlate;
@@ -454,6 +455,11 @@ pub trait AnalyzerPlugin: ProtocolDetector {
     }
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>>;
     fn datagram(&self, limits: AnalyzerLimits) -> Option<Box<dyn DatagramAnalyzer>>;
+    /// Whether the plugin can read a chunk that starts or ends inside a message. It
+    /// then also reads the chunks of its connection that its probe does not match.
+    fn resumes(&self) -> bool {
+        false
+    }
     /// The key under which a protocol issue of this plugin is [`Retained`] as
     /// competing evidence ([`IssueEvidence`]) for its window-close correlation.
     fn issue_key(&self, _code: &str, _bytes: &EvidenceBytes, _out: &Output<'_>) -> Option<String> {
@@ -591,13 +597,13 @@ impl Registry {
     fn ports<'c>(&self, index: usize, c: &'c StreamConfig) -> &'c [u16] {
         ProtocolId::from_name(self.plugin(index).protocol()).map_or(&[], |id| c.base.ports(id))
     }
-    fn selection(
+    /// Every detector's answer for a chunk, and the plugins that match.
+    fn detect(
         &self,
         ctx: &Context,
         bytes: &EvidenceBytes,
         c: &StreamConfig,
-        sink: &mut dyn EventSink,
-    ) -> Result<Vec<usize>> {
+    ) -> Result<(Vec<DetectorResult>, Vec<usize>)> {
         let prefix = &bytes.data()[..bytes.len().min(c.max_probe_bytes)];
         let input = ProbeInput {
             transport: ctx.transport,
@@ -651,6 +657,27 @@ impl Registry {
             };
             observations.push(result);
         }
+        Ok((observations, selected))
+    }
+    /// The plugins that read a chunk: those that match, then those of `connection`,
+    /// then the configured ports' where allowed.
+    fn selection(
+        &self,
+        ctx: &Context,
+        bytes: &EvidenceBytes,
+        (observations, mut selected): (Vec<DetectorResult>, Vec<usize>),
+        connection: &BTreeSet<usize>,
+        c: &StreamConfig,
+        sink: &mut dyn EventSink,
+    ) -> Result<Vec<usize>> {
+        let prefix = bytes.len().min(c.max_probe_bytes);
+        let resumed: Vec<usize> = connection
+            .iter()
+            .copied()
+            .filter(|i| !selected.contains(i))
+            .collect();
+        selected.extend(&resumed);
+        selected.sort_unstable();
         let mut hinted = false;
         if selected.is_empty() && c.allow_port_hints {
             for i in 0..self.plugins.entries().len() {
@@ -676,12 +703,16 @@ impl Registry {
                     .iter()
                     .map(|i| self.plugin(*i).protocol())
                     .collect(),
+                selected_from_connection: resumed
+                    .iter()
+                    .map(|i| self.plugin(*i).protocol())
+                    .collect(),
                 configured_port_fallback: hinted,
             },
         );
         e.session = Some(ctx.session);
         e.direction = Some(ctx.direction);
-        e.evidence = Evidence::bytes(&bytes.slice(0..prefix.len())?);
+        e.evidence = Evidence::bytes(&bytes.slice(0..prefix)?);
         sink.emit(&e)?;
         Ok(selected)
     }
@@ -733,9 +764,26 @@ impl Registry {
         let mut pending = Vec::new();
         let mut analyses = Vec::new();
         let mut buffered_bytes = 0usize;
+        let mut detected = Vec::new();
+        let mut connection = BTreeSet::new();
         for (ctx, stream) in inputs {
             for chunk in &stream.chunks {
-                let indices = self.selection(ctx, &chunk.bytes, c, output.sink)?;
+                let found = self.detect(ctx, &chunk.bytes, c)?;
+                let resuming = found.1.iter().filter(|i| self.plugin(**i).resumes());
+                connection.extend(resuming.copied());
+                detected.push(found);
+            }
+        }
+        let mut detected = detected.into_iter();
+        for (ctx, stream) in inputs {
+            for chunk in &stream.chunks {
+                let found = detected.next().unwrap_or_default();
+                // A match at a direction's first byte shows what it carries.
+                let settled = stream.anchored_by_syn && chunk.offset == 0 && !found.1.is_empty();
+                let none = BTreeSet::new();
+                let connection = if settled { &none } else { &connection };
+                let indices =
+                    self.selection(ctx, &chunk.bytes, found, connection, c, output.sink)?;
                 let mut context = ctx.clone();
                 context.ambiguous = ctx.ambiguous || indices.len() > 1;
                 context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
@@ -951,7 +999,8 @@ impl Registry {
         c: &StreamConfig,
         output: &mut RegistryOutput<'_>,
     ) -> Result<()> {
-        let indices = self.selection(ctx, bytes, c, output.sink)?;
+        let found = self.detect(ctx, bytes, c)?;
+        let indices = self.selection(ctx, bytes, found, &BTreeSet::new(), c, output.sink)?;
         let mut context = ctx.clone();
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
         context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;

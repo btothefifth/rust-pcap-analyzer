@@ -132,6 +132,7 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
         }
         finish(&mut walk, &mut em, &mut windows).unwrap();
         let session = original_session.unwrap();
+        // The read mapping of each session, and whether a loss qualifies it.
         let mappings: Vec<_> = events
             .0
             .iter()
@@ -139,10 +140,19 @@ fn provisional_rejection_and_quarantine_keep_the_original_transaction_witness() 
                 e.kind() == EventKind::Transaction
                     && e.data_json().encode().contains("read_mapping")
             })
-            .map(|e| e.session.unwrap())
+            .map(|e| {
+                let qualified = e
+                    .data_json()
+                    .encode()
+                    .contains("candidate_unverified_boundary");
+                (e.session.unwrap(), qualified)
+            })
             .collect();
-        assert_eq!(mappings.contains(&session), !quarantined);
-        assert_eq!(mappings.iter().filter(|s| **s != session).count(), 1);
+        assert_eq!(mappings.len(), 2);
+        assert!(mappings.contains(&(session, quarantined)));
+        assert!(mappings
+            .iter()
+            .any(|(s, qualified)| *s != session && !qualified));
         let uncertain: Vec<_> = events
             .0
             .iter()

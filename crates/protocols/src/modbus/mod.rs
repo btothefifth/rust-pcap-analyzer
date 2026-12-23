@@ -1,6 +1,7 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
 pub mod fields;
+pub mod framing;
 #[cfg(feature = "test-instrumentation")]
 pub mod instrumentation {
     //! Grammar runs on this thread, for tests that must show a PDU is parsed
@@ -22,7 +23,8 @@ pub mod transaction;
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;
 use crate::tcp::StreamResult;
-use crate::{Error, ErrorCode, Framing, Limits, Result};
+use crate::{Error, ErrorCode, Limits, Result};
+use framing::Piece;
 pub use transaction::{correlation_token, mismatch_fields, pair_projection};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -241,6 +243,10 @@ pub struct ModbusResult {
     pub messages: Vec<ModbusMessage>,
     pub issues: Vec<ProtocolIssue>,
     pub unfinished: Vec<([u8; 32], String, usize)>,
+    /// Some bytes may be part of a message that is not here
+    /// ([`framing::Run::unread`]). The flow is judged like one that lost transport
+    /// bytes.
+    pub unread: bool,
     stats: DecodeStats,
 }
 /// Work done by one [`decode`] call.
@@ -385,7 +391,7 @@ fn incomplete(
     let index = out.issues.len();
     add_issue(out, code, bytes, at, limits)?;
     if let Some(capture) = bytes.capture_scope() {
-        let key = if code == "modbus_framing_lost" {
+        let key = if code == framing::LOST {
             String::new()
         } else {
             observation_prefix(bytes.data(), role)
@@ -411,7 +417,6 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 "invalid Modbus source spans",
             ));
         }
-        let mut p = 0;
         let verified = stream.anchored_by_syn && chunk.offset == 0;
         if !verified {
             add_issue(
@@ -422,82 +427,64 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 limits,
             )?;
         }
-        while p < chunk.bytes.len() {
-            let bytes = &chunk.bytes.data()[p..];
-            let at = chunk.offset + p as i64;
-            if bytes.len() < 7 {
-                incomplete(
-                    &mut out,
-                    "truncated_modbus_mbap",
-                    &chunk.bytes.slice(p..chunk.bytes.len())?,
-                    at,
-                    limits,
-                    role,
-                )?;
-                break;
-            }
-            // Seven or more bytes hold a whole header, so `NeedMore` carries
-            // the ADU length here.
-            let total = match mbap::frame(bytes) {
-                Framing::Invalid(_) => {
-                    incomplete(
-                        &mut out,
-                        "modbus_framing_lost",
-                        &chunk.bytes.slice(p..chunk.bytes.len())?,
-                        at,
-                        limits,
-                        role,
-                    )?;
-                    break; // No safe arbitrary resynchronization signature exists.
+        let mut run = framing::Run::new(chunk.bytes.data(), role, verified);
+        for piece in run.by_ref() {
+            let (code, range) = match piece {
+                Piece::Adu(range) => {
+                    if range.len() > limits.max_application_bytes {
+                        return Err(Error::limit("modbus_adu_bytes"));
+                    }
+                    let at = chunk.offset + range.start as i64;
+                    let raw = chunk.bytes.slice(range)?;
+                    decode_adu(&mut out, raw, role, at, verified, limits)?;
+                    continue;
                 }
-                Framing::NeedMore { minimum_total } => minimum_total,
-                Framing::Unit { length } => length,
+                Piece::Skipped(range) => (framing::SKIPPED, range),
+                Piece::Lost(range) => (framing::LOST, range),
+                Piece::Cut(range) => (framing::cut_code(range.len()), range),
             };
-            if total > limits.max_application_bytes {
-                return Err(Error::limit("modbus_adu_bytes"));
+            let at = chunk.offset + range.start as i64;
+            let bytes = chunk.bytes.slice(range)?;
+            if code == framing::SKIPPED {
+                add_issue(&mut out, code, &bytes, at, limits)?;
+            } else {
+                incomplete(&mut out, code, &bytes, at, limits, role)?;
             }
-            if bytes.len() < total {
-                incomplete(
-                    &mut out,
-                    "truncated_modbus_adu",
-                    &chunk.bytes.slice(p..chunk.bytes.len())?,
-                    at,
-                    limits,
-                    role,
-                )?;
-                break;
-            }
-            let raw = chunk.bytes.slice(p..p + total)?;
-            let message = ModbusMessage::from_adu(raw, role, at, verified)?;
-            capacity(
-                &out,
-                1 + usize::from(!message.semantics_supported) + usize::from(!message.shape_valid),
-                limits,
-            )?;
-            if !message.semantics_supported {
-                add_issue(
-                    &mut out,
-                    "unsupported_modbus_function_or_role",
-                    &message.raw,
-                    at,
-                    limits,
-                )?;
-            }
-            if !message.shape_valid {
-                add_issue(
-                    &mut out,
-                    "invalid_modbus_pdu_shape",
-                    &message.raw,
-                    at,
-                    limits,
-                )?;
-            }
-            out.stats.pdu_parses += message.pdu_parses();
-            out.messages.push(message);
-            p += total;
         }
+        out.unread |= run.unread();
+        out.stats.pdu_parses += run.pdu_parses();
     }
     Ok(out)
+}
+fn decode_adu(
+    out: &mut ModbusResult,
+    raw: EvidenceBytes,
+    role: Role,
+    at: i64,
+    verified: bool,
+    limits: &Limits,
+) -> Result<()> {
+    let message = ModbusMessage::from_adu(raw, role, at, verified)?;
+    capacity(
+        out,
+        1 + usize::from(!message.semantics_supported) + usize::from(!message.shape_valid),
+        limits,
+    )?;
+    if !message.semantics_supported {
+        add_issue(
+            out,
+            "unsupported_modbus_function_or_role",
+            &message.raw,
+            at,
+            limits,
+        )?;
+    }
+    if !message.shape_valid {
+        add_issue(out, "invalid_modbus_pdu_shape", &message.raw, at, limits)?;
+    }
+    out.stats.pdu_parses += message.pdu_parses();
+    out.messages.push(message);
+    Ok(())
 }
 
 /// Validates common-function request/response consistency without asserting

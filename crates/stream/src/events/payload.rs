@@ -805,25 +805,31 @@ impl DetectorResult {
 pub struct Detection {
     pub results: Vec<DetectorResult>,
     pub selected: Vec<&'static str>,
+    /// Those of `selected` that did not match here but in another chunk of the
+    /// connection.
+    pub selected_from_connection: Vec<&'static str>,
     pub configured_port_fallback: bool,
 }
 impl Detection {
     pub fn json(&self) -> Json {
-        Json::object([
+        let names = |list: &[&'static str]| Json::array(list.iter().copied().map(Json::from));
+        let mut data = vec![
             (
                 "results",
                 Json::array(self.results.iter().map(DetectorResult::json)),
             ),
-            (
-                "selected",
-                Json::array(self.selected.iter().copied().map(Json::from)),
-            ),
+            ("selected", names(&self.selected)),
             (
                 "configured_port_fallback",
                 self.configured_port_fallback.into(),
             ),
             ("every_match_retained", true.into()),
-        ])
+        ];
+        if !self.selected_from_connection.is_empty() {
+            let resumed = names(&self.selected_from_connection);
+            data.push(("selected_from_connection", resumed));
+        }
+        Json::object(data)
     }
 }
 

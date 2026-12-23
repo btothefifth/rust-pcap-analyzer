@@ -279,6 +279,13 @@ pub(crate) fn transactions_with_flows(
             .collect::<Result<_>>()?,
         BoundaryEvidence::AttestedByCaller => vec![None; applications.len()],
     };
+    // Modbus bytes that may be part of an unseen message can hold the missing side
+    // of any transaction of their flow, in either direction, like lost bytes.
+    let unread: BTreeSet<usize> = applications
+        .iter()
+        .filter(|a| matches!(&a.data, ApplicationData::Modbus(result) if result.unread))
+        .map(|a| a.flow)
+        .collect();
     for (ai, application) in applications.iter().enumerate() {
         let (boundary_verified, loss, anomalous) = match boundaries {
             BoundaryEvidence::Flows(_) => match bound[ai] {
@@ -340,6 +347,7 @@ pub(crate) fn transactions_with_flows(
                         witness: Some((ai, "issue", *index)),
                     });
                 }
+                let loss = loss || unread.contains(&application.flow);
                 for (mi, message) in result.messages.iter().enumerate() {
                     modbus.push(Input {
                         context: context(ProtocolId::Modbus, loss),

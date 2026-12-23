@@ -92,7 +92,7 @@ pub(super) fn assign(
                 // It can hide a message of the nearest candidate on either
                 // side, or of any between them without one in this direction.
                 before.min(after[slot])..before.max(after[slot]) + 1
-            } else if edges.tail(r).is_some() || group[0].protocol != "modbus" {
+            } else if edges.unframed(r).is_some() || group[0].protocol != "modbus" {
                 let frame = r
                     .witnesses
                     .iter()

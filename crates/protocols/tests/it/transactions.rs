@@ -445,18 +445,38 @@ fn r2_messages_outside_pairing_are_typed_singles() {
     );
 }
 
-/// R3: Modbus never pairs across transport loss; each message says why.
+/// R3: Modbus pairs across transport loss with a qualified boundary, as DNP3 does
+/// (R4), and an unmatched message is not reported unanswered or orphaned.
 #[test]
-fn r3_modbus_on_a_lossy_flow_is_a_transport_discontinuity_single() {
+fn r3_modbus_on_a_lossy_flow_pairs_and_does_not_claim_absence() {
     let request = modbus_message(5, &READ, Role::Request, 1);
     let response = modbus_message(5, &DATA, Role::Response, 2);
-    assert!(ModbusPairing.loss_blocks_pairing());
     assert_eq!(
         run_modbus(&[(&request, lossy(0)), (&response, lossy(1))]),
-        [
-            Verdict::Single(Single::TransportDiscontinuity),
-            Verdict::Single(Single::TransportDiscontinuity)
-        ]
+        [Verdict::PairUnverifiedBoundary]
+    );
+    assert_eq!(
+        run_modbus(&[(&request, lossy(0))]),
+        [Verdict::MissingInTransportLoss(Side::Response)]
+    );
+    assert_eq!(
+        run_modbus(&[(&response, lossy(1))]),
+        [Verdict::MissingInTransportLoss(Side::Request)]
+    );
+    // Loss does not relax what a pair needs.
+    let wrong = modbus_message(5, &[3, 4, 0, 42, 0, 1], Role::Response, 2);
+    assert_eq!(
+        run_modbus(&[(&request, lossy(0)), (&wrong, lossy(1))]),
+        [Verdict::Inconsistent]
+    );
+    let again = modbus_message(5, &READ, Role::Request, 3);
+    assert_eq!(
+        run_modbus(&[
+            (&request, lossy(0)),
+            (&again, lossy(0)),
+            (&response, lossy(1))
+        ]),
+        [Verdict::Ambiguous(Ambiguity::IdentifierReuse)]
     );
 }
 

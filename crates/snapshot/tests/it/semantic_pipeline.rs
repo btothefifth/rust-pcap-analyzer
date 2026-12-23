@@ -23,6 +23,33 @@ fn snapshot_modbus_semantic_fields_reach_actual_report() {
     assert!(j.contains("starting_address_zero_based"));
     assert!(j.contains("packed_lsb_first"));
 }
+/// The report leaves out a Modbus pair whose public references were changed. In an
+/// analysis nobody changed, that rule must leave out nothing.
+#[test]
+fn an_unaltered_analysis_reports_every_transaction() {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/semantics");
+    let mut qualified = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if !name.ends_with(".pcap") {
+            continue;
+        }
+        let a = engine::analyze(&capture(&name), Config::default()).unwrap();
+        let document = json::document(report::analysis(&a, false).encode());
+        let rows = document.array_at("transaction_candidates");
+        assert_eq!(rows.len(), a.transactions.len(), "{name}");
+        qualified += rows
+            .iter()
+            .filter(|row| {
+                row.str_at("reason") == "candidate_unverified_boundary"
+                    && a.flows()[row.dec_at("flow") as usize].has_transport_loss()
+            })
+            .count();
+    }
+    // The generation overlap loses one exchange's payload evidence, and the
+    // setpoint timeline two exchanges after two complete ones.
+    assert_eq!(qualified, 5);
+}
 #[test]
 fn snapshot_padding_bad_response_does_not_pair_as_consistent() {
     let a = engine::analyze(&capture("modbus_bits_bad_padding.pcap"), Config::default()).unwrap();
@@ -174,21 +201,31 @@ fn moving_a_pair_to_another_flow_or_capture_invalidates_its_mapping() {
         Default::default(),
     )
     .unwrap();
-    let has_mapping =
-        |s: &engine::Analysis| report::analysis(s, false).encode().contains("read_mapping");
-    assert!(has_mapping(&snapshot));
+    let mapped_flows = |s: &engine::Analysis| -> Vec<u64> {
+        json::document(report::analysis(s, false).encode())
+            .array_at("transaction_candidates")
+            .iter()
+            .filter(|row| !row.find_all("read_mapping").is_empty())
+            .map(|row| row.dec_at("flow"))
+            .collect()
+    };
+    // Flow 0 lost payload evidence and its pair is qualified. Flow 2 is clean.
+    assert_eq!(mapped_flows(&snapshot), [0, 2]);
     let original = snapshot.capture_sha256;
     snapshot.capture_sha256 = [1; 32];
-    assert!(!has_mapping(&snapshot));
+    assert!(mapped_flows(&snapshot).is_empty());
     snapshot.capture_sha256 = original;
-    let pair = snapshot
-        .transactions
-        .iter_mut()
-        .find(|t| t.verdict == pcap_evidence::correlate::Verdict::Pair)
-        .unwrap();
-    assert_ne!(pair.flow, 0);
-    pair.flow = 0;
-    assert!(!has_mapping(&snapshot));
+    for (from, to, left) in [(2, 0, 0), (0, 2, 2)] {
+        let at = |s: &engine::Analysis, flow| {
+            let mut rows = s.transactions.iter();
+            rows.position(|t| t.flow == flow && !t.requests.is_empty() && !t.responses.is_empty())
+                .unwrap()
+        };
+        let moved = at(&snapshot, from);
+        snapshot.transactions[moved].flow = to;
+        assert_eq!(mapped_flows(&snapshot), [left], "from {from} to {to}");
+        snapshot.transactions[moved].flow = from;
+    }
 }
 
 #[test]
