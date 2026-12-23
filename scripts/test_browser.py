@@ -54,17 +54,15 @@ def run(binary, root):
     )
     (sources / "sample.pcapng").write_bytes(sample())
     (sources / "map.json").write_text(json.dumps(timeline_fixture.model()), encoding="utf-8")
-    (sources / "saved.ndjson").write_text(
+    (sources / "modbus.log").write_text(
         json.dumps(
             {
-                "sensor": "tap",
                 "uid": "example",
                 "ts": 1700000001,
                 "id.orig_h": "192.0.2.1",
                 "id.orig_p": 42000,
                 "id.resp_h": "192.0.2.2",
                 "id.resp_p": 502,
-                "proto": "tcp",
             }
         ),
         encoding="utf-8",

@@ -265,11 +265,14 @@ async function exercise(browser, {origin, token, storage}) {
     await contains(baseline, 'write_rate_above_threshold');
 
     const saved = await panel('#ws-observations');
-    await saved.getByLabel('Path under capture directory').fill('saved.ndjson');
-    await saved.getByLabel('External sensor name').fill('tap');
+    await saved.getByLabel('Path under capture directory').fill('modbus.log');
+    await saved.getByLabel('Written by').selectOption('zeek');
     await saved.getByLabel('Local capture point').selectOption('local');
     await click(saved, 'Import observations');
-    await contains(saved, 'Record 1 · linked');
+    await contains(saved, 'Record 1 · matched');
+    await click(saved, 'List saved imports');
+    await click(saved, 'Open import');
+    await contains(saved, 'Record 1 · matched');
     await click(saved, 'Check candidate');
     await click(saved, 'Open local session');
     await click(saved, 'Export this session');

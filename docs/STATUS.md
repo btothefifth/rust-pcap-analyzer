@@ -495,12 +495,14 @@ arithmetic assumes independent chains and needs a parallel measurement.
 Run `python3 -B -m scripts.bench_replay --bin target/debug --scratch PATH --runs 3`
 with an empty scratch directory and default debug binaries. The report
 records source hashes, session and build identities, limits and raw trials.
-These small synthetic runs used Linux 7.0.0-44-generic, Python 3.14.4,
+These small synthetic runs used Linux 7.0.0-48-generic, Python 3.14.4,
 an AMD Ryzen AI Max+ PRO 495 with 32 logical CPUs and 67 GB of RAM.
 
 Each cell gives cold / warm results. For each session, three cold runs
 started without the result and three warm runs reused it. The OS page
-cache stayed enabled. Each run used a fresh interpreter. Latency covers the
+cache stayed enabled. Each run used a fresh interpreter without cached
+bytecode, so it includes about 14 ms to compile modules on first use. A
+second warm request in one process took about 4 ms. Latency covers the
 workspace request. Read counts measure logical bytes from Linux rchar,
 including waited children, pipes and executable hashing. Physical disk
 traffic was not measured. RSS gives the larger of the interpreter and
@@ -509,10 +511,10 @@ the call, including inputs and workspace, excluding temporary peaks.
 
 | Fixture | Frames | Median ms | Median bytes read | Cache hits | Peak RSS KiB | Max retained bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| modbus | 10 | 50.651 / 4.18 | 49335251 / 131134 | 0 / 3 | 26996 / 27300 | 153290 / 153290 |
-| dnp3 | 9 | 61.917 / 4.144 | 49710283 / 265581 | 0 / 3 | 27800 / 27180 | 287576 / 287576 |
-| boundary | 7 | 53.26 / 4.77 | 49386376 / 162711 | 0 / 3 | 27332 / 27288 | 175049 / 175049 |
-| long | 15 | 79.295 / 4.376 | 50148931 / 483395 | 0 / 3 | 28804 / 26952 | 493599 / 493599 |
-| bench-modbus-1 | 9 | 45.675 / 2.333 | 49219018 / 106842 | 0 / 3 | 27316 / 27216 | 107026 / 107026 |
-| bench-modbus-4 | 18 | 68.865 / 2.196 | 49873419 / 372993 | 0 / 3 | 28700 / 26752 | 374679 / 374679 |
-| bench-modbus-16 | 54 | 174.209 / 3.197 | 53221512 / 1802389 | 0 / 3 | 38432 / 27196 | 1810098 / 1810098 |
+| modbus | 10 | 67.525 / 18.332 | 52657084 / 264708 | 0 / 3 | 30864 / 30352 | 154055 / 154055 |
+| dnp3 | 9 | 77.225 / 19.325 | 53032252 / 399155 | 0 / 3 | 32104 / 30196 | 288341 / 288341 |
+| boundary | 7 | 70.458 / 21.311 | 52702055 / 292462 | 0 / 3 | 30620 / 29772 | 172071 / 172071 |
+| long | 15 | 90.447 / 18.678 | 53353710 / 557990 | 0 / 3 | 33448 / 30356 | 435385 / 435385 |
+| bench-modbus-1 | 9 | 59.791 / 16.711 | 52543363 / 240416 | 0 / 3 | 30136 / 30056 | 107631 / 107631 |
+| bench-modbus-4 | 18 | 78.406 / 16.66 | 53149122 / 482822 | 0 / 3 | 32676 / 30292 | 351539 / 351539 |
+| bench-modbus-16 | 54 | 149.518 / 17.069 | 55575629 / 1453727 | 0 / 3 | 43812 / 29900 | 1328468 / 1328468 |
