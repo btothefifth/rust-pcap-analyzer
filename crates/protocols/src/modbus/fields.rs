@@ -88,7 +88,9 @@ fn decode_body(
             "modbus_role_not_supplied",
         ));
     }
-    if !pdu::supported(&b[7..]) {
+    // An exception response has one shape, whatever function it answers.
+    let exception = role == Role::Response && function & 0x80 != 0;
+    if !exception && !pdu::supported(&b[7..]) {
         return Err(fail(
             ErrorCode::UnsupportedTransport,
             7,

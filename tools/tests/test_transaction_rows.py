@@ -14,6 +14,7 @@ from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
 from tools.tests import ROOT
+from tools.tests.captures import Plant, Site
 from tools.tests.native import require_binary
 
 HERE = Path(__file__).resolve()
@@ -292,6 +293,15 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(found["unanswered"][0]["outcome"], "unanswered")
         for name in ("read_coils", "read_inputs", "mask", "rejected_read", "device_id"):
             self.assertEqual(found[name], [], name)
+
+    def test_a_refused_function_keeps_its_exception_without_a_pair(self):
+        plant = Plant().connect("poll").exchange("poll", "0800040000", "880b")
+        rows = Site(self, {("a.pcap", "local"): plant}).search(relation="exchanges")["rows"]
+        found = [(r["role"], r["source_function"], r["outcome"], r["exception_code"]) for r in rows]
+        self.assertEqual(
+            found, [("request", 8, "unresolved", None), ("response", 8, "exception", 11)]
+        )
+        self.assertEqual({r["pairing_status"] for r in rows}, {"unpaired"})
 
     def test_exchange_predicates(self):
         def units(**where):

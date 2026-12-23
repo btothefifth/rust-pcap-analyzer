@@ -39,6 +39,8 @@
   values in each alert. Coverage follows the captured time and the losses that
   matter to each rule. Rules exclude a `client` address instead of a peer
   digest. Earlier rules and runs must be created again.
+- An exception response keeps its code for every Modbus function. Before, a
+  refused diagnostic or vendor function had no exception and no outcome.
 - A damaged migrated copy is quarantined under its own identity. Migrating to
   another verified copy makes the original readable again.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
