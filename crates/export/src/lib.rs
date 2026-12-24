@@ -41,7 +41,9 @@ impl Default for Limits {
         }
     }
 }
+mod edges;
 mod fragments;
+pub mod parts;
 pub mod selection;
 
 mod manifest;

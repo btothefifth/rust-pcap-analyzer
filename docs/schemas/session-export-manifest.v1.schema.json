@@ -183,6 +183,44 @@
         "partial"
       ]
     },
+    "part": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "last": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "session_packets": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "first_frame": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "last_frame": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "previous_last_frame": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        }
+      },
+      "required": [
+        "first",
+        "last",
+        "session_packets",
+        "first_frame",
+        "last_frame",
+        "previous_last_frame"
+      ],
+      "additionalProperties": false
+    },
     "boundaries": {
       "type": "array",
       "items": {

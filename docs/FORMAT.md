@@ -255,6 +255,8 @@ A [manifest](schemas/session-export-manifest.v1.schema.json) commits one
 classic PCAP or PCAPNG with a SHA-256 over the entire capture and one
 origin per output packet. The [export contract](export/CONTRACT.md)
 defines member numbering, replay scopes and byte-coordinate translation.
+An export of a [part](export/CONTRACT.md#parts-of-a-long-session) of a session
+carries the member `part`.
 
 ## Analysis report additions
 

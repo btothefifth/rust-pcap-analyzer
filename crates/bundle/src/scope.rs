@@ -9,25 +9,97 @@ use crate::{
     observed::{Layer, Range},
 };
 use pcap_evidence::{
-    correlate::Transaction,
+    correlate::{MessageRef, Transaction},
     engine::{Analysis, ApplicationData},
 };
 use pcap_evidence_core::{provenance::EvidenceBytes, sealed};
+use pcap_evidence_export::replay_input;
 use pcap_evidence_index::config::IndexEncoder;
+use pcap_evidence_protocols::modbus::transaction_prefix;
+
+/// The bytes of one message, which DNP3 can divide into fragments.
+fn raw<'a>(a: &'a Analysis, r: &MessageRef) -> Result<Vec<&'a EvidenceBytes>> {
+    match &a.applications()[r.application].data {
+        ApplicationData::Modbus(m) => Ok(vec![m.messages[r.message].raw()]),
+        ApplicationData::Dnp3(d) => {
+            let fragments = d.messages()[r.message].fragments().iter();
+            Ok(fragments.map(|&i| d.fragments()[i].raw()).collect())
+        }
+        _ => Err(bad("application")),
+    }
+}
 
 fn messages<'a>(a: &'a Analysis, t: &Transaction) -> Result<Vec<&'a EvidenceBytes>> {
     let mut out = vec![];
     for r in t.requests.iter().chain(&t.responses).chain(&t.unclassified) {
-        match &a.applications()[r.application].data {
-            ApplicationData::Modbus(m) => out.push(m.messages[r.message].raw()),
-            ApplicationData::Dnp3(d) => out.extend(
-                d.messages()[r.message]
-                    .fragments()
-                    .iter()
-                    .map(|&i| d.fragments()[i].raw()),
-            ),
-            _ => return Err(bad("application")),
+        out.extend(raw(a, r)?);
+    }
+    Ok(out)
+}
+
+/// The first and the last frame that carry a message.
+fn frames(raw: &[&EvidenceBytes]) -> (u64, u64) {
+    let spans = raw.iter().flat_map(|bytes| bytes.spans());
+    let frames = spans.map(|s| s.packet.frame);
+    let first = frames.clone().min().unwrap_or(0);
+    (first, frames.max().unwrap_or(0))
+}
+
+/// The messages of one candidate that a part of a longer session reports, as places in
+/// the lists of its requests, responses and messages of unknown role.
+pub(super) type Reported = [Vec<usize>; 3];
+
+/// Neighboring parts share some packets, and together report every message once.
+/// A request belongs to the part that owns its first packet. A response follows the
+/// request captured last before it with the same identifier, to the part that owns
+/// this request. If that part does not show the whole message, it belongs to the first
+/// later part that does. So does a response without a request. All this holds also
+/// where two parts disagree on how the messages pair.
+pub(super) fn reported(
+    a: &Analysis,
+    group: &[&Transaction],
+    part: &replay_input::Part,
+) -> Result<Vec<Reported>> {
+    // Modbus messages with one identifier can form several candidates.
+    let key = |ordinal: usize, t: &Transaction, raw: &[&EvidenceBytes]| match raw {
+        [message] if t.protocol == "modbus" => transaction_prefix(message.data()),
+        _ => ordinal.to_string(),
+    };
+    let mut requests = BTreeMap::<String, BTreeSet<u64>>::new();
+    for (ordinal, t) in group.iter().enumerate() {
+        for r in &t.requests {
+            let raw = raw(a, r)?;
+            let asked = requests.entry(key(ordinal, t, &raw)).or_default();
+            asked.insert(frames(&raw).0);
         }
+    }
+    let mine = |ordinal: usize, t: &Transaction, side: usize, r: &MessageRef| -> Result<bool> {
+        let raw = raw(a, r)?;
+        let (first, last) = frames(&raw);
+        let place = if side == 1 {
+            let asked = requests.get(&key(ordinal, t, &raw));
+            asked.and_then(|asked| asked.range(..=first).next_back())
+        } else {
+            Some(&first)
+        };
+        Ok(match place {
+            Some(place) if part.owned.contains(place) => true,
+            Some(place) if place > part.owned.end() => false,
+            _ => last > part.previous,
+        })
+    };
+    let mut out = Vec::new();
+    for (ordinal, t) in group.iter().enumerate() {
+        let mut reported = Reported::default();
+        let sides = [&t.requests, &t.responses, &t.unclassified];
+        for (side, messages) in sides.into_iter().enumerate() {
+            for (i, r) in messages.iter().enumerate() {
+                if mine(ordinal, t, side, r)? {
+                    reported[side].push(i);
+                }
+            }
+        }
+        out.push(reported);
     }
     Ok(out)
 }
@@ -40,6 +112,7 @@ pub(super) fn assign(
     layer: &Layer,
     group: &[&Transaction],
     edges: &Edges,
+    owned: Option<&std::ops::RangeInclusive<u64>>,
 ) -> Result<Vec<Vec<usize>>> {
     let ranges = &layer.ranges;
     let mut scopes = vec![BTreeSet::new(); group.len()];
@@ -116,6 +189,24 @@ pub(super) fn assign(
         }
     }
     leftover.sort_unstable();
+    if let Some(owned) = owned {
+        // The packets around a gap place it.
+        let frame = |i: usize| {
+            let ids = ranges.get(i)?.witnesses.iter();
+            ids.filter_map(|id| layer.frames.get(id)).min()
+        };
+        leftover.retain(|&i| {
+            [i, i + 1, i.wrapping_sub(1)]
+                .into_iter()
+                .filter(|&n| {
+                    ranges
+                        .get(n)
+                        .is_some_and(|r| r.direction == ranges[i].direction)
+                })
+                .find_map(frame)
+                .is_some_and(|f| owned.contains(f))
+        });
+    }
     let mut room = 0;
     for i in leftover {
         // Its witnesses and the derivation which reports it.

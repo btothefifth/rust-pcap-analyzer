@@ -331,6 +331,18 @@ def session_cases(
         for key in ("applications", "transaction_candidates"):
             if snapshot_coordinates(replay[key]) != original[key]:
                 raise ValueError(f"replay changed {key} for {fmt}")
+    cases["export/parts"] = run(
+        "pcap-session", ["parts", *sources, session, "--part-packets", "4"], scrub
+    )
+    dest = scratch / "part"
+    dest.mkdir()
+    cases["export/manifest/part"] = run(
+        "pcap-session",
+        ["export-session", *sources, str(dest), session, "--part", "1-4"],
+        scrub,
+        dest,
+    )
+    cases["export/replay/part"] = run("pcap-session", ["replay-session", str(dest)], scrub)
     check_selected_window(capture, scratch, expected[4].record_offset, scrub)
 
 

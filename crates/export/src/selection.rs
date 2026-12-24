@@ -2,19 +2,26 @@
 //! packet selection is per source frame. Multiple candidate identities can
 //! name one ambiguous frame without causing a second copy of its bytes.
 mod input;
+mod part;
 mod scan;
+mod session;
 #[cfg(test)]
 mod tests;
 
 use crate::{bad, Limits};
 use input::Input;
+pub use part::Part;
+use part::{Between, Window};
 use pcap_evidence_core::{hex, json::Json, Error, Result};
 use pcap_evidence_index::{
     build::{SESSIONS, SESSION_FRAMES, UNASSIGNED},
     chain::Chain,
+    range::RangeIndex,
     receipt::Receipt,
     ObjectIdentity,
 };
+pub use session::Sessions;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -24,6 +31,8 @@ pub struct Options {
     pub sessions: Vec<String>,
     pub with_predecessors: bool,
     pub include_ambiguous: bool,
+    /// Takes one session, without predecessors or ambiguous packets.
+    pub part: Option<Part>,
 }
 
 #[derive(Debug)]
@@ -33,6 +42,8 @@ pub struct Selection {
     pub(crate) pins: Json,
     pub(crate) boundaries: Vec<Boundary>,
     pub(crate) excluded: Vec<Boundary>,
+    /// A part, before its edges are settled.
+    window: Option<Window>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -51,13 +62,15 @@ pub struct Member {
     pub object: ObjectIdentity,
     pub source_sha256: [u8; 32],
     range_sha256: [u8; 32],
+    /// As the selection opened and verified it, until its first use.
+    range: RefCell<Option<RangeIndex>>,
     pub frames: BTreeMap<u64, Choice>,
     pub logical: BTreeMap<(u32, u32), u32>,
     pub fragments: BTreeMap<u64, Vec<String>>,
     pub scopes: BTreeMap<String, String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Choice {
     pub sessions: Vec<String>,
     pub candidate_only: bool,
@@ -148,28 +161,11 @@ impl Selection {
         let view = chain.pin(revision, cursor_sequence)?;
         let declaration = chain.declaration();
         let mut budget = Budget::new(limits);
-        let mut inputs = Vec::new();
-        let mut receipts = Vec::new();
-        let mut base = 0;
-        for n in 1..=view.members() {
-            let declared = declaration
-                .members
-                .get(n as usize - 1)
-                .ok_or_else(|| bad("export_member"))?;
-            let mut input = Input::chained(
-                view.resolve_with_ranges(n, limits.max_metadata_records)?,
-                declared,
-                base,
-                limits,
-            )?;
-            base = base
-                .checked_add(input.count)
-                .ok_or_else(|| bad("export_frame_base"))?;
-            budget.charge(input.pin.encoded_len_bounded(limits.max_document_bytes)?)?;
-            budget.charge(input.member.logical.len() * 12)?;
-            receipts.push(std::mem::replace(&mut input.pin, Json::Null));
-            inputs.push(input);
-        }
+        let mut inputs = Input::chain(&view, declaration, &mut budget)?;
+        let receipts = inputs
+            .iter_mut()
+            .map(|input| std::mem::replace(&mut input.pin, Json::Null))
+            .collect();
         let pins = Json::object([
             (
                 "capture_point",

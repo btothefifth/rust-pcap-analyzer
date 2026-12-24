@@ -32,6 +32,11 @@ pub(crate) fn applies(packet: &Packet, logical: (u32, u32), row: &str) -> Result
         return Ok(false);
     }
     let target = Target::read(&session)?;
+    Ok(decode(packet, logical).is_none_or(|datagram| target.matches(datagram)))
+}
+
+/// The outermost datagram of one record, or `None` if it holds no intact one.
+pub(crate) fn decode(packet: &Packet, logical: (u32, u32)) -> Option<Datagram> {
     let scope = Scope {
         section: logical.0,
         interface: logical.1,
@@ -47,12 +52,10 @@ pub(crate) fn applies(packet: &Packet, logical: (u32, u32), row: &str) -> Result
         record_offset: packet.entry.record_offset,
     };
     let raw = EvidenceBytes::from_packet(&packet.data, id, 0);
-    let Ok(Decoded::Ip(datagram)) =
-        layers::decode(packet.interface.link_type & 0xffff, &raw, scope)
-    else {
-        return Ok(true);
-    };
-    Ok(target.matches(datagram))
+    match layers::decode(packet.interface.link_type & 0xffff, &raw, scope) {
+        Ok(Decoded::Ip(datagram)) => Some(datagram),
+        _ => None,
+    }
 }
 
 fn number<T: FromStr>(row: &Receipt<'_>, path: &str) -> Result<T> {

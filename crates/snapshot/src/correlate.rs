@@ -283,7 +283,7 @@ pub(crate) fn transactions_with_flows(
     // of any transaction of their flow, in either direction, like lost bytes.
     let unread: BTreeSet<usize> = applications
         .iter()
-        .filter(|a| matches!(&a.data, ApplicationData::Modbus(result) if result.unread))
+        .filter(|a| matches!(&a.data, ApplicationData::Modbus(result) if result.unread.is_some()))
         .map(|a| a.flow)
         .collect();
     for (ai, application) in applications.iter().enumerate() {

@@ -1,6 +1,6 @@
 //! Replay admission. The manifest chooses which packets may share state.
 //! Scope separation happens before any fragments or TCP headers are admitted.
-use pcap_evidence_core::{Error, ErrorCode, Result};
+use pcap_evidence_core::{provenance::PacketId, tcp::FlowResult, Error, ErrorCode, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A packet's logical observation scope and reconstruction epoch. Packets
@@ -14,6 +14,26 @@ pub struct ReplayFrame {
     /// A cut that permits continued byte reconstruction but separates
     /// completed requests and responses for transaction purposes.
     pub pairing_epoch: u32,
+    /// On the first packet: the caller left out earlier packets of its connection.
+    /// A message cut off there is not a lost one.
+    pub resumes: bool,
+    /// On the last packet: the caller left out later packets of its connection.
+    pub continues: bool,
+}
+
+/// Whether the caller cut this flow at its start and at its end. A cut inside the
+/// replay starts a new epoch, and the flows on either side of it lost something there.
+pub(super) fn cut_by_caller(frames: &[ReplayFrame], flow: &FlowResult) -> (bool, bool) {
+    let epoch = |f: &ReplayFrame| (f.section, f.interface, f.epoch);
+    let holds = |end: Option<&ReplayFrame>, packet: Option<&PacketId>| {
+        let frame = packet.and_then(|id| frames.get(id.frame as usize - 1));
+        frame.map(epoch) == end.map(epoch)
+    };
+    let (first, last) = (frames.first(), frames.last());
+    (
+        first.is_some_and(|f| f.resumes) && holds(first, flow.packets.first()),
+        last.is_some_and(|f| f.continues) && holds(last, flow.packets.last()),
+    )
 }
 
 pub(super) struct Scopes<'a> {
@@ -147,6 +167,8 @@ mod tests {
         interface: 12,
         epoch: 0,
         pairing_epoch: 0,
+        resumes: false,
+        continues: false,
     };
 
     fn fragments() -> Vec<u8> {

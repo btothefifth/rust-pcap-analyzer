@@ -42,6 +42,8 @@ fn plans(selection: &Selection, store: &impl Store, limits: &Limits) -> Result<(
 }
 
 pub fn retrieval_plan(selection: &Selection, store: &impl Store, limits: &Limits) -> Result<J> {
+    let part = selection.settled(store, limits)?;
+    let selection = part.as_ref().map_or(selection, |(part, _)| part);
     let (plans, used) = plans(selection, store, limits)?;
     let doc = J::object([
         ("schema", "pcap-evidence.packet-retrieval-plan.v1".into()),
@@ -144,11 +146,15 @@ pub fn export_session(
     snapshot: Option<Digest>,
     limits: &Limits,
 ) -> Result<J> {
+    let part = selection.settled(store, limits)?;
+    let (selection, owned) = part
+        .as_ref()
+        .map_or((selection, None), |(part, owned)| (part, Some(owned)));
     let (plans, _) = plans(selection, store, limits)?;
     let scopes = scopes(selection)?;
     let mut boundaries = selection.boundaries.clone();
     let mut rows = Vec::new();
-    let mut packets = Vec::new();
+    let mut packets = Vec::<Packet>::new();
     let mut remaining = limits.max_document_bytes;
     for (m, plan) in selection.members.iter().zip(&plans) {
         for p in plan.fetch(store)? {
@@ -209,12 +215,12 @@ pub fn export_session(
     }
     boundaries.sort();
     boundaries.dedup();
-    let partial = boundaries.iter().any(|b| b.reason != "member_boundary");
+    let partial = owned.is_some() || boundaries.iter().any(|b| b.reason != "member_boundary");
     let boundaries = boundaries
         .iter()
         .map(|b| boundary(b, &scopes))
         .collect::<Result<Vec<_>>>()?;
-    let doc = J::object([
+    let mut fields = vec![
         ("schema", SCHEMA.into()),
         ("verification", "record_verified".into()),
         ("format", format.name().into()),
@@ -235,7 +241,23 @@ pub fn export_session(
         ),
         ("boundaries", J::Array(boundaries)),
         ("packets", J::Array(rows)),
-    ]);
+    ];
+    if let Some(owned) = owned {
+        let through = |at| packets.partition_point(|p| (p.member, p.entry.frame) <= at);
+        let previous = owned.previous.map_or(0, through);
+        fields.push((
+            "part",
+            J::object([
+                ("first", J::int(owned.part.first)),
+                ("last", J::int(owned.part.last)),
+                ("session_packets", J::int(owned.session_packets)),
+                ("first_frame", J::int(through(owned.first))),
+                ("last_frame", J::int(through(owned.last))),
+                ("previous_last_frame", J::int(previous)),
+            ]),
+        ));
+    }
+    let doc = J::object(fields);
     let marker = doc.encode_bounded_line(limits.max_document_bytes)?;
     let mut staged = Staged::new(dest)?;
     staged.write(format.filename(), &bytes)?;

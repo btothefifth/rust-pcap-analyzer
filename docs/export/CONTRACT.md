@@ -9,8 +9,9 @@ For a pinned rotation, selection checks the receipt digest of each range
 index during its seal and structure check. Both digests see the same bytes.
 At 1 MiB and above an optional worker hashes the file, with a 512 KiB stack
 request and up to three extra 64 KiB chunks in flight. Smaller indexes and
-hosts unable to start a worker use the serial path. Retrieval independently
-checks the selected index again before reading the source records.
+hosts unable to start a worker use the serial path. Retrieval first reads
+through the index file that was checked. A rotation keeps its first 64 indexes
+open for this. It opens and checks any other index again.
 
 ## Try the split Modbus request
 
@@ -114,6 +115,60 @@ references name the original member-local frame, object version, source digest,
 section, interface and record hash. The packet metadata describes the new
 container. Replay projections carry `projected_from` because their extended
 packet references differ from ordinary snapshot references.
+
+## Parts of a long session
+
+A session can be longer than one export or replay may be. `parts` divides it,
+and `--part FIRST-LAST` exports or plans one of them.
+
+```sh
+target/debug/pcap-session parts "$run" "$src" "$id" --part-packets 4
+mkdir "$root/part"
+target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part 1-3
+```
+
+- `parts` reads and verifies every packet of the session, in batches that keep
+  to the limits. Its [report](../schemas/session-parts.v1.schema.json) lists the
+  packets each part owns, counted from 1 within the session, their TCP payload
+  bytes and the times they span. Whatever a tunnel or a fragment carries counts
+  whole. A part has at most 4,096 packets and 14,000 payload bytes unless the
+  options say otherwise, so that one replay can hold it. It ends up to a quarter of
+  its packets earlier, and at most 256, if nothing is under way there in either
+  direction. The same session and sizes always give the same parts. Repeat
+  `--session ID` to divide more sessions of the same run. Each gets one line, in
+  the order asked. Together they are much quicker than one call each.
+- An export of a part also shows the packets around it: at least 32 on either
+  side, and up to 96 to end where nothing is under way. The times in the report
+  include them. The manifest member `part` names the owned packets, both within the
+  session and as frames of the export. It also names the last frame that the part
+  before shows (`previous_last_frame`). `coverage` is `partial`.
+- A replay treats the two edges as cuts by the exporter. A message cut off there
+  is not a lost one. Every other rule for missing observations still applies.
+- Two parts can both show a message. A [transaction bundle](../bundle/CONTRACT.md)
+  of a part lists in `reported` the messages that belong to this part. A request
+  belongs to the part that owns its first packet. A response goes with the last
+  request before it that has the same identifier. If that part does not show the
+  whole message, or that request is out of sight, the message belongs to the first
+  part that shows it whole. So all parts together report every message once. The
+  last two points below have the exceptions.
+- These things can differ from a replay of the whole session:
+  - A response that comes after everything that the part of its request shows is
+    not paired there. Its request is listed as unanswered. The next part reports the
+    response, and pairs it if it shows the request too.
+  - Only the first part contains the start of the connection. Pairs in the others
+    say that the boundary is unverified.
+  - Lost bytes qualify only the part that contains them.
+  - Exchanges that share an identifier are judged in each part alone. A later part can
+    pair Modbus messages by order where the whole session is ambiguous, because a
+    contradiction lies in another part. DNP3 repeats its 16 identifiers, and a part
+    with fewer exchanges can pair them.
+  - If no place is at rest, a part can begin or end inside a message. It then reports
+    bytes without a message.
+  - A segment repeated more than 32 packets later can put its message into a second
+    part, without a match.
+  - A DNP3 message of several fragments across an edge can appear twice: without its
+    last fragments in one part, and whole in the next.
+- A part takes one session, without predecessors or ambiguous packets.
 
 ## How replay treats missing observations
 

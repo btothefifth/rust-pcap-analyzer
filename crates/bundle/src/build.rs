@@ -187,10 +187,19 @@ fn build(
         }
         let edges = ctx.boundaries(flow);
         let group = group.map_or(&[][..], Vec::as_slice);
-        let scopes = scope::assign(&a, &layer, group, &edges)?;
+        let part = replay.and_then(|r| r.part.as_ref());
+        let owned = part.map(|part| &part.owned);
+        let scopes = scope::assign(&a, &layer, group, &edges, owned)?;
+        let reported = part
+            .map(|part| scope::reported(&a, group, part))
+            .transpose()?;
         let whole = scope::digest(&layer.ranges);
         for (ordinal, scope) in scopes.iter().enumerate() {
             let candidate = group.get(ordinal).copied();
+            let reported = reported.as_ref().and_then(|all| all.get(ordinal));
+            if reported.is_some_and(|sides| sides.iter().all(Vec::is_empty)) {
+                continue;
+            }
             let mut own = Book::new(&packets, (4096, "references_per_request"));
             for id in scope.iter().flat_map(|&i| &layer.ranges[i].witnesses) {
                 own.adopt(&book, id)?;
@@ -206,6 +215,7 @@ fn build(
                 },
                 scope,
                 (ordinal, candidate),
+                reported,
             )?;
             let size = bundle
                 .document
@@ -379,6 +389,7 @@ impl Context<'_> {
         stream: Stream<'_>,
         scope: &[usize],
         (ordinal, t): (usize, Option<&Transaction>),
+        reported: Option<&scope::Reported>,
     ) -> Result<Bundle> {
         let Stream {
             layer,
@@ -539,7 +550,7 @@ impl Context<'_> {
             .values()
             .map(Reference::json)
             .collect::<Result<Vec<_>>>()?;
-        let document = J::object([
+        let mut document = vec![
             ("schema", schema.into()),
             ("bundle_sha256", name(&digest).into()),
             (
@@ -565,10 +576,21 @@ impl Context<'_> {
             ("interpretations", J::array(interpretations)),
             ("references", J::array(refs)),
             ("packets", J::array(packets)),
-        ]);
+        ];
+        if let Some([requests, responses, unclassified]) = reported {
+            let places = |all: &[usize]| J::array(all.iter().map(|&i| J::int(i)));
+            document.push((
+                "reported",
+                J::object([
+                    ("requests", places(requests)),
+                    ("responses", places(responses)),
+                    ("unclassified", places(unclassified)),
+                ]),
+            ));
+        }
         Ok(Bundle {
             digest,
-            document,
+            document: J::object(document),
             references: book.refs.clone(),
             fields,
             ranges: self.ranges.clone(),

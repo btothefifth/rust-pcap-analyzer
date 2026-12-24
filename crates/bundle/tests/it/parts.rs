@@ -1,0 +1,532 @@
+//! The parts of a long connection together report what the whole one does.
+use pcap_evidence_bundle::replay;
+use pcap_evidence_export::{
+    export_session,
+    parts::{session_parts, Size},
+    selection::{Options, Part, Selection, Sessions},
+    source::Local,
+    writer::Format,
+    Limits,
+};
+use pcap_evidence_index::{
+    build,
+    build::{RANGE_INDEX, SESSIONS},
+    IndexConfig, ObjectIdentity,
+};
+use pcap_evidence_testkit::{
+    capture::PcapNg,
+    json::{self, Value},
+    modbus::adu,
+    packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4},
+    scratch::Scratch,
+};
+use std::{collections::BTreeMap, fs, path::PathBuf};
+
+struct Link {
+    source: PcapNg,
+    at: u64,
+    sequence: [u32; 2],
+}
+
+impl Link {
+    fn new() -> Self {
+        let mut link = Self {
+            source: PcapNg::new().interface_with_resolution(1, 65535, 9),
+            at: 0,
+            sequence: [100, 0],
+        };
+        link.packet(0, 2, &[]);
+        link.sequence = [101, 500];
+        link.packet(1, 0x12, &[]);
+        link.sequence = [101, 501];
+        link.packet(0, 0x10, &[]);
+        link
+    }
+
+    fn poll(&mut self, id: u16, round: u16) {
+        self.send(0, &request(id, round), &[], &[]);
+        self.send(1, &answer(id, round), &[], &[]);
+        self.packet(0, 0x10, &[]);
+    }
+
+    /// Send the last bytes of this side again.
+    fn again(&mut self, side: usize, bytes: &[u8]) {
+        self.sequence[side] -= bytes.len() as u32;
+        self.packet(side, 0x18, bytes);
+        self.sequence[side] += bytes.len() as u32;
+    }
+
+    fn frame(&mut self, packet: &[u8]) {
+        self.at += 1;
+        let frame = Ethernet::new(ETHERTYPE_IPV4).frame(packet);
+        self.source = std::mem::take(&mut self.source).packet(0, self.at, &frame);
+    }
+
+    /// Send one segment in two fragments.
+    fn fragments(&mut self, side: usize, bytes: &[u8]) {
+        let (mut ip, segment) = self.segment(side, 0x18, bytes);
+        ip.identification = self.at as u16;
+        self.frame(&ip.clone().fragment(0, true).packet(&segment[..24]));
+        self.frame(&ip.fragment(24, false).packet(&segment[24..]));
+        self.sequence[side] += bytes.len() as u32;
+    }
+
+    /// The end of a packet whose start nobody captured.
+    fn stray(&mut self) {
+        let (mut ip, segment) = self.segment(1, 0x18, &[0; 40]);
+        ip.identification = 9999;
+        self.frame(&ip.fragment(24, false).packet(&segment[24..]));
+    }
+
+    fn segment(&self, side: usize, flags: u8, payload: &[u8]) -> (Ipv4, Vec<u8>) {
+        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], 502)];
+        let ((from, from_port), (to, to_port)) = (ends[side], ends[1 - side]);
+        let segment = Tcp {
+            sequence: self.sequence[side],
+            acknowledgment: self.sequence[1 - side],
+            flags,
+            ..Tcp::new(from_port, to_port)
+        }
+        .segment_ipv4(from, to, payload);
+        (Ipv4::new(from, to, 6), segment)
+    }
+
+    fn packet(&mut self, side: usize, flags: u8, payload: &[u8]) {
+        let (ip, segment) = self.segment(side, flags, payload);
+        self.frame(&ip.packet(&segment));
+    }
+
+    /// `cuts` divides the bytes into segments, `lost` are the ones nobody captured.
+    fn send(&mut self, side: usize, bytes: &[u8], cuts: &[usize], lost: &[usize]) {
+        let mut edges = vec![0];
+        edges.extend(cuts.iter().filter(|&&c| c < bytes.len()));
+        edges.push(bytes.len());
+        for (i, edge) in edges.windows(2).enumerate() {
+            if !lost.contains(&i) {
+                self.packet(side, 0x18, &bytes[edge[0]..edge[1]]);
+            }
+            self.sequence[side] += (edge[1] - edge[0]) as u32;
+        }
+    }
+}
+
+fn answer(id: u16, value: u16) -> Vec<u8> {
+    let [high, low] = value.to_be_bytes();
+    adu(id, 1, &[3, 4, high, low, 1, 2])
+}
+
+fn request(id: u16, register: u16) -> Vec<u8> {
+    let [high, low] = register.to_be_bytes();
+    adu(id, 1, &[3, high, low, 0, 2])
+}
+
+/// One message with the packets that carry it, and the status and reason of its pairing.
+type Statement = (String, String, String);
+
+/// A pair stays in one part, unless its answer came later than any part has to look, or
+/// was captured first.
+fn whole_pairs(docs: &[Value]) {
+    for doc in docs {
+        let Some(reported) = doc.get("reported") else {
+            continue;
+        };
+        if doc.str_at("pairing.status") == "paired" && reported.array_at("requests").is_empty() {
+            let frames = |role| {
+                let fields = doc.array_at("fields").iter();
+                let fields = fields.filter(move |f| f.str_at("role") == role);
+                let ids = fields.flat_map(|f| f.array_at("witnesses"));
+                let of = |id: &Value| {
+                    let mut all = doc.array_at("references").iter();
+                    let r = all.find(|r| r.str_at("sha256") == id.as_str().unwrap());
+                    r.unwrap().dec_at("frame")
+                };
+                ids.map(of).collect::<Vec<_>>()
+            };
+            let (asked, answered) = (frames("request"), frames("response"));
+            let (asked, answered) = (asked.iter().min(), answered.iter().max());
+            let (asked, answered) = (asked.unwrap(), answered.unwrap());
+            assert!(
+                answered < asked || answered - asked > 32,
+                "{asked} {answered}"
+            );
+        }
+    }
+}
+
+/// Every message that the bundles report. A part leaves the others to its neighbors.
+fn statements(docs: Vec<Value>) -> Vec<Statement> {
+    let mut all = Vec::new();
+    for doc in docs {
+        let refs: BTreeMap<_, _> = doc
+            .array_at("references")
+            .iter()
+            .map(|r| (r.str_at("sha256"), r))
+            .collect();
+        let mut place = BTreeMap::new();
+        for field in doc.array_at("fields") {
+            if field.str_at("name") != "transaction_id" {
+                continue;
+            }
+            let role = field.str_at("role");
+            let place = place.entry(role).or_insert(0u64);
+            *place += 1;
+            if let Some(reported) = doc.get("reported") {
+                let mine = reported.array_at(&format!("{role}s"));
+                if !mine
+                    .iter()
+                    .any(|n| n.as_str() == Some(&(*place - 1).to_string()))
+                {
+                    continue;
+                }
+            }
+            let frames: Vec<_> = field
+                .array_at("witnesses")
+                .iter()
+                .map(|id| refs[id.as_str().unwrap()].dec_at("frame"))
+                .collect();
+            all.push((
+                format!("{role} {} at {frames:?}", field.at("value")),
+                doc.str_at("pairing.status").to_owned(),
+                doc.str_at("pairing.reason").to_owned(),
+            ));
+        }
+    }
+    all.sort_unstable();
+    all
+}
+
+fn only_messages((message, ..): Statement) -> Statement {
+    (message, String::new(), String::new())
+}
+
+/// Lost bytes give the parts without them other reasons.
+fn without_reasons((message, status, _): Statement) -> Statement {
+    (message, status, String::new())
+}
+
+/// Only the first part can see how the connection starts.
+fn beyond_the_start((message, status, reason): Statement) -> Statement {
+    let reason = match &*reason {
+        "candidate_unverified_boundary" => "matching_identifiers_not_causality".to_owned(),
+        _ => reason.replace("_unverified_boundary", ""),
+    };
+    (message, status, reason)
+}
+
+struct Run {
+    root: Scratch,
+    run: PathBuf,
+    store: Local,
+    session: String,
+}
+
+impl Run {
+    fn new(source: &[u8]) -> Self {
+        let root = Scratch::new("bundle-parts");
+        let object = ObjectIdentity {
+            store: "local".into(),
+            key: "capture".into(),
+            version: "v1".into(),
+        };
+        let path = root.write("source", source);
+        let config = IndexConfig::new(object.clone());
+        let run = build(&path, &root, &config).unwrap().directory;
+        let mut store = Local::new(&root);
+        store.original(&object, &path).unwrap();
+        let session = json::lines(fs::read(run.join(SESSIONS)).unwrap())[0]
+            .str_at("identity")
+            .to_owned();
+        Self {
+            root,
+            run,
+            store,
+            session,
+        }
+    }
+
+    fn parts(&self, packets: u64, payload_bytes: u64) -> Vec<Part> {
+        let limits = Limits::default();
+        let ids = std::slice::from_ref(&self.session);
+        let sessions = Sessions::single(&self.run, ids, &limits).unwrap();
+        let size = Size {
+            packets,
+            payload_bytes,
+        };
+        let docs = session_parts(sessions, &self.store, size, &limits).unwrap();
+        json::document(docs[0].encode())
+            .array_at("parts")
+            .iter()
+            .map(|row| Part {
+                first: row.dec_at("first"),
+                last: row.dec_at("last"),
+            })
+            .collect()
+    }
+
+    fn bundles(&self, part: Option<Part>) -> Vec<Value> {
+        let options = Options {
+            sessions: vec![self.session.clone()],
+            part,
+            ..Default::default()
+        };
+        let limits = Limits::default();
+        let selection = Selection::single(&self.run, &options, &limits).unwrap();
+        let dest = self.root.join("export");
+        fs::create_dir(&dest).unwrap();
+        export_session(
+            &selection,
+            &self.store,
+            &dest,
+            Format::PcapNg,
+            None,
+            &limits,
+        )
+        .unwrap();
+        let indexes = [(0, self.run.join(RANGE_INDEX))].into();
+        let bundles = replay(&dest, &indexes, None, false).unwrap();
+        fs::remove_dir_all(dest).unwrap();
+        bundles
+            .iter()
+            .map(|b| json::document(b.json().encode()))
+            .collect()
+    }
+
+    /// Whether all parts together say what the whole session does, about each message
+    /// once. `view` selects what to compare.
+    fn compare(&self, sizes: &[(u64, u64)], view: fn(Statement) -> Statement) -> usize {
+        let viewed = |docs| {
+            let mut all: Vec<_> = statements(docs).into_iter().map(view).collect();
+            all.sort_unstable();
+            all
+        };
+        let whole = viewed(self.bundles(None));
+        for &(packets, payload_bytes) in sizes {
+            let parts = self.parts(packets, payload_bytes);
+            assert!(parts.len() > 1);
+            let docs = parts.iter().flat_map(|&part| self.bundles(Some(part)));
+            let docs: Vec<_> = docs.collect();
+            whole_pairs(&docs);
+            let found = viewed(docs);
+            for (found, whole) in found.iter().zip(&whole) {
+                assert_eq!(found, whole, "{packets} {payload_bytes}");
+            }
+            assert_eq!(found.len(), whole.len());
+        }
+        whole.len()
+    }
+}
+
+/// Requests in batches of one to four, each message in several packets.
+fn batches(rounds: u16) -> (Vec<u8>, usize) {
+    let mut link = Link::new();
+    let (mut id, mut messages) = (0u16, 0);
+    for round in 0..rounds {
+        let ids = id..id + round % 4 + 1;
+        id = ids.end;
+        for id in ids.clone() {
+            let request = request(id, round * 7);
+            link.send(0, &request, &[usize::from(round) % 12], &[]);
+            messages += 1;
+        }
+        for id in ids {
+            // One answer in fifteen loses a packet, and one in forty is never sent.
+            let lost: &[usize] = if id % 15 == 7 { &[0] } else { &[] };
+            if id % 40 != 13 {
+                link.send(1, &answer(id, id), &[4, 9], lost);
+                messages += usize::from(lost.is_empty());
+            }
+            link.packet(0, 0x10, &[]);
+        }
+    }
+    (link.source.bytes(), messages)
+}
+
+const ANY: u64 = 1 << 20;
+
+#[test]
+fn parts_of_a_connection_report_the_same_transactions_as_the_whole() {
+    let (source, messages) = batches(60);
+    let run = Run::new(&source);
+    let count = run.compare(&[(7, ANY), (40, ANY), (1000, 300)], without_reasons);
+    assert_eq!(count, messages);
+    // An edge at every packet.
+    let (source, messages) = batches(12);
+    let run = Run::new(&source);
+    assert_eq!(run.compare(&[(1, ANY)], without_reasons), messages);
+}
+
+#[test]
+fn parts_pair_a_reused_identifier_by_order_like_the_whole() {
+    let mut link = Link::new();
+    for round in 0..80u16 {
+        link.send(0, &request(0, round), &[], &[]);
+        link.send(1, &answer(0, round), &[usize::from(round) % 12], &[]);
+        if round % 3 == 0 {
+            link.packet(0, 0x10, &[]);
+        }
+    }
+    let run = Run::new(&link.source.bytes());
+    let count = run.compare(&[(5, ANY), (33, ANY)], beyond_the_start);
+    assert_eq!(count, 160);
+}
+
+/// A connection that uses one identifier. Every eighth exchange has packets out of
+/// order, one sent again or one in fragments. Nothing is lost.
+fn disturbed(rounds: u16) -> Vec<u8> {
+    let mut link = Link::new();
+    for round in 0..rounds {
+        let (asked, answered) = (request(0, round), answer(0, round));
+        let (length, cut) = (answered.len() as u32, 5);
+        match round % 32 {
+            // The second half of the answer comes first.
+            3 => {
+                link.send(0, &asked, &[], &[]);
+                link.sequence[1] += cut as u32;
+                link.packet(1, 0x18, &answered[cut..]);
+                link.sequence[1] -= cut as u32;
+                link.packet(1, 0x18, &answered[..cut]);
+                link.sequence[1] += length;
+            }
+            // The request is sent again after its answer.
+            11 => {
+                link.send(0, &asked, &[], &[]);
+                link.send(1, &answered, &[], &[]);
+                link.again(0, &asked);
+            }
+            // The answer is sent again after the next exchange.
+            19 => {
+                link.send(0, &asked, &[], &[]);
+                link.send(1, &answered, &[], &[]);
+                link.sequence[1] -= length;
+                let old = link.sequence[1];
+                link.sequence[1] += length;
+                link.poll(0, round);
+                let next = std::mem::replace(&mut link.sequence[1], old);
+                link.packet(1, 0x18, &answered);
+                link.sequence[1] = next;
+            }
+            27 => {
+                link.send(0, &asked, &[], &[]);
+                link.fragments(1, &answered);
+            }
+            _ => link.poll(0, round),
+        }
+    }
+    link.source.bytes()
+}
+
+#[test]
+fn an_edge_next_to_disordered_packets_loses_nothing() {
+    let run = Run::new(&disturbed(100));
+    // Edges near every packet of one round of disturbances.
+    let sizes: Vec<_> = (80..180).step_by(9).map(|packets| (packets, ANY)).collect();
+    assert!(run.compare(&sizes, beyond_the_start) > 200);
+}
+
+#[test]
+fn a_message_is_reported_once_whatever_the_parts_make_of_it() {
+    // One answer too many makes all messages with its identifier uncertain, but only
+    // in the parts that show it.
+    let mut link = Link::new();
+    for round in 0..160u16 {
+        link.send(0, &request(round % 3, round), &[], &[]);
+        if round % 50 == 20 {
+            link.send(1, &answer(round % 3, 7), &[], &[]);
+        }
+        link.send(1, &answer(round % 3, round), &[], &[]);
+    }
+    let run = Run::new(&link.source.bytes());
+    let sizes: Vec<_> = (30..60).step_by(5).map(|packets| (packets, ANY)).collect();
+    assert_eq!(run.compare(&sizes, only_messages), 323);
+
+    // The client never waits, so an exchange lies across every edge. One answer in
+    // twenty comes long after its request.
+    let mut link = Link::new();
+    let mut owed = std::collections::VecDeque::new();
+    for round in 0..160u16 {
+        link.send(0, &request(round % 40, round), &[], &[]);
+        if round % 20 == 9 {
+            owed.push_back((round + 45, round % 40, round));
+        } else {
+            owed.push_front((round + 2, round % 40, round));
+        }
+        while let Some(i) = owed.iter().position(|&(due, ..)| due <= round) {
+            let (_, id, value) = owed.remove(i).unwrap();
+            link.send(1, &answer(id, value), &[], &[]);
+        }
+    }
+    let run = Run::new(&link.source.bytes());
+    assert!(run.compare(&sizes, only_messages) > 300);
+}
+
+#[test]
+fn a_message_in_two_segments_across_an_edge_is_reported_once() {
+    // Sixteen requests wait at any time, so no place is at rest. The device sends each
+    // header on its own, and a request crosses with it.
+    let run = |side: usize| {
+        let mut link = Link::new();
+        for round in 0..200u16 {
+            let messages = [request(round + 16, round), answer(round, round)];
+            let (split, other) = (&messages[side], &messages[1 - side]);
+            link.send(side, &split[..7], &[], &[]);
+            link.send(1 - side, other, &[], &[]);
+            link.send(side, &split[7..], &[], &[]);
+        }
+        Run::new(&link.source.bytes())
+    };
+    let sizes: Vec<_> = (40..52).map(|packets| (packets, ANY)).collect();
+    for side in [0, 1] {
+        assert_eq!(run(side).compare(&sizes, only_messages), 400);
+    }
+}
+
+#[test]
+fn an_answer_captured_just_before_its_request_is_paired_in_every_part() {
+    let mut link = Link::new();
+    for round in 0..200u16 {
+        let (asked, answered) = (request(round, round), answer(round, round));
+        // The answer acknowledges the request, which the capture holds after it.
+        link.sequence[0] += asked.len() as u32;
+        link.packet(1, 0x18, &answered);
+        link.sequence[0] -= asked.len() as u32;
+        link.send(0, &asked, &[], &[]);
+        link.sequence[1] += answered.len() as u32;
+    }
+    let run = Run::new(&link.source.bytes());
+    let sizes: Vec<_> = (40..52).map(|packets| (packets, ANY)).collect();
+    assert_eq!(run.compare(&sizes, beyond_the_start), 400);
+}
+
+/// The reason that a request with this address and no answer has none.
+fn unanswered(run: &Run, id: u16, part: Option<Part>) -> Vec<(String, String)> {
+    statements(run.bundles(part))
+        .into_iter()
+        .filter(|(message, status, _)| {
+            message.starts_with(&format!("request {id} ")) && status != "paired"
+        })
+        .map(|(_, status, reason)| (status, reason))
+        .collect()
+}
+
+#[test]
+fn bytes_lost_inside_a_part_are_not_taken_for_its_edge() {
+    let mut link = Link::new();
+    for round in 0..60 {
+        link.poll(round, round);
+    }
+    // Half of one answer, and then a fragment that belongs to no known packet.
+    link.send(0, &request(60, 60), &[], &[]);
+    link.send(1, &answer(60, 60), &[9], &[1]);
+    link.stray();
+    for round in 61..120 {
+        link.poll(round, round);
+    }
+    let run = Run::new(&link.source.bytes());
+    let part = Part {
+        first: 100,
+        last: 280,
+    };
+    let whole = unanswered(&run, 60, None);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(unanswered(&run, 60, Some(part)), whole);
+}

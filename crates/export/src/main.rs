@@ -6,8 +6,10 @@ use pcap_evidence_core::{
     Result,
 };
 use pcap_evidence_export::{
-    export_session, replay_session, retrieval_plan,
-    selection::{verified_source, Options, Selection},
+    export_session,
+    parts::{session_parts, Size},
+    replay_session, retrieval_plan,
+    selection::{verified_source, Member, Options, Part, Selection, Sessions},
     source::{self, Local},
     writer::Format,
     Digest, Limits,
@@ -22,6 +24,8 @@ const HELP: &str = r#"pcap-session — verified offline extraction and replay
 
 pcap-session plan RUN SOURCE SESSION [OPTIONS]
 pcap-session export-session RUN SOURCE DIRECTORY SESSION [OPTIONS]
+pcap-session parts RUN SOURCE SESSION [--session SESSION] [--part-packets N]
+    [--part-payload-bytes N] [--chain ...] [LIMITS]
 pcap-session replay-session DIRECTORY [--snapshot SHA256] [LIMITS]
 pcap-session audit-source RUN SOURCE [--source-bytes N]
 
@@ -31,6 +35,12 @@ RUN then names the chain root and SOURCE contains 1.pcap, 2.pcap, ...
 Pass the same index profile options as pcap-index chain.
 
 Options: --session SESSION (repeatable), --include-ambiguous, --with-predecessors
+         --part FIRST-LAST selects some packets of one long session, counted
+         from 1 within it, and at least 32 more on either side. The manifest
+         names the frames which belong to the part
+Parts:   divides each session into runs of at most 4096 packets and 14000
+         payload bytes, or the numbers given, with the times of each run. A
+         single larger packet is its own part. Writes one line for each session
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N
@@ -109,14 +119,72 @@ fn replay(mut args: ArgCursor, l: &mut Limits) -> Result<Json> {
     replay_session(&dir, pin, l)
 }
 
-fn select(mut args: ArgCursor, export: bool, l: &mut Limits) -> Result<Json> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Task {
+    Plan,
+    Export,
+    Parts,
+}
+
+fn part(text: &str) -> Result<Part> {
+    text.split_once('-')
+        .and_then(|(first, last)| {
+            Some(Part {
+                first: first.parse().ok()?,
+                last: last.parse().ok()?,
+            })
+        })
+        .filter(|part| 0 < part.first && part.first <= part.last)
+        .ok_or_else(|| usage("--part takes FIRST-LAST, counted from 1"))
+}
+
+fn open_chain(
+    dir: &Path,
+    declaration: Declaration,
+    profile: Vec<String>,
+    metadata_records: Option<usize>,
+) -> Result<Chain> {
+    let first = declaration.members.first();
+    let first = first.ok_or_else(|| usage("empty chain"))?;
+    let mut config = IndexConfig::new(first.object.clone());
+    let mut profile = ArgCursor::new(profile);
+    while let Some(flag) = profile.next_text("index option")? {
+        cli_options::option(&mut config, &mut profile, &flag)?;
+    }
+    if let Some(records) = metadata_records {
+        config.max_metadata_records = records;
+    }
+    Chain::open(dir, declaration, config)
+}
+
+fn store<'a>(
+    root: &Path,
+    source: &Path,
+    members: impl IntoIterator<Item = &'a Member>,
+) -> Result<Local> {
+    let mut store = Local::new(root);
+    for m in members {
+        let path = if m.number == 0 {
+            source.into()
+        } else {
+            source.join(format!("{}.pcap", m.number))
+        };
+        store.original(&m.object, &path)?;
+    }
+    Ok(store)
+}
+
+fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> {
     let dir = args.path("run directory")?.canonicalize()?;
     let source = args.path("source")?;
-    let dest = export.then(|| args.path("export directory")).transpose()?;
+    let dest = (task == Task::Export)
+        .then(|| args.path("export directory"))
+        .transpose()?;
     let mut options = Options {
         sessions: vec![args.text("session")?],
         ..Default::default()
     };
+    let mut size = Size::default();
     let (mut revision, mut sequence, mut pin) = (None, None, None);
     let mut format = Format::default();
     let mut chain = None;
@@ -127,14 +195,19 @@ fn select(mut args: ArgCursor, export: bool, l: &mut Limits) -> Result<Json> {
             unique(&mut seen, &flag)?;
         }
         match flag.as_str() {
+            "--part-packets" if task == Task::Parts => size.packets = args.parse(&flag)?,
+            "--part-payload-bytes" if task == Task::Parts => {
+                size.payload_bytes = args.parse(&flag)?
+            }
             "--session" => options.sessions.push(args.text("session")?),
-            "--with-predecessors" => options.with_predecessors = true,
-            "--include-ambiguous" => options.include_ambiguous = true,
-            "--format" if export => {
+            "--with-predecessors" if task != Task::Parts => options.with_predecessors = true,
+            "--include-ambiguous" if task != Task::Parts => options.include_ambiguous = true,
+            "--part" if task != Task::Parts => options.part = Some(part(&args.text("part")?)?),
+            "--format" if dest.is_some() => {
                 format = Format::parse(&args.text("format")?)
                     .map_err(|_| usage("unknown export format"))?
             }
-            "--snapshot" if export => pin = Some(snapshot(&mut args)?),
+            "--snapshot" if dest.is_some() => pin = Some(snapshot(&mut args)?),
             "--chain" => chain = Some(Declaration::read(&args.path("chain declaration")?)?),
             "--revision" => revision = Some(args.parse("chain revision")?),
             "--cursor-sequence" => sequence = Some(args.parse("cursor sequence")?),
@@ -148,47 +221,45 @@ fn select(mut args: ArgCursor, export: bool, l: &mut Limits) -> Result<Json> {
             }
         }
     }
-    let (selection, root) = if let Some(declaration) = chain {
-        let revision = revision.ok_or_else(|| usage("--chain requires --revision"))?;
-        let mut config = IndexConfig::new(
-            declaration
-                .members
-                .first()
-                .ok_or_else(|| usage("empty chain"))?
-                .object
-                .clone(),
-        );
-        let mut profile = ArgCursor::new(profile);
-        while let Some(flag) = profile.next_text("index option")? {
-            cli_options::option(&mut config, &mut profile, &flag)?;
-        }
-        if seen.contains("--metadata-records") {
-            config.max_metadata_records = l.max_metadata_records;
-        }
-        let chain = Chain::open(&dir, declaration, config)?;
-        (
-            Selection::chain(&chain, revision, sequence, &options, l)?,
-            dir.as_path(),
-        )
+    if options.part.is_some()
+        && (options.sessions.len() > 1 || options.with_predecessors || options.include_ambiguous)
+    {
+        return Err(usage("--part selects from one session alone"));
+    }
+    let root = if chain.is_some() {
+        dir.as_path()
     } else {
-        if revision.is_some() || sequence.is_some() || !profile.is_empty() {
-            return Err(usage("unknown option or chain options without --chain"));
-        }
-        (Selection::single(&dir, &options, l)?, index_root(&dir)?)
+        index_root(&dir)?
     };
-    let mut store = Local::new(root);
-    for m in selection.members() {
-        let path = if m.number == 0 {
-            source.clone()
-        } else {
-            source.join(format!("{}.pcap", m.number))
+    let chain = if let Some(declaration) = chain {
+        let revision = revision.ok_or_else(|| usage("--chain requires --revision"))?;
+        let records = seen
+            .contains("--metadata-records")
+            .then_some(l.max_metadata_records);
+        Some((open_chain(&dir, declaration, profile, records)?, revision))
+    } else if revision.is_some() || sequence.is_some() || !profile.is_empty() {
+        return Err(usage("unknown option or chain options without --chain"));
+    } else {
+        None
+    };
+    if task == Task::Parts {
+        let ids = &options.sessions;
+        let sessions = match &chain {
+            Some((chain, revision)) => Sessions::chain(chain, *revision, sequence, ids, l)?,
+            None => Sessions::single(&dir, ids, l)?,
         };
-        store.original(&m.object, &path)?;
+        let store = store(root, &source, sessions.members())?;
+        return session_parts(sessions, &store, size, l);
     }
-    match dest {
-        Some(directory) => export_session(&selection, &store, &directory, format, pin, l),
-        None => retrieval_plan(&selection, &store, l),
-    }
+    let selection = match &chain {
+        Some((chain, revision)) => Selection::chain(chain, *revision, sequence, &options, l)?,
+        None => Selection::single(&dir, &options, l)?,
+    };
+    let store = store(root, &source, selection.members())?;
+    Ok(vec![match dest {
+        Some(directory) => export_session(&selection, &store, &directory, format, pin, l)?,
+        None => retrieval_plan(&selection, &store, l)?,
+    }])
 }
 
 fn run() -> Result<()> {
@@ -199,18 +270,21 @@ fn run() -> Result<()> {
     }
     let mut args = ArgCursor::new(args);
     let mut limits = Limits::default();
-    let result = match args.text("command")?.as_str() {
-        "plan" => select(args, false, &mut limits)?,
-        "export-session" => select(args, true, &mut limits)?,
-        "replay-session" => replay(args, &mut limits)?,
-        "audit-source" => audit(args, &limits)?,
+    let lines = match args.text("command")?.as_str() {
+        "plan" => select(args, Task::Plan, &mut limits)?,
+        "export-session" => select(args, Task::Export, &mut limits)?,
+        "parts" => select(args, Task::Parts, &mut limits)?,
+        "replay-session" => vec![replay(args, &mut limits)?],
+        "audit-source" => vec![audit(args, &limits)?],
         _ => return Err(usage("unknown command; use --help")),
     };
-    std::io::stdout().lock().write_all(
-        result
-            .encode_bounded_line(limits.max_document_bytes)?
-            .as_bytes(),
-    )?;
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        out.write_all(
+            line.encode_bounded_line(limits.max_document_bytes)?
+                .as_bytes(),
+        )?;
+    }
     Ok(())
 }
 
