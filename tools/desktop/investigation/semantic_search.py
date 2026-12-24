@@ -184,8 +184,8 @@ def _units(workspace, snapshot, inputs, selected, selector, budget):
             yield whole
         elif not (named or parts.modbus(c.row)):
             yield whole._replace(reason="no_modbus_sign")
-        elif not budget.within_time():
-            yield whole
+        elif not budget.left["candidates"] or not budget.within_time():
+            yield whole  # The caller reports what the budget left out.
         else:
             try:
                 plan = _plan(workspace, data, c.session, ahead.pop(c.input, ()), budget)

@@ -273,6 +273,24 @@ class Parts(unittest.TestCase):
                 self.assertEqual(again["rows"], [] if broken else found["rows"])
             self.assertEqual({s["reason"] for s in again["sessions"]}, {"source_quarantined"})
 
+    def test_a_search_divides_no_more_connections_than_it_may_reach(self):
+        built = plant()
+        for name in "bcd":
+            built.at(200).connect(name)
+            for n in range(60):
+                built.at(201 + n).read(name, 100, 2000 + n)
+        site = Site(self, {("x.pcap", "local"): built})
+        divide = drilldown.parts
+        calls = []
+
+        def recorded(call, data, sessions, *options):
+            calls.append(len(sessions))
+            return divide(call, data, sessions, *options)
+
+        with small(), patch.object(drilldown, "parts", recorded):
+            found = site.search(limits=dict(candidates=1), page_size=200)
+        self.assertEqual((found["coverage"], calls), ("incomplete", [1]))
+
     def test_a_long_transfer_is_only_divided_when_the_search_names_it(self):
         built = Plant().connect("bulk", service=443)
         for n in range(60):

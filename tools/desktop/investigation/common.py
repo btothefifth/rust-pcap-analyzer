@@ -1,5 +1,6 @@
 """Shared, bounded publication and command primitives for local evidence."""
 
+import errno
 import hashlib
 import json
 import math
@@ -53,6 +54,8 @@ MAX_DATASETS = 64
 MAX_ERROR = 1 << 16
 MEMORY = 4096 * MIB
 HEX = re.compile("[a-f0-9]{64}")
+# What a filesystem without hard links answers.
+_NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 class Problem(ValueError):
@@ -159,7 +162,13 @@ def seal(path, doc):
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(staged, path)
+        try:
+            os.link(staged, path)
+        except OSError as error:
+            # Some filesystems have no hard links. The owner of the workspace is alone here.
+            if error.errno not in _NO_LINKS or path.exists():
+                raise
+            os.replace(staged, path)
     except FileExistsError:
         if read(path) != doc:
             raise Problem("identity_mismatch", path.name, "restore_dependency") from None
@@ -242,7 +251,8 @@ class Native:
             self.check_space()
             now = time.monotonic()
             # Counting the files of a large workspace takes a while. Do not do it all the time.
-            pause = max(0.1, 10 * (now - started))
+            # A request to stop still has to be seen within about a second.
+            pause = min(1.0, max(0.1, 10 * (now - started)))
             if now > end:
                 raise Problem("native_timeout", binary, "reduce_input")
             pause = min(pause, max(0.01, end - now))

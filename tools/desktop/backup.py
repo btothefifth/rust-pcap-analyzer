@@ -92,7 +92,8 @@ def transfer(source, destination, binary, expected=None):
     destination = destination.parent.resolve(strict=True) / destination.name
     require(source not in destination.parents, "invalid_path", destination)
     repo = Repository(source)
-    with ownership(source):
+    with ownership(source) as owner:
+        recovery.after(owner, repo)
         require(repo.pointer.is_file(), "missing_manifest", repo.pointer)
         rows = inventory(repo)
         identity = digest(rows)

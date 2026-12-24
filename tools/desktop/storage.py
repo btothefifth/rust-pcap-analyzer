@@ -8,11 +8,12 @@ SQLite allocation are outside an exact physical-cap guarantee.
 One process owns the workspace through a marker file. On POSIX it also locks the
 file, and the programs it starts inherit that lock. The system releases the lock
 when the last of them ends, however it ends. Only then may another process take the
-marker over. Elsewhere an existing marker is never taken over.
+marker over. Without such locks an existing marker is never taken over.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import signal
@@ -80,8 +81,15 @@ def _marker(raw):
     return (int(pid), rest.startswith(b"locked\n")) if pid.isdigit() else (None, False)
 
 
+# What a filesystem without locks answers, for example some network mounts.
+_NO_LOCKS = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
 class Owner:
-    """Exclusive use of a workspace. `ended` is the process it was taken over from."""
+    """Exclusive use of a workspace.
+
+    `ended` is the process it was taken over from. It stays set until somebody has tidied up
+    after that process."""
 
     held = {}  # The locks of this process, which its children must inherit.
 
@@ -89,20 +97,33 @@ class Owner:
         self.path = path
         self.fd = fd
         self.ended = ended
-        if fcntl:
+        if fd is not None:
             self.held[fd] = path
 
     def release(self):
-        # Without the file nobody can open this lock again. Another process may already
-        # have it open, and then finds that the file is gone.
-        self.path.unlink(missing_ok=True)
-        if self.held.pop(self.fd, None):
+        if self.fd is None:
+            self.path.unlink(missing_ok=True)
+        elif self.held.pop(self.fd, None):
+            if self.ended is not None:
+                # Leave the marker as it was found, so that the next owner tidies up.
+                _write(self.fd, self.ended)
+            elif _current(self.path, self.fd):
+                # Without the file nobody can open this lock again. Another process may
+                # already have it open, and then finds that the file is gone.
+                self.path.unlink()
             os.close(self.fd)
 
 
 def inherited():
     """What a child process gets, so that it keeps the workspace if this process is killed."""
     return dict(pass_fds=tuple(Owner.held))
+
+
+def _write(fd, pid, locked=True):
+    marker = f"{pid}\n{'locked' if locked else ''}\n".encode()
+    os.pwrite(fd, marker, 0)
+    os.ftruncate(fd, len(marker))
+    os.fsync(fd)
 
 
 def _current(path, fd):
@@ -115,14 +136,13 @@ def _current(path, fd):
 def take(root):
     """Take the workspace for this process, also from a locked owner that has ended."""
     path = Path(root) / OWNER
-    created = f"{os.getpid()}\n{'locked' if fcntl else ''}\n".encode()
     if fcntl is None:
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
             raise WorkspaceBusy(path) from None
         with os.fdopen(fd, "wb") as marker:
-            marker.write(created)
+            marker.write(f"{os.getpid()}\n\n".encode())
         return Owner(path, None)
     while True:
         try:
@@ -140,6 +160,14 @@ def take(root):
                 fcntl.flock(fd, fcntl.LOCK_EX | (0 if new else fcntl.LOCK_NB))
             except BlockingIOError:
                 raise WorkspaceBusy(path) from None
+            except OSError as error:
+                if error.errno not in _NO_LOCKS:
+                    raise
+                if not new:
+                    raise WorkspaceBusy(path) from None
+                _write(fd, os.getpid(), locked=False)
+                os.close(fd)
+                return Owner(path, None)
             if not _current(path, fd):
                 os.close(fd)
                 continue
@@ -147,8 +175,7 @@ def take(root):
             if not new and not (ended and locked):
                 # An earlier version did not lock the file, so its owner may still run.
                 raise WorkspaceBusy(path)
-            os.pwrite(fd, created, 0)
-            os.ftruncate(fd, len(created))
+            _write(fd, os.getpid())
         except BaseException:
             if new:
                 path.unlink(missing_ok=True)

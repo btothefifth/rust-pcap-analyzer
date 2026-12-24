@@ -46,19 +46,28 @@ def _size(paths):
 
 def listing(repo, state):
     held = _holders(repo, state)
-    places = {version: repo.places(version) for version in versions(state)}
+    places = {}
+    damage = {}
+    for version in versions(state):
+        try:
+            places[version] = repo.places(version)
+        except Problem as problem:
+            places[version] = set()
+            damage[version] = problem.as_dict()
     everything = set().union(*places.values())
     rows = []
-    for pin in state["snapshots"]:
+    for pin, inputs in state["snapshots"].items():
         others = set().union(*(places[version] for version in versions(state, {pin})))
-        rows.append(
-            dict(snapshot=pin, held_by=held[pin], only_here_bytes=_size(everything - others))
-        )
-    unused = repo.unused(state)
+        row = dict(snapshot=pin, held_by=held[pin], only_here_bytes=_size(everything - others))
+        if found := [damage[version] for version in sorted(damage.keys() & inputs.values())]:
+            row["damage"] = found
+        rows.append(row)
+    # With damage nobody can tell which directory is a leftover.
+    unused = None if damage else repo.unused(state)
     return dict(
         snapshots=rows,
         discarded=state.get("discarded", {}),
-        interrupted=dict(generations=_captures(unused), bytes=_size(unused)),
+        interrupted=None if damage else dict(generations=_captures(unused), bytes=_size(unused)),
     )
 
 

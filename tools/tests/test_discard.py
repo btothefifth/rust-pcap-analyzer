@@ -134,7 +134,16 @@ class Discard(unittest.TestCase):
                 self.assertEqual(
                     (census(self.repo.path).files, self.repo.pointer.read_bytes()), before
                 )
+                # The list still shows which snapshot has the damage.
+                listed = self.call("snapshots", {})
+                self.assertIsNone(listed["interrupted"])
+                damaged = {
+                    row["snapshot"]: [item["error"] for item in row.get("damage", [])]
+                    for row in listed["snapshots"]
+                }
+                self.assertEqual(damaged[self.second], ["snapshot_dependency_missing"])
                 moved.rename(path)
+        self.assertNotIn("damage", str(self.call("snapshots", {})))
         # A damaged version that nothing needs stops no one.
         unneeded = self.repo.path / "datasets" / ("b" * 64)
         unneeded.mkdir()

@@ -1,5 +1,6 @@
 """Kill the owner of a workspace at every step, and use the workspace again."""
 
+import errno
 import json
 import os
 import signal
@@ -15,7 +16,8 @@ from unittest.mock import patch
 
 from tools.desktop import storage
 from tools.desktop.investigation import integrity, recovery
-from tools.desktop.investigation.common import MIB, Native, Problem, seal
+from tools.desktop.investigation.common import MIB, Native, Problem, digest, seal
+from tools.desktop.server import Manager
 from tools.desktop.storage import OWNER, WorkspaceBusy, census, ownership, take
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site
@@ -31,6 +33,9 @@ from tools.desktop.investigation import common, jobs, repository
 module, name, nth, when = sys.argv.pop(1).split(":")
 module = {m.__name__.rpartition(".")[2]: m for m in (common, jobs, repository)}[module]
 left = int(nth)
+for part in name.split(".")[:-1]:
+    module = getattr(module, part)
+name = name.rpartition(".")[2]
 original = getattr(module, name)
 def step(*args, **options):
     global left
@@ -86,6 +91,23 @@ class KilledOwner(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
+    def refused(self, operation, request):
+        done = subprocess.run(
+            [
+                *self.command(sys.executable, "-B", "-m", "tools.desktop.workspace"),
+                operation,
+                json.dumps(request),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual((done.returncode, done.stdout), (1, b""))
+        return json.loads(done.stderr)
+
+    def search(self):
+        return dict(snapshot=self.repo.load()["current_snapshot"], mode="complete")
+
     def killed(self, step, operation, request):
         done = subprocess.run(
             [
@@ -106,6 +128,7 @@ class KilledOwner(unittest.TestCase):
             "repository:inspect_file:2:after",  # The capture is copied.
             "repository:index:1:after",
             "repository:_publish:1:before",
+            "common:os.link:1:before",  # The description is written, but has no name yet.
             "common:sync:1:after",  # The description of the import is sealed.
             "repository:publish_state:1:before",  # Everything but the pointer is there.
             "repository:publish_state:1:after",  # The pointer is replaced.
@@ -163,15 +186,118 @@ class KilledOwner(unittest.TestCase):
         self.assertEqual(after, kept)
         self.assertEqual(self.cli("query", dict(snapshot=pin))["pending"], [])
 
+    def grown(self):
+        """Two published imports and a snapshot of both."""
+        for name, value in (("one", 1), ("two", 2)):
+            (self.site.sources / f"{name}.pcap").write_bytes(capture(value))
+            self.cli("import", dict(path=f"{name}.pcap", capture_point="tap"))
+        self.cli("refresh")
+
     def test_recovery_leaves_a_damaged_workspace_alone(self):
-        self.cli("import", dict(path="one.pcap", capture_point="tap"))
-        (descriptor,) = (self.repo.path / "datasets").glob("*/descriptor.json")
-        descriptor.write_bytes(b"{}")
-        orphan = self.repo.path / "work" / ("c" * 64)
-        orphan.mkdir()
-        receipt = recovery.recover(self.repo, 1)
-        self.assertEqual(receipt["refused"]["error"], "identity_mismatch")
-        self.assertTrue(orphan.is_dir())
+        self.grown()
+        (self.repo.path / "work" / ("c" * 64)).mkdir()
+        (self.repo.path / "tmpab12cd_9").mkdir()
+        state = self.repo.load()
+        descriptor = self.repo.path / "datasets" / min(state["inputs"].values()) / "descriptor.json"
+        manifest = self.repo.path / "manifests" / digest(state)
+        for path in (self.repo.pointer, manifest, descriptor):
+            good = path.read_bytes()
+            for bad in (b"", b"{", b"{}", b"[]", b"\0" * 9, good[: len(good) // 2]):
+                with self.subTest(path=path.name, bad=bad[:9]):
+                    path.write_bytes(bad)
+                    before = census(self.repo.path).files
+                    before.pop(self.repo.path / recovery.RECEIPT, None)
+                    owner = storage.Owner(self.root / OWNER, None, 1)
+                    recovery.after(owner, self.repo)
+                    self.assertEqual(owner.ended, 1)
+                    refused = recovery.last(self.repo)["refused"]
+                    self.assertEqual(refused["error"], "identity_mismatch")
+                    after = census(self.repo.path).files
+                    after.pop(self.repo.path / recovery.RECEIPT)
+                    self.assertEqual(after, before)
+            path.write_bytes(good)
+        recovery.after(owner, self.repo)
+        self.assertIsNone(owner.ended)
+        self.assertEqual(recovery.last(self.repo)["removed"], 2)
+
+    def test_a_workspace_that_lost_its_pointer_is_not_an_empty_one(self):
+        self.grown()
+        kept = {p for p in census(self.repo.path).files if p != self.repo.pointer}
+        pointer = self.repo.pointer.read_bytes()
+        self.killed("jobs:census:1:before", "search-transactions", self.search())
+        self.repo.pointer.unlink()
+        for operation, request in (
+            ("status", {}),
+            ("init", {}),
+            ("import", dict(path="one.pcap", capture_point="tap")),
+            ("discard-snapshots", dict(snapshots=[])),
+        ):
+            with self.subTest(operation=operation):
+                error = self.refused(operation, request)
+                self.assertEqual(
+                    (error["error"], error["artifact"]), ("missing_manifest", "current")
+                )
+                self.assertLessEqual(kept, set(census(self.repo.path).files))
+        # The answer names the state to put back.
+        (newest,) = error["newest"]
+        self.repo.pointer.write_text(json.dumps(dict(manifest=newest)))
+        self.assertEqual(json.loads(self.repo.pointer.read_bytes()), json.loads(pointer))
+        self.assertIsNone(self.cli("status")["recovery"]["refused"])
+        self.assertEqual(integrity.damage(self.repo), [])
+
+    def test_a_first_import_that_was_never_published_is_finished_or_forgotten(self):
+        request = dict(path="one.pcap", capture_point="tap")
+        with patch.object(self.repo, "before_publish", side_effect=OSError("stopped")):
+            with self.assertRaises(Problem):
+                self.site.call("import", request)
+        self.assertEqual(self.repo.load()["inputs"], {})
+        self.assertTrue(self.site.call("import", request)["changed"])
+        self.repo.pointer.unlink()
+        state = self.repo.load()
+        self.assertEqual((state["revision"], len(state["inputs"])), (1, 1))
+        self.assertEqual(self.repo.unused(state), [])
+        recovery.recover(self.repo, 1)
+        self.assertEqual(self.repo.published(), state)
+
+    def test_whoever_takes_the_workspace_over_leaves_it_tidy(self):
+        self.grown()
+        request = dict(path="three.pcap", capture_point="tap")
+        (self.site.sources / "three.pcap").write_bytes(capture(3))
+        # A backup tidies up. Damage from the kill would refuse it otherwise.
+        self.killed("common:os.link:1:before", "import", request)
+        copy = self.site.root / "copy"
+        done = subprocess.run(
+            [sys.executable, "-B", "-m", "tools.desktop.backup", self.root, copy]
+            + self.command()[-2:],
+            cwd=ROOT,
+            capture_output=True,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.cli("status")["recovery"]["imports"], 1)
+        self.assertFalse((self.root / OWNER).exists())
+        # One that never looks at the investigation hands the work on.
+        self.killed("common:os.link:1:before", "import", request)
+        Manager(self.site.sources, self.root).close()
+        self.assertTrue((self.root / OWNER).exists())
+        self.assertEqual(self.cli("status")["recovery"]["imports"], 1)
+        self.assertEqual(self.repo.unused(self.repo.load()), [])
+        self.assertFalse((self.root / OWNER).exists())
+
+    def test_a_filesystem_without_links_or_locks_still_works(self):
+        request = dict(path="one.pcap", capture_point="tap")
+        with (
+            patch("os.link", side_effect=OSError(errno.EPERM, "no links")),
+            patch("fcntl.flock", side_effect=OSError(errno.ENOLCK, "no locks")),
+            ownership(self.root) as owner,
+        ):
+            self.assertIsNone(owner.ended)
+            self.assertTrue(self.site.call("import", request)["changed"])
+            self.site.call("refresh", {})
+            with self.assertRaises(WorkspaceBusy):
+                take(self.root)
+        self.assertFalse((self.root / OWNER).exists())
+        self.assertEqual(integrity.damage(self.repo), [])
+        self.assertEqual([p for p in census(self.root).files if p.suffix == ".next"], [])
 
 
 @POSIX
@@ -203,9 +329,23 @@ class Ownership(unittest.TestCase):
             self.assertEqual(owner.ended, pid)
             with self.assertRaisesRegex(WorkspaceBusy, str(os.getpid())):
                 take(self.root)
+        # Nobody tidied up yet, so the next owner hears of it too.
+        with ownership(self.root) as owner:
+            self.assertEqual(owner.ended, pid)
+            owner.ended = None
         self.assertFalse((self.root / OWNER).exists())
         with ownership(self.root) as owner:
             self.assertIsNone(owner.ended)
+
+    def test_an_owner_leaves_the_marker_of_another_one(self):
+        first = take(self.root)
+        (self.root / OWNER).unlink()  # By hand, although the owner still runs.
+        second = take(self.root)
+        first.release()
+        with self.assertRaises(WorkspaceBusy):
+            take(self.root)
+        second.release()
+        self.assertFalse((self.root / OWNER).exists())
 
     def test_a_program_of_a_killed_owner_still_holds_the_workspace(self):
         child, pid = self.start(

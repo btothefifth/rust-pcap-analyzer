@@ -62,7 +62,7 @@ class DescriptorPublication(unittest.TestCase):
         for receipt in (None, self.receipt):
             manifest = self.repo.load()
             with (
-                patch.object(self.repo, "load", side_effect=OSError("readback")),
+                patch.object(self.repo, "published", side_effect=OSError("readback")),
                 self.assertRaisesRegex(OSError, "readback"),
             ):
                 self.publish(manifest, receipt)
@@ -76,7 +76,7 @@ class DescriptorPublication(unittest.TestCase):
         attempt = self.repo.load()
         with (
             patch.object(self.repo, "before_publish", side_effect=OSError("interrupted")),
-            patch.object(self.repo, "load", side_effect=OSError("readback")),
+            patch.object(self.repo, "published", side_effect=OSError("readback")),
             self.assertRaisesRegex(OSError, "readback"),
         ):
             self.publish(attempt, self.receipt)

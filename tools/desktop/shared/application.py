@@ -48,10 +48,14 @@ def inventory(ws, *, rebuild=False, schema=SCHEMA):
     chain = retention.verified_chain(repo.path)
     files = census(repo.path, max_entries=MAX_FILES)
     verify(files.bytes <= MAX_TOTAL)
+    # What an unfinished import left goes away later. A published file may not.
+    unused = set(repo.unused(state))
     rows = []
     for path, size in sorted(files.files.items(), key=lambda item: item[0].as_posix()):
         name = path.relative_to(repo.path)
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
+            continue
+        if not unused.isdisjoint(path.parents):
             continue
         rows.append(dict(path=name.as_posix(), bytes=size, sha256=file_hash(path)))
     manifest = dict(

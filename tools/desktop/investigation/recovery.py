@@ -46,10 +46,12 @@ def recover(repo, ended):
     """Return and keep a receipt. `ended` is the process that owned the workspace."""
     if not repo.path.is_dir():
         return None
-    removed = _staged(repo.path)
+    removed = []
     refused = None
     try:
-        removed += repo.unused(repo.load())
+        state = repo.load()
+        removed = _staged(repo.path) + repo.unused(state)
+        repo.finish(state)
     except Problem as problem:
         # The published state is damaged. Leave everything that might help to repair it.
         refused = problem.as_dict()
@@ -63,16 +65,26 @@ def recover(repo, ended):
         interrupted_replays=0,
         refused=refused,
     )
-    if (repo.path / "replay-jobs").is_dir():
+    if refused is None and (repo.path / "replay-jobs").is_dir():
         try:
             # The next search or request runs them again. Do not hold up the start for them.
             receipt["interrupted_replays"] = len(jobs.Jobs(repo.path, None).recover())
         except Problem as problem:
-            receipt["refused"] = refused or problem.as_dict()
+            receipt["refused"] = problem.as_dict()
     for path in {path.parent for path in removed}:
-        sync(path)
+        if path.is_dir():  # Not one that was removed as well.
+            sync(path)
     publish_state(repo.path / RECEIPT, receipt)
     return receipt
+
+
+def after(owner, repo):
+    """Tidy up after a killed owner, before the first operation. If that is not possible, it
+    stays due, and the next owner tries again."""
+    if owner.ended is not None:
+        receipt = recover(repo, owner.ended)
+        if receipt is None or receipt["refused"] is None:
+            owner.ended = None
 
 
 def last(repo):

@@ -137,9 +137,7 @@ class Workspace:
             claim.release()
 
     def recover(self, owner):
-        """Tidy up after a killed owner, before the first operation."""
-        if owner.ended is not None:
-            recovery.recover(self.repo, owner.ended)
+        recovery.after(owner, self.repo)
 
     def shutdown(self):
         """Fence in-flight admissions and signal active work under the same lock."""
@@ -472,6 +470,8 @@ def main():
         failure = error
     except WorkspaceBusy as busy:
         failure = Problem("workspace_busy", "workspace", "close_owner", detail=str(busy))
+    except StorageDenied as denied:
+        failure = Problem("workspace_denied", "workspace", "inspect_workspace", detail=str(denied))
     except (OSError, ValueError):
         failure = Problem("invalid_request", "workspace", "check_request")
     sys.stderr.buffer.write(canonical(failure.as_dict()) + b"\n")

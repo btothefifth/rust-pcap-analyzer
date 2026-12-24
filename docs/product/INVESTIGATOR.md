@@ -228,7 +228,9 @@ delete the `file` that `held_by` names.
 > a new workspace. No other kind of import shares its captures between two versions.
 
 A damaged workspace refuses to discard anything, because it cannot tell which
-captures the damaged part needs. Discarding cannot be undone. It removes captures, indexes, replay results,
+captures the damaged part needs. `snapshots` still lists everything, with the
+`damage` beside each snapshot that it affects and `interrupted` as `null`. You can
+discard a damaged snapshot if no other one needs the same part. Discarding cannot be undone. It removes captures, indexes, replay results,
 labels and session views that no remaining snapshot uses. Later requests for
 the snapshot fail with `snapshot_discarded` and the workspace revision that
 dropped it. An exported case still verifies from its own package, and

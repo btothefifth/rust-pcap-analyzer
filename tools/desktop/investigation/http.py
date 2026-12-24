@@ -112,7 +112,7 @@ class Endpoint:
                 raise Problem("workspace_closing", "workspace", "reopen_workspace")
             if self.service is None:
                 budget = self.manager.disk_budget
-                self.service = Workspace(
+                service = Workspace(
                     self.manager.workspace,
                     self.manager.capture_root,
                     self.bin_dir,
@@ -122,7 +122,8 @@ class Endpoint:
                     session_provider=self.manager.session_provider,
                     shared=self.manager.shared,
                 )
-                self.service.recover(self.manager.owner)
+                service.recover(self.manager.owner)
+                self.service = service
             self.active += 1
         # The service owns operation admission, including concurrent cancellation.
         try:

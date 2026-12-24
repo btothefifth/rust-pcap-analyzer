@@ -245,14 +245,22 @@ imports that were never published and scratch files, and marks interrupted
 replays so that the next search runs them again. Published captures, snapshots,
 cases and pins stay. `status` shows the last such cleanup under `recovery`:
 the process that ended, the time, and what was removed. If the published state
-itself is damaged, nothing is removed and `refused` says why.
+itself is damaged, nothing is removed and `refused` says why. The cleanup then
+stays due, and the next command after a repair does it.
+
+The file `investigation/current` names the state that counts. If it is missing
+although later states exist, for example after an incomplete copy, every command
+stops with `missing_manifest` and changes nothing. `newest` in the answer names the
+last state in `manifests/` whose inputs are all there. Restore `current` from a
+backup, or write `{"manifest":"NAME"}` to it with that name. If there are two names,
+use the file that was written later. The other one was never published.
 
 A command that finds the workspace in use stops with `workspace_busy`. The
 message names the file, the process that wrote it and whether it still runs.
 A program that a killed owner started can hold the workspace a little longer.
-Two cases still need you to check that nothing uses the workspace, delete the
-file and retry: Windows, and a file from a version whose `status` has no
-`recovery`, which did not lock it.
+Some cases still need you to check that nothing uses the workspace, delete the
+file and retry: Windows, a filesystem without file locks, and a file from a
+version whose `status` has no `recovery`, which did not lock it.
 
 An interrupted backup or restore leaves the source unchanged and an
 incomplete destination without a `current` file. Delete that destination,
