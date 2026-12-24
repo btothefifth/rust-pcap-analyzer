@@ -1,17 +1,20 @@
-"""The current pointer is the only mutable record. Input generations are immutable."""
+"""The current pointer is the only mutable record. A single capture has a directory of its
+own that never changes. All versions of one rotation share a store that only grows."""
 
 import hashlib
 import os
 import shutil
-from contextlib import contextmanager
+from collections import namedtuple
+from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
 
 from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
-from ..storage import census
-from . import snapshots
+from ..storage import MAX_ENTRIES, census
+from . import ingest as producers
+from . import rotation, snapshots, views
 from .common import (
     HEX,
     MAX_BYTES,
@@ -19,19 +22,19 @@ from .common import (
     MAX_DOC,
     MAX_MEMBERS,
     MAX_SOURCE,
-    MIB,
     Problem,
     check_cancel,
     checked,
     confined,
     digest,
+    patience,
     read,
     seal,
     sync,
 )
-from .ingest import index
 
 SCHEMA = "pcap-evidence.workspace-manifest.v1"
+_NO_LINK = getattr(os, "O_NOFOLLOW", 0)
 
 
 def initial():
@@ -76,6 +79,9 @@ class Repository:
         self.pointer = self.path / "current"
         self.before_publish = lambda: None
         self._opened = None
+        # Both hold facts about files that no longer change.
+        self._steps = {}
+        self._hashes = {}
 
     @contextmanager
     def held(self):
@@ -98,17 +104,20 @@ class Repository:
 
     def published(self):
         """What the pointer selects. None before the first commit."""
+        key = self._selected()
+        return None if key is None else self.record("manifests", key)
+
+    def _selected(self):
         try:
             self.pointer.stat()
         except FileNotFoundError:
             return None
         try:
-            key = read(self.pointer, 65536)["manifest"]
+            return read(self.pointer, 65536)["manifest"]
         except Problem:
             raise
         except (ValueError, KeyError, TypeError):
             raise Problem("identity_mismatch", "current", "restore_dependency") from None
-        return self.record("manifests", key)
 
     def _sealed(self, folder):
         return sorted(p.name for p in (self.path / folder).glob("*") if HEX.fullmatch(p.name))
@@ -144,21 +153,44 @@ class Repository:
             publish_state(self.pointer, dict(manifest=digest(manifest)))
 
     def commit(self, manifest):
+        before = self._selected()
         manifest["revision"] += 1
         key = digest(manifest)
         seal(self.path / "manifests" / key, manifest)
         self.before_publish()
         publish_state(self.pointer, dict(manifest=key))
+        # Each state names every snapshot, so only the last two are worth their space.
+        for name in self._sealed("manifests"):
+            if name not in (before, key):
+                with suppress(OSError):
+                    (self.path / "manifests" / name).unlink()
+
+    def _described(self, version):
+        path = self.path / "datasets" / checked(version) / "descriptor.json"
+        data = _named(path, version, "descriptor")
+        return dict(data, directory=self.path / "work" / checked(data["generation"]))
 
     def dataset(self, version):
-        directory = self.path / "datasets" / checked(version)
-        data = _named(directory / "descriptor.json", version, "descriptor")
-        return dict(data, directory=self.path / "work" / checked(data["generation"]))
+        data = self._described(version)
+        return rotation.expand(data, self._steps) if "step" in data else data
+
+    def file_hash(self, path):
+        """Hash a stored file once for as long as the system reports it as untouched.
+
+        The workspace has one owner, and its files are not written again. A backup reads
+        everything afresh."""
+        now = rotation.signature(path)
+        found = self._hashes.get(path)
+        if found is None or found[0] != now:
+            if len(self._hashes) >= MAX_ENTRIES:
+                self._hashes.clear()
+            found = self._hashes[path] = now, file_hash(path)
+        return found[1]
 
     def places(self, version):
         """The directories an input version needs. Two versions share one copy of the captures
         when a recording was imported as a file first and as a verified recording later."""
-        directory = self.dataset(version)["directory"]
+        directory = self._described(version)["directory"]
         if not directory.is_dir():
             raise Problem("snapshot_dependency_missing", version, "restore_dependency")
         return {self.path / "datasets" / version, directory}
@@ -174,6 +206,47 @@ class Repository:
             for path in sorted((self.path / folder).iterdir())
             if path not in needed
         ]
+
+    def latest(self, manifest, key):
+        """The newest version of an input that this state still needs, also after the input
+        was removed. None if there is none."""
+        if key in manifest["inputs"]:
+            return manifest["inputs"][key]
+        kept = {inputs[key] for inputs in manifest["snapshots"].values() if key in inputs}
+
+        def age(version):
+            data = self._described(version)
+            return data.get("step", 0), len(data.get("objects", ())), "live" in data, version
+
+        return max(kept, key=age, default=None)
+
+    def lineages(self, found):
+        """The versions in each store of a rotation, the newest first."""
+        steps = {}
+        for version in found:
+            data = self._described(version)
+            if "step" in data:
+                steps.setdefault(data["generation"], []).append((data["step"], version))
+        return [[version for _, version in sorted(rows, reverse=True)] for rows in steps.values()]
+
+    def stores(self, manifest):
+        """The newest version in each store of a rotation."""
+        return [self.dataset(newest) for newest, *_ in self.lineages(versions(manifest))]
+
+    def unfinished(self, manifest):
+        """The files and directories that no published state names."""
+        found = self.unused(manifest)
+        for data in self.stores(manifest):
+            found += rotation.leftovers(data)
+        return found
+
+    def rewind(self, manifest):
+        """Remove what unfinished imports added to the stores of rotations. Return the number
+        of imports and of files, and the size."""
+        # Look at every store first, so that nothing goes while one of them is damaged.
+        extra = [(data, rotation.leftovers(data)) for data in self.stores(manifest)]
+        found = [rotation.rewind(*each) for each in extra]
+        return sum(n > 0 for n, _ in found), sum(n for n, _ in found), sum(b for _, b in found)
 
     def publish_snapshot(self, manifest, snapshot, inputs):
         """Make a new or earlier snapshot current. The caller holds the workspace."""
@@ -212,11 +285,12 @@ class Repository:
                 source = f"sources/{row['member']}.pcap"
                 if row["status"] == "committed" and not (data["directory"] / source).is_file():
                     missing.append(f"{name}/{source}")
+            rotation.declare(data)
             for path, expected in data["dependencies"].items():
                 file = confined(data["directory"], path)
                 if not file.is_file():
                     missing.append(f"{name}/{path}")
-                elif file_hash(file) != expected:
+                elif self.file_hash(file) != expected:
                     raise Problem("identity_mismatch", path, "restore_dependency", input=name)
         if missing:
             raise Problem(
@@ -281,7 +355,8 @@ def file_hash(path):
 def inspect_file(path, flag, destination=None, *, maximum=MAX_SOURCE):
     sha = hashlib.sha256()
     length = 0
-    with path.open("rb") as src:
+    # `confined` refused links before. One could have come since then.
+    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | _NO_LINK)) as src:
         while chunk := src.read(65536):
             check_cancel(flag)
             length += len(chunk)
@@ -315,20 +390,47 @@ def _live_receipt(directory, flag):
         raise Problem("invalid_live_recording", "recording", "check_recording") from exc
 
 
-def size(root, request, maximum):
-    """The size of the files to import. `collect` checks everything else about them."""
+Work = namedtuple("Work", "added again moved files")
+
+
+def size(repo, root, request, maximum):
+    """How much an import has to do: the bytes it adds, those it indexes again and those it
+    copies once from the earlier layout, and the number of files that get an index.
+    `collect` checks everything else about the files."""
     path = confined(root, request.get("path"))
-    files = [path / "capture.pcapng" if path.is_dir() else path]
+    files = {0: path / "capture.pcapng" if path.is_dir() else path}
+    stored = {}
+    moved = 0
     if path.suffix.lower() == ".json" and path.is_file():
-        members = read(path, 1 << 20)["members"]
-        files = [path.parent / f"{n}.pcap" for n in range(1, len(members) + 1)]
-    total = sum(p.stat().st_size for p in files if p.is_file())
-    if total > maximum:
+        declaration = read(path, 1 << 20)
+        version = repo.latest(repo.load(), rotation.key(declaration["header"]))
+        if version is not None:
+            data = repo.dataset(version)
+            stored = {
+                row["member"]: row["bytes"]
+                for row in data["objects"]
+                if row["status"] == "committed"
+            }
+            moved = 0 if "step" in data else census(data["directory"]).bytes
+        members = range(1, len(declaration["members"]) + 1)
+        files = {n: path.parent / f"{n}.pcap" for n in members if n not in stored}
+    new = {n: p.stat().st_size for n, p in files.items() if p.is_file()}
+    added = sum(new.values())
+    if added > maximum:
         raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
-    return total
+    # A late file changes how each file after it goes on.
+    again = [size for n, size in stored.items() if new and n > min(new)]
+    return Work(added, sum(again), moved, len(new) + len(again))
 
 
-def collect(root, request, flag, maximum=MAX_SOURCE):
+Collected = namedtuple("Collected", "key declaration objects files receipt seen")
+
+
+def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {})):
+    """Identify the files of an import. `files` holds the ones that are not stored yet.
+
+    An earlier file of a rotation is read again only if it changed since its import. The
+    recorder may also have removed it. The workspace keeps its own copy."""
     name = request.get("path")
     path = confined(root, name)
     recording = path.is_dir()
@@ -345,7 +447,7 @@ def collect(root, request, flag, maximum=MAX_SOURCE):
         if point is not None or not isinstance(declaration, dict):
             raise Problem("invalid_request", "declaration", "check_request")
         header = declaration["header"]
-        key = digest([header["capture_point"], header["epoch"]])
+        key = rotation.key(header)
         members = declaration["members"]
         if not 1 <= len(members) <= MAX_MEMBERS or set(gaps) - set(range(1, len(members) + 1)):
             raise Problem("chain_members", "declaration", "check_request")
@@ -360,6 +462,8 @@ def collect(root, request, flag, maximum=MAX_SOURCE):
         obj = dict(store="local", key=name, version="v1")
         key = digest([obj, point])
         members = [dict(sequence=0, object=obj)]
+    stored, seen = imported(key) if declared else ([], {})
+    now = {}
     files = {}
     objects = []
     total = 0
@@ -367,6 +471,18 @@ def collect(root, request, flag, maximum=MAX_SOURCE):
         if type(m["sequence"]) is not int or n != m["sequence"]:
             raise Problem("chain_sequence", "member", "replace_member", member=n)
         src = confined(path.parent, f"{n}.pcap") if declared else path
+        old = stored[n - 1] if n <= len(stored) and declared else None
+        if old and (old["status"], old["object"]) != ("committed", m["object"]):
+            old = None
+        if (
+            old
+            and n not in gaps
+            and (not src.exists() or rotation.unchanged(src, seen.get(str(n))))
+        ):
+            objects.append(old)
+            if src.exists():
+                now[str(n)] = seen[str(n)]
+            continue
         if n in gaps:
             if src.exists():
                 raise Problem("member_present", "member", "check_request", member=n)
@@ -376,15 +492,19 @@ def collect(root, request, flag, maximum=MAX_SOURCE):
                 raise Problem(
                     "chain_member_missing", "member", "supply_member", member=n, chain=key
                 )
+            before = rotation.signature(src)
             if receipt is None:
                 length, sha = inspect_file(src, flag, maximum=maximum)
             else:
                 # Staging hashes the bytes as it copies them and compares both fields.
                 length, sha = int(receipt["source_bytes"]), receipt["source_sha256"]
-            total += length
-            if total > maximum:
-                raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
-            files[n] = src
+            if rotation.signature(src) == before:
+                now[str(n)] = before
+            if old is None or old["sha256"] != sha:
+                total += length
+                if total > maximum:
+                    raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
+                files[n] = src
         objects.append(
             dict(
                 member=n,
@@ -394,45 +514,36 @@ def collect(root, request, flag, maximum=MAX_SOURCE):
                 status="committed" if sha else "gap",
             )
         )
-    return key, declaration, objects, files, receipt
+    return Collected(key, declaration, objects, files, receipt, now)
 
 
-def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
-    key, decl, objects, files, receipt = collect(root, request, native.flag, maximum)
-    total = sum(row["bytes"] for row in objects)
+def _check(manifest, repo, found):
+    """One object name means the same bytes in every input. Return the stored version."""
+    names = {tuple(sorted(row["object"].items())): row for row in found.objects}
     previous = None
-    for other, version in manifest["inputs"].items():
+    latest = {found.key: repo.latest(manifest, found.key)}
+    for key, version in (manifest["inputs"] | latest).items():
+        if version is None:
+            continue
         data = repo.dataset(version)
-        if key == other:
+        if key == found.key:
             previous = data
-        established = {
-            digest(item["object"]): item["sha256"] for item in data["objects"] if item["sha256"]
-        }
-        for row in objects:
-            old = established.get(digest(row["object"]))
-            if old and old != row["sha256"]:
-                raise Problem(
-                    "source_mismatch",
-                    "member",
-                    "replace_member",
-                    field="object_version",
-                    member=row["member"],
-                )
-            if old and receipt is not None and "live" in data:
-                if data["live"]["receipt_sha256"] != digest(receipt):
-                    raise Problem(
-                        "source_mismatch",
-                        "member",
-                        "replace_member",
-                        field="live_receipt",
-                        member=0,
-                    )
-    if decl:
-        for m, row in zip(decl["members"], objects, strict=True):
-            if row["sha256"] and m.get("expected_sha256", row["sha256"]) not in (
-                None,
-                row["sha256"],
-            ):
+        for item in data["objects"]:
+            row = names.get(tuple(sorted(item["object"].items())))
+            if not item["sha256"] or row is None:
+                continue
+            problem = partial(
+                Problem, "source_mismatch", "member", "replace_member", member=row["member"]
+            )
+            if item["sha256"] != row["sha256"]:
+                raise problem(field="object_version")
+            if found.receipt is not None and "live" in data:
+                if data["live"]["receipt_sha256"] != digest(found.receipt):
+                    raise problem(field="live_receipt")
+    if found.declaration:
+        for m, row in zip(found.declaration["members"], found.objects, strict=True):
+            expected = m.get("expected_sha256")
+            if row["sha256"] and expected not in (None, row["sha256"]):
                 raise Problem(
                     "source_mismatch",
                     "member",
@@ -440,83 +551,116 @@ def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
                     field="source_sha256",
                     member=row["member"],
                 )
-    envelope = digest(decl)
-    if previous:
-        if previous["objects"] == objects and previous["declaration"] == envelope:
-            for row in objects:
-                if (
-                    row["sha256"]
-                    and file_hash(previous["directory"] / "sources" / f"{row['member']}.pcap")
-                    != row["sha256"]
-                ):
-                    raise Problem("source_mismatch", "stored_source", "restore_dependency")
-            if receipt is not None and "live" not in previous:
-                # Upgrade a file-only import by sealing a new descriptor for the same bytes.
-                data = {k: v for k, v in previous.items() if k not in ("directory", "indexes")}
-                return _publish(repo, manifest, key, data, receipt, native.flag)
-            return dict(input=key, changed=False, revision=manifest["revision"])
-        if len(previous["objects"]) > len(objects):
-            raise Problem("chain_sequence", "member", "replace_member")
-    elif len(manifest["inputs"]) >= MAX_DATASETS:
-        raise Problem("input_limit", "workspace", "reduce_input")
-    generation = digest([key, envelope, objects, manifest["inputs"].get(key)])
-    directory = repo.path / "work" / generation
+    return previous
+
+
+def _clear(repo, manifest, directory):
+    """Make room for an import that was started before and never published."""
     if directory.exists():
-        # This import was started before and never published.
         unused = repo.unused(manifest)
         if directory not in unused:
             raise Problem("interrupted_generation", "generation", "inspect_workspace")
         for path in unused:
             shutil.rmtree(path)
+
+
+def ingest_capture(repo, manifest, found, point, native, call):
+    """Build the directory of a single capture. It never changes after that."""
+    generation = digest([found.key, digest(None), found.objects, None])
+    directory = repo.path / "work" / generation
+    _clear(repo, manifest, directory)
     directory.mkdir()
+    undo = partial(shutil.rmtree, directory)
     try:
         sources = directory / "sources"
         sources.mkdir()
-        for n, path in files.items():
-            row = objects[n - int(bool(decl))]
-            with (sources / f"{n}.pcap").open("xb") as out:
-                if inspect_file(path, native.flag, out) != (row["bytes"], row["sha256"]):
-                    raise Problem("source_mismatch", "member", "replace_member", member=n)
-                out.flush()
-                os.fsync(out.fileno())
+        row = found.objects[0]
+        with (sources / "0.pcap").open("xb") as out:
+            if inspect_file(found.files[0], native.flag, out) != (row["bytes"], row["sha256"]):
+                raise Problem("source_mismatch", "member", "replace_member", member=0)
+            out.flush()
+            os.fsync(out.fileno())
         sync(sources)
-        if previous:
-
-            def copy(source, target):
-                native.check_space()
-                shutil.copyfile(source, target)
-
-            shutil.copytree(
-                previous["directory"] / "ledger", directory / "ledger", copy_function=copy
-            )
-            for folder, _, names in os.walk(directory / "ledger", topdown=False):
-                for filename in names:
-                    check_cancel(native.flag)
-                    with (Path(folder) / filename).open("rb") as f:
-                        os.fsync(f.fileno())
-                sync(folder)
         native.check_space()
-        # Even a slow disk reads 2 MiB a second.
-        call = partial(native, seconds=30 + total // (2 * MIB))
-        data = index(call, directory, decl, objects, previous, request.get("capture_point"))
-        # Include the cursor and its history pages as well as each active index.
-        # Search projections are disposable and checked separately at query time.
-        deps = {
-            p.relative_to(directory).as_posix(): file_hash(p)
-            for p in census(directory / "ledger").files
-        }
-        if decl:
-            deps["chain.json"] = file_hash(directory / "chain.json")
-        data.update(declaration=envelope, dependencies=deps, generation=generation)
+        data = producers.single(call, directory, found.objects, point)
+        files = census(directory / "ledger").files
+        data.update(
+            declaration=digest(None),
+            dependencies={p.relative_to(directory).as_posix(): file_hash(p) for p in files},
+            generation=generation,
+        )
         sync(directory)
         sync(directory.parent)
     except BaseException:
-        shutil.rmtree(directory)
+        undo()
         raise
-    return _publish(repo, manifest, key, data, receipt, native.flag, directory)
+    return data, undo
 
 
-def _publish(repo, manifest, key, data, receipt, flag, staged=None):
+def ingest_rotation(repo, manifest, found, previous, native, call):
+    """Add to the store that all versions of the rotation share."""
+    directory = rotation.place(repo, found.key)
+    if previous and "step" in previous:
+        undo = partial(rotation.rewind, previous)
+        undo()
+    else:
+        undo = partial(shutil.rmtree, directory)
+        _clear(repo, manifest, directory)
+    try:
+        data = rotation.extend(
+            repo, found.key, found.declaration, found.objects, found.files, previous, native, call
+        )
+    except BaseException:
+        if directory.exists():
+            undo()
+        raise
+    return data, undo
+
+
+def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
+    found = collect(root, request, native.flag, maximum, partial(rotation.imported, repo, manifest))
+    key = found.key
+    previous = _check(manifest, repo, found)
+    if key not in manifest["inputs"] and len(manifest["inputs"]) >= MAX_DATASETS:
+        raise Problem("input_limit", "workspace", "reduce_input")
+    if previous:
+        if len(previous["objects"]) > len(found.objects):
+            raise Problem("chain_sequence", "member", "replace_member")
+        if previous["objects"] == found.objects and previous["declaration"] == digest(
+            found.declaration
+        ):
+            for row in found.objects:
+                source = previous["directory"] / "sources" / f"{row['member']}.pcap"
+                if row["sha256"] and repo.file_hash(source) != row["sha256"]:
+                    raise Problem("source_mismatch", "stored_source", "restore_dependency")
+            if found.receipt is not None and "live" not in previous:
+                # Upgrade a file-only import by sealing a new descriptor for the same bytes.
+                data = {k: v for k, v in previous.items() if k != "directory"}
+                return _publish(repo, manifest, key, data, found.receipt, native.flag)
+            if "step" in previous:
+                rotation.remember(repo, key, found.seen)
+                if not views.staged(native, previous):
+                    views.rebuild(native, previous)
+            returns = key not in manifest["inputs"]
+            if returns:
+                manifest["inputs"][key] = repo.latest(manifest, key)
+                repo.commit(manifest)
+            return dict(input=key, changed=returns, revision=manifest["revision"])
+    total = sum(row["bytes"] for row in found.objects)
+    call = producers.counted(partial(native, seconds=patience(total, len(found.objects))))
+    if found.declaration is None:
+        data, undo = ingest_capture(
+            repo, manifest, found, request.get("capture_point"), native, call
+        )
+    else:
+        data, undo = ingest_rotation(repo, manifest, found, previous, native, call)
+    result = _publish(repo, manifest, key, data, found.receipt, native.flag, undo)
+    if found.declaration is not None:
+        rotation.remember(repo, key, found.seen)
+    return result
+
+
+def _publish(repo, manifest, key, data, receipt, flag, undo=None):
     retained = False
     location = None
     try:
@@ -542,7 +686,7 @@ def _publish(repo, manifest, key, data, receipt, flag, staged=None):
         except FileExistsError:
             # A previous upgrade may have sealed this descriptor before interruption.
             # Verify its identity, but never take ownership of a preexisting directory.
-            if staged is not None or target.is_symlink():
+            if undo is not None and "step" not in data or target.is_symlink():
                 raise
             repo.dataset(version)
             # A prior writer may have flushed the bytes but not synced the file.
@@ -565,7 +709,7 @@ def _publish(repo, manifest, key, data, receipt, flag, staged=None):
         return dict(input=key, changed=True, revision=manifest["revision"])
     finally:
         if not retained:
-            if staged is not None:
-                shutil.rmtree(staged)
+            if undo is not None:
+                undo()
             if location is not None and location.exists():
                 shutil.rmtree(location)

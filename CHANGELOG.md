@@ -2,6 +2,31 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A [rotation](docs/adr/0006-rotation-store.md) that is imported file by file is
+  stored once. Every import used to copy all earlier files and their index, so 32
+  files took the space of 33 times their captures. They now take about twice their
+  captures. An import no longer copies or indexes earlier files, and still takes
+  [longer in a long rotation](docs/STATUS.md#a-rotation-imported-file-by-file). A
+  rotation may have 1,024 files instead of 64, and the 1 GiB limit counts only the new
+  ones.
+- [`pcap-bundle --files`](docs/bundle/CONTRACT.md) takes the files of a long rotation as
+  a list.
+- A damaged search catalog of a rotation is reported by `verify-workspace` and made
+  again by the next import.
+- A full workspace can be cleaned up. Listing and discarding snapshots used to need free
+  space themselves.
+- An import no longer fails if a program that it started removes a scratch directory
+  while the workspace is measured.
+- `remove-inputs` leaves a capture or rotation out of later snapshots, so that its
+  space can be freed. `verify-workspace` reads every stored file again and lists
+  what is missing or changed.
+- A rotation with a declared gap can be backed up, and so can one whose search
+  catalog takes longer than 30 seconds to make again. Both backups used to fail.
+- Building the search catalog and exporting a session no longer open the capture again
+  for every range that they read. An import of a 33 MB file takes a third less time.
+- `pcap-search` and `pcap-session` read a chain as it was at `--cursor-sequence`.
+  [`ingest --committed`](docs/search/CONTRACT.md) names the search projection by the
+  committed history alone, however many steps led to it.
 - Discarding an old snapshot can no longer delete captures that a later one needs. That
   happened when the same recording was imported as a file and again as a verified
   recording. A workspace with a missing or damaged pointer, manifest or description is

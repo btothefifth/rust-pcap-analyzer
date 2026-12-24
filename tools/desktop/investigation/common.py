@@ -48,7 +48,7 @@ RESULT_PEAK = MAX_RESULT + MAX_BYTES
 # The connections of one import, and the lines which describe them.
 MAX_SESSIONS = 65536
 MAX_LINES = 128 * MIB
-MAX_MEMBERS = 64
+MAX_MEMBERS = 1024
 MAX_DATASETS = 64
 # What one native program may report as an error, and its address space at most.
 MAX_ERROR = 1 << 16
@@ -211,6 +211,12 @@ def _confine(pid):
             resource.prlimit(pid, resource.RLIMIT_AS, (MEMORY, MEMORY))
         except (ProcessLookupError, PermissionError, ValueError):
             pass  # It has ended, or a lower limit applies already.
+
+
+def patience(size, files=1):
+    """The seconds a program may take to read so many bytes. Even a slow disk reads 2 MiB a
+    second, and does the small work around one file of a rotation in one."""
+    return 30 + size // (2 * MIB) + files
 
 
 class Native:

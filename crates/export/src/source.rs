@@ -3,6 +3,7 @@
 use crate::{bad, Digest};
 use pcap_evidence_core::{hex, json::Json, publish, sha256, Error, ErrorCode, Result};
 use pcap_evidence_index::ObjectIdentity;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -57,6 +58,8 @@ pub struct Local {
     root: PathBuf,
     locations: BTreeMap<String, Location>,
     copies: BTreeMap<String, CopyAt>,
+    /// The file read last. The ranges of one session mostly lie in one file.
+    open: RefCell<Option<(Location, File)>>,
 }
 
 impl Local {
@@ -65,6 +68,7 @@ impl Local {
             root: root.join("quarantine"),
             copies: BTreeMap::new(),
             locations: BTreeMap::new(),
+            open: None.into(),
         }
     }
 
@@ -121,12 +125,18 @@ impl Store for Local {
     }
 
     fn read(&self, location: &Location, range: Range<u64>) -> Result<Response> {
-        let copy = self
-            .copies
-            .get(&key(&location.object))
-            .filter(|c| &c.location == location)
-            .ok_or_else(|| bad("if_match"))?;
-        let mut file = File::open(&copy.path)?;
+        let mut open = self.open.borrow_mut();
+        let (_, file) = match open.take().filter(|(known, _)| known == location) {
+            Some(same) => open.insert(same),
+            None => {
+                let copy = self
+                    .copies
+                    .get(&key(&location.object))
+                    .filter(|c| &c.location == location)
+                    .ok_or_else(|| bad("if_match"))?;
+                open.insert((location.clone(), File::open(&copy.path)?))
+            }
+        };
         let total = file.metadata()?.len();
         let length = range
             .end

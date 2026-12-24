@@ -14,8 +14,10 @@ use pcap_evidence_export::source::{Location, Store};
 use pcap_evidence_index::{Built, IndexConfig, ObjectIdentity};
 use record::{key, Version};
 use std::{
+    fs::File,
     io::{self, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +73,11 @@ pub trait ObjectSource: Store {
     fn stream(&self, original: &ObjectIdentity, sink: &mut dyn Write) -> Result<Binding>;
 }
 
-#[derive(Clone)]
 pub struct Objects {
     db: Native,
     limits: Limits,
+    /// The version read last and its file, until something is located again.
+    open: Mutex<Option<(Location, Version, File)>>,
 }
 
 fn mismatch() -> Error {
@@ -94,7 +97,13 @@ impl Objects {
         Ok(Self {
             db: Native::open(&root.join("sources"), metadata)?,
             limits,
+            open: None.into(),
         })
+    }
+
+    fn last_read(&self) -> MutexGuard<'_, Option<(Location, Version, File)>> {
+        // It is only taken or replaced as a whole, so a panic cannot leave half of it.
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Register without duplicating the capture. The version and capture-point

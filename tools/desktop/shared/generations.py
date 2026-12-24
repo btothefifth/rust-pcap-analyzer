@@ -87,9 +87,9 @@ def check_lineage(prior, candidate):
         if chain[: len(prefix)] != prefix:
             raise conflict()
     # Retain previously committed native objects, including raw captures, chain
-    # receipts, case pins and the manifest chain. Derived views can be rebuilt.
+    # receipts and case pins. Derived views can be rebuilt. A workspace keeps only
+    # its last two states, and each names every snapshot that is bound above.
     immutable = {
-        "manifests",
         "snapshots",
         "datasets",
         "work",

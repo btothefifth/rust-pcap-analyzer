@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 from . import archive, casefile, closure, drilldown, job_key, records, snapshots, views
 from .casefile import checksum
-from .common import MAX_REPLAY, Problem, canonical, checked, confined, digest
+from .common import Problem, canonical, checked, confined, digest
 
 INDEX_LIMIT = 64 << 20
 
@@ -28,8 +28,6 @@ def export_indexes(data, manifest):
 
 def build(call, out, pin, indexes, model=None, omit=False, point="local"):
     flags = []
-    for n, path in sorted(indexes.items()):
-        flags.extend(("--index", str(n), path))
     if model:
         flags.extend(
             (
@@ -43,10 +41,7 @@ def build(call, out, pin, indexes, model=None, omit=False, point="local"):
         )
     if omit:
         flags.append("--omit-payload")
-    result = call(
-        "pcap-bundle", "build", out, "--export", "--snapshot", pin, *flags, limit=MAX_REPLAY
-    )
-    return result["bundles"]
+    return drilldown.bundle(call, "build", out, pin, indexes, *flags)["bundles"]
 
 
 def _finding(workspace, snapshot, data, choice, request, folder):

@@ -143,6 +143,7 @@ fn open_chain(
     declaration: Declaration,
     profile: Vec<String>,
     metadata_records: Option<usize>,
+    sequence: Option<u64>,
 ) -> Result<Chain> {
     let first = declaration.members.first();
     let first = first.ok_or_else(|| usage("empty chain"))?;
@@ -154,7 +155,7 @@ fn open_chain(
     if let Some(records) = metadata_records {
         config.max_metadata_records = records;
     }
-    Chain::open(dir, declaration, config)
+    Chain::open_at(dir, declaration, config, sequence)
 }
 
 fn store<'a>(
@@ -236,7 +237,10 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
         let records = seen
             .contains("--metadata-records")
             .then_some(l.max_metadata_records);
-        Some((open_chain(&dir, declaration, profile, records)?, revision))
+        Some((
+            open_chain(&dir, declaration, profile, records, sequence)?,
+            revision,
+        ))
     } else if revision.is_some() || sequence.is_some() || !profile.is_empty() {
         return Err(usage("unknown option or chain options without --chain"));
     } else {

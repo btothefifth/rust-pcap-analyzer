@@ -9,14 +9,12 @@ from pathlib import Path
 
 from .investigation import integrity, recovery, views
 from .investigation.common import MIB, Problem, digest, sync
-from .investigation.ingest import SEARCH_FLAGS
 from .investigation.repository import Repository, file_hash
 from .storage import census, interruptible, ownership, private_files
 from .workspace import Workspace
 
 # Rebuilt from the evidence on first use, or left by an interrupted replay.
 SKIPPED = {"session-views", "replay-work", "search.v1", recovery.RECEIPT}
-NAMED = 50
 
 
 def require(ok, code, artifact, action="check_request", **details):
@@ -59,20 +57,6 @@ def copy_file(source, target, row):
     check_copy(target, row)
 
 
-def search(workspace, data, operation, *args):
-    """Run one native catalog operation on an imported rotation."""
-    directory = data["directory"]
-    return workspace.native(
-        "pcap-search",
-        operation,
-        directory / "chain.json",
-        directory / "ledger",
-        directory / "catalog",
-        *args,
-        *SEARCH_FLAGS,
-    )
-
-
 def intact(repo, state):
     """Refuse a workspace with any damaged evidence, and say which."""
     damage = integrity.damage(repo, state)
@@ -82,8 +66,19 @@ def intact(repo, state):
         repo.path,
         "restore_dependency",
         total=len(damage),
-        items=damage[:NAMED],
+        items=damage[: integrity.NAMED],
     )
+
+
+def restage(native, datasets):
+    """Make the search catalogs again. The versions of a rotation share one, and the newest
+    brings nearly all that the others need."""
+    chains = [data for data in datasets if data["projection"] is not None]
+    known = set()
+    for data in sorted(chains, key=lambda data: data.get("step", 0), reverse=True):
+        if data["directory"] not in known or not views.staged(native, data):
+            views.restage(native, data)
+        known.add(data["directory"])
 
 
 def transfer(source, destination, binary, expected=None):
@@ -122,9 +117,7 @@ def transfer(source, destination, binary, expected=None):
                 copy_file(
                     repo.path / name, pending if name == "current" else target.path / name, row
                 )
-            for data in integrity.datasets(target, state):
-                if data["projection"] is not None:
-                    search(workspace, data, "sync", data["directory"] / "sources")
+            restage(workspace.native, integrity.datasets(target, state))
             for pin in state["snapshots"]:
                 snapshot, inputs = target.open_snapshot(state, pin)
                 for data in inputs.values():

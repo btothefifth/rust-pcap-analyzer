@@ -47,7 +47,7 @@ impl Case {
             ledger.to_str().unwrap(),
             catalog.to_str().unwrap(),
         ];
-        if matches!(cmd, "ingest" | "follow") {
+        if matches!(cmd, "ingest" | "follow" | "sync") {
             args.push(if spool.is_dir() {
                 spool.to_str().unwrap()
             } else {
@@ -342,6 +342,67 @@ fn spool_waits_at_holes_resumes_from_cursor_and_keeps_prior_pins() {
             json::document(full.stdout).at("sessions"),
             json::document(separate.stdout).at("sessions")
         );
+    }
+}
+
+#[test]
+fn a_reader_can_name_the_committed_history_instead_of_the_visible_view() {
+    let case = Case::new("modbus");
+    let spool = case.root.join("spool");
+    fs::create_dir(&spool).unwrap();
+    fs::copy(case.sources.join("1.pcap"), spool.join("1.pcap")).unwrap();
+    let first = case.run("ingest", &["--committed"]);
+    first.expect_success();
+    let first = json::document(first.stdout);
+    assert_eq!(
+        first.str_at("schema"),
+        "pcap-evidence.committed-projection.v1"
+    );
+    // The visible view belongs to `follow`. Nothing has published one.
+    assert_eq!(case.run("query", &[]).stdout, b"null\n");
+    let at = ["--cursor-sequence", "1"];
+    let before = case.run("query", &at);
+    before.expect_success();
+    let view = json::document(&before.stdout);
+    assert!(view.at("visibility_sequence").is_null());
+    assert_eq!(
+        view.at("projection_manifest_sha256"),
+        first.at("projection_manifest_sha256")
+    );
+    let manifest = case.run("manifest", &at);
+    manifest.expect_success();
+    assert_eq!(&json::document(&manifest.stdout), first.at("manifest"));
+
+    fs::copy(case.sources.join("2.pcap"), spool.join("2.pcap")).unwrap();
+    case.run("ingest", &["--committed"]).expect_success();
+    assert_eq!(case.run("query", &at).stdout, before.stdout);
+    assert_eq!(case.run("manifest", &at).stdout, manifest.stdout);
+    let batch = case.run("query", &["--cursor-sequence", "1", "--next-query"]);
+    batch.expect_success();
+    assert_eq!(batch.stdout, before.stdout.repeat(2));
+    // A lost catalog comes back under the same names.
+    fs::remove_dir_all(case.root.join("catalog")).unwrap();
+    case.run("query", &at).expect_error(4, "invalid_index");
+    let rebuilt = case.run("sync", &at);
+    rebuilt.expect_success();
+    assert_eq!(json::document(rebuilt.stdout), first);
+    assert_eq!(case.run("query", &at).stdout, before.stdout);
+
+    let digest = first.str_at("projection_manifest_sha256");
+    for refused in [
+        (
+            "query",
+            &["--cursor-sequence", "1", "--pin", "1", digest][..],
+        ),
+        ("ingest", &["--committed", "--batch-members", "1"]),
+        ("ingest", &at),
+        ("sync", &["--committed"]),
+    ] {
+        case.run(refused.0, refused.1).expect_error(2, "usage");
+    }
+    for outside in ["0", "3"] {
+        case.run("query", &["--cursor-sequence", outside])
+            .expect_error(4, "invalid_index");
     }
 }
 

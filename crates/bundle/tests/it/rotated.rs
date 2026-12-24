@@ -482,3 +482,49 @@ fn contiguous_sequence_numbers_do_not_bridge_a_gap_or_a_budget_cut() {
         }
     }
 }
+
+/// The desktop passes the files of a long rotation in a list, which has no length limit of the
+/// operating system.
+#[test]
+fn a_list_of_files_means_the_same_as_the_options() {
+    let root = scratch!("rotated-list");
+    let run = Run::export(&root, "modbus", Break::None);
+    let call = |args: &[&str]| {
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_pcap-bundle"))
+            .args(["build", run.dest.to_str().unwrap(), "--export"])
+            .args(args)
+            .output()
+            .unwrap();
+        (done.status.success(), done.stdout, done.stderr)
+    };
+    let mut options = Vec::new();
+    let mut rows = Vec::new();
+    for (member, path) in &run.indexes {
+        let path = path.to_str().unwrap();
+        options.extend(["--index".to_owned(), member.to_string(), path.to_owned()]);
+        rows.push(format!(r#"{{"index":"{path}","member":{member}}}"#));
+    }
+    let options = options.iter().map(String::as_str).collect::<Vec<_>>();
+    let expected = call(&options);
+    assert!(expected.0);
+
+    let list = root.join("files.json");
+    let list = list.to_str().unwrap();
+    let write = |rows: &[String]| {
+        fs::write(list, format!(r#"{{"files":[{}]}}"#, rows.join(","))).unwrap();
+    };
+    write(&rows);
+    assert_eq!(call(&["--files", list]), expected);
+    let twice = [&rows[..], &rows[..1]].concat();
+    for bad in [
+        &rows[1..],
+        &twice[..],
+        &["{}".to_owned()],
+        &["1".to_owned()],
+    ] {
+        write(bad);
+        assert!(!call(&["--files", list]).0, "{bad:?}");
+    }
+    write(&[rows[0].replace("index", "indexes")]);
+    assert!(!call(&["--files", list]).0);
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.committed-projection.v1",
+  "description": "The search projection of one committed chain history. The digest covers `manifest`, whose `supersedes` is always null.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.committed-projection.v1"
+    },
+    "projection_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "manifest": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "pcap-evidence.projection-manifest.v1"
+        },
+        "supersedes": {
+          "type": "null"
+        }
+      },
+      "required": [
+        "schema",
+        "supersedes"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "projection_manifest_sha256",
+    "manifest"
+  ],
+  "additionalProperties": false
+}

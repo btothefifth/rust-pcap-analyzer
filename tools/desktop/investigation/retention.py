@@ -313,10 +313,17 @@ def guard(root, kind, key):
     return decision
 
 
-def impact(root, pin_id, lookup):
-    """Recheck each original dependency using lookup(kind, key) -> SHA-256 or None."""
+def impact(root, pin_id, lookup, behind=()):
+    """Recheck each original dependency using lookup(kind, key) -> SHA-256 or None. `behind`
+    has the digests of what they stand for."""
     missing, mismatched = [], []
-    for row in record(root, pin_id)["dependencies"]:
+    rows = list(record(root, pin_id)["dependencies"])
+    named = {_item(row) for row in rows}
+    rows += [
+        dict(kind=kind, key=key, sha256=behind[kind, key])
+        for kind, key in sorted(set(behind) - named)
+    ]
+    for row in rows:
         actual = lookup(*_item(row))
         if actual is None:
             missing.append(row)

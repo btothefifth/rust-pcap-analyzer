@@ -9,7 +9,6 @@ from pathlib import Path
 
 from ..investigation import archive, case_writer, retention, snapshots, views
 from ..investigation.common import MIB, Problem, check_cancel, confined, digest
-from ..investigation.ingest import SEARCH_FLAGS
 from ..investigation.repository import file_hash
 from ..storage import census
 from ..workspace import Workspace
@@ -49,13 +48,13 @@ def inventory(ws, *, rebuild=False, schema=SCHEMA):
     files = census(repo.path, max_entries=MAX_FILES)
     verify(files.bytes <= MAX_TOTAL)
     # What an unfinished import left goes away later. A published file may not.
-    unused = set(repo.unused(state))
+    unfinished = set(repo.unfinished(state))
     rows = []
     for path, size in sorted(files.files.items(), key=lambda item: item[0].as_posix()):
         name = path.relative_to(repo.path)
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
             continue
-        if not unused.isdisjoint(path.parents):
+        if not unfinished.isdisjoint((path, *path.parents)):
             continue
         rows.append(dict(path=name.as_posix(), bytes=size, sha256=file_hash(path)))
     manifest = dict(
@@ -77,9 +76,10 @@ def inventory(ws, *, rebuild=False, schema=SCHEMA):
         snapshot, datasets = repo.open_snapshot(state, key)
         for data in datasets.values():
             root = data["directory"]
-            if root in seen:
+            version = digest([data["entry"], data["pin"]])
+            if (root, version) in seen:
                 continue
-            seen.add(root)
+            seen.add((root, version))
             for member in data["objects"]:
                 if member["status"] == "committed":
                     capture = root / "sources" / f"{member['member']}.pcap"
@@ -88,15 +88,7 @@ def inventory(ws, *, rebuild=False, schema=SCHEMA):
                         and file_hash(capture) == member["sha256"]
                     )
             if data["projection"] and rebuild:
-                ws.native(
-                    "pcap-search",
-                    "sync",
-                    root / "chain.json",
-                    root / "ledger",
-                    root / "catalog",
-                    root / "sources",
-                    *SEARCH_FLAGS,
-                )
+                views.restage(ws.native, data)
             verify(views.matches_projection(ws.native, snapshot, data))
     return manifest
 

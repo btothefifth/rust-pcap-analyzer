@@ -268,6 +268,9 @@
     "pcap-evidence.chain-checkpoint.v1"
   ],
   "pcap-evidence.clock-model.v1": [],
+  "pcap-evidence.committed-projection.v1": [
+    "pcap-evidence.projection-manifest.v1"
+  ],
   "pcap-evidence.container-inspection.v1": [],
   "pcap-evidence.correlation-profile.v1": [],
   "pcap-evidence.depth-run.v1": [

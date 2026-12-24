@@ -91,6 +91,7 @@ BY_ID = {
     "pcap-evidence.evidence-ref.v1": "evidence-ref.v1.schema.json",
     "pcap-evidence.transaction-evidence.v1": "transaction-evidence.v1.schema.json",
     "pcap-evidence.projection-manifest.v1": "projection-manifest.v1.schema.json",
+    "pcap-evidence.committed-projection.v1": "committed-projection.v1.schema.json",
     "pcap-evidence.session-search.v1": "session-search.v1.schema.json",
     "pcap-evidence.locator-mapping.v1": "locator-mapping.v1.schema.json",
     "pcap-evidence.packet-retrieval-plan.v1": "packet-retrieval-plan.v1.schema.json",

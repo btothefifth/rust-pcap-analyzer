@@ -112,8 +112,9 @@ all attempts and 4,096 each for `bins`, `scopes` and `links`. The view,
 page and revision comparison each have a 16 MiB limit. A refusal names
 the field that reached its limit.
 
-Each connection counts as a scope. A capture with more than 4,096 connections is
-refused with `quality_limit` before its packets are read, and so are the
+Each connection counts as a scope. A capture with more than 4,096 connections or
+1 GiB, counting all files of a rotation, is refused with `quality_limit` before its
+packets are read, and so are the
 [process timeline](PROCESS_TIMELINE.md), a quality citation in a case and an
 [evidence export](INTEROP.md#links-and-exports) that includes `quality`. Register search, questions and the
 [topology](TOPOLOGY.md) go on without the view. A search result and an answer then

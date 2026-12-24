@@ -25,7 +25,10 @@ use pcap_evidence_testkit::{
     packet::{Ethernet, Ipv4, Udp, ETHERTYPE_IPV4},
     scratch,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 const FC23: &[u8] = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
 const SNAPSHOT: [u8; 32] = [42; 32];
@@ -78,6 +81,8 @@ enum Case {
 }
 
 struct Run {
+    root: PathBuf,
+    config: IndexConfig,
     chain: Chain,
     store: Local,
     first: String,
@@ -170,7 +175,7 @@ impl Run {
             cfg.max_sessions = 1;
             cfg.ledger_full = LedgerFull::Cut;
         }
-        let chain = Chain::open(root, Declaration { header, members }, cfg).unwrap();
+        let chain = Chain::open(root, Declaration { header, members }, cfg.clone()).unwrap();
         let mut store = Local::new(root);
         for (n, bytes) in [(1, first.bytes()), (end, last.bytes())] {
             if n == 3 {
@@ -194,9 +199,19 @@ impl Run {
         Self {
             first: identity(1),
             last: identity(end),
+            root: root.into(),
+            config: cfg,
             chain,
             store,
         }
+    }
+
+    /// The same ledger as a reader finds it at an earlier cursor, with the
+    /// declaration of that time.
+    fn reopen(&self, count: usize, cursor: u64) -> Chain {
+        let mut declaration = self.chain.declaration().clone();
+        declaration.members.truncate(count);
+        Chain::open_at(&self.root, declaration, self.config.clone(), Some(cursor)).unwrap()
     }
 
     fn select(&self, ids: &[&str], linked: bool, cursor: Option<u64>) -> Selection {
@@ -453,6 +468,15 @@ fn cursor_pins_reproduce_an_earlier_prefix_and_replay_checks_the_snapshot() {
             assert_eq!(checkpoint.str_at("sha256"), hex::encode(&entry.checkpoint));
         }
         assert_eq!(manifest.str_at("snapshot_sha256"), hex::encode(&SNAPSHOT));
+        // A handle opened at that cursor cannot see the rest of the ledger.
+        let past = run.reopen(cursor as usize, cursor);
+        assert_eq!(past.snapshot().unwrap().sequence(), cursor);
+        let options = Options {
+            sessions: vec![run.first.clone()],
+            ..Default::default()
+        };
+        let again = Selection::chain(&past, 1, Some(cursor), &options, &limits()).unwrap();
+        assert_eq!(again.pins().encode(), selection.pins().encode());
         for wrong in [None, Some([43; 32])] {
             let error = replay_session(&dest, wrong, &limits()).unwrap_err();
             assert_eq!(error.field, "snapshot_mismatch");

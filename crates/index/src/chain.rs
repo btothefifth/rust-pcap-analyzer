@@ -188,8 +188,30 @@ impl Chain {
     /// The declared point and each member's object replace the corresponding
     /// single-capture options. All remaining profile settings apply unchanged.
     pub fn open(root: &Path, declaration: Declaration, config: IndexConfig) -> Result<Self> {
-        let chain = Self::new(root, declaration, config)?;
-        chain.check_head(&chain.snapshot()?)?;
+        Self::open_at(root, declaration, config, None)
+    }
+
+    /// Open the chain as it was at one cursor sequence. Everything committed
+    /// later stays invisible, and the declaration may end at that head. So a
+    /// reader keeps working while the same ledger grows. It cannot commit.
+    pub fn open_at(
+        root: &Path,
+        declaration: Declaration,
+        config: IndexConfig,
+        sequence: Option<u64>,
+    ) -> Result<Self> {
+        let mut chain = Self::new(root, declaration, config)?;
+        if let Some(n) = sequence {
+            if n == 0 || n > chain.snapshot()?.sequence() {
+                return Err(bad("cursor_sequence"));
+            }
+            chain.store = chain.store.at(n);
+        }
+        let view = chain.snapshot()?;
+        if sequence.is_some_and(|n| n != view.sequence()) {
+            return Err(bad("cursor_sequence"));
+        }
+        chain.check_head(&view)?;
         Ok(chain)
     }
 

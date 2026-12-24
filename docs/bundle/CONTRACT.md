@@ -34,7 +34,14 @@ after a source disappears.
 For a [committed export](../export/CONTRACT.md), replace the input path with the
 export directory, add `--export` and repeat `--index MEMBER RANGE_INDEX` for
 each original member. Supply `--source MEMBER FILE` for each original file
-to check. The original indexes provide record lengths and interpreting blocks.
+to check. For more files than a command line can hold, write them into a JSON file of at
+most 16 MiB and pass `--files LIST`. It may name 16,384 members, each once:
+
+```json
+{"files":[{"index":"/data/1/range-index.bin","member":1,"source":"/data/1.pcap"}]}
+```
+
+The original indexes provide record lengths and interpreting blocks.
 The export manifest pins their identities. Replay uses logical interfaces,
 cuts and pairing epochs before decoding. A snapshot-bound export requires the
 same snapshot digest.

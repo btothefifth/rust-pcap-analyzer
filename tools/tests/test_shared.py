@@ -219,7 +219,7 @@ class RetentionLineage(unittest.TestCase):
             inputs={}, snapshots={snapshot: {}}, current_snapshot=snapshot, revision=1
         )
         self.ws.repo.open_snapshot.return_value = {}, {}
-        self.ws.repo.unused.return_value = []
+        self.ws.repo.unfinished.return_value = []
         self.first = retention.pin(self.root, digest("A"), [])
         self.initial = inventory(self.ws)
         self.saved = self.head.read_bytes()
@@ -230,7 +230,7 @@ class RetentionLineage(unittest.TestCase):
         partial = self.root / "work" / ("c" * 64)
         partial.mkdir(parents=True)
         (partial / "1.pcap").write_bytes(b"partial")
-        self.ws.repo.unused.return_value = [partial]
+        self.ws.repo.unfinished.return_value = [partial]
         self.assertEqual(inventory(self.ws), self.committed)
 
     def register(self, prior, candidate, expected=2):

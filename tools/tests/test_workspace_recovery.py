@@ -126,7 +126,7 @@ class KilledOwner(unittest.TestCase):
         request = dict(path="one.pcap", capture_point="tap")
         steps = [
             "repository:inspect_file:2:after",  # The capture is copied.
-            "repository:index:1:after",
+            "repository:ingest_capture:1:after",
             "repository:_publish:1:before",
             "common:os.link:1:before",  # The description is written, but has no name yet.
             "common:sync:1:after",  # The description of the import is sealed.

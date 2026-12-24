@@ -186,19 +186,27 @@ impl Objects {
 
 impl Store for Objects {
     fn locate(&self, original: &ObjectIdentity) -> Result<Location> {
+        self.last_read().take();
         self.resolve(original)?.location()
     }
 
     fn read(&self, location: &Location, range: Range<u64>) -> Result<Response> {
-        let version = self.version(&location.object)?;
-        let validator = version.location()?.validator;
-        if location.validator != validator {
-            return Err(bad("if_match"));
-        }
+        let mut last = self.last_read();
+        let (_, version, file) = match last.take().filter(|(known, ..)| known == location) {
+            Some(same) => last.insert(same),
+            None => {
+                let version = self.version(&location.object)?;
+                if version.location()? != *location {
+                    return Err(bad("if_match"));
+                }
+                let (file, _) = open(&version.path, self.limits.max_source_bytes)?;
+                last.insert((location.clone(), version, file))
+            }
+        };
         if range.start >= range.end || range.end > version.binding.bytes {
             return Err(bad("source_range"));
         }
-        let (mut file, total) = open(&version.path, self.limits.max_source_bytes)?;
+        let total = file.metadata()?.len();
         if total != version.binding.bytes {
             // A stat on this open file confirms a length contradiction even
             // when EOF also makes the returned range shorter than requested.
@@ -225,8 +233,8 @@ impl Store for Objects {
         file.seek(SeekFrom::Start(served.start))?;
         file.read_exact(&mut bytes)?;
         Ok(Response {
-            version: version.object.version,
-            validator,
+            version: version.object.version.clone(),
+            validator: location.validator.clone(),
             range: served,
             total,
             bytes,

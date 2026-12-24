@@ -26,7 +26,7 @@ impl Local {
         })
     }
 
-    /// An immutable past cursor. Only used by the internal snapshot loader.
+    /// An immutable past cursor. Nothing can be committed through it.
     pub(super) fn at(&self, sequence: u64) -> Self {
         Self {
             dir: self.dir.clone(),
@@ -91,6 +91,9 @@ impl Store for Local {
         Ok(Some((Token(n, sha256::digest(&bytes)), bytes)))
     }
     fn compare_and_swap(&self, expected: Option<&Token>, bytes: &[u8]) -> Result<bool> {
+        if self.generation.is_some() {
+            return Err(bad("cursor_fixed"));
+        }
         create_durable(&self.dir)?;
         let next = match expected {
             None => 1,

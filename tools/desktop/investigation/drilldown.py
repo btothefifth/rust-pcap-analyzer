@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import transactions
-from . import job_key, snapshots, views
+from . import job_key, rotation, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
@@ -20,6 +20,30 @@ def replay(call, out, pin):
     return call("pcap-session", "replay-session", out, "--snapshot", pin, *limits, limit=MAX_REPLAY)
 
 
+def bundle(call, operation, out, pin, indexes, *flags, sources=None):
+    """Run a bundle command over an export. The files go into a list, because the paths of
+    a long rotation can be longer than a command line may be."""
+    rows = [
+        dict(member=n, index=str(path), **(dict(source=str(sources[n])) if sources else {}))
+        for n, path in sorted(indexes.items())
+    ]
+    with TemporaryDirectory(dir=out.parent) as folder:
+        names = Path(folder) / "files.json"
+        names.write_bytes(canonical(dict(files=rows)))
+        return call(
+            "pcap-bundle",
+            operation,
+            out,
+            "--export",
+            "--snapshot",
+            pin,
+            "--files",
+            names,
+            *flags,
+            limit=MAX_REPLAY,
+        )
+
+
 def _locate(data):
     """The run, its source, and the options which name the pinned index."""
     folder = data["directory"]
@@ -27,7 +51,7 @@ def _locate(data):
         return folder / data["runs"]["0"], folder / "sources/0.pcap", ()
     flags = (
         "--chain",
-        folder / "chain.json",
+        rotation.chain_file(data),
         "--revision",
         str(data["entry"]["revision"]),
         "--cursor-sequence",
@@ -160,25 +184,23 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
                 point = data["entry"]["capture_point"]
                 if isinstance(point, str):
                     flags.extend(("--capture-point", point))
-            for receipt in manifest["pins"]["receipts"]:
-                member = str(receipt["member"])
-                folder = data["directory"]
-                flags.extend(("--index", member, folder / data["runs"][member] / "range-index.bin"))
-                if check:
-                    flags.extend(("--source", member, folder / "sources" / (member + ".pcap")))
+            members = [receipt["member"] for receipt in manifest["pins"]["receipts"]]
+            folder = data["directory"]
+            indexes = {n: folder / data["runs"][str(n)] / "range-index.bin" for n in members}
+            sources = None
             if check:
                 path = Path(tmp) / "check.json"
                 path.write_bytes(raw)
                 flags.extend(("--request", path))
-            result = call(
-                "pcap-bundle",
+                sources = {n: folder / f"sources/{n}.pcap" for n in members}
+            result = bundle(
+                call,
                 "check" if check else "build",
                 out,
-                "--export",
-                "--snapshot",
                 bundle_pin,
+                indexes,
                 *flags,
-                limit=MAX_REPLAY,
+                sources=sources,
             )
         if paged:
             result.update(_transactions(result["bundles"], offset))

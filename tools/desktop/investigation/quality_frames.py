@@ -380,6 +380,8 @@ def _build(data, scan, rows):
     objects = data["objects"]
     is_chain = data["entry"]["header_sha256"] is not None
     require(0 < len(objects) <= MAX_MEMBERS and (is_chain or len(objects) == 1))
+    if sum(obj["bytes"] for obj in objects if obj["status"] == "committed") > MAX_SOURCE:
+        limit("source_bytes", MAX_SOURCE)
     for n, obj in enumerate(objects, int(is_chain)):
         require(n == obj["member"] and obj["status"] in ("committed", "gap"))
         sha, receipt, files = _artifacts(data, obj)
@@ -408,10 +410,7 @@ def _build(data, scan, rows):
             rows.add("boundary", "member_boundary", link, kind="informational")
         src = receipt["source"]
         source = {key: unsigned(src[key]) for key in ("bytes", "packets", "records")}
-        require(
-            source["bytes"] == obj["bytes"]
-            and totals["source_bytes"] + source["bytes"] <= MAX_SOURCE
-        )
+        require(source["bytes"] == obj["bytes"])
         source["sha256"] = src["sha256"]
         frames = {key: unsigned(receipt["frames"][key]) for key in ("assigned", "unassigned")}
         counts = {key: unsigned(receipt["sessions"][key]) for key in _COUNTS}

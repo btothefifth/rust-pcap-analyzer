@@ -48,10 +48,13 @@ def recover(repo, ended):
         return None
     removed = []
     refused = None
+    imports = files = size = 0
     try:
         state = repo.load()
-        removed = _staged(repo.path) + repo.unused(state)
+        scratch = _staged(repo.path) + repo.unused(state)
+        imports, files, size = repo.rewind(state)
         repo.finish(state)
+        removed = scratch
     except Problem as problem:
         # The published state is damaged. Leave everything that might help to repair it.
         refused = problem.as_dict()
@@ -59,9 +62,9 @@ def recover(repo, ended):
         schema=SCHEMA,
         ended_process=ended,
         time=datetime.now(UTC).isoformat(timespec="seconds"),
-        imports=sum(path.parent == repo.path / "work" for path in removed),
-        removed=len(removed),
-        bytes=sum(_remove(path) for path in removed),
+        imports=imports + sum(path.parent == repo.path / "work" for path in removed),
+        removed=files + len(removed),
+        bytes=size + sum(_remove(path) for path in removed if path.exists()),
         interrupted_replays=0,
         refused=refused,
     )

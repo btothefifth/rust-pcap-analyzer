@@ -165,9 +165,20 @@ Use `"gaps":[1]` only when the first file really is missing. Import the
 declaration again after restoring it. A different file under an existing
 object version is refused.
 
+To follow a recorder, add each finished file to the declaration and import it
+again. The workspace keeps one store for each rotation. An import copies and
+indexes the new files only, and every earlier snapshot goes on reading the rotation
+as it was then. The recorder may delete a file after its import, because the store
+has its own copy. A file that is still there is read again only if its size, times
+or inode changed since.
+
 A successful import publishes one manifest pointer after staging and checking
 the source copies, ledger and search projection. Importing the same input
-again verifies the stored bytes and leaves the pointer alone. A refresh pins
+again leaves the pointer alone. The first command that opens a snapshot reads the
+index files behind it and compares their SHA-256. A running desktop does not repeat
+that while a file's size, times and inode stay the same. `verify-workspace` reads
+every stored file again and lists what is missing or changed. Run it from time to
+time, because no other command notices damage in captures that it does not open. A refresh pins
 one set of receipts, executable digests and search settings. A plain refresh
 keeps the selected map and annotation revision. Supply a new `register_map`
 path to replace the map or `{"register_map":null}` to clear it. Use
@@ -179,11 +190,12 @@ path to replace the map or `{"register_map":null}` to clear it. Use
 changed executable prevents reopening under the old identity. Restore the
 dependency, or refresh to work under the new executable identity.
 
-The local profile allows 64 inputs, 64 members, 1 GiB of source and 65,536
-connections per import, with at most 100 results per page. In a rotation a
+The local profile allows 64 inputs, 1,024 files in a rotation, 1 GiB of new
+captures per import, and at most 100 results per page. An input can hold 65,536
+connections. In a rotation a
 connection counts once for each file that contains it. An import above that fails
 with `import_sessions`. An import reserves
-three times the size of its captures, and at least 128 MiB. If its connections need
+three times the size of its new captures, and at least 128 MiB. If its connections need
 more, it starts again with up to 1 GiB on top. It keeps a copy of the
 captures and their index, and frees the rest. Session extraction reserves 64 MiB
 and refresh 32 MiB. The command line allows the whole workspace 10 GiB
@@ -196,21 +208,43 @@ Disk admission
 counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
+A workspace may have 65,536 files and directories. One file of a rotation takes about 21
+of them. A workspace that is full by size or by number still lists and discards
+[snapshots](#free-space-from-old-snapshots) and removes inputs.
 After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).
 The next command after a killed one removes what an unfinished import left. So
 does a retry of that import.
 
 ## Free space from old snapshots
 
-Every import, refresh with a change and label edit adds a snapshot. Each
-one keeps its own capture copies and indexes, so a rotation imported file by
-file grows much faster than its captures. List what each snapshot holds,
-then name the ones to discard:
+Every import, refresh with a change and label edit adds a snapshot. The
+snapshots of one rotation share its captures and indexes, so an old one takes
+little space by itself. Two things can be worth discarding: snapshots of a capture
+that you no longer need, and those of a rotation that an earlier version
+imported. That version gave each import a directory with a copy of all files so far.
+The next import moves the rotation into one store, and the old directories stay
+for the snapshots that use them. List what each snapshot holds, then name the ones to
+discard:
 
 ```bash
 "${ws[@]}" snapshots '{}'
 "${ws[@]}" discard-snapshots '{"snapshots":["SNAPSHOT_DIGEST"]}'
 ```
+
+An input stays part of every new snapshot until you remove it. To give up an old
+rotation or capture and its space, remove the input, refresh, and discard the
+snapshots that still have it:
+
+```bash
+"${ws[@]}" status
+"${ws[@]}" remove-inputs '{"inputs":["INPUT_DIGEST"]}'
+"${ws[@]}" refresh '{}'
+```
+
+Removing deletes nothing by itself. If you import the same files again while a
+snapshot still has them, nothing is copied. Files cannot be dropped from the start
+of a rotation, so begin a new rotation, for example each day, for the period that
+you want to keep or give up as a whole.
 
 `only_here_bytes` is the space that snapshot alone keeps, without its replay
 results. `held_by` says why a snapshot must stay: it is current, a pin names
@@ -228,7 +262,8 @@ delete the `file` that `held_by` names.
 > a new workspace. No other kind of import shares its captures between two versions.
 
 A damaged workspace refuses to discard anything, because it cannot tell which
-captures the damaged part needs. `snapshots` still lists everything, with the
+captures the damaged part needs. It says so before it changes anything. `snapshots`
+still lists everything, with the
 `damage` beside each snapshot that it affects and `interrupted` as `null`. You can
 discard a damaged snapshot if no other one needs the same part. Discarding cannot be undone. It removes captures, indexes, replay results,
 labels and session views that no remaining snapshot uses. Later requests for

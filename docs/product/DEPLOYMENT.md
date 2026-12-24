@@ -196,6 +196,25 @@ a deployed endpoint. The native and service exercises establish no remote
 capacity, third-party parity or physical endpoint state.
 
 
+## Check a workspace
+
+```sh
+python3 -B -m tools.desktop.workspace --workspace /data/workspace \
+  --capture-root /data/captures --bin-dir target/release verify-workspace
+```
+
+`verify-workspace` reads every capture, index, map, snapshot, case and pinned result
+in the workspace and compares it with its recorded SHA-256. `intact` is true when
+nothing is wrong. Otherwise `items` names up to 50 records, `damaged` counts all and
+the exit status is 1. A `projection_pending` item is a search catalog, which is made from
+the rest. Import the rotation again to repair it. The command repairs nothing. Run it on a schedule that suits the
+storage, and before a backup replaces an older one. The other commands compare only what
+they open.
+
+After damage, restore the workspace from a backup, or import the capture into a new
+workspace if you still have it. In a rotation, one damaged index file stops every
+snapshot that includes it.
+
 ## Back up or restore an offline investigation
 
 Stop the workspace CLI and server first. The destination must be a **new**

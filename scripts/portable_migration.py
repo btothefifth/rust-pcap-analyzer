@@ -11,8 +11,8 @@ from pathlib import PurePosixPath
 
 from scripts.demo import WORKSPACE_BYTES, require
 from tools.desktop import backup
-from tools.desktop.backup import check_copy, copy_file, search
-from tools.desktop.investigation import case_operations, retention
+from tools.desktop.backup import check_copy, copy_file
+from tools.desktop.investigation import case_operations, retention, views
 from tools.desktop.investigation.common import MIB, checked, digest, read, seal
 from tools.desktop.investigation.ingest import INDEX_FLAGS
 from tools.desktop.investigation.integrity import datasets, objects
@@ -197,13 +197,13 @@ def map_objects(ws, destination, manifest):
             )
             compare_reindex(run, fresh)
             continue
-        search(ws, data, "sync", data["directory"] / "sources")
+        views.restage(ws.native, data)
         for item, _ in objects(data):
             entry = mappings[digest(item["object"])]
             mapping = entry["mapping"]
             loc = mapping["destination"]
-            actual = search(
-                ws,
+            actual = views.native(
+                ws.native,
                 data,
                 "migrate",
                 str(item["member"]),

@@ -61,9 +61,11 @@ class Views(unittest.TestCase):
             template_sha256="6" * 64,
             builder="native",
             index_format=5,
+            cursor_sequence="2",
+            supersedes=None,
         )
         chain = snapshots.chain_entry(header, self.projection)
-        self.pin = ["2", "7" * 64]
+        self.pin = [None, "7" * 64]
         self.snap = snapshots.build(
             [chain, lone], ANALYSIS, snapshots.search_identity(self.projection)
         )
@@ -158,8 +160,7 @@ class Views(unittest.TestCase):
         self.assertIsNone(last["next_cursor"])
         for call in self.call.call_args_list:
             args = call.args
-            pin = args.index("--pin")
-            self.assertEqual(list(args[pin + 1 : pin + 3]), self.pin)
+            self.assertEqual(args[args.index("--cursor-sequence") + 1], "2")
             if args[1] == "query":
                 self.assertEqual(args[args.index("--scope") + 1], canonical(SCOPE).decode())
                 self.assertEqual(args[args.index("--transport") + 1], "tcp")

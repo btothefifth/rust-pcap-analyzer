@@ -18,7 +18,7 @@ class WorkerStopped(RuntimeError):
     pass
 
 
-def publish_state(path, value, *, attempts=25, retry_delay=0.004):
+def publish_state(path, value, *, attempts=25, retry_delay=0.004, maximum=65536):
     """Atomic replacement with unique staging, durable file flush, bounded retry.
 
     Parent directory must be a trusted stable workspace. Directory durability is
@@ -29,7 +29,7 @@ def publish_state(path, value, *, attempts=25, retry_delay=0.004):
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     ).encode("utf-8")
     if (
-        len(raw) > 65536
+        len(raw) > maximum
         or type(attempts) is not int
         or not 1 <= attempts <= 100
         or type(retry_delay) not in (int, float)

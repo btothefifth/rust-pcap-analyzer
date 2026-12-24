@@ -29,7 +29,9 @@ try:
 except ImportError:
     fcntl = None
 
-MAX_ENTRIES = 32768
+MAX_ENTRIES = 65536
+# A mistyped limit, rather than a workspace that anyone has.
+_MAX_BUDGET = 1 << 44
 MAX_JOBS = 128
 MAX_RESEARCH = 1024
 MAX_EXPORTS = 128
@@ -257,7 +259,13 @@ def census(directory, max_entries=MAX_ENTRIES):
     pending = [root]
     while pending:
         parent = pending.pop()
-        with os.scandir(parent) as iterator:
+        try:
+            found = os.scandir(parent)
+        except FileNotFoundError:
+            if parent == root:
+                raise
+            continue  # A running program just removed its scratch directory.
+        with found as iterator:
             for entry in iterator:
                 entries += 1
                 if entries > max_entries:
@@ -298,8 +306,8 @@ class Reservation:
 
 class WorkspaceBudget:
     def __init__(self, root, limit, *, max_entries=MAX_ENTRIES):
-        if type(limit) is not int or not 65536 <= limit < 50_000_000_000:
-            raise ValueError("workspace disk budget outside 64 KiB..<50 GB")
+        if type(limit) is not int or not 65536 <= limit <= _MAX_BUDGET:
+            raise ValueError("workspace disk budget outside 64 KiB..16 TiB")
         self.root = Path(root)
         self.limit = limit
         self.max_entries = max_entries
@@ -346,7 +354,8 @@ class WorkspaceBudget:
             _, charged, count = self._usage()
             return charged + peak - self.limit, count + entries - self.max_entries
 
-    def reserve(self, path, peak, *, entries=1, kind=None, maximum=None):
+    def reserve(self, path, peak, *, entries=1, kind=None, maximum=None, frees=False):
+        """Admit a writer. One that frees space does not have to fit."""
         path = Path(path)
         if (
             type(peak) is not int
@@ -373,11 +382,11 @@ class WorkspaceBudget:
                 existing += sum(r.path.parent == parent for r in self.reservations)
                 if existing >= maximum:
                     raise StorageDenied(kind + " retention count budget")
-            if charged + peak > self.limit:
+            if charged + peak > self.limit and not frees:
                 raise StorageDenied(
                     "workspace retained disk budget; retain evidence and clean up explicitly"
                 )
-            if count + entries > self.max_entries:
+            if count + entries > self.max_entries and not frees:
                 raise StorageDenied("workspace entry budget")
             basis = sum(
                 size for item, size in current.files.items() if item == path or path in item.parents
