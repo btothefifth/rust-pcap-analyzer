@@ -105,10 +105,7 @@ pub(super) fn finish_pairs(result: &mut super::Analysis, frames: &[ReplayFrame])
     let completed = |r: &MessageRef| messages[r.application][r.message];
     let mut orphans = Vec::new();
     for t in &mut result.transactions {
-        if !matches!(
-            t.verdict,
-            Verdict::Pair | Verdict::PairUnverifiedBoundary | Verdict::Inconsistent
-        ) {
+        if !t.verdict.is_pair() && t.verdict != Verdict::Inconsistent {
             continue;
         }
         let ([request], [response]) = (t.requests.as_slice(), t.responses.as_slice()) else {

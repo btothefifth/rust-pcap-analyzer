@@ -5,8 +5,10 @@
 //! bytes are bound to one capture. Messages pair across transport loss, but no
 //! such pair has a verified boundary: MBAP framing has no checksum, and the lost
 //! bytes may hold another message with the same identifiers. Unpairable
-//! observations compete with the groups whose key they could belong to, and
-//! several requests or responses under one key are ambiguous before a missing
+//! observations compete with the groups whose key they could belong to.
+//! Several requests or responses under one key are told apart by their order
+//! where the capture leaves one reading, for a client which sends every request
+//! with the same identifier. Otherwise they are ambiguous before a missing
 //! partner is reported.
 use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
 use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
@@ -108,6 +110,11 @@ impl Pairing for ModbusPairing {
 
     fn reuse_is_ambiguous(&self) -> bool {
         true
+    }
+
+    fn packets(&self, message: &&ModbusMessage) -> Option<(u64, u64)> {
+        let frames = || message.raw.spans().iter().map(|span| span.packet.frame);
+        frames().min().zip(frames().max())
     }
 
     fn competing_prefix(&self, message: &&ModbusMessage) -> Option<([u8; 32], String)> {

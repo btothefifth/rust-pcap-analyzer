@@ -64,6 +64,29 @@ class RegisterSearch(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "invalid_query"):
                 found.search(**request)
 
+    def test_a_client_that_repeats_one_transaction_id_is_searchable_by_address(self):
+        def polls(*, lost=()):
+            plant = Plant().connect("a")
+            for second, value in enumerate((500, 500, 777, 777)):
+                plant.at(1 + second)
+                if second == 2:
+                    plant.write("a", 100, value, tid=0)
+                plant.read("a", 100, value, tid=0, lost=lost if second == 1 else ())
+            return plant.close("a")
+
+        found = Site(self, {("x.pcap", "local"): polls()}).search(where={"address": 100})
+        self.assertEqual(values(found), [500, 500, 777, 777, 777])
+        self.assertEqual(
+            {(row["pairing_status"], row["pairing_reason"]) for row in found["rows"]},
+            {
+                ("paired", "matched_by_order"),
+                ("paired", "matching_identifiers_not_causality"),
+            },
+        )
+        # Lost bytes may hold a request or a response, so order says nothing.
+        lossy = Site(self, {("x.pcap", "local"): polls(lost=(1,))})
+        self.assertEqual(values(lossy.search(where={"address": 100})), [777])
+
     def test_a_device_narrows_the_sessions_searched(self):
         def poll(server):
             return Plant().connect("a", server=server).write("a", 100, 1).close("a")

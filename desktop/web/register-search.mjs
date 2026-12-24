@@ -177,12 +177,15 @@ function registerRow(row, reading, open) {
   const accepted = row.outcome === 'answered';
   const outcome = accepted && row.operation === 'read' ? 'Answered' : OUTCOME_WORDS[row.outcome];
   const asked = row.client ? row.client.address + ' → ' : '';
+  const byOrder = row.pairing_reason?.startsWith('matched_by_order');
   return el('div', {class: 'register-row', 'data-row': row.id},
     el('time', {}, utcText(row.request_time_ns ?? row.response_time_ns)),
     el('div', {}, el('strong', {}, registerAction(row)),
       reading?.status === 'interpreted' ? el('span', {class: 'register-reading'},
         [reading.name, reading.value, reading.unit].filter(Boolean).join(' ')) : null,
-      el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function)),
+      el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function,
+        byOrder ? el('span', {title: 'The client reuses one transaction ID. The reply is the next one after the request.'},
+          ' · Matched by order') : '')),
     el('span', {class: 'badge ' + (accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete')},
       outcome, row.exception_code == null ? '' : ' · code ' + row.exception_code),
     button('Show evidence', () => open(row)));

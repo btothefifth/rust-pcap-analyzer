@@ -33,7 +33,7 @@ def exchange():
     request = modbus_adu(bytes.fromhex("03 abcd 0002"))
     response = modbus_adu(bytes.fromhex("03 04 1234 5678"))
     packets = conversation_packets(
-        [(True, request), (False, response), (True, request)], 502, close=False
+        [(True, request), (False, response), (False, response)], 502, close=False
     )
     records = [epb(0, i, p, "<") for i, p in enumerate(packets, 1)]
     return shb("<") + idb(1, 1024, e="<") + b"".join(records[:-1]), records[-1]

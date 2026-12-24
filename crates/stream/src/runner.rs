@@ -399,6 +399,7 @@ impl<'a> Emitter<'a> {
                 ambiguous: flow_ambiguous,
                 ambiguous_beyond_loss: !flow.anomalies.is_empty(),
                 competing_analyzers: false,
+                untimed: flow.has_untimed_packet(),
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -1097,6 +1098,7 @@ impl<'a> Windows<'a> {
                         ambiguous: false,
                         ambiguous_beyond_loss: false,
                         competing_analyzers: false,
+                        untimed: false,
                         boundary_verified: true,
                         transport_loss: false,
                     };

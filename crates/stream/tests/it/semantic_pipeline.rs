@@ -1655,7 +1655,8 @@ fn late_predecessor_payload_does_not_belong_to_a_known_successor() {
         let root = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
         let report = pcap_evidence::report::analysis(&root, false).encode();
         // The late payload affects its own connection only. Whole, it is a second
-        // request with the same identifier. Cut short, it qualifies the pair.
+        // request with the same identifier, and only their order tells which one
+        // the response answers. Cut short, it qualifies the pair.
         let mappings: Vec<_> = json::document(&report)
             .find_all("read_mapping")
             .iter()
@@ -1664,12 +1665,7 @@ fn late_predecessor_payload_does_not_belong_to_a_known_successor() {
                 (m.any_member("starting_address_zero_based", &17u64), clean)
             })
             .collect();
-        let expected: &[_] = if snap {
-            &[(false, false), (true, true)]
-        } else {
-            &[(true, true)]
-        };
-        assert_eq!(mappings, expected);
+        assert_eq!(mappings, [(false, false), (true, true)]);
         let mapped: Vec<_> = run(&bytes, config)
             .events
             .into_iter()

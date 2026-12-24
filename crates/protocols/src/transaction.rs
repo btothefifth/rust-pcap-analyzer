@@ -94,6 +94,13 @@ pub enum Verdict {
     Pair,
     /// As [`Verdict::Pair`], but a message's start boundary was not verified.
     PairUnverifiedBoundary,
+    /// A request and the response captured next, where several exchanges share
+    /// the identifiers. It rests on the order of messages, not on a unique
+    /// identifier.
+    PairByOrder,
+    /// As [`Verdict::PairByOrder`], but the start of the connection was not
+    /// seen. A device that was already one answer behind looks the same.
+    PairByOrderUnverifiedBoundary,
     /// A unique request and response whose summaries disagree.
     Inconsistent,
     Ambiguous(Ambiguity),
@@ -110,6 +117,16 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// Whether the transaction is one request with its response.
+    pub fn is_pair(self) -> bool {
+        matches!(
+            self,
+            Self::Pair
+                | Self::PairUnverifiedBoundary
+                | Self::PairByOrder
+                | Self::PairByOrderUnverifiedBoundary
+        )
+    }
     /// The verdict's status, from the one status vocabulary.
     pub fn status(self) -> EvidenceStatus {
         self.vocabulary().0
@@ -126,6 +143,10 @@ impl Verdict {
         match self {
             Self::Pair => (Candidate, "matching_identifiers_not_causality"),
             Self::PairUnverifiedBoundary => (Candidate, "candidate_unverified_boundary"),
+            Self::PairByOrder => (Candidate, "matched_by_order"),
+            Self::PairByOrderUnverifiedBoundary => {
+                (Candidate, "matched_by_order_unverified_boundary")
+            }
             Self::Inconsistent => (Rejected, "inconsistent_response"),
             Self::Ambiguous(Ambiguity::CompetingObservation) => {
                 (Ambiguous, "competing_observation")
@@ -181,6 +202,9 @@ pub struct Context {
     pub direction: usize,
     /// The driver found the bytes open to more than one interpretation.
     pub ambiguous: bool,
+    /// The packet times of the flow reverse or are missing, so the order of
+    /// packets in the capture may not be the order they were sent in.
+    pub order_uncertain: bool,
     /// The flow lost or rejected transport bytes (a gap, a rejected overlap,
     /// uncertain payload or a reconstruction error).
     pub transport_loss: bool,
@@ -360,6 +384,11 @@ pub trait Pairing {
     fn reuse_is_ambiguous(&self) -> bool {
         false
     }
+    /// The first and last packet of a message, for a protocol whose exchanges
+    /// under one key can be told apart by their order in the capture.
+    fn packets(&self, _message: &Self::Message<'_>) -> Option<(u64, u64)> {
+        None
+    }
     /// Whether transport loss on the flow keeps this protocol's messages out of
     /// pairing.
     fn loss_blocks_pairing(&self) -> bool {
@@ -413,14 +442,18 @@ struct Member<'a, S, R> {
     summary: S,
     boundary_verified: bool,
     transport_loss: bool,
+    /// Where the message lies in the capture: the end of a request and the
+    /// start of a response. `None` when order says nothing about the message.
+    position: Option<u64>,
     reference: &'a R,
 }
 
 /// Correlates `inputs` under `pairing`. Single-message transactions come first,
-/// in input order, then one transaction per (capture, flow, key) group in that
-/// order. A single message the protocol keeps as competing evidence is recorded
-/// with the witness `witness(reference)`. Exhausting `budget` returns an error,
-/// never a partial list.
+/// in input order, then the (capture, flow, key) groups in that order. A group
+/// is one transaction, or one per exchange when only the order of its messages
+/// tells them apart (`exchanges`). A single message the protocol keeps as
+/// competing evidence is recorded with the witness `witness(reference)`.
+/// Exhausting `budget` returns an error, never a partial list.
 pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     pairing: &P,
     inputs: &[Input<'_, P, R>],
@@ -473,6 +506,13 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     summary: admitted.summary,
                     boundary_verified: admitted.boundary_verified,
                     transport_loss: context.transport_loss,
+                    position: pairing
+                        .packets(&input.message)
+                        .filter(|_| !context.order_uncertain)
+                        .map(|(first, last)| match side {
+                            Side::Request => last,
+                            Side::Response => first,
+                        }),
                     reference: &input.reference,
                 }),
             // A message whose role is unknown never pairs.
@@ -545,12 +585,31 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                 }
             }
         }
-        let verdict = verdict(
-            pairing,
-            &requests,
-            &responses,
-            !competing.is_empty() || blocked.contains(&(capture, flow)),
-        );
+        let contested = !competing.is_empty() || blocked.contains(&(capture, flow));
+        let reused = requests.len() > 1 || responses.len() > 1;
+        if let Some(exchanges) = (reused && !contested)
+            .then(|| exchanges(pairing, &group))
+            .flatten()
+        {
+            for [requests, responses] in exchanges {
+                let verdict = match verdict(pairing, &requests, &responses, false) {
+                    Verdict::Pair => Verdict::PairByOrder,
+                    Verdict::PairUnverifiedBoundary => Verdict::PairByOrderUnverifiedBoundary,
+                    other => other,
+                };
+                output.push(Transaction {
+                    flow,
+                    key: key.clone(),
+                    requests: requests.iter().map(|m| m.reference.clone()).collect(),
+                    responses: responses.iter().map(|m| m.reference.clone()).collect(),
+                    unclassified: Vec::new(),
+                    competing: Vec::new(),
+                    verdict,
+                });
+            }
+            continue;
+        }
+        let verdict = verdict(pairing, &requests, &responses, contested);
         output.push(Transaction {
             flow,
             key,
@@ -563,6 +622,66 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     }
     budget.work = budget.limits.max_correlation_checks - remaining;
     Ok(output)
+}
+
+/// The requests and responses of one exchange.
+type Exchange<'g, 'a, S, R> = [Vec<&'g Member<'a, S, R>>; 2];
+
+/// Splits a group with a reused key where its messages leave only one reading.
+/// An exchange starts with a request while no earlier one is open, and ends when
+/// every request in it has its response. So a request and the response captured
+/// next form an exchange of their own only if everything before them was
+/// answered. Requests that overlap stay together, as does everything after a
+/// request which never gets a response.
+///
+/// `None` when the messages contradict that reading: lost bytes, an unknown
+/// order, a response too many, or one that does not fit its request. All pairs of
+/// the group are then in doubt, because each could be one answer late.
+fn exchanges<'g, 'a, P: Pairing, R>(
+    pairing: &P,
+    group: &'g [Member<'a, P::Summary, R>],
+) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
+    if group.iter().any(|m| m.transport_loss) {
+        return None;
+    }
+    let mut ordered = group
+        .iter()
+        .map(|m| Some((m.position?, m)))
+        .collect::<Option<Vec<_>>>()?;
+    ordered.sort_by_key(|(position, _)| *position);
+    let mut directions = [None; 2];
+    let mut open = 0usize;
+    let mut output: Vec<Exchange<'g, 'a, P::Summary, R>> = Vec::new();
+    for (_, member) in ordered {
+        let side = member.side as usize;
+        if *directions[side].get_or_insert(member.direction) != member.direction {
+            return None;
+        }
+        let first = directions[Side::Request as usize].is_none();
+        match member.side {
+            Side::Request if open == 0 => output.push(Default::default()),
+            Side::Request => {}
+            Side::Response if open > 0 => open -= 1,
+            // Its request came before the capture did.
+            Side::Response if first && !member.boundary_verified => {
+                output.push(Default::default());
+            }
+            Side::Response => return None,
+        }
+        open += usize::from(member.side == Side::Request);
+        output.last_mut()?[side].push(member);
+    }
+    let fits = |[requests, responses]: &Exchange<'g, 'a, P::Summary, R>| match (
+        requests.as_slice(),
+        responses.as_slice(),
+    ) {
+        ([request], [response]) => {
+            request.direction != response.direction
+                && pairing.compatible(&request.summary, &response.summary)
+        }
+        _ => true,
+    };
+    output.iter().all(fits).then_some(output)
 }
 
 fn verdict<P: Pairing, R>(
@@ -697,6 +816,7 @@ mod tests {
             flow: 0,
             direction,
             ambiguous: false,
+            order_uncertain: false,
             transport_loss: false,
             boundary_verified: true,
         }

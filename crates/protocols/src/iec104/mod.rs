@@ -617,6 +617,7 @@ mod tests {
             flow: 0,
             direction: d,
             ambiguous: false,
+            order_uncertain: false,
             transport_loss: false,
             boundary_verified: true,
         };
@@ -744,6 +745,7 @@ mod tests {
             flow: 0,
             direction: d,
             ambiguous: false,
+            order_uncertain: false,
             transport_loss: false,
             boundary_verified: true,
         };
@@ -841,6 +843,7 @@ mod tests {
                     flow: 0,
                     direction: *direction,
                     ambiguous: false,
+                    order_uncertain: false,
                     transport_loss: false,
                     boundary_verified: true,
                 },

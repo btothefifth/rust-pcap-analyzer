@@ -105,9 +105,9 @@ leaves the whole connection in doubt. After a gap, or in a capture that starts
 mid-connection, decoding resumes at the next message the bytes support, as
 [the streaming contract](../streaming/CONTRACT.md#transactions) describes.
 An exception to FC43 omits the MEI type, so a competing opaque MEI request
-with the same identifiers also prevents a unique pair. A capture clock
-reversal alone preserves snapshot pairs when transport evidence is contiguous.
-Streaming retains its window-wide ambiguity policy for clock diagnostics.
+with the same identifiers also prevents a unique pair. Where a client reuses an
+identifier, messages can still [pair by their order](../streaming/CONTRACT.md#transactions).
+A capture clock that ran backwards keeps unique pairs and rules out pairs by order.
 
 For FC43/14 stream access, basic object IDs 0 through 2 are mandatory. A page
 starting within that sequence must return consecutive IDs up to object 2
