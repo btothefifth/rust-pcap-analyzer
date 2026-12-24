@@ -480,7 +480,7 @@ all files:
 | Import of one file | 0.8 s for the first, 1.1 to 1.2 s later |
 | Refresh | 0.03 s for the first, 0.09 s for the last |
 | First query in a new process, and the next | 0.22 s, 0.08 s |
-| Quality view of 1, 8 and 32 files | 0.8 s, 9.7 s, 27.6 s |
+| Quality view of all files after each import, 1, 8 and 32 files | 0.1 s, 0.2 s, 0.7 s |
 | One device in 20 s of traffic, first and last snapshot | 5.8 s, 9.3 s |
 | `verify-workspace` | 1.5 s |
 | Backup of all 40 snapshots | 27 s |
@@ -511,8 +511,18 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
   connection of 50 polls in about 0.4 s, as the first one did. After the next file only
   the connections with packets in it are decoded again, and of a long one the parts at
   its end.
-- A search still reads the stored result of every connection that it covers. With 160
-  connections of 50 polls that took 2.5 s when all of them were decoded already.
+- A search that is repeated reads only what the first one kept. With 160 decoded
+  connections of 50 polls it took 0.5 s, and 0.6 to 0.8 s in a new process. Decoding them
+  took 34 s the first time.
+- With 4 new connections of 50 polls in every file, a search of everything after each
+  import took 0.7 s at 1 file, 1.5 s at 32 and 3.0 s at 96. In the large files, a search
+  of the last 20 s of one device after each import took 7 to 12 s for 24,000 polls, at
+  file 40 as at file 1. The same search again took 0.3 s at 1 file and 1.0 s at 40.
+- The quality view after each import has to read only the new file, as long as the server
+  keeps running. A server that starts reads the headers of all files once. For 32 of the
+  large files that took 28 s.
+- The decoded results took 4.5 GB in those 40 searches, three times the captures. They are
+  only a cache. The workspace removes old ones when it needs the room.
 - There is no quality view above 1 GiB of captures or 4,096 connections, counted once
   for each file that contains them. A search then says that its view is missing.
 - One evidence export takes at most 512 files.

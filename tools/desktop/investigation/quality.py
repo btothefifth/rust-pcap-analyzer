@@ -1,9 +1,10 @@
 """Build a reconciled visibility view from immutable receipts and verified replays."""
 
 from collections import Counter, OrderedDict
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 
-from . import quality_frames, quality_headers, quality_replay
+from . import quality_evidence, quality_frames, quality_headers, quality_replay
 from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
 
@@ -11,6 +12,7 @@ SCHEMA = "pcap-evidence.quality-view.v1"
 LINKS = 4096
 SCOPES = 4096
 _KEPT = 1 << 23  # packets
+_FOLDS = 4  # rotations
 
 
 def identity():
@@ -20,6 +22,7 @@ def identity():
             __file__,
             quality_frames.__file__,
             quality_headers.__file__,
+            quality_evidence.__file__,
             quality_replay.__file__,
         )
     ]
@@ -32,18 +35,20 @@ def _require(ok, field):
 
 
 class Passes:
-    """The last header passes. One reads every packet, and nearly every view needs it again."""
+    """The last header passes. One reads every packet, and nearly every view needs it again.
+    The view of a rotation that has grown since continues the pass at its new files."""
 
     def __init__(self):
         self.kept = OrderedDict()
+        self.folds = OrderedDict()
 
     def frames(self, data, flag, **options):
         # A view adds to its members and rows, so it gets copies of them.
         key = digest([data["entry"], data["objects"], data["dependencies"], options])
         packets, frames, error = self.kept.pop(key, (0, None, None))
-        if (frames is None and error is None) or not self._unchanged(data, flag):
+        if (frames is None and error is None) or not self._unchanged(data["objects"], data, flag):
             try:
-                frames = quality_frames.build(data, flag=flag, **options)
+                frames = self._build(data, flag, options)
             except Problem as exc:
                 if exc.code != "quality_limit":
                     raise
@@ -61,15 +66,51 @@ class Passes:
             rows=[dict(row) for row in frames["rows"]],
         )
 
+    def _build(self, data, flag, options):
+        entry = data["entry"]
+        chain = digest([entry[k] for k in ("capture_point", "epoch", "header_sha256")] + [options])
+        # Continuing uses it up, also if that fails.
+        fold = self.folds.pop(chain, None)
+        if fold and not (
+            fold.precedes(data)
+            and self._unchanged(data["objects"][: len(fold.members)], data, flag)
+        ):
+            fold = None
+        frames, fold = quality_frames.extend(data, fold, page=None, flag=flag, **options)
+        if fold and entry["header_sha256"] and frames["totals"]["packets"] <= _KEPT:
+            self.folds[chain] = fold
+            while len(self.folds) > _FOLDS:
+                self.folds.popitem(last=False)
+        return frames
+
     @staticmethod
-    def _unchanged(data, flag):
+    def _unchanged(objects, data, flag):
         """Whether the sources still hold what was read. Opening the snapshot checks the rest."""
-        for item in data["objects"]:
+        for item in objects:
             if item["status"] == "committed":
                 path = confined(data["directory"], f"sources/{item['member']}.pcap")
                 if inspect_file(path, flag) != (item["bytes"], item["sha256"]):
                     return False
         return True
+
+
+@contextmanager
+def _kept(workspace, snapshot):
+    """What searches kept of the results, for a caller that is not a search. The results are
+    read instead if the file is damaged or was made by other code."""
+    from . import semantic_search, transaction_store
+
+    with ExitStack() as opened:
+        kept = None
+        if "transaction" in snapshot["projections"]["derived"]:
+            root, options = workspace.repo.path, semantic_search.OPTIONS
+            try:
+                store = transaction_store.Store(root, snapshot, options)
+                kept = opened.enter_context(store.reader())
+            except Problem as error:
+                if error.code != "invalid_projection":
+                    raise
+        yield kept
 
 
 def unavailable(workspace, snapshot, data, error, on_replay):
@@ -79,10 +120,10 @@ def unavailable(workspace, snapshot, data, error, on_replay):
     from . import semantic_search
 
     manifests, sessions = [], semantic_search.sessions(data)
-    for _, job, manifest, result in quality_replay.results(workspace, snapshot, data, sessions):
-        if manifest is not None:
+    for _, job, sha, _, result in quality_replay.results(workspace, snapshot, data, sessions):
+        if sha is not None:
             on_replay(result, data)
-            manifests.append(dict(analysis_key=job["key"], manifest_sha256=digest(manifest)))
+            manifests.append(dict(analysis_key=job["key"], manifest_sha256=sha))
     rows = [
         quality_frames.row(
             "member",
@@ -114,7 +155,10 @@ def build(
     active_flows=None,
     page=None,
     on_replay=None,
+    kept=True,
 ):
+    """`kept` may give the open store of a search. None counts only replays whose results are
+    still there, for a caller that has to read them."""
     limits = {} if limits is None else limits
     _require(
         isinstance(limits, dict)
@@ -161,9 +205,16 @@ def build(
         ):
             raise Problem("source_mismatch", "stored_source", "restore_dependency")
         member["live"] = basis["live"] = data["live"]
-    replay = quality_replay.build(
-        workspace, snapshot, data, frames, active_flows=active_flows, on_replay=on_replay
-    )
+    with _kept(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
+        replay = quality_replay.build(
+            workspace,
+            snapshot,
+            data,
+            frames,
+            active_flows=active_flows,
+            on_replay=on_replay,
+            kept=kept,
+        )
     receipt_key = digest(basis)
     rows = frames.pop("rows") + replay.pop("rows")
     for index, row in enumerate(rows):
@@ -354,7 +405,7 @@ def compare(workspace, request):
     )
 
 
-def context(workspace, snapshot, inputs, rows, selector):
+def context(workspace, snapshot, inputs, rows, selector, *, kept=True):
     """Attach a digest per input and only diagnostics for a selected packet scope."""
     result = []
     for name, data in sorted(inputs.items()):
@@ -367,7 +418,7 @@ def context(workspace, snapshot, inputs, rows, selector):
         if "scope" in selector and selector.get("input", name) == name:
             scopes.add(digest(selector["scope"]))
         try:
-            view = build(workspace, snapshot, data)
+            view = build(workspace, snapshot, data, kept=kept)
         except Problem as error:
             if error.code != "quality_limit":
                 raise

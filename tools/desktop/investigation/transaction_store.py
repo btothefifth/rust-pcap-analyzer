@@ -1,12 +1,13 @@
 """Disposable SQLite projection. Only the committed replay results are authoritative."""
 
 import hashlib
+import json
 import sqlite3
 import zlib
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
-from . import job_key, predicate
+from . import job_key, predicate, quality_evidence
 from .common import HEX, MAX_REPLAY, Problem, canonical, checked, digest, parse
 from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
@@ -21,7 +22,8 @@ _LISTS = ("rows", "exchanges", "maps", "gaps")
 
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
-# Views of different snapshots share the projection of one replay key.
+# Views of different snapshots share the projection of one replay key. The findings are
+# what quality_evidence observed in the same result, for the quality view.
 _BEGIN = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS manifests(
@@ -38,6 +40,10 @@ CREATE TABLE IF NOT EXISTS coverage(
     PRIMARY KEY(view_id, analysis_key),
     FOREIGN KEY(analysis_key, builder) REFERENCES projections
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS findings(
+    analysis_key TEXT PRIMARY KEY, builder TEXT NOT NULL, result_sha256 TEXT NOT NULL,
+    findings_sha256 TEXT NOT NULL, document BLOB NOT NULL
+);
 """
 
 
@@ -123,6 +129,10 @@ class Store:
         db.execute(
             "DELETE FROM projections WHERE NOT EXISTS (SELECT 1 FROM coverage c WHERE "
             "c.analysis_key=projections.analysis_key AND c.builder=projections.builder)"
+        )
+        db.execute(
+            "DELETE FROM findings WHERE NOT EXISTS (SELECT 1 FROM projections p WHERE "
+            "p.analysis_key=findings.analysis_key)"
         )
 
     @contextmanager
@@ -275,6 +285,7 @@ class _Batch:
                 )
                 self.covered -= gone.rowcount
                 self.db.execute("DELETE FROM projections WHERE rowid=?", (rowid,))
+                self.db.execute("DELETE FROM findings WHERE analysis_key=?", (key,))
                 self.dirty = True
         return self._cramped()
 
@@ -316,22 +327,56 @@ class _Batch:
             return None
         try:
             _require(row[:3] == (_chain(data["entry"]), job["inputs"]["session"], _part(job)))
-            inflate = zlib.decompressobj()
-            raw = inflate.decompress(row[5], MAX_REPLAY + 1)
-            _bound(len(raw))
-            _require(inflate.eof and not inflate.unused_data)
-            _require(hashlib.sha256(raw).hexdigest() == row[4] and HEX.fullmatch(row[3]))
-            doc = parse(raw, MAX_REPLAY)
+            _require(HEX.fullmatch(row[3]))
+            doc = self._unpack(row[5], row[4])
             projection = {name: list(_restore(doc[name])) for name in _LISTS}
             for item in projection["rows"] + projection["exchanges"]:
                 item["revision"] = data["entry"]["revision"]
             projection["undecoded"] = doc["coverage"]["undecoded"]
         except Problem:
             raise
-        except (KeyError, IndexError, TypeError, AttributeError, ValueError, zlib.error) as exc:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
             raise _invalid() from exc
         self._cover(key, data["entry"])
         return projection, row[3]
+
+    def keep(self, job, result_sha256, findings):
+        """Remember what a result says about lost bytes. It goes with its projection."""
+        raw = canonical(findings)
+        _bound(len(raw))
+        row = checked(job["key"]), quality_evidence.builder(), checked(result_sha256)
+        self.db.execute(
+            "INSERT OR REPLACE INTO findings VALUES (?,?,?,?,?)",
+            (*row, hashlib.sha256(raw).hexdigest(), zlib.compress(raw, 1)),
+        )
+
+    def findings(self, job):
+        """The digest of the result and its findings. None if they are not kept or damaged, or
+        if the file is of an earlier version: they can be read from the result."""
+        try:
+            row = self.db.execute(
+                "SELECT result_sha256,findings_sha256,document FROM findings "
+                "WHERE analysis_key=? AND builder=?",
+                (checked(job["key"]), quality_evidence.builder()),
+            ).fetchone()
+            return row and (row[0], self._unpack(row[2], row[1]))
+        except (sqlite3.DatabaseError, Problem):
+            return None
+
+    @staticmethod
+    def _unpack(document, sha):
+        try:
+            inflate = zlib.decompressobj()
+            raw = inflate.decompress(document, MAX_REPLAY + 1)
+            _bound(len(raw))
+            _require(inflate.eof and not inflate.unused_data)
+            _require(hashlib.sha256(raw).hexdigest() == sha)
+            # These are the bytes that this module wrote, so their structure needs no check.
+            return json.loads(raw)
+        except Problem:
+            raise
+        except (TypeError, ValueError, RecursionError, zlib.error) as exc:
+            raise _invalid() from exc
 
     def _cover(self, key, entry):
         self.used.add(key)

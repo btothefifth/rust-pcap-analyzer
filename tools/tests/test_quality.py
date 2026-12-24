@@ -3,14 +3,17 @@
 import hashlib
 import json
 import shutil
+import sqlite3
 import tempfile
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from tools.desktop.investigation import quality
 from tools.desktop.investigation.common import Problem, canonical, digest
+from tools.desktop.investigation.replay import Replay
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.native import binary
@@ -139,14 +142,52 @@ class Quality(unittest.TestCase):
             )["workspace"]["outcome"],
             "available",
         )
-        with self.assertRaises(Problem) as error:
-            self.call(
-                "case-export",
-                dict(
-                    snapshot=pin, include_raw_bytes=True, selections=[dict(link=link, quality=ref)]
-                ),
-            )
-        self.assertEqual(error.exception.code, "quality_view_changed")
+        again = self.call(
+            "case-export",
+            dict(snapshot=pin, include_raw_bytes=True, selections=[dict(link=link, quality=ref)]),
+        )
+        self.assertEqual(again["manifest_sha256"], case["manifest_sha256"])
+
+    def test_a_view_needs_no_result_that_a_search_has_read(self):
+        pin = self.single()
+        query = dict(snapshot=pin, mode="complete", page_size=5)
+        found = self.call("search-transactions", query)
+        keys = [row["analysis_key"] for row in found["sessions"]]
+        self.assertGreater(len(keys), 1)
+        view = self.call("quality", dict(snapshot=pin))
+        streams = self.call("quality", dict(snapshot=pin, active_flows=1))
+        graph = self.call("topology", dict(snapshot=pin))
+        path = self.ws.repo.path / "search.v1"
+        kept = path.read_bytes()
+
+        def quality():
+            return self.call("quality", dict(snapshot=pin))
+
+        with patch.object(Replay, "read_verified", side_effect=AssertionError("result was read")):
+            self.assertEqual(quality(), view)
+            self.assertEqual(self.call("search-transactions", query), found)
+        # The view is the same if it has to read the results.
+        path.unlink()
+        self.assertEqual(quality(), view)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("CREATE TABLE manifests(view_id TEXT PRIMARY KEY, document BLOB)")
+        self.assertEqual(quality(), view)
+        path.write_bytes(b"not a database, and long enough to be read as one" * 200)
+        self.assertEqual(quality(), view)
+        path.write_bytes(kept)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE findings SET document=x'00'")
+        self.assertEqual(quality(), view)
+        path.write_bytes(kept)
+        self.call("evict-job", dict(key=keys[0]))
+        self.assertEqual(quality(), view)
+        self.assertEqual(self.call("search-transactions", query)["quality"], found["quality"])
+        # Whoever needs the result itself counts it as missing.
+        less = self.call("quality", dict(snapshot=pin, active_flows=1))
+        self.assertNotEqual(less["view_sha256"], streams["view_sha256"])
+        self.assertNotEqual(self.call("topology", dict(snapshot=pin))["quality"], graph["quality"])
+        path.unlink()
+        self.assertNotEqual(quality()["view_sha256"], view["view_sha256"])
 
     def test_diff_ignores_link_position_and_bounds_the_combined_document(self):
         pin = self.single()

@@ -172,7 +172,7 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
         if traversal:
             traversal.check()
         try:
-            view = quality.build(workspace, snapshot, data, on_replay=cache_projection)
+            view = quality.build(workspace, snapshot, data, on_replay=cache_projection, kept=None)
         except Problem as error:
             view = quality.unavailable(workspace, snapshot, data, error, cache_projection)
         graph.quality[key] = view

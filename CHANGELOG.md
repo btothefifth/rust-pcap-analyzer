@@ -17,6 +17,10 @@
   space themselves.
 - An import no longer fails if a program that it started removes a scratch directory
   while the workspace is measured.
+- A repeated transaction search no longer reads every replay result again for the
+  [quality view](docs/product/QUALITY.md). With 160 decoded connections it takes 0.5 s
+  instead of 2.5 s. The view, a citation of it and a saved answer stay valid after a result
+  was removed to make room. For the next file of a rotation the view reads only that file.
 - The next file of a rotation no longer makes every decoded connection pending. A
   [replay](docs/product/replay-jobs.md) is now identified by the files it follows from,
   so only connections with packets in the new file are decoded again, and of a long one

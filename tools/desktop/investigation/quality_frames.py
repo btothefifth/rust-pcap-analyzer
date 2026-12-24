@@ -3,6 +3,7 @@
 import hashlib
 import struct
 from collections import Counter
+from copy import copy
 from io import BytesIO
 
 from tools.evidence.common import unsigned
@@ -89,6 +90,20 @@ class _Rows:
         self.scope_ids = {}
         self.link_hashes = {}
         self.remaining = MAX_DOC
+
+    def branch(self):
+        """A copy that takes rows with keys of their own and leaves this one as it is."""
+        other = copy(self)
+        other.rows, other.scopes = dict(self.rows), set(self.scopes)
+        return other
+
+    def listed(self):
+        """The rows as they are now. The next member can still add links to these."""
+        for key, item in self.rows.items():
+            item = dict(item, links=list(item["links"]))
+            if hasher := self.link_hashes.get(key):
+                item.update(link_count=item["count"], links_sha256=hasher.hexdigest())
+            yield item
 
     def time(self, at):
         if at is None or at.denominator != 1:
@@ -363,31 +378,49 @@ def _sessions(latest, rows):
     return packets, dict(payload)
 
 
-def _build(data, scan, rows):
-    members = []
-    latest = {}
-    seals = []
-    totals = Counter(
-        packets=0,
-        assigned=0,
-        unassigned=0,
-        source_bytes=0,
-        packet_record_bytes=0,
-        non_packet_record_bytes=0,
-        unknown_time=0,
-        packets_without_timestamp=0,
-    )
-    objects = data["objects"]
-    is_chain = data["entry"]["header_sha256"] is not None
-    require(0 < len(objects) <= MAX_MEMBERS and (is_chain or len(objects) == 1))
-    if sum(obj["bytes"] for obj in objects if obj["status"] == "committed") > MAX_SOURCE:
-        limit("source_bytes", MAX_SOURCE)
-    for n, obj in enumerate(objects, int(is_chain)):
-        require(n == obj["member"] and obj["status"] in ("committed", "gap"))
+class Fold:
+    """The pass over the members so far. The next member of the chain continues it."""
+
+    def __init__(self, scan, rows):
+        self.scan = scan
+        self.rows = rows
+        self.read = []
+        self.members = []
+        self.latest = {}
+        self.seals = []
+        self.totals = Counter(
+            packets=0,
+            assigned=0,
+            unassigned=0,
+            source_bytes=0,
+            packet_record_bytes=0,
+            non_packet_record_bytes=0,
+            unknown_time=0,
+            packets_without_timestamp=0,
+        )
+
+    def precedes(self, data):
+        """Whether these members are the first ones of this dataset."""
+        return self.read == _identities(data)[: len(self.read)]
+
+    def extend(self, data):
+        objects = data["objects"]
+        is_chain = data["entry"]["header_sha256"] is not None
+        require(0 < len(objects) <= MAX_MEMBERS and (is_chain or len(objects) == 1))
+        if sum(obj["bytes"] for obj in objects if obj["status"] == "committed") > MAX_SOURCE:
+            limit("source_bytes", MAX_SOURCE)
+        done = len(self.members)
+        for n, obj in enumerate(objects[done:], done + int(is_chain)):
+            require(n == obj["member"] and obj["status"] in ("committed", "gap"))
+            self._member(data, n, obj)
+        self.read = _identities(data)
+
+    def _member(self, data, n, obj):
+        rows, latest = self.rows, self.latest
         sha, receipt, files = _artifacts(data, obj)
-        seals.append(dict(member=n, status=obj["status"], receipt_sha256=sha))
+        self.seals.append(dict(member=n, status=obj["status"], receipt_sha256=sha))
         item = dict(member=n, status=obj["status"], receipt_sha256=sha)
-        members.append(item)
+        self.members.append(item)
         link = dict(member=n)
         if obj["status"] == "gap":
             item["source"] = dict(packets="unknown", bytes="unknown", records="unknown")
@@ -405,8 +438,8 @@ def _build(data, scan, rows):
                 require(closure["member"] == n and closure["identity"] in latest)
                 require(closure["coverage"] == "chain_gap")
                 latest[closure["identity"]][0]["end"]["reason"] = "chain_boundary"
-            continue
-        if n > 1 and members[-2]["status"] == "committed":
+            return
+        if n > 1 and self.members[-2]["status"] == "committed":
             rows.add("boundary", "member_boundary", link, kind="informational")
         src = receipt["source"]
         source = {key: unsigned(src[key]) for key in ("bytes", "packets", "records")}
@@ -417,39 +450,50 @@ def _build(data, scan, rows):
         item.update(source=source, frames=frames, sessions=counts)
         for key, count in counts.items():
             rows.add("receipt", "sessions." + key, link, count=count, member_only=True)
-        _visit(data, obj, item, files, latest, rows, scan)
-        totals.update(packets=source["packets"], source_bytes=source["bytes"], **frames)
+        _visit(data, obj, item, files, latest, rows, self.scan)
+        self.totals.update(packets=source["packets"], source_bytes=source["bytes"], **frames)
         for field in (
             "packet_record_bytes",
             "non_packet_record_bytes",
             "unknown_time",
             "packets_without_timestamp",
         ):
-            totals[field] += item[field]
-    require(digest(seals) == data["entry"]["receipts_sha256"])
-    # Segment counters include all preceding segments of the same session.
-    untimed = sum(unsigned(s["packets_without_timestamp"]) for s, _ in latest.values())
-    require(untimed == totals["packets_without_timestamp"])
-    packets, payload = _sessions(latest, rows)
-    require(packets == totals["assigned"] and packets + totals["unassigned"] == totals["packets"])
-    require(
-        totals["packet_record_bytes"] + totals["non_packet_record_bytes"] == totals["source_bytes"]
-    )
-    for key, hasher in rows.link_hashes.items():
-        current = rows.rows[key]
-        current.update(link_count=current["count"], links_sha256=hasher.hexdigest())
-    return dict(
-        members=members,
-        totals=dict(totals),
-        payload_bytes=payload,
-        pass_cost=scan.cost(),
-        frame_times=rows.frame_times,
-        bin_ns=rows.bin_ns,
-        bins=len(rows.bins),
-        scopes=len(rows.scopes),
-        rows=list(rows.rows.values()),
-        sessions={identity: s["scope"] for identity, (s, _) in latest.items()},
-    )
+            self.totals[field] += item[field]
+
+    def view(self, data):
+        """What the members so far amount to. How each session ends may change with the next."""
+        latest, totals, rows = self.latest, self.totals, self.rows.branch()
+        require(digest(self.seals) == data["entry"]["receipts_sha256"])
+        # Segment counters include all preceding segments of the same session.
+        untimed = sum(unsigned(s["packets_without_timestamp"]) for s, _ in latest.values())
+        require(untimed == totals["packets_without_timestamp"])
+        packets, payload = _sessions(latest, rows)
+        assigned = totals["assigned"]
+        require(packets == assigned and packets + totals["unassigned"] == totals["packets"])
+        records = totals["packet_record_bytes"] + totals["non_packet_record_bytes"]
+        require(records == totals["source_bytes"])
+        return dict(
+            members=[dict(item) for item in self.members],
+            totals=dict(totals),
+            payload_bytes=payload,
+            pass_cost=self.scan.cost(),
+            frame_times=dict(rows.frame_times),
+            bin_ns=rows.bin_ns,
+            bins=len(rows.bins),
+            scopes=len(rows.scopes),
+            rows=list(rows.listed()),
+            sessions={identity: s["scope"] for identity, (s, _) in latest.items()},
+        )
+
+
+def _identities(data):
+    """What the pass reads of each member. The receipt pins the index files."""
+    result = []
+    for obj in data["objects"]:
+        n = obj["member"]
+        receipt = data["runs"][str(n)] + ("/member.json" if n else "/receipt.json")
+        result.append(digest([obj, receipt, data["dependencies"][receipt]]))
+    return result
 
 
 def build(
@@ -464,6 +508,15 @@ def build(
     flag=None,
 ):
     """Derive a complete view or fail before publication. Dataset is snapshot-pinned."""
+    options = dict(source_bytes=source_bytes, bin_ns=bin_ns, max_bins=max_bins)
+    options.update(max_scopes=max_scopes, page=page, automatic=automatic, flag=flag)
+    return extend(data, None, **options)[0]
+
+
+def extend(data, fold, *, source_bytes, bin_ns, max_bins, max_scopes, page, automatic, flag):
+    """Derive the view from a fold of the first members, which must have the same options and
+    is used up. The result is the same as without it. Return the view and a fold for the next
+    member, or None instead of it where the next view has to start again."""
     for name, value in (
         ("source_bytes", source_bytes),
         ("bin_ns", bin_ns),
@@ -472,14 +525,21 @@ def build(
     ):
         if type(value) is not int or value < 0 or (name == "bin_ns" and not value):
             raise Problem("invalid_request", name, "check_request")
-    scan = Pass(source_bytes)
+    scan = fold.scan if fold else Pass(source_bytes)
     widths = [bin_ns, 60 * bin_ns, 3600 * bin_ns] if automatic else [bin_ns]
+    if fold:
+        widths = widths[widths.index(fold.rows.bin_ns) :]
+    repeatable = True
     try:
         for width in widths:
             if flag is not None:
                 check_cancel(flag)
+            fold = fold or Fold(scan, _Rows(width, max_bins, max_scopes, page))
+            read = False
             try:
-                return _build(data, scan, _Rows(width, max_bins, max_scopes, page))
+                fold.extend(data)
+                read = True
+                return fold.view(data), fold if repeatable else None
             except Problem as exc:
                 if (
                     width == widths[-1]
@@ -487,9 +547,13 @@ def build(
                     or exc.artifact not in ("bins", "quality_bytes")
                 ):
                     raise
+                if read:
+                    # The end of the sessions took too much room. With the next member it may fit.
+                    repeatable = False
                 if page:
                     page.links.clear()
                     page.target = None
+            fold = None
     except Problem:
         raise
     except (KeyError, TypeError, ValueError, IndexError, AttributeError, struct.error) as exc:

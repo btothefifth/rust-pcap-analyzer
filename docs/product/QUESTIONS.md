@@ -131,8 +131,8 @@ An answer with no writes means that none were found in the sessions it read.
 `case-revise` adds an answer to a [case](../cases/PACKAGES.md) with the same
 snapshot. It runs the question again and saves only an answer that is identical.
 An edited answer is refused with `invalid_answer` or `answer_mismatch`. If a
-session was decoded or a result evicted since, ask again and save the new
-answer. This example makes a case from the first write and adds the answer.
+session was decoded since, ask again and save the new answer. This example makes a
+case from the first write and adds the answer.
 
 ```bash
 python3 -B - "$demo" "$bin" <<'PY'
