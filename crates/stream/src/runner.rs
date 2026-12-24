@@ -400,6 +400,7 @@ impl<'a> Emitter<'a> {
                 ambiguous_beyond_loss: !flow.anomalies.is_empty(),
                 competing_analyzers: false,
                 untimed: flow.has_untimed_packet(),
+                acknowledged_early: flow.acknowledged_early,
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -1099,6 +1100,7 @@ impl<'a> Windows<'a> {
                         ambiguous_beyond_loss: false,
                         competing_analyzers: false,
                         untimed: false,
+                        acknowledged_early: false,
                         boundary_verified: true,
                         transport_loss: false,
                     };

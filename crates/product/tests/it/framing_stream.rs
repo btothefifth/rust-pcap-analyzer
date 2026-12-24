@@ -147,6 +147,7 @@ fn try_run(
         ambiguous_beyond_loss: false,
         competing_analyzers: false,
         untimed: false,
+        acknowledged_early: false,
         transport_loss: false,
         boundary_verified: true,
     };

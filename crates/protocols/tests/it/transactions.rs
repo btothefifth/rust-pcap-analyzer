@@ -654,6 +654,34 @@ fn a_repeated_identifier_pairs_by_order_when_each_request_waits_for_its_response
 }
 
 #[test]
+fn a_response_captured_first_answers_a_request_from_before_the_capture() {
+    use Verdict::{MissingInTransportLoss, Orphan, Pair, PairUnverifiedBoundary, Unanswered};
+    let run = |seen, open: fn(usize) -> Context| one_identifier("SR", seen, open);
+    assert_eq!(
+        run(false, context),
+        named(&[(">1", Orphan), ("2>", Unanswered)])
+    );
+    assert_eq!(
+        run(false, lossy),
+        named(&[
+            (">1", MissingInTransportLoss(Side::Request)),
+            ("2>", MissingInTransportLoss(Side::Response))
+        ])
+    );
+    // Without an order, and where the whole connection was seen, only the
+    // identifier counts.
+    let uncertain = |direction| Context {
+        order_uncertain: true,
+        ..context(direction)
+    };
+    assert_eq!(
+        run(false, uncertain),
+        named(&[("2>1", PairUnverifiedBoundary)])
+    );
+    assert_eq!(run(true, context), named(&[("2>1", Pair)]));
+}
+
+#[test]
 fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
     for (messages, start_seen) in [
         // One response too many: each may belong to the request before.

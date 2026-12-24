@@ -240,9 +240,15 @@ rendered `transaction:unit:function` text.
   stay `identifier_reuse`, and so does everything after a request that never gets a response.
   No message of the group is paired by order if the flow lost bytes or its packet times reverse
   or are missing, or if the group has a response too many or one that does not fit its request.
+  The same holds if the capture has bytes of the flow only after a packet that acknowledged
+  them. A capture that merges both directions can swap a request with its response like that.
 - Without the start of the connection the reason is `matched_by_order_unverified_boundary`. A
   device that was already one answer behind when the capture began looks the same, and each
   value would then belong to the request before.
+- A response captured before the only request with its identifiers is not its answer when the
+  start of the connection was not seen. The two are listed as `request_not_observed` and
+  `response_not_observed`. If an early acknowledgement shows that the capture swapped packets
+  of the flow, they pair by their identifiers. This also covers Modbus only.
 - IEC 104 and the message records of other plugins do not pair on such a flow. The
   transaction reason is `transport_discontinuity`.
 - Both engines frame a contiguous run of Modbus bytes with one walker,

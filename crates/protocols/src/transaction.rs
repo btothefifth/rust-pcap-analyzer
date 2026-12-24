@@ -587,10 +587,14 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         }
         let contested = !competing.is_empty() || blocked.contains(&(capture, flow));
         let reused = requests.len() > 1 || responses.len() > 1;
-        if let Some(exchanges) = (reused && !contested)
-            .then(|| exchanges(pairing, &group))
-            .flatten()
-        {
+        let divided = if contested {
+            None
+        } else if reused {
+            exchanges(pairing, &group)
+        } else {
+            answered_earlier(&requests, &responses)
+        };
+        if let Some(exchanges) = divided {
             for [requests, responses] in exchanges {
                 let verdict = match verdict(pairing, &requests, &responses, false) {
                     Verdict::Pair => Verdict::PairByOrder,
@@ -626,6 +630,20 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
 
 /// The requests and responses of one exchange.
 type Exchange<'g, 'a, S, R> = [Vec<&'g Member<'a, S, R>>; 2];
+
+/// Separates a response from the only request with its key when it was captured
+/// before that request and the start of the connection was not seen. It answers an
+/// earlier request then, which the capture does not hold.
+fn answered_earlier<'g, 'a, S, R>(
+    requests: &[&'g Member<'a, S, R>],
+    responses: &[&'g Member<'a, S, R>],
+) -> Option<Vec<Exchange<'g, 'a, S, R>>> {
+    let ([request], [response]) = (requests, responses) else {
+        return None;
+    };
+    let earlier = !response.boundary_verified && response.position? < request.position?;
+    earlier.then(|| vec![[vec![], vec![*response]], [vec![*request], vec![]]])
+}
 
 /// Splits a group with a reused key where its messages leave only one reading.
 /// An exchange starts with a request while no earlier one is open, and ends when
