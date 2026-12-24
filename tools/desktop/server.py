@@ -41,8 +41,11 @@ from .storage import (
     MAX_JOBS,
     MAX_RESEARCH,
     MIN_JOB_BUDGET,
+    OWNER,
     StorageDenied,
     WorkspaceBudget,
+    interruptible,
+    take,
 )
 from .worker import state
 
@@ -64,6 +67,7 @@ PAGE_FILES = (
     "session-explorer.mjs",
     "quality.mjs",
     "questions.mjs",
+    "register-search.mjs",
     "investigation-tools.mjs",
     "topology.mjs",
     "transactions.mjs",
@@ -176,15 +180,9 @@ class Manager:
         self.research_lock = threading.Lock()
         self.budget = WorkspaceBudget(self.workspace, disk_budget)
         self.investigation = Endpoint(self)
-        self.owner = self.workspace / ".owner.lock"
-        if self.owner.exists():
-            raise FileExistsError("workspace owner marker exists; explicit recovery required")
-        owner_raw = str(os.getpid()).encode("ascii")
-        owner_claim = self.budget.reserve(self.owner, len(owner_raw))
+        owner_claim = self.budget.reserve(self.workspace / OWNER, 20)
         try:
-            fd = os.open(self.owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(owner_raw)
+            self.owner = take(self.workspace)
         finally:
             owner_claim.release()
         # This manager owns this workspace exclusively. Interrupted jobs remain
@@ -1055,6 +1053,7 @@ def main():
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
+    interruptible()
     m = Manager(
         a.capture_root,
         a.workspace,

@@ -306,7 +306,6 @@ fn migration_preserves_lone_capture_receipt_session_and_export() {
         );
         let db = objects(&root);
         assert!(db.quarantined(&id).unwrap());
-        assert!(!db.quarantined(&copy).unwrap());
         assert_eq!(
             db.registered_path(&id, point).unwrap_err().field,
             "source_quarantined"
@@ -318,11 +317,26 @@ fn migration_preserves_lone_capture_receipt_session_and_export() {
             export(&selected, &db, &limits).unwrap_err().field,
             "source_quarantined"
         );
+        // The damaged copy keeps its record. Another copy restores the source.
+        let fresh = ObjectIdentity {
+            version: "v3".into(),
+            ..copy.clone()
+        };
+        let path = root.write("fresh", &bytes);
+        db.migrate(&id, &fresh, &path).unwrap();
+        assert!(!db.quarantined(&id).unwrap());
+        assert!(db.quarantined(&copy).unwrap());
+        assert_eq!(export(&selected, &db, &limits).unwrap(), original_export);
+        db.migrate(&id, &copy, &destination).unwrap();
+        assert_eq!(
+            export(&selected, &db, &limits).unwrap_err().field,
+            "source_quarantined"
+        );
     }
 }
 
 #[test]
-fn unavailable_is_retryable_but_a_confirmed_truncation_quarantines_the_original() {
+fn unavailable_is_retryable_but_a_confirmed_truncation_quarantines_that_copy() {
     let root = Scratch::new("source-truncated");
     let db = objects(&root);
     let original = object("1");
@@ -345,7 +359,11 @@ fn unavailable_is_retryable_but_a_confirmed_truncation_quarantines_the_original(
     assert_eq!(response.total, 3);
     assert_eq!(response.bytes, bytes[1..3]);
     assert!(db.quarantined(&original).unwrap());
-    assert!(!db.quarantined(&copy).unwrap());
+    assert!(db.quarantined(&copy).unwrap());
+    let path = root.write("fresh", &bytes);
+    let location = db.migrate(&original, &object("3"), &path).unwrap();
+    assert!(!db.quarantined(&original).unwrap());
+    assert_eq!(db.read(&location, 1..5).unwrap().bytes, bytes[1..5]);
 }
 
 #[test]

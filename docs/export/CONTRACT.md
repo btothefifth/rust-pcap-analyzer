@@ -72,10 +72,15 @@ gaps in `overread_bytes`. Gap bytes have no evidentiary role.
 A failed read, wrong version, validator mismatch or shifted or short response
 returns `source_read_failed` with its cause. Retry is safe. A confirmed
 length contradiction (`source_length_mismatch`) or changed record, metadata
-or audited source (`source_mismatch`) quarantines the original version under
-`ROOT/quarantine/`. Subsequent exports fail with `source_quarantined`.
-Audit does not clear the marker. An operator must resolve the discrepancy,
-audit the restored copy and decide whether to remove the marker.
+or audited source (`source_mismatch`) quarantines the exact version that was
+read under `ROOT/quarantine/`. Subsequent exports fail with
+`source_quarantined`. Audit does not clear the marker.
+
+A migrated copy is quarantined under its own identity, so a damaged copy says
+nothing about the original. [Migrate](../search/CONTRACT.md) to another
+verified copy to resume. If the original itself is the damaged version, an
+operator must resolve the discrepancy, audit the restored file and decide
+whether to remove the marker.
 
 Rust callers can use `source::Local::register` for a migrated copy. The local
 validator is a caller-supplied opaque label. The adapter relies on immutable

@@ -261,7 +261,7 @@ impl Objects {
         capture_point: Option<&str>,
     ) -> Result<PathBuf> {
         let version = self.for_index(original, capture_point)?;
-        self.verify(original, &version, &mut io::sink())?;
+        self.verify(&version, &mut io::sink())?;
         Ok(version.path)
     }
 
@@ -278,7 +278,7 @@ impl Objects {
         ) {
             Err(e) if e.code == ErrorCode::SourceMismatch => {
                 let error = mismatch();
-                self.quarantine(&config.object, &error)?;
+                self.mark(&version.object, &error)?;
                 Err(error)
             }
             result => result,
@@ -309,7 +309,7 @@ impl ObjectSource for Objects {
     fn stream(&self, original: &ObjectIdentity, sink: &mut dyn Write) -> Result<Binding> {
         self.available(original)?;
         let version = self.resolve(original)?;
-        self.verify(original, &version, sink)?;
+        self.verify(&version, sink)?;
         Ok(version.binding)
     }
 }

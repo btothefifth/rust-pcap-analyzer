@@ -39,12 +39,30 @@ def _sessions(inputs):
             yield key, data, session, row
 
 
-def endpoint_ids(inputs):
-    return {
-        endpoint_id(data["entry"]["capture_point"], row["scope"], row[side]["address"])
-        for _, data, _, row in _sessions(inputs)
-        for side in ("initiator", "responder")
-    }
+def endpoints(inputs):
+    """Every observed address by endpoint, with the TCP ports it was the responder on."""
+    found = {}
+    for _, data, _, row in _sessions(inputs):
+        point = data["entry"]["capture_point"]
+        for side in ("initiator", "responder"):
+            address = row[side]["address"]
+            key = endpoint_id(point, row["scope"], address)
+            node = found.setdefault(
+                key,
+                dict(
+                    endpoint=key,
+                    address=address,
+                    capture_point=point,
+                    scope=row["scope"],
+                    sessions=0,
+                    services=[],
+                ),
+            )
+            node["sessions"] += 1
+            port = row[side]["port"]
+            if side == "responder" and row["transport"] == "tcp" and port not in node["services"]:
+                node["services"].append(port)
+    return found
 
 
 def _need(condition, field):
@@ -252,11 +270,6 @@ class Graph:
 
     def cache_projection(self, result, data, selected=None):
         detail = result["inputs"]["session"] == selected
-        items = (
-            transaction_rows.build(result, data)["rows"]
-            if detail
-            else transaction_rows.service_units(result, data)
-        )
         decoded = any(
             b["protocol"] == "modbus"
             and any(f["name"] == "function" and f["status"] == "observed" for f in b["fields"])
@@ -264,8 +277,9 @@ class Graph:
         )
         self.projections[result["key"], detail] = (
             result["export"]["sha256"],
-            items,
+            transaction_rows.service_units(result, data),
             "modbus" if decoded else "undecided",
+            transaction_rows.build(result, data)["rows"] if detail else [],
         )
 
     def _projection(self, data, session, row, selected):
@@ -277,7 +291,7 @@ class Graph:
             if key not in self.projections and (path.exists() or path.is_symlink()):
                 self.cache_projection(self.service.read_result(job), data, selected)
             if key in self.projections:
-                source, items, protocol = self.projections[key]
+                source, units, protocol, _ = self.projections[key]
                 opening = _opening(
                     self.service,
                     job,
@@ -285,7 +299,7 @@ class Graph:
                     row,
                     self.snapshot["analysis"]["executables"]["pcap-history"],
                 )
-                return job["key"], items, ("opening_syn" if opening else FIRST), protocol
+                return job["key"], units, ("opening_syn" if opening else FIRST), protocol
         return None, [], FIRST, "undecided"
 
     def _assets(self, pair, first):
@@ -335,14 +349,14 @@ class Graph:
             )
             if outside and not (None in gaps.get(key, ()) or digest(scope) in gaps.get(key, ())):
                 continue
-            analysis, items, basis, protocol = self._projection(
+            analysis, units, basis, protocol = self._projection(
                 data, session, row, requested_session
             )
             if query.filters.get("protocol") not in (None, protocol, row["transport"]):
                 continue
             addresses = (row["initiator"]["address"], row["responder"]["address"])
             pair = tuple(endpoint_id(point, scope, addr) for addr in addresses)
-            services = _services(row, pair, items)
+            services = _services(row, pair, units)
             assets = self._assets(pair, None if unknown else first)
             device = query.filters.get("device")
             if device and device not in pair and device not in services and device not in assets:

@@ -6,7 +6,7 @@ import {frameDetails} from './bytes.mjs';
 import {fileSize} from './library.mjs';
 import {icon} from './icons.mjs';
 
-function endpoint(address, port) {
+export function endpoint(address, port) {
   if (!address) return '—';
   if (port == null) return address;
   return (address.includes(':') ? '[' + address + ']' : address) + ':' + port;

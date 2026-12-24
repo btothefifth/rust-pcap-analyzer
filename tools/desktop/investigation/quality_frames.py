@@ -6,7 +6,6 @@ from collections import Counter
 from io import BytesIO
 
 from tools.evidence.common import unsigned
-from tools.research.contract import decode_json
 
 from .common import (
     HEX,
@@ -18,6 +17,7 @@ from .common import (
     check_cancel,
     confined,
     digest,
+    parse,
 )
 from .quality_headers import Pass, limit, require
 
@@ -189,7 +189,7 @@ def _bytes(data, run, name, expected=None):
 def _lines(raw, schema):
     for line in BytesIO(raw):
         require(line.endswith(b"\n"))
-        item = decode_json(line, MAX_DOC)
+        item = parse(line, MAX_DOC)
         require(item["schema"] == "pcap-evidence." + schema + ".v1")
         yield item
 
@@ -199,7 +199,7 @@ def _artifacts(data, obj):
     run = data["runs"][str(n)]
     if n:
         binding, sha = _bytes(data, run, "member.json")
-        context = decode_json(binding, MAX_DOC)
+        context = parse(binding, MAX_DOC)
         require(context["schema"] == "pcap-evidence.chain-receipt.v1")
         c = context["context"]
         require(
@@ -216,7 +216,7 @@ def _artifacts(data, obj):
     else:
         expected = None
     raw, receipt_sha = _bytes(data, run, "receipt.json", expected)
-    receipt = decode_json(raw, MAX_DOC)
+    receipt = parse(raw, MAX_DOC)
     schema = "member-index" if n else "ingest-receipt"
     require(receipt["schema"] == "pcap-evidence." + schema + ".v1")
     require(receipt["object"] == obj["object"] and receipt["source"]["sha256"] == obj["sha256"])

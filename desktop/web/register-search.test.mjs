@@ -1,0 +1,159 @@
+// DOM model only. tools/tests/test_register_search.py runs the same searches on a capture.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {mountPanel, walk} from './dom-harness.test.mjs';
+import {registerPanel} from './register-search.mjs';
+
+const {directory, searches} = JSON.parse(readFileSync(new URL(
+  '../../tools/tests/fixtures/register_search_queries.json', import.meta.url)));
+const pin = 'a'.repeat(64);
+const scope = directory.endpoints[0].scope;
+
+function row(n, changes = {}) {
+  return {id: String(n).padStart(64, '0'), analysis_key: 'k' + n, bundle_sha256: 'b' + n, session: 's' + n,
+    capture_point: 'local', scope, server: {address: '192.0.2.2', port: 502}, unit_id: 1,
+    source_function: 6, operation: 'write', space: 'holding_register', address: 100, value: 2500,
+    outcome: 'answered', exception_code: null, request_time_ns: '1700000000005000001',
+    response_time_ns: null, ...changes};
+}
+
+function result(rows, changes = {}) {
+  const {counts, ...rest} = changes;
+  return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
+    ...rest, counts: {candidates: 2, evaluated: 2, matched: rows.length, pending: 0, unavailable: 0,
+      stale_excluded: 0, time_unknown: 0, evaluated_with_undecoded_regions: 0, unknown_predicate: 0, ...counts}};
+}
+
+function form(reply) {
+  return mountPanel(registerPanel, pin, (op, args) => op === 'endpoints' ? {snapshot: pin, ...directory} : reply(args));
+}
+
+test('the form sends the searches that the workspace test runs on a capture', async () => {
+  for (const {form: values, sent} of searches) {
+    const ui = form(() => result([]));
+    for (const [key, value] of Object.entries(values)) ui.fill('ws-register-' + key, value);
+    await ui.press('Search');
+    const [op, args] = ui.sent.at(-1);
+    assert.equal(op, 'search-transactions');
+    const {relation, selector, where, ...rest} = args;
+    assert.deepEqual({relation, selector, where}, sent, JSON.stringify(values));
+    assert.deepEqual(rest, {snapshot: pin, mode: 'available', order: 'time', page_size: 25,
+      include_quality: false, limits: {candidates: 4096, rows: 16384}});
+  }
+});
+
+test('a row says when, who, what and the outcome, and opens its own evidence', async () => {
+  const rejected = row(2, {exception_code: 2, outcome: 'exception'});
+  const request = row(3, {source_function: 23, operation: 'read_write', client: {address: '192.0.2.1', port: 42000},
+    read: {start: 100, quantity: 1}, write: {start: 101, quantity: 2}, outcome: 'unanswered'});
+  delete request.value;
+  const answer = row(4, {operation: 'read', request_time_ns: null, response_time_ns: '1700000001000000000'});
+  const ui = form(() => result([row(1), rejected, request, answer], {maps: [
+    {row_id: row(1).id, status: 'interpreted', name: 'setpoint', value: '25', unit: 'psi'}]}));
+  await ui.press('Search');
+  const text = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
+  assert.match(text[0], /^2023-11-14 22:13:20\.005000001 UTCWrite 2500 to holding register 100setpoint 25 psi192\.0\.2\.2 · Unit 1 · Function 6Accepted/);
+  assert.match(text[1], /Rejected · code 2/);
+  assert.match(text[2], /Read holding register 100 and write holding registers 101 to 102192\.0\.2\.1 → 192\.0\.2\.2.*No reply captured/);
+  assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 from holding register 100.*Answered/);
+  assert.match(ui.text(), /1 to 4 of 4, oldest first.*2 sessions searched in full/);
+  await ui.press('Show evidence', 1);
+  assert.deepEqual(ui.opened, [rejected]);
+});
+
+test('an incomplete search names what is missing and decodes the rest on request', async () => {
+  const waiting = {counts: {candidates: 9, evaluated: 1, pending: 3, unavailable: 2, unknown_predicate: 4,
+    evaluated_with_undecoded_regions: 1}, exhausted: ['time_ms'], missing_members: [{input: 'f'.repeat(64), member: 7}],
+  reasons: ['pending', 'replay_limit', 'chain_member_missing']};
+  let decoded = false;
+  const ui = form(args => {
+    if (args.mode === 'complete') {
+      decoded = true;
+      return result([], {counts: {pending: 2}, exhausted: ['replay_jobs']});
+    }
+    return decoded ? result([row(1)], {counts: {pending: 2}}) : result([], waiting);
+  });
+  ui.fill('ws-register-device', '192.0.2.2');
+  await ui.press('Search');
+  for (const note of [/Nothing matched in the decoded sessions/, /3 of 9 sessions not decoded yet/, /too large to decode/,
+    /Capture file 7 of input ffffffff is missing/, /1 session with lost or undecoded packets/,
+    /4 messages could not be compared/, /reached its limit on time ms/]) assert.match(ui.text(), note);
+  assert.doesNotMatch(ui.text(), /searched in full/);
+  await ui.press('Decode and search again');
+  const modes = ui.sent.filter(([op]) => op === 'search-transactions').map(([, args]) => [args.mode, args.selector]);
+  assert.deepEqual(modes, ['available', 'complete', 'available'].map(mode => [mode, {address: '192.0.2.2'}]));
+  assert.match(ui.text(), /2 sessions left to decode.*Write 2500/);
+});
+
+test('a failed decode can be tried again and a lost capture file cannot', async () => {
+  for (const [reason, note, again] of [['replay_failed', /1 session left out, some failed to decode/, true],
+    ['source_quarantined', /1 session left out, some lost their capture file/, false],
+    ['member_missing', /1 session left out, some lost their capture file/, false]]) {
+    const ui = form(() => result([], {counts: {evaluated: 1, unavailable: 1}, reasons: [reason]}));
+    await ui.press('Search');
+    assert.match(ui.text(), note);
+    assert.equal(ui.named('Decode and search again').length === 1, again);
+  }
+});
+
+test('pages keep the search that found them while the form changes', async () => {
+  const following = {undefined: 'second', second: 'third', third: null};
+  const ui = form(args => result([row(1)], {counts: {matched: 51}, next_cursor: following[args.cursor]}));
+  ui.fill('ws-register-unit', '1');
+  await ui.press('Search');
+  ui.fill('ws-register-unit', '2');
+  await ui.press('Next page');
+  assert.deepEqual(ui.sent.at(-1)[1], {...ui.sent.at(-2)[1], cursor: 'second'});
+  await ui.press('Next page');
+  assert.match(ui.text(), /51 to 51 of 51/);
+  await ui.press('Previous page');
+  assert.equal(ui.sent.at(-1)[1].cursor, 'second');
+  assert.match(ui.text(), /26 to 26 of 51/);
+});
+
+test('an input the search cannot use is explained and sends nothing', async () => {
+  for (const [values, expected] of [
+    [{device: 'Boiler'}, /No device is named Boiler/],
+    [{unit: '256'}, /Unit ID must be a whole number from 0 to 255/],
+    [{address: '-1'}, /Address must be a whole number from 0 to 65535/],
+    [{from: 'yesterday'}, /YYYY-MM-DD/],
+    [{from: '2024-01-31', until: '2024-01-31'}, /end time must be after the start time/],
+    [{relation: 'exchanges', value: '5'}, /Look for register values to compare one/]
+  ]) {
+    const ui = form(() => assert.fail('sent'));
+    for (const [key, value] of Object.entries(values)) ui.fill('ws-register-' + key, value);
+    await ui.press('Search');
+    assert.match(ui.text(), expected);
+  }
+  const twice = structuredClone(directory);
+  twice.annotations.labels.push({...twice.annotations.labels[0], endpoint: 'b'.repeat(64), name: 'Pump'});
+  const ui = mountPanel(registerPanel, pin, () => ({snapshot: pin, ...twice}));
+  ui.fill('ws-register-device', 'pump');
+  await ui.press('Search');
+  assert.match(ui.text(), /2 devices are named pump/);
+});
+
+test('device names are read again after a failure', async () => {
+  let failed = false;
+  const ui = mountPanel(registerPanel, pin, op => {
+    if (op !== 'endpoints') return result([]);
+    if (failed) return {snapshot: pin, ...directory};
+    failed = true;
+    throw Error('workspace_busy');
+  });
+  ui.fill('ws-register-device', 'PLC-1');
+  await ui.press('Search');
+  assert.match(ui.text(), /workspace_busy/);
+  await ui.press('Search');
+  assert.match(ui.text(), /searched in full/);
+});
+
+test('a new snapshot keeps the form and drops the results', async () => {
+  const ui = form(() => result([row(1)]));
+  ui.fill('ws-register-address', '100');
+  await ui.press('Search');
+  ui.panel.adopt('d'.repeat(64), []);
+  assert.doesNotMatch(ui.text(), /Write 2500/);
+  assert.equal(walk(ui.panel.root).find(n => n.attrs.id === 'ws-register-address').value, '100');
+});

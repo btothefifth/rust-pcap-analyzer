@@ -5,10 +5,16 @@ from tempfile import TemporaryDirectory
 
 from .. import transactions
 from . import job_key, snapshots, views
-from .common import MAX_BYTES, MAX_DOC, Problem, checked, digest
+from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, Problem, checked, digest
 from .ingest import INDEX_FLAGS
 
-LIMITS = ("--max-packets", "16384", "--max-bytes", str(MAX_BYTES), "--document-bytes", str(MAX_DOC))
+INPUT = ("--max-packets", "16384", "--max-bytes", str(MAX_BYTES))
+LIMITS = (*INPUT, "--document-bytes", str(MAX_DOC))
+
+
+def replay(call, out, pin):
+    limits = (*INPUT, "--document-bytes", str(MAX_REPLAY))
+    return call("pcap-session", "replay-session", out, "--snapshot", pin, *limits, limit=MAX_REPLAY)
 
 
 def export(call, data, session, pin, out, *, options=()):
@@ -77,7 +83,7 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
         out.mkdir()
         manifest = export(call, data, session, bundle_pin, out)
         if operation == "replay":
-            result = call("pcap-session", "replay-session", out, "--snapshot", pin, *LIMITS)
+            result = replay(call, out, pin)
         else:
             flags = []
             if model:
@@ -110,6 +116,7 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
                 "--snapshot",
                 bundle_pin,
                 *flags,
+                limit=MAX_REPLAY,
             )
         return dict(
             result,

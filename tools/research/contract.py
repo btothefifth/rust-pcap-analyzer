@@ -37,35 +37,25 @@ def read_json(path, limit=MAX_DOCUMENT):
     return decode_json(raw, limit)
 
 
-def decode_json(raw, limit=MAX_DOCUMENT):
+# Whole strings, or the text between brackets. A string which never closes
+# still matches to the end, so malformed input is scanned once.
+_FLAT = re.compile(rb'"(?:[^"\\]++|\\.)*+(?:"|\\?\Z)|[^\[\]{}"]++', re.DOTALL)
+
+
+def decode_json(raw, limit=MAX_DOCUMENT, **budget):
     if not isinstance(raw, bytes) or len(raw) > limit:
         raise InvalidResearch("research document byte budget")
     # Reject deep input before json.loads (not after exhausting its stack).
     depth = 0
-    quoted = escaped = False
-    for b in raw:
-        if quoted:
-            if escaped:
-                escaped = False
-            elif b == 92:
-                escaped = True
-            elif b == 34:
-                quoted = False
-        elif b == 34:
-            quoted = True
-        elif b in (91, 123):
-            depth += 1
-            if depth > 24:
-                raise InvalidResearch("research document depth budget")
-        elif b in (93, 125):
-            depth -= 1
+    for b in _FLAT.sub(b"", raw):
+        depth += 1 if b in b"[{" else -1
+        if depth > 24:
+            raise InvalidResearch("research document depth budget")
 
     def pairs(items):
-        out = {}
-        for k, v in items:
-            if k in out:
-                raise InvalidResearch("duplicate JSON key")
-            out[k] = v
+        out = dict(items)
+        if len(out) != len(items):
+            raise InvalidResearch("duplicate JSON key")
         return out
 
     try:
@@ -74,7 +64,7 @@ def decode_json(raw, limit=MAX_DOCUMENT):
             object_pairs_hook=pairs,
             parse_constant=lambda _: (_ for _ in ()).throw(InvalidResearch("nonfinite number")),
         )
-        comparison._tree(value)
+        comparison._tree(value, **budget)
     except (ValueError, RecursionError, UnicodeError) as e:
         raise InvalidResearch("invalid bounded research JSON") from e
     return value

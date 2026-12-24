@@ -1,118 +1,189 @@
-# Compare observed Modbus behavior
+# Compare two times of Modbus traffic
 
-The offline [workspace](INVESTIGATOR.md) compares two windows of a pinned
-investigation. A result describes observed differences under a rule. It
-establishes no cause, intent, device state or physical effect. This optional
-batch analysis does not run in the deployment demo.
+The offline [workspace](INVESTIGATOR.md) compares Modbus/TCP traffic in two
+windows of time at one capture point, for example yesterday and today. It
+reports new clients, new functions, bursts of writes and values outside
+their earlier range. A difference says what the captures show. It does not
+say why it happened, who intended it or what the device did.
 
-## Try the local example
+## Try the example
 
-With the debug binaries built, run the synthetic checks from the checkout root.
+Two small synthetic captures show the same plant network a day apart. On
+both days a panel polls a pressure and writes a setpoint. On the second day
+another host writes a coil and mask-writes a register, the panel writes
+three setpoints in a row, and one reading is high.
 
-```sh
-python3 -B -m unittest tools.tests.test_baseline
+Run in Bash from the checkout root:
+
+```bash
+cargo build --locked --offline --workspace --bins
+demo=$(mktemp -d)
+ws=(python3 -B -m tools.desktop.workspace --workspace "$demo/workspace"
+    --capture-root fixtures/semantics --bin-dir "${CARGO_TARGET_DIR:-target}/debug")
+"${ws[@]}" import '{"path":"modbus_baseline_day1.pcap","capture_point":"plant"}'
+"${ws[@]}" import '{"path":"modbus_baseline_day2.pcap","capture_point":"plant"}'
+"${ws[@]}" refresh '{"register_map":"modbus_baseline.map.json"}' > "$demo/snapshot.json"
+pin=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["snapshot"])' "$demo/snapshot.json")
+rules=$(cat fixtures/semantics/modbus_baseline.rules.json)
+"${ws[@]}" baseline-run "{\"snapshot\":\"$pin\",\"rules\":$rules}" > "$demo/run.json"
+python3 - "$demo/run.json" <<'PY'
+import json, sys
+for result in json.load(open(sys.argv[1]))["results"]:
+    for item in result["bins"]:
+        if item["outcome"] == "alert":
+            first = item["evidence"][0]
+            print(item["reason"], first["client"]["address"], "function", first["function"],
+                  "observed", item["observed"], "baseline", result["baseline"])
+PY
 ```
 
-The [example rules](../../tools/tests/fixtures/schema_samples/baseline-rules.v1.json)
-use four one-second baseline bins followed by one comparison bin. Inspect the
-[frozen example](../../tools/tests/fixtures/schema_samples/anomaly-run.v1.json)
-to see the results, original transaction links and thresholds. Each of the
-first four bins has one write. The last has three, above the rule's threshold
-of twice the earlier maximum. The new peer sends the only function 23 request.
+It prints five alerts:
 
-To use the CLI, supply `baseline-run` with `snapshot`, `rules` and optional
-`limits`. The rules argument is the [JSON object](../schemas/baseline-rules.v1.schema.json)
-itself. Set the capture point to a declared name in the snapshot and change
-the windows to match your data. Give each rule a distinct ID and a positive
-integer version. Unix nanosecond boundaries are signed decimal strings.
-Windows include the start and exclude the end, contain whole bins aligned
-to Unix time zero, and cannot overlap. Each rule specifies its own width.
+```text
+peer_not_in_baseline 192.0.2.9 function 5 observed 2 baseline 0
+function_not_in_baseline 192.0.2.9 function 22 observed 1 baseline 0
+function_not_in_baseline 192.0.2.9 function 5 observed 1 baseline 0
+write_rate_above_threshold 192.0.2.1 function 6 observed 5 baseline 1
+outside_baseline_range 192.0.2.1 function 4 observed {'maximum': '9', 'minimum': '43/10', 'readings': 3} baseline {'maximum': '22/5', 'minimum': '4', 'readings': 15}
+```
 
-The run completes [session replays](replay-jobs.md) through the
-[process timeline](PROCESS_TIMELINE.md). It reads verified
-[register rows](../search/TRANSACTIONS.md), the [topology](TOPOLOGY.md)
-and [quality](QUALITY.md) under that same snapshot. Each input revision
-and packet scope is compared separately. This version handles Modbus/TCP
-register observations. A request without a projected register item cannot
-contribute to the comparison. Asset joins, other protocols and multiple
-epochs combined into one baseline are outside this version.
+Values are exact fractions: 43/10 is 4.3 bar. Now leave out the second host
+and compare the two runs:
 
-| Rule | Observation and threshold |
+```bash
+quiet=${rules//'"exclusions": []'/'"exclusions": [{"client": "192.0.2.9"}]'}
+"${ws[@]}" baseline-run "{\"snapshot\":\"$pin\",\"rules\":$quiet}" > "$demo/quiet.json"
+runs=$(python3 -c 'import json,sys;print(json.dumps(dict(zip(("old","new"),(json.load(open(p))["run"] for p in sys.argv[1:])))))' "$demo/run.json" "$demo/quiet.json")
+"${ws[@]}" baseline-diff "$runs" > "$demo/diff.json"
+python3 -c 'import json,sys;[print(c["change"], c["rule"]) for c in json.load(open(sys.argv[1]))["changes"]]' "$demo/diff.json"
+```
+
+The new client and both new functions are `removed`. The burst and the high
+reading are `changed`, because their rules changed and the burst is now
+three writes.
+
+The [desktop](INVESTIGATOR.md) has the same comparison under **Compare
+Modbus behavior**. It takes UTC times, or the rules file under **Custom rules**.
+
+## Write rules
+
+A [rules document](../schemas/baseline-rules.v1.schema.json) holds up to 16
+rules. The [example](../../fixtures/semantics/modbus_baseline.rules.json) has one
+of each kind:
+
+| Rule | It alerts when |
 | --- | --- |
-| `new_peer` | A requesting observed endpoint and responding service, including unit, absent in the baseline. |
-| `new_function_code` | A request function absent at the same service and unit. A request contributes once even if several register words are present. |
-| `write_rate` | Count requested register words from functions 6, 16 and the write half of 23. An alert requires strictly more than the maximum per covered baseline bin times the specified exact fraction. |
-| `process_range` | Compare paired reported values at the same address, space, service and unit under one map identity and version. Values outside the closed baseline range differ. Exact fractions preserve scaled values. |
+| `new_peer` | A client address sent a request to a server and unit, and none in the baseline. |
+| `new_function_code` | A server and unit got a request with a function that nobody used in the baseline. |
+| `write_rate` | One bin has more write requests than the busiest baseline bin times `threshold`. |
+| `process_range` | A reported value lies outside the lowest and highest baseline value. |
 
-For each rule, list exclusions in order. Each is an object with one of
-`peer` (the observed endpoint ID), `function` (a number) or `interval`
-(a pair of Unix nanosecond strings). The first matching exclusion receives
-the count. Exclusions remove observations in either window and leave
-coverage unchanged.
+- The first three count every request, whatever its function, and whether the
+  server answered, rejected or ignored it. Writes include coils, mask writes and
+  the combined read and write.
+- `process_range` uses values from paired responses that a register map
+  interprets. Another map version or unit of measure starts a new comparison.
+- `scope.capture_point` is the name given at import. Different points, VLANs,
+  tunnels and interfaces are never mixed. Different files from one point are.
+- `baseline` and `held_out` are windows in Unix nanoseconds. They include
+  their start and exclude their end. Both consist of whole bins of `bin_ns`,
+  counted from Unix time zero.
+- `exclusions` leave out a `client` address, a `function` or an `interval`.
+  The result counts what each one removed from each window. The first match counts.
+- `minimum_coverage` is the share of baseline bins that must be covered for an
+  alert, such as `{"numerator":3,"denominator":4}`. Without it, all must be.
+
+## What counts as covered
+
+What was seen counts, however little of its bin was captured. What was not
+seen counts only where the bin is covered.
+
+A bin is covered when the captures of that point span all of it, and nothing
+the comparison depends on may be missing from it. A file spans the time from
+its first to its last packet, so a quiet minute inside a file is covered. These
+things uncover a bin:
+
+- lost or undecodable bytes in a Modbus connection of the same server, and for
+  `new_peer` also of the same client;
+- a frame cut before its connection could be named, or packets dropped by a live
+  recording, since they could be anyone's;
+- a connection that could not be evaluated;
+- for `process_range`, a response without its request or a register without a map;
+- for the two novelty rules, an excluded interval of the baseline.
+
+Lost bytes in other services do not matter. Neither does a Modbus connection
+without a recorded end. Each result lists its uncovered intervals and the reasons.
 
 ## Read a result
 
-Each result in the [run](../schemas/anomaly-run.v1.schema.json) states the
-feature key, rule, denominator, counts, uncovered intervals, exclusions,
-baseline statistic and comparison bin. The denominator counts covered
-baseline bins. A covered bin needs at least one timed packet in the same
-packet scope. A gap of unknown extent or a bin with no timed frame leaves
-coverage unknown. Measured gaps, inferred loss and reconstruction limits
-reduce coverage. Pairing limits affect only process values. Informational
-boundaries leave coverage unchanged. Provider loss remains unknown even
-for a covered bin.
+The [run](../schemas/anomaly-run.v1.schema.json) has one result per rule and key,
+with one outcome per bin of the held-out window:
 
-- A comparison bin without coverage or a zero denominator gives
-  `insufficient_data`. A range also needs comparable values.
-- Missing baseline bins give `partial_scope`. Rate and range rules can
-  accept a lower fraction using `minimum_coverage`, for example
-  `{"numerator":3,"denominator":4}`. At least three covered bins out
-  of four then suffice. Unknown-time observations are counted separately
-  and conservatively limit the affected comparison.
-- An unavailable map value gives `uninterpreted`. A new map version starts
-  a separate feature key.
-- Otherwise the threshold determines `alert` or `no_alert`. An alert's
-  evidence lists contributing comparison items with transaction row
-  identities, replay keys, wire references, pairing status, session links
-  and edge drill-down. The baseline statistics are frozen in the run.
+| Outcome | Meaning |
+| --- | --- |
+| `alert` | The condition is met and enough of the baseline is covered. |
+| `no_alert` | The bin is covered and the condition is not met. |
+| `partial_scope` | The condition is met but too little of the baseline is covered, or an observation without an exact time could change the answer. |
+| `insufficient_data` | The bin or the whole baseline is not covered, has no value to compare, or lies where two files overlap. |
+| `uninterpreted` | Readings exist, but none has a usable value. |
 
-## Repeat, compare and review
+An alert names the client, server, unit, function and values. It keeps up to 16
+transactions as links into the capture and the true count. Readings outside the
+range come first.
 
-Use `baseline-open` with `run` to read the stored digest-checked report.
-Pass two run digests as `old` and `new` to `baseline-diff`. The diff names
-changed inputs and matches alerts by rule ID, feature key and bin. Changes
-to the rule document, snapshot, producer or limits create separate runs.
+Read these lists before you trust a quiet result:
 
-For a [case](../cases/PACKAGES.md), use the contributing evidence's
-`link` with `open`. Match `flow` and `transaction` to select the displayed
-bundle. In a self-contained `case-export` selection, pass that bundle's
-`bundle_sha256`, the link and `baseline` containing the `run` and `alert`
-digests. Job and case bundle hashes can differ because the export pins
-differ. The case includes the frozen report, separate rule document and
-citation. Verification checks their integrity, snapshot binding and wire
-references for the selected transaction. Recomputing every baseline bin
-requires the original snapshot.
+- `captures`: the time each file covers, and the frames that belong to no connection.
+- `missing_files`: files that a capture chain declares and nobody imported, and
+  files without packet times.
+- `overlaps`: times that two files of one point both cover. A packet may be in both,
+  so `write_rate` does not judge these bins.
+- `not_evaluated`: Modbus connections that were not read, with times and a reason.
+- `skipped`: observations each rule could not use, by reason.
 
-`baseline-review` takes `manifest_sha256`, `alert` and a `label` chosen
-from `useful`, `benign`, `unknown` or `dismissed`. It creates a new case
-revision with a review note. The prior revision and the run stay unchanged.
-`baseline-evict` takes a run digest as `run`. It records
-`retained_pinned_by_case` while a case holds the result.
+## Import files so that coverage is right
 
-## Bounds and evidence
+- Import separate days as separate files, with the same `capture_point`.
+- Import rotated files as one [capture chain](../index/CHAIN.md). As separate files
+  they leave the time between the last packet of one and the first of the next
+  uncovered.
+- Do not merge captures with a pause between them. A merged file does not
+  show the pause and counts as continuous.
 
-The local runner allows up to eight snapshot inputs, 64 TCP replay
-candidates, 200 projected register items and 16 rules. It refuses incomplete
-pages. The defaults and maxima for `limits` are 256 `feature_keys`,
-4,096 `bins` summed across rule keys, 4 MiB `state_bytes` for canonical
-comparison bases, 256 `alerts`, 128 `evidence_links` per alert, 16 MiB
-`output_bytes` and 60,000 `time_ms`. The deadline is cooperative across
-native operations. A failure or cancellation before publication leaves
-no complete run. Already committed replay jobs may remain reusable.
+## Compare runs and keep findings
 
-On the labelled synthetic example and its normal control, each of the
-four rules produced one true positive, zero false positives and zero
-false negatives. Synthetic precision and recall were each 1/1 per rule.
-These tiny checks establish agreement with those fixture labels only.
-Representative review burden, deployed endpoints and cloud scheduling
-remain unmeasured.
+`baseline-open` returns a stored run by its digest. `baseline-diff` compares two,
+as above. Each change names the rule, key, bin and both outcomes. `removed` means the
+condition was checked again and not met. An alert that could not be checked
+again is `coverage_lost` or, if the bin or key is gone, `not_compared`.
+
+A [case](../cases/PACKAGES.md) can cite an alert. The desktop does this under
+**Review this alert in a case**. The case holds the run, its rules and the
+cited transaction. Checking the other bins again needs the original snapshot.
+
+`baseline-review` takes `manifest_sha256`, `alert` and a `label`: `useful`, `benign`,
+`unknown` or `dismissed`. It makes a new case revision and adds one line below the
+analyst's note. The run and the earlier revision do not change. A later
+`case-revise` with a `note` replaces the whole note, including these lines.
+`baseline-evict` deletes one run unless a case holds it.
+
+## Limits
+
+- Only Modbus/TCP on port 502 has a known client and server. Connections on other
+  ports that look like Modbus are listed in `not_evaluated`.
+- One connection must fit in one replay. A connection of 2,000 reads of one register did,
+  and one of 3,000 did not. With 125 registers per read, 60 reads did and 130 did not. A
+  larger one gives `replay_limit` and uncovers the time it spans. A client that polls
+  every second over one connection gets there within an hour.
+- One lost TCP segment leaves every response of that connection unpaired. Its
+  requests still count.
+- One run reads at most 128 MiB of new replay results, about 2,600 reads
+  of one register. The rest is listed as `replay_budget`. Run it again to continue.
+- A final segment that the capture lost, and that nothing after it reveals, is not detected.
+- Files at one point are compared by time. A wrong capture clock is not detected.
+- `limits` can lower the defaults: 1,024 `feature_keys`, 131,072 `bins` over all keys,
+  4 MiB `state_bytes`, 1,024 `alerts`, 16 `evidence_links`, 16 MiB `output_bytes` and
+  300,000 `time_ms`. A run that exceeds one, or is cancelled, stores nothing. Use wider
+  bins if a run over many registers exceeds `bins` or `output_bytes`.
+- The rules have been tried on synthetic captures only. How many alerts a real
+  network produces has not been measured.

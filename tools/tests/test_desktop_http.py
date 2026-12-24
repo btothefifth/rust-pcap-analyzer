@@ -30,6 +30,8 @@ from tools.research.adapters import container_normalize, execute
 from tools.research.bundle import verify
 from tools.research.contract import read_json
 from tools.tests import ROOT
+from tools.tests.captures import START, Plant
+from tools.tests.external import conn, json_log
 from tools.tests.native import require_binary
 
 # Only replace the binary launch prefix. Exercise the owned-process cap and the
@@ -110,11 +112,9 @@ class HttpTests(unittest.TestCase):
         return result
 
     def test_offline_questions_enforce_workspace_boundary(self):
-        from tools.desktop.investigation.topology_graph import endpoint_id
-
         endpoint = self.manager.investigation
         endpoint.bin_dir = require_binary(self).parent
-        for op in ("question", "question-preview"):
+        for op in ("question", "question-preview", "annotate", "endpoints"):
             path = "/api/workspace/" + op
             for kwargs in (
                 {"auth": False},
@@ -129,15 +129,18 @@ class HttpTests(unittest.TestCase):
             (self.captures / name).write_bytes((ROOT / "fixtures/semantics" / name).read_bytes())
         endpoint.call("import", dict(path=stem + ".pcap", capture_point="local"))
         pin = endpoint.call("refresh", dict(register_map=stem + ".map.json"))["snapshot"]
-        scope = dict(section=0, interface=0, link_interface=None, vlans=[], tunnel_path=[])
-        server = endpoint_id("local", scope, "192.0.2.2")
+        status, view = self.request("/api/workspace/endpoints", dict(snapshot=pin))
+        self.assertEqual(status, 200, view)
+        server = next(e["endpoint"] for e in view["endpoints"] if e["address"] == "192.0.2.2")
         label = dict(endpoint=server, name="pressure controller", aliases=[], roles=[])
-        pin = endpoint.service.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))[
-            "snapshot"
-        ]
+        status, named = self.request(
+            "/api/workspace/annotate", dict(snapshot=pin, labels=[label], assets=[])
+        )
+        self.assertEqual(status, 200, named)
+        pin = named["snapshot"]
         args = dict(
             snapshot=pin,
-            provider="fake",
+            provider="builtin",
             unit_id=1,
             shutdown_ns="1700000015000000000",
             question="Writes to the pressure controller before the shutdown",
@@ -187,6 +190,39 @@ class HttpTests(unittest.TestCase):
             report["rows"][0],
         )
 
+    def test_baseline_routes_need_authorization_and_return_the_local_run(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-history.exe" if os.name == "nt" else "pcap-history"
+        ).parent
+        path = "/api/workspace/baseline-"
+        for route in ("run", "open", "diff", "review"):
+            self.assertEqual(self.request(path + route, {}, auth=False)[0], 403)
+        for name in ("Host", "Origin"):
+            other = {name: "other.example"}
+            self.assertEqual(self.request(path + "run", {}, headers=other)[0], 403)
+        for file in (ROOT / "fixtures/semantics").glob("modbus_baseline*"):
+            (self.captures / file.name).write_bytes(file.read_bytes())
+        for day in ("day1", "day2"):
+            request = dict(path=f"modbus_baseline_{day}.pcap", capture_point="plant")
+            self.assertEqual(self.request("/api/workspace/import", request)[0], 200)
+        request = dict(register_map="modbus_baseline.map.json")
+        pin = self.request("/api/workspace/refresh", request)[1]["snapshot"]
+        request = dict(
+            snapshot=pin,
+            rules=read_json(self.captures / "modbus_baseline.rules.json"),
+            limits=dict(output_bytes=1 << 20),
+        )
+        status, run = self.request(path + "run", request)
+        self.assertEqual(status, 200, run)
+        self.assertEqual(sum("alert" in b for row in run["results"] for b in row["bins"]), 5)
+        self.assertEqual(run, self.manager.investigation.service.call("baseline-run", request))
+        self.assertEqual(self.request(path + "open", dict(run=run["run"])), (200, run))
+        status, diff = self.request(path + "diff", dict(old=run["run"], new=run["run"]))
+        self.assertEqual((status, diff["changes"]), (200, []))
+        request["rules"]["rules"][0]["bin_ns"] += 1
+        status, problem = self.request(path + "run", request)
+        self.assertEqual((status, problem["artifact"]), (400, "bin_alignment"))
+
     def test_topology_requires_local_authorization_and_matches_export(self):
         import shutil
 
@@ -233,6 +269,126 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(page["rows"]), 2)
         self.assertNotIn('"test"', json.dumps(page))
 
+    def test_sensor_comparison_is_listed_reopened_and_cited(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        url = "/api/workspace/"
+        for op in ("correlate-sensors", "sensor-correlation", "sensor-correlations"):
+            self.assertEqual(self.request(url + op, {}, auth=False)[0], 403)
+        inputs, clocks = [], []
+        for name, lost in (("A", ()), ("B", (1,))):
+            plant = Plant().connect("c")
+            for value, missing in ((7, ()), (8, lost), (9, ())):
+                plant.read("c", 100, value, lost=missing)
+            (self.captures / f"{name}.pcap").write_bytes(plant.pcap())
+            _, row = self.request(url + "import", dict(path=f"{name}.pcap", capture_point=name))
+            inputs.append(dict(input=row["input"], capture_point=name))
+            interval = dict(start_ns="0", end_ns=str(2 * START), offset_ns="0", uncertainty_ns="0")
+            clocks.append(
+                dict(
+                    schema="pcap-evidence.clock-model.v1",
+                    capture_point=name,
+                    reference="A",
+                    intervals=[dict(interval, basis="synthetic")],
+                )
+            )
+        pin = self.request(url + "refresh", {})[1]["snapshot"]
+        profile = dict(
+            schema="pcap-evidence.correlation-profile.v1",
+            inputs=[row["input"] for row in inputs],
+            reference="A",
+            basis="modbus_message",
+            window_ns="1000",
+            candidates=16,
+            scope_equivalences=[],
+        )
+        replies = {}
+
+        def send(operation, **args):
+            status, reply = self.request(url + operation, args)
+            self.assertEqual(status, 200, reply)
+            replies.setdefault(operation, []).append(reply)
+            return reply
+
+        result = send("correlate-sensors", snapshot=pin, profile=profile, clocks=clocks)
+        self.assertEqual(result["statuses"], {"candidate": 5, "partial_visibility": 1})
+        (group,) = result["groups"]
+        (member,) = group["members"]
+        link = dict(input=inputs[0]["input"], session=member["session"], snapshot=pin)
+        opened = send("open", snapshot=pin, link=link)
+        (bundle,) = (
+            row
+            for row in opened["bundles"]
+            if (row["flow"], row["transaction"]) == (member["flow"], member["transaction"])
+        )
+        citation = dict(version=result["version"], page=1, group=group["id"])
+        selection = dict(link=link, bundle_sha256=bundle["bundle_sha256"], correlation=citation)
+        export = dict(snapshot=pin, selections=[selection], include_raw_bytes=True)
+        self.assertTrue(send("case-export", **export)["file"].endswith(".zip"))
+        (saved,) = send("sensor-correlations", snapshot=pin)["correlations"]
+        reopened = send("sensor-correlation", version=saved["version"], page=1)
+        self.assertEqual(reopened, result)
+        # The panel must ask the same things of the same replies.
+        rendered = subprocess.run(
+            ["node", "desktop/web/sensors-dom.test.mjs", "workspace"],
+            cwd=ROOT,
+            input=json.dumps(dict(snapshot=pin, inputs=inputs, replies=replies)).encode(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(rendered.returncode, 0, rendered.stderr[-2000:])
+        sent = dict(json.loads(rendered.stderr))
+        self.assertEqual(sent["open"], dict(snapshot=pin, link=link))
+        self.assertEqual(sent["case-export"], export)
+        self.assertEqual(sent["sensor-correlation"], dict(version=result["version"]))
+
+    def test_saved_observations_and_evidence_links_stay_inside_the_workspace(self):
+        self.manager.investigation.bin_dir = require_binary(
+            self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
+        ).parent
+        url = "/api/workspace/"
+        operations = ("import-observations", "list-observations", "read-observations")
+        for operation in (*operations, "resolve-evidence-link", "evidence-export"):
+            for kwargs in (
+                {"auth": False},
+                {"headers": {"Host": "other.example"}},
+                {"headers": {"Origin": "https://other.example"}},
+            ):
+                self.assertEqual(self.request(url + operation, {}, **kwargs)[0], 403, operation)
+
+        def call(operation, **request):
+            status, result = self.request(url + operation, request)
+            self.assertEqual(status, 200, result)
+            return result
+
+        (self.captures / "plant.pcap").write_bytes(
+            Plant().connect("a", port=41000).read("a").pcap()
+        )
+        rows = [conn("C1", 41000, 0, "0.004", (3, 2)), {"uid": "C2"}]
+        (self.captures / "conn.log").write_bytes(json_log(rows))
+        call("import", path="plant.pcap", capture_point="tap")
+        request = dict(path="conn.log", system="zeek", capture_point="tap")
+        request["snapshot"] = pin = call("refresh")["snapshot"]
+        page = call("import-observations", **request)
+        self.assertEqual(page["counts"], dict(matched=1, not_comparable=1))
+        (saved,) = call("list-observations")["saved"]
+        reopened = call("read-observations", sha256=saved["sha256"], status="matched")
+        self.assertEqual(reopened["observations"], page["observations"][:1])
+        link = page["observations"][0]["candidates"][0]["link"]
+        opened = call("resolve-evidence-link", snapshot=pin, link=link)
+        self.assertEqual(len(opened["export"]["packets"]), 5)
+        for operation, wrong, error in (
+            ("resolve-evidence-link", dict(link, workspace="0" * 64), "identity_mismatch"),
+            ("resolve-evidence-link", "file:///etc/passwd", "invalid_request"),
+        ):
+            status, result = self.request(url + operation, dict(snapshot=pin, link=wrong))
+            self.assertEqual((status, result["error"]), (400, error))
+        status, result = self.request(url + "import-observations", request | {"path": "../x"})
+        self.assertEqual((status, result["error"]), (400, "path_outside_root"))
+
     def test_transaction_search_and_pinned_result_share_workspace_checks(self):
         self.manager.investigation.bin_dir = require_binary(
             self, "pcap-session.exe" if os.name == "nt" else "pcap-session"
@@ -261,6 +417,18 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(status, 200, analysis)
         self.assertEqual(analysis["digests"], "digests_consistent")
         self.assertIn(hit["value_reference"], json.dumps(analysis["bundles"]))
+        # The page opens the one exchange behind a row, without the rest of its session.
+        status, result = self.request(
+            search, dict(snapshot=pin, relation="exchanges", where={"operation": "read_write"})
+        )
+        self.assertEqual(status, 200, result)
+        (exchange,) = result["rows"]
+        status, one = self.request(
+            prefix + "open-job",
+            dict(snapshot=pin, key=exchange["analysis_key"], bundle_sha256=hit["bundle_sha256"]),
+        )
+        self.assertEqual(status, 200, one)
+        self.assertEqual([b["bundle_sha256"] for b in one["bundles"]], [exchange["bundle_sha256"]])
 
     def job(self, capture="test.pcap"):
         status, data = self.request(

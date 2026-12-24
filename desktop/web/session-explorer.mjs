@@ -59,7 +59,7 @@ function endpointLabel(ip, port) {
   return (ip.includes(':') ? '[' + ip + ']' : ip) + ':' + port;
 }
 
-function sessionWhen(ns) {
+export function sessionWhen(ns) {
   if (ns == null) return 'Time unknown';
   const n = BigInt(ns);
   const date = new Date(Number((n < 0n ? n - 999999n : n) / 1000000n));

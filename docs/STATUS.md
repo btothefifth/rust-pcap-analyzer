@@ -95,8 +95,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   extents. Verified live directory imports preserve interface counters per
   recording, separately from inferred loss.
 - **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
-  workspace can search read and write items with explicit coverage and open
-  the original evidence. External search parity is unverified.
+  workspace can search read and write items, or whole requests with their
+  outcome, with explicit coverage and open the original evidence. External
+  search parity is unverified.
 - **Local replay** ([jobs](product/replay-jobs.md)). Reuse a committed
   analysis when its inputs match and compare old and new interpretations
   against the same packet bytes.
@@ -142,11 +143,24 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   Extract verified records from one run or a declared rotation. Replay joins
   remapped interfaces and preserves original packet and field coordinates.
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
-  and [Zeek](product/ZEEK.md) data, [import observations](product/INTEROP.md),
-  compare [sensors](product/SENSORS.md) and [baselines](product/BASELINES.md),
-  or [ask a question](product/QUESTIONS.md) with a deterministic stub.
-  Python hosts can [supply callbacks](product/QUESTIONS.md#supply-your-own-question-adapter).
-  An LLM integration is deferred.
+  and [Zeek](product/ZEEK.md) data and [import observations](product/INTEROP.md).
+  Against the expected output of their own test suites, 695 of 730 Arkime
+  sessions and all 16 Zeek connections matched. Messages after lost or
+  malformed bytes still differ from Zeek. Neither tool was run.
+  [Baselines](product/BASELINES.md) compare two times at one capture point for
+  new clients, new functions, write bursts and values out of range, across
+  separate files or a rotation. They name uncovered time and connections that
+  were not read, such as those of more than about 2,000 small reads.
+  [Sensor comparison](product/SENSORS.md) matches packets, segments, Modbus
+  messages and sessions of up to eight capture points. It names the sensor
+  without a match and what limits that answer. Measured on synthetic captures up
+  to 40,000 packets or 10,000 polls for each sensor. Real clocks, address
+  translation and citing sessions without Modbus remain open.
+  In the desktop, [find register reads and writes](search/TRANSACTIONS.md#search-in-the-desktop)
+  by device, address, value, outcome and time, name devices, and
+  [list what was written before a shutdown](product/QUESTIONS.md). Fixed rules
+  write that answer. No model is included. Python hosts can
+  [supply their own](product/QUESTIONS.md#supply-your-own-question-adapter).
   The [offline demo and migration rehearsal](product/DEPLOYMENT.md) use
   synthetic workspaces. A [movable desktop](product/DEPLOYMENT.md#stage-a-movable-desktop)
   reproduced a replay from a fresh home directory. The [pilot kit](product/PILOT.md)
@@ -428,6 +442,23 @@ arithmetic assumes independent chains and needs a parallel measurement.
 
 ## Not done
 
+- Replaying one Modbus connection holds about 2,500 single-register
+  transactions. Evidence costs roughly 26 KB per transaction and 2.7 KB per
+  extra register, and one result is limited to 64 MiB. A larger connection is
+  reported as `replay_limit` and contributes no rows. Building evidence only
+  for the transactions a query selects would remove the limit.
+- The Investigator imports at most 16 MiB of captures and 64 files per
+  rotation. `pcap-index`, `pcap-search` and the packet inspector take far
+  larger files, but transaction search, timelines, baselines and cases work
+  only inside the Investigator.
+- One lost TCP segment leaves every Modbus transaction of that connection
+  unpaired (`transport_discontinuity`), including those before the loss. Write
+  values and addresses survive. Read values lose their addresses and mapped
+  readings, and responses cannot be tied to requests.
+- A Modbus client that reuses a transaction identifier within one connection
+  gets no pairs for it (`identifier_reuse`), even when each response arrived
+  before the next request. A client that always sends the same identifier has
+  no paired transactions at all.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with
@@ -464,12 +495,14 @@ arithmetic assumes independent chains and needs a parallel measurement.
 Run `python3 -B -m scripts.bench_replay --bin target/debug --scratch PATH --runs 3`
 with an empty scratch directory and default debug binaries. The report
 records source hashes, session and build identities, limits and raw trials.
-These small synthetic runs used Linux 7.0.0-44-generic, Python 3.14.4,
+These small synthetic runs used Linux 7.0.0-48-generic, Python 3.14.4,
 an AMD Ryzen AI Max+ PRO 495 with 32 logical CPUs and 67 GB of RAM.
 
 Each cell gives cold / warm results. For each session, three cold runs
 started without the result and three warm runs reused it. The OS page
-cache stayed enabled. Each run used a fresh interpreter. Latency covers the
+cache stayed enabled. Each run used a fresh interpreter without cached
+bytecode, so it includes about 14 ms to compile modules on first use. A
+second warm request in one process took about 4 ms. Latency covers the
 workspace request. Read counts measure logical bytes from Linux rchar,
 including waited children, pipes and executable hashing. Physical disk
 traffic was not measured. RSS gives the larger of the interpreter and
@@ -478,10 +511,10 @@ the call, including inputs and workspace, excluding temporary peaks.
 
 | Fixture | Frames | Median ms | Median bytes read | Cache hits | Peak RSS KiB | Max retained bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| modbus | 10 | 50.651 / 4.18 | 49335251 / 131134 | 0 / 3 | 26996 / 27300 | 153290 / 153290 |
-| dnp3 | 9 | 61.917 / 4.144 | 49710283 / 265581 | 0 / 3 | 27800 / 27180 | 287576 / 287576 |
-| boundary | 7 | 53.26 / 4.77 | 49386376 / 162711 | 0 / 3 | 27332 / 27288 | 175049 / 175049 |
-| long | 15 | 79.295 / 4.376 | 50148931 / 483395 | 0 / 3 | 28804 / 26952 | 493599 / 493599 |
-| bench-modbus-1 | 9 | 45.675 / 2.333 | 49219018 / 106842 | 0 / 3 | 27316 / 27216 | 107026 / 107026 |
-| bench-modbus-4 | 18 | 68.865 / 2.196 | 49873419 / 372993 | 0 / 3 | 28700 / 26752 | 374679 / 374679 |
-| bench-modbus-16 | 54 | 174.209 / 3.197 | 53221512 / 1802389 | 0 / 3 | 38432 / 27196 | 1810098 / 1810098 |
+| modbus | 10 | 67.525 / 18.332 | 52657084 / 264708 | 0 / 3 | 30864 / 30352 | 154055 / 154055 |
+| dnp3 | 9 | 77.225 / 19.325 | 53032252 / 399155 | 0 / 3 | 32104 / 30196 | 288341 / 288341 |
+| boundary | 7 | 70.458 / 21.311 | 52702055 / 292462 | 0 / 3 | 30620 / 29772 | 172071 / 172071 |
+| long | 15 | 90.447 / 18.678 | 53353710 / 557990 | 0 / 3 | 33448 / 30356 | 435385 / 435385 |
+| bench-modbus-1 | 9 | 59.791 / 16.711 | 52543363 / 240416 | 0 / 3 | 30136 / 30056 | 107631 / 107631 |
+| bench-modbus-4 | 18 | 78.406 / 16.66 | 53149122 / 482822 | 0 / 3 | 32676 / 30292 | 351539 / 351539 |
+| bench-modbus-16 | 54 | 149.518 / 17.069 | 55575629 / 1453727 | 0 / 3 | 43812 / 29900 | 1328468 / 1328468 |

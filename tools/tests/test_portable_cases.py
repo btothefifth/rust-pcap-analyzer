@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import archive, case_operations, case_reader, casefile
+from tools.desktop.investigation import archive, case_reader, casefile, integrity
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
@@ -186,15 +186,19 @@ class Cases(unittest.TestCase):
         self.assertEqual(call("refresh", {})["snapshot"], self.snapshot)
         case = call("case-export", self.request)
         user = call("pin", dict(snapshot=self.snapshot))
-        key = digest(dict(store="local", key="modbus.pcap", version="v2"))
         for record in (user, case):
-            with self.assertRaises(Problem) as issue:
-                case_operations.remove_source(service.repo, key)
-            self.assertEqual(issue.exception.code, "pinned_by_case")
             self.assertEqual(
                 call("release", dict(pin=record["pin"]))["outcome"], "released_by_policy"
             )
-        self.assertEqual(case_operations.remove_source(service.repo, key), 1)
+        key = digest(dict(store="local", key="modbus.pcap", version="v2"))
+        state = service.repo.load()
+        (path,) = (
+            path
+            for data in integrity.datasets(service.repo, state)
+            for item, path in integrity.objects(data)
+            if digest(item["object"]) == key
+        )
+        path.unlink()
         for path in (service.repo.path / "work").glob("*/catalog"):
             shutil.rmtree(path)
         verified = call(

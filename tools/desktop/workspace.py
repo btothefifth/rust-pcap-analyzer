@@ -2,29 +2,36 @@
 
 import argparse
 import errno
-import os
 import sys
 import threading
 from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 
-from tools.research.contract import decode_json
-
 from .investigation import case_operations, drilldown, replay, repository, snapshots, views
 from .investigation.common import (
     MAX_BYTES,
     MAX_DOC,
+    MAX_RESULT,
     MIB,
+    RESULT_PEAK,
     Native,
     Problem,
     canonical,
     check_cancel,
     digest,
+    parse,
 )
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
-from .storage import StorageDenied, WorkspaceBudget, census
+from .storage import (
+    StorageDenied,
+    WorkspaceBudget,
+    WorkspaceBusy,
+    census,
+    interruptible,
+    ownership,
+)
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
 IMPORT_PEAK = 8 * MAX_BYTES
@@ -115,6 +122,7 @@ class Workspace:
                 "open-job",
                 "job-status",
                 "annotations",
+                "endpoints",
                 "verify-job",
                 "case-verify",
                 "replay",
@@ -205,6 +213,15 @@ class Workspace:
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
+        from .investigation import discard
+
+        if op in discard.OPERATIONS:
+            if self.shared is not None:
+                # The shared state names every snapshot its readers may still open.
+                raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
+            with self.reserve(2 * MAX_DOC):
+                repo.prepare()
+                return discard.operate(self, op, request)
         if op in (
             "baseline-run",
             "baseline-open",
@@ -212,13 +229,19 @@ class Workspace:
             "baseline-evict",
             "baseline-review",
         ):
-            from .investigation import baseline
+            from .investigation import baseline, semantic_search
 
-            with self.reserve(case_operations.PEAK):
+            # A run replays connections like a search does, then publishes its report.
+            peak = case_operations.PEAK
+            if op == "baseline-run":
+                peak = semantic_search.peak({}) + MAX_DOC
+            with self.reserve(peak):
                 repo.prepare()
                 return baseline.operate(self, op, request)
         if op in (
             "import-observations",
+            "list-observations",
+            "read-observations",
             "resolve-evidence-link",
             "evidence-export",
             "read-evidence-export",
@@ -231,10 +254,15 @@ class Workspace:
         if op in ("question", "question-preview"):
             from .investigation import question
 
-            with self.reserve(13 * MAX_BYTES):
+            with self.reserve(MAX_RESULT + RESULT_PEAK):
                 repo.prepare()
                 return question.operate(self, op, request)
-        if op in ("correlate-sensors", "sensor-correlation", "delete-sensor-correlation"):
+        if op in (
+            "correlate-sensors",
+            "sensor-correlation",
+            "sensor-correlations",
+            "delete-sensor-correlation",
+        ):
             from .investigation import sensors
 
             with self.reserve(6 * MAX_BYTES):
@@ -243,7 +271,8 @@ class Workspace:
         if op in ("timeline", "timeline-page", "timeline-point", "timeline-case"):
             from .investigation import timeline_service
 
-            with self.reserve(case_operations.PEAK if op == "timeline-case" else 13 * MAX_BYTES):
+            peak = case_operations.PEAK if op == "timeline-case" else MAX_RESULT + RESULT_PEAK
+            with self.reserve(peak):
                 repo.prepare()
                 return timeline_service.operate(self, op, request)
 
@@ -266,11 +295,11 @@ class Workspace:
         if op == "search-transactions":
             from .investigation import semantic_search
 
-            with self.reserve(13 * MAX_BYTES):
+            with self.reserve(semantic_search.peak(request)):
                 repo.prepare()
                 return semantic_search.search(self, request)
         if op in replay.OPERATIONS:
-            with self.reserve(5 * MAX_BYTES):
+            with self.reserve(RESULT_PEAK):
                 repo.prepare()
                 if self.replays is None:
                     self.replays = replay.Replay(self)
@@ -332,17 +361,29 @@ class Workspace:
             )
 
 
+def _request(text):
+    """One command line argument holds about 128 KiB, less than a saved answer needs."""
+    if text == "-":
+        return sys.stdin.buffer.read(REQUEST_LIMIT + 1)
+    if text.startswith("@"):
+        with open(text[1:], "rb") as stream:
+            return stream.read(REQUEST_LIMIT + 1)
+    return text.encode()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("workspace", "capture-root", "bin-dir"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--disk-bytes", type=int, default=1 << 30)
     parser.add_argument("operation")
-    parser.add_argument("request", nargs="?", default="{}")
+    parser.add_argument(
+        "request", nargs="?", default="{}", help="JSON, @FILE to read a file, or - for stdin"
+    )
     parser.add_argument("--profile", type=Path)
     options = parser.parse_args()
     try:
-        request = decode_json(options.request.encode(), REQUEST_LIMIT)
+        request = parse(_request(options.request), REQUEST_LIMIT)
         from .providers import load
 
         bindings = load(options.profile)
@@ -354,20 +395,15 @@ def main():
             max_bytes=options.disk_bytes,
             **bindings,
         )
-        owner = workspace.budget.root / ".owner.lock"
-        with owner.open("x") as marker:
-            try:
-                marker.write(str(os.getpid()))
-                marker.flush()
-                result = workspace.call(options.operation, request)
-            finally:
-                owner.unlink()
+        interruptible()
+        with ownership(workspace.budget.root):
+            result = workspace.call(options.operation, request)
         sys.stdout.buffer.write(canonical(result) + b"\n")
         return 0
     except Problem as error:
         failure = error
-    except FileExistsError:
-        failure = Problem("workspace_busy", "workspace", "close_owner")
+    except WorkspaceBusy as busy:
+        failure = Problem("workspace_busy", "workspace", "close_owner", detail=str(busy))
     except (OSError, ValueError):
         failure = Problem("invalid_request", "workspace", "check_request")
     sys.stderr.buffer.write(canonical(failure.as_dict()) + b"\n")

@@ -8,10 +8,8 @@ import json
 import re
 from io import BytesIO
 
-from tools.research.contract import decode_json
-
 from . import snapshots
-from .common import MAX_DOC, Problem, canonical, checked, confined, digest
+from .common import MAX_DOC, Problem, canonical, checked, confined, digest, parse
 from .ingest import SEARCH_FLAGS
 
 MAX_ROWS = 16384
@@ -179,7 +177,7 @@ def _read_rows(record, member, name, schema):
         raise Problem("identity_mismatch", relative, "restore_dependency")
     for raw in BytesIO(data):
         try:
-            row = json.loads(raw) if expected is not None else decode_json(raw, MAX_DOC)
+            row = json.loads(raw) if expected is not None else parse(raw, MAX_DOC)
         except (ValueError, RecursionError) as error:
             raise Problem("invalid_index", name, "restore_dependency") from error
         if not isinstance(row, dict) or row.get("schema") != schema:

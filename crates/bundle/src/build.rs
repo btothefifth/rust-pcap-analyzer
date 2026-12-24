@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     observed::{Input, Layer, Range},
+    scope,
     source::{Metadata, Packet, Ranges},
 };
 use pcap_evidence::{
@@ -74,10 +75,27 @@ fn replay_with(
 }
 
 #[derive(Default)]
-struct Edges {
+pub(super) struct Edges {
     reasons: Vec<String>,
     // Start of an unframed tail and its limiting boundary in each direction.
     tails: [Option<(i64, &'static str)>; 2],
+}
+impl Edges {
+    pub(super) fn tail(&self, r: &Range) -> Option<&'static str> {
+        self.tails[r.direction]
+            .filter(|&(start, _)| r.offset >= start)
+            .map(|(_, cause)| cause)
+    }
+}
+
+/// What every candidate of one flow shares.
+#[derive(Clone, Copy)]
+struct Stream<'a> {
+    layer: &'a Layer,
+    flow: &'a FlowResult,
+    protocol: &'a str,
+    edges: &'a Edges,
+    whole: Digest,
 }
 
 struct Context<'a> {
@@ -154,13 +172,7 @@ fn build(
         else {
             continue;
         };
-        let mut book = Book {
-            packets: &packets,
-            refs: BTreeMap::new(),
-            locations: BTreeMap::new(),
-            used: BTreeSet::new(),
-            profile: hash(b"snapshot-default-v1"),
-        };
+        let mut book = Book::new(&packets, (MAX_FLOW_RANGES, "flow_ranges"));
         let mut layer = Layer::new();
         let data = raw.remove(&flow.id).unwrap_or_default();
         for dir in 0..2 {
@@ -170,29 +182,36 @@ fn build(
         if layer.ranges.is_empty() {
             continue;
         }
-        let observed = book.refs.clone();
         let edges = ctx.boundaries(flow);
-        for ordinal in 0..group.map_or(1, Vec::len) {
-            let candidate = group.map(|g| g[ordinal]);
+        let group = group.map_or(&[][..], Vec::as_slice);
+        let scopes = scope::assign(&a, &layer, group, &edges)?;
+        let whole = scope::digest(&layer.ranges);
+        for (ordinal, scope) in scopes.iter().enumerate() {
+            let candidate = group.get(ordinal).copied();
+            let mut own = Book::new(&packets, (4096, "references_per_request"));
+            for id in scope.iter().flat_map(|&i| &layer.ranges[i].witnesses) {
+                own.adopt(&book, id)?;
+            }
             let bundle = ctx.bundle(
-                &mut book,
-                &layer,
-                flow,
-                protocol,
-                &edges,
+                &mut own,
+                Stream {
+                    layer: &layer,
+                    flow,
+                    protocol,
+                    edges: &edges,
+                    whole,
+                },
+                scope,
                 (ordinal, candidate),
             )?;
             let size = bundle
                 .document
-                .encode_bounded(remaining)
-                .map_err(|_| Error::limit("rendered_output_bytes"))?
-                .len();
+                .encoded_len_bounded(remaining)
+                .map_err(|_| Error::limit("rendered_output_bytes"))?;
             remaining = remaining
                 .checked_sub(size + 1)
                 .ok_or_else(|| Error::limit("rendered_output_bytes"))?;
             bundles.push(bundle);
-            book.refs.clone_from(&observed);
-            book.locations.retain(|id, _| observed.contains_key(id));
         }
     }
     Ok(bundles)
@@ -322,12 +341,21 @@ impl Context<'_> {
     fn bundle(
         &self,
         book: &mut Book<'_>,
-        layer: &Layer,
-        flow: &FlowResult,
-        protocol: &str,
-        edges: &Edges,
+        stream: Stream<'_>,
+        scope: &[usize],
         (ordinal, t): (usize, Option<&Transaction>),
     ) -> Result<Bundle> {
+        let Stream {
+            layer,
+            flow,
+            protocol,
+            edges,
+            whole,
+        } = stream;
+        let ranges = scope
+            .iter()
+            .map(|&i| &layer.ranges[i])
+            .collect::<Vec<&Range>>();
         let mut groups = vec![];
         let mut fields = if let Some(t) = t {
             fields::collect(self.analysis, t, book, layer, &mut groups)?
@@ -348,16 +376,16 @@ impl Context<'_> {
         let reason = verdict.map_or("no_framed_message", Verdict::reason);
         let mut undecoded = vec![];
         let mut inputs = vec![];
-        for (i, r) in layer.ranges.iter().enumerate() {
+        for (i, r) in ranges.iter().enumerate() {
             inputs.extend_from_slice(&r.witnesses);
             let why = match r.status {
                 "missing" => "missing_capture_bytes",
                 "conflicting" => "conflicting_capture_bytes",
                 "truncated" => "truncated_capture_record",
-                _ => match edges.tails[r.direction] {
-                    Some((start, cause)) if r.offset >= start => cause,
-                    _ if t.is_none() => "no_framed_message",
-                    _ => continue,
+                _ => match edges.tail(r) {
+                    Some(cause) => cause,
+                    None if t.is_none() => "no_framed_message",
+                    None => continue,
                 },
             };
             let mut params = BTreeMap::from([
@@ -376,7 +404,7 @@ impl Context<'_> {
             let evidence = if r.status == "missing" {
                 [i.wrapping_sub(1), i + 1]
                     .into_iter()
-                    .filter_map(|index| layer.ranges.get(index))
+                    .filter_map(|index| ranges.get(index))
                     .filter(|other| other.direction == r.direction)
                     .flat_map(|other| other.witnesses.iter().copied())
                     .collect()
@@ -399,6 +427,8 @@ impl Context<'_> {
             ("candidate".into(), ordinal.to_string()),
             ("basis".into(), reason.into()),
             ("capture_sha256".into(), name(&self.analysis.capture_sha256)),
+            ("flow_ranges".into(), layer.ranges.len().to_string()),
+            ("flow_ranges_sha256".into(), name(&whole)),
         ]);
         if let Some(r) = self.replay {
             params.insert("manifest".into(), r.manifest.clone());
@@ -485,10 +515,7 @@ impl Context<'_> {
             ("protocol", protocol.into()),
             ("flow", J::int(flow.id)),
             ("transaction", J::int(ordinal)),
-            (
-                "observations",
-                J::array(layer.ranges.iter().map(Range::json)),
-            ),
+            ("observations", J::array(ranges.iter().map(|r| r.json()))),
             ("fields", J::array(fields.iter().map(Field::json))),
             ("undecoded", J::array(undecoded)),
             (

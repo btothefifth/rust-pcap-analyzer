@@ -318,6 +318,7 @@
   "pcap-evidence.modbus-alternatives.v2": [
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.modbus-exchange.v1": [],
   "pcap-evidence.packet-retrieval-plan.v1": [],
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.process-timeline.v1": [],
@@ -333,10 +334,12 @@
   "pcap-evidence.retention-release.v1": [],
   "pcap-evidence.search-coverage.v1": [],
   "pcap-evidence.search-result.v1": [
+    "pcap-evidence.modbus-exchange.v1",
     "pcap-evidence.search-coverage.v1",
     "pcap-evidence.transaction-row.v1"
   ],
   "pcap-evidence.search-result.v2": [
+    "pcap-evidence.modbus-exchange.v1",
     "pcap-evidence.search-coverage.v1",
     "pcap-evidence.transaction-row.v1"
   ],
@@ -345,7 +348,6 @@
     "pcap-evidence.clock-model.v1",
     "pcap-evidence.correlation-profile.v1"
   ],
-  "pcap-evidence.sensor-map.v1": [],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
   "pcap-evidence.session-record.v1": [],
@@ -363,7 +365,5 @@
   "pcap-evidence.transaction-row.v1": [],
   "pcap-evidence.unassigned-frame.v1": [],
   "pcap-evidence.workspace-manifest.v1": [],
-  "pcap-evidence.zeek-comparison.v1": [],
-  "pcap-evidence.zeek-contract.v1": [],
-  "pcap-evidence.zeek-projection.v1": []
+  "pcap-evidence.zeek-comparison.v1": []
 }

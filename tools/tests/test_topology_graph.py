@@ -27,7 +27,7 @@ class NativeGraph(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         engine = binary("pcap-history")
         self.workspace = Workspace(
-            self.root / "workspace", fixture.ROOT, engine.parent, max_bytes=224 << 20
+            self.root / "workspace", fixture.ROOT, engine.parent, max_bytes=320 << 20
         )
         self.call = self.workspace.call
         self.call("init", {})
@@ -78,7 +78,7 @@ class NativeGraph(unittest.TestCase):
         self.assertEqual(view["snapshot"], self.pin)
         self.assertEqual({e["revision"] for e in self.snapshot["inputs"]}, {"1"})
         nodes = {n["id"]: n for n in view["nodes"]}
-        self.assertEqual(set(nodes), graph.endpoint_ids(self.inputs))
+        self.assertEqual(set(nodes), set(graph.endpoints(self.inputs)))
         self.assertEqual(
             {
                 (n["capture_point"], tuple(n["scope"]["vlans"]))

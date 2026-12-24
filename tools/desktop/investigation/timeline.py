@@ -61,7 +61,7 @@ def _validate(selector, filters, width, limits, inputs):
             "server",
         )
     if "space" in selector:
-        _require(selector["space"] in ("input_register", "holding_register"), "space")
+        _require(selector["space"] in ("input_register", "holding_register", "coil"), "space")
     for key, maximum in (("address", 65535), ("unit_id", 255)):
         if key in selector:
             _require(type(selector[key]) is int and 0 <= selector[key] <= maximum, key)

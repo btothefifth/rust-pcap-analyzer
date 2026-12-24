@@ -1,0 +1,189 @@
+{
+ "data": [
+  {
+   "id": "3@231114-aaaa",
+   "node": "sensor",
+   "firstPacket": 1700000000000,
+   "lastPacket": 1700000000012,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41000,
+    "packets": 5,
+    "bytes": 270
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 3,
+    "bytes": 162
+   },
+   "network": {
+    "packets": 8,
+    "bytes": 432
+   },
+   "rootId": "3@231114-aaaa"
+  },
+  {
+   "id": "3@231114-bbbb",
+   "node": "sensor",
+   "firstPacket": 1700000000000,
+   "lastPacket": 1700000000018,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41000,
+    "packets": 1,
+    "bytes": 54
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 1,
+    "bytes": 54
+   },
+   "network": {
+    "packets": 2,
+    "bytes": 108
+   },
+   "rootId": "3@231114-aaaa"
+  },
+  {
+   "id": "3@231114-cccc",
+   "node": "sensor",
+   "firstPacket": 1700000000001,
+   "lastPacket": 1700000000011,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41000,
+    "packets": 2,
+    "bytes": 108
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 1,
+    "bytes": 54
+   },
+   "network": {
+    "packets": 3,
+    "bytes": 162,
+    "vlan": {
+     "id": [
+      42
+     ],
+     "id-cnt": 1
+    }
+   }
+  },
+  {
+   "id": "3@231114-dddd",
+   "node": "sensor",
+   "firstPacket": 1700000000002,
+   "lastPacket": 1700000000014,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41001,
+    "packets": 3,
+    "bytes": 162
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 2,
+    "bytes": 108
+   },
+   "network": {
+    "packets": 5,
+    "bytes": 270
+   },
+   "modbus": {
+    "unitid": 1,
+    "protocolid": 0,
+    "funccode": [
+     3
+    ],
+    "funccodeCnt": 1,
+    "transactionid": [
+     42
+    ],
+    "transactionidCnt": 1
+   }
+  },
+  {
+   "id": "3@231114-eeee",
+   "node": "sensor",
+   "firstPacket": 1700000000004,
+   "lastPacket": 1700000000010,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41009,
+    "packets": 3,
+    "bytes": 162
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 2,
+    "bytes": 108
+   },
+   "network": {
+    "packets": 5,
+    "bytes": 270
+   }
+  },
+  {
+   "id": "3@231114-ffff",
+   "node": "sensor",
+   "firstPacket": 1700000000010,
+   "lastPacket": 1700000000010,
+   "ipProtocol": 17,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41000,
+    "packets": 1,
+    "bytes": 54
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 0,
+    "bytes": 0
+   },
+   "network": {
+    "packets": 1,
+    "bytes": 54
+   }
+  },
+  {
+   "id": "3@231114-gggg",
+   "node": "sensor",
+   "firstPacket": 1700000001019,
+   "lastPacket": 1700000001021,
+   "ipProtocol": 6,
+   "source": {
+    "ip": "192.0.2.1",
+    "port": 41000,
+    "packets": 3,
+    "bytes": 162
+   },
+   "destination": {
+    "ip": "192.0.2.2",
+    "port": 502,
+    "packets": 1,
+    "bytes": 54
+   },
+   "network": {
+    "packets": 4,
+    "bytes": 216
+   }
+  }
+ ],
+ "map": {},
+ "graph": {},
+ "recordsTotal": 7,
+ "recordsFiltered": 7
+}

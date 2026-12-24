@@ -1,0 +1,206 @@
+"""Small Modbus captures built in memory, for tests which need a particular history.
+
+The bytes come from scripts/fixture_builder.py and never from the analyzer. Times are Unix
+nanoseconds; every packet moves the clock on by one millisecond.
+"""
+
+import shutil
+import struct
+import tempfile
+from ipaddress import ip_address
+from pathlib import Path
+
+from scripts import fixture_builder as build
+from tools.desktop.investigation.common import canonical
+from tools.desktop.workspace import Workspace
+from tools.tests.native import binary
+
+SECOND = 10**9
+START = 1_700_000_000 * SECOND
+CLIENT = "192.0.2.1"
+SERVER = "192.0.2.2"
+SYN, SYN_ACK, ACK, DATA, FIN = 2, 18, 16, 24, 17
+SNAPLEN = 65535
+
+
+class Plant:
+    """One capture. Side 0 of a connection is the client and side 1 is the server."""
+
+    def __init__(self, *, vlans=(), start=START):
+        self.vlans = tuple(vlans)
+        self.now = start
+        self.records = []
+        self.connections = {}
+        self.transactions = 0
+
+    def at(self, seconds):
+        self.now = START + round(seconds * SECOND)
+        return self
+
+    def frame(self, raw, *, snap=SNAPLEN):
+        """Record one link-layer frame, keeping its first `snap` bytes."""
+        self.records.append((self.now, raw[:snap], len(raw)))
+        self.now += 1_000_000
+
+    def connect(
+        self,
+        name,
+        client=CLIENT,
+        server=SERVER,
+        *,
+        port=None,
+        service=502,
+        handshake=True,
+        sequence=(1000, 5000),
+    ):
+        port = port or 42000 + len(self.connections)
+        self.connections[name] = dict(
+            ends=((client, port), (server, service)), sequence=list(sequence)
+        )
+        if handshake:
+            self.send(name, 0, flags=SYN)
+            self.send(name, 1, flags=SYN_ACK)
+            self.send(name, 0, flags=ACK)
+        return self
+
+    def send(self, name, side, data=b"", *, flags=DATA, lost=False, repeat=False, snap=SNAPLEN):
+        """One TCP segment. `lost` advances the stream without recording the packet."""
+        state = self.connections[name]
+        (source, sport), (target, dport) = state["ends"][side], state["ends"][1 - side]
+        sequence = state["sequence"]
+        first = sequence[side] - (len(data) if repeat else 0)
+        if not repeat:
+            sequence[side] += len(data) + int(bool(flags & 3))
+        if lost:
+            self.now += 1_000_000
+            return
+        source, target = ip_address(source), ip_address(target)
+        acknowledged = sequence[1 - side] if flags & ACK else 0
+        segment = build.tcp(
+            data,
+            source.packed,
+            target.packed,
+            sport,
+            dport,
+            first,
+            acknowledged,
+            flags,
+            window=8192,
+        )
+        if source.version == 4:
+            kind = build.ETHERTYPE_IPV4
+            packet = build.ipv4(segment, build.PROTOCOL_TCP, source.packed, target.packed)
+        else:
+            kind = 0x86DD
+            packet = struct.pack("!IHBB", 6 << 28, len(segment), build.PROTOCOL_TCP, 64)
+            packet += source.packed + target.packed + segment
+        for tag in reversed(self.vlans):
+            packet = struct.pack("!HH", tag, kind) + packet
+            kind = 0x8100
+        self.frame(build.ethernet(packet, kind), snap=snap)
+
+    def exchange(self, name, request, response, *, unit=1, tid=None, lost=()):
+        """A request and its response as hexadecimal PDUs. None leaves one out altogether."""
+        self.transactions += 1
+        tid = self.transactions if tid is None else tid
+        for side, pdu in enumerate((request, response)):
+            if pdu is not None:
+                adu = build.modbus_adu(bytes.fromhex(pdu), tid, unit)
+                self.send(name, side, adu, lost=side in lost)
+        return self
+
+    def read(self, name, address=100, *values, function=3, **options):
+        words = values or (0,)
+        body = "".join(f"{value:04x}" for value in words)
+        return self.exchange(
+            name,
+            f"{function:02x}{address:04x}{len(words):04x}",
+            f"{function:02x}{2 * len(words):02x}{body}",
+            **options,
+        )
+
+    def write(self, name, address=100, *values, **options):
+        """Function 6 for one register, function 16 for several."""
+        if len(values) == 1:
+            pdu = f"06{address:04x}{values[0]:04x}"
+            return self.exchange(name, pdu, pdu, **options)
+        head = f"10{address:04x}{len(values):04x}"
+        body = "".join(f"{value:04x}" for value in values)
+        return self.exchange(name, f"{head}{2 * len(values):02x}{body}", head, **options)
+
+    def close(self, name):
+        for side in (0, 1):
+            self.send(name, side, flags=FIN)
+        self.send(name, 0, flags=ACK)
+        return self
+
+    def pcap(self):
+        """A classic capture with nanosecond times."""
+        out = bytearray(struct.pack("<IHHIIII", 0xA1B23C4D, 2, 4, 0, 0, SNAPLEN, 1))
+        for time, raw, size in self.records:
+            out += struct.pack("<IIII", time // SECOND, time % SECOND, len(raw), size) + raw
+        return bytes(out)
+
+
+def register(name, address, unit="psi", denominator=100):
+    return dict(
+        name=name,
+        address=address,
+        type="u16",
+        word_order=["0"],
+        swap_bytes_in_word=False,
+        scale_numerator="1",
+        scale_denominator=str(denominator),
+        offset_numerator="0",
+        offset_denominator="1",
+        unit=unit,
+    )
+
+
+def register_map(*holding, server=SERVER, unit=1, identifier="pump", version="1"):
+    """A map which applies at every time and at every capture point."""
+    return dict(
+        schema="pcap-evidence.register-model.v2",
+        maps=[
+            dict(
+                identifier=identifier,
+                version=version,
+                server=dict(address=server, port=502),
+                unit_id=unit,
+                scope=dict(capture_point="*", interface="*", vlans="*", tunnel_path="*"),
+                validity="all_time",
+                holding=list(holding) or [register("setpoint", 100)],
+                input=[],
+            )
+        ],
+    )
+
+
+class Site:
+    """A workspace over captures, removed when the test ends."""
+
+    def __init__(self, test, captures, *, model=None, max_bytes=512 << 20):
+        """`captures` holds a Plant, or raw bytes, by (file name, capture point).
+
+        Without any, the test imports and refreshes for itself.
+        """
+        self.root = Path(tempfile.mkdtemp())
+        test.addCleanup(shutil.rmtree, self.root)
+        self.sources = self.root / "captures"
+        self.sources.mkdir()
+        self.workspace = Workspace(
+            self.root / "workspace", self.sources, binary().parent, max_bytes=max_bytes
+        )
+        self.call = self.workspace.call
+        for (name, point), capture in captures.items():
+            raw = capture.pcap() if isinstance(capture, Plant) else capture
+            (self.sources / name).write_bytes(raw)
+            self.call("import", dict(path=name, capture_point=point))
+        options = {}
+        if model is not None:
+            (self.sources / "map.json").write_bytes(canonical(model))
+            options = dict(register_map="map.json")
+        self.pin = self.call("refresh", options)["snapshot"] if captures else None
+
+    def search(self, mode="complete", **request):
+        return self.call("search-transactions", dict(dict(snapshot=self.pin, mode=mode), **request))

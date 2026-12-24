@@ -23,10 +23,13 @@ OPERATIONS = frozenset(
         "question-preview",
         "correlate-sensors",
         "sensor-correlation",
+        "sensor-correlations",
         "baseline-run",
         "baseline-review",
         "case-export",
         "import-observations",
+        "list-observations",
+        "read-observations",
         "evidence-export",
         "baseline-open",
         "baseline-diff",
@@ -38,6 +41,8 @@ OPERATIONS = frozenset(
         "timeline-page",
         "timeline-point",
         "annotations",
+        "annotate",
+        "endpoints",
         "quality-diff",
         "search-transactions",
         "search-sessions",
@@ -75,31 +80,28 @@ class Endpoint:
     def call(self, operation, request):
         if operation not in OPERATIONS:
             raise Problem("invalid_operation", "request", "check_request")
-        if operation in (
-            "import-observations",
-            "correlate-sensors",
-            "baseline-run",
-            "evidence-export",
-        ):
-            # Leave space for the import receipt’s path and digest before publication.
-            bound = HTTP_BYTES - (1024 if operation == "import-observations" else 0)
+        if operation in ("baseline-run", "evidence-export"):
+            bound = HTTP_BYTES
             limits = request.get("limits", {})
             if not isinstance(limits, dict) or type(limits.get("output_bytes", bound)) is not int:
                 raise Problem("invalid_request", "limits", "check_request")
             output = min(bound, limits.get("output_bytes", bound))
             request = dict(request, limits=dict(limits, output_bytes=output))
         if operation == "case-export":
-            # The browser may pin one baseline citation, never arbitrary attachment paths.
+            # The browser may pin one baseline or sensor citation, never arbitrary paths.
             items = request.get("selections")
             if (
                 request.keys() != {"snapshot", "selections", "include_raw_bytes"}
                 or not isinstance(items, list)
                 or len(items) != 1
                 or not isinstance(items[0], dict)
-                or items[0].keys() != {"link", "bundle_sha256", "baseline"}
-                or not isinstance(items[0]["baseline"], dict)
+                or not any(
+                    items[0].keys() == {"link", "bundle_sha256", kind}
+                    and isinstance(items[0][kind], dict)
+                    for kind in ("baseline", "correlation")
+                )
             ):
-                raise Problem("invalid_request", "baseline_case", "check_request")
+                raise Problem("invalid_request", "case", "check_request")
         if self.bin_dir is None:
             raise Problem("workspace_unavailable", "engine", "configure_engine")
         with self.idle:

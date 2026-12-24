@@ -1,141 +1,198 @@
-# Follow saved observations to local evidence
+# Follow Zeek and Arkime records to local evidence
 
-A [saved observation](../schemas/external-observation.v1.schema.json) is an
-external claim. A link identifies local evidence worth checking. Neither an
-external function name nor a packet count changes a local decode, transaction
-verdict or evidence reference. The adapters read operator-selected files
-offline. No stored value is opened as a path or URL.
+Import a log Zeek wrote, or a session list saved from Arkime. Each record is
+matched to the local sessions of one snapshot, with the values that agree and
+the values that differ. A match has a link that opens the local packets.
 
-## Local CLI example
+An external record is a claim. Importing one changes no local decode, search
+result or export. The files are read as saved. Nothing in them is opened as a
+path or a URL, and no Zeek or Arkime is contacted.
 
-Start at the checkout root with the debug binaries from the
-[workspace walkthrough](INVESTIGATOR.md). This example uses only synthetic
-fixtures. It imports a two-member chain, indexes one member at a second point,
-then selects a session using a saved Zeek record. Keep the workspace directory
-to reopen the links.
+To compare whole files in both directions and get a report, use the
+[Zeek](ZEEK.md) and [Arkime](ARKIME.md) comparisons. They use the same readers
+and the same matching.
+
+## Try it
+
+Run this from the root of the checkout, with the debug binaries of the
+[workspace walkthrough](INVESTIGATOR.md). It uses synthetic fixtures only.
 
 ```bash
 demo=$(mktemp -d)
 ws=(python3 -B -m tools.desktop.workspace --workspace "$demo/workspace"
-    --capture-root "$PWD" --bin-dir "${CARGO_TARGET_DIR:-target}/debug"
-    --disk-bytes 536870912)
+    --capture-root "$PWD" --bin-dir "${CARGO_TARGET_DIR:-target}/debug")
 "${ws[@]}" import '{"path":"fixtures/rotated/modbus/chain.json"}'
-"${ws[@]}" import '{"path":"fixtures/rotated/modbus/1.pcap","capture_point":"second"}'
-"${ws[@]}" refresh > "$demo/snapshot.json"
-request=$(python3 -B - "$demo" <<'PY'
-import json, sys
-pin = json.load(open(sys.argv[1]+"/snapshot.json"))["snapshot"]
-folder = "tools/tests/fixtures/interop/"
-print(json.dumps(dict(snapshot=pin, system="zeek", version="1", log="conn",
-    path=folder+"conn.ndjson", sensor_map=json.load(open(folder+"map.json")))))
-PY
-)
-"${ws[@]}" import-observations "$request" > "$demo/observations.json"
-python3 -B - "$demo" <<'PY'
+pin=$("${ws[@]}" refresh | python3 -c 'import json, sys; print(json.load(sys.stdin)["snapshot"])')
+"${ws[@]}" import-observations '{"snapshot":"'"$pin"'","system":"zeek",
+  "path":"tools/tests/fixtures/zeek/conn.log","capture_point":"local"}' > "$demo/page.json"
+python3 - "$demo" <<'PY'
 import json, pathlib, sys
-root = pathlib.Path(sys.argv[1])
-item, = json.loads((root/"observations.json").read_text())["observations"]
-assert item["status"] == "linked"
-candidate, = item["candidates"]
-pin = item["snapshot"]
-selector = dict(input=candidate["input"], sessions=[candidate["session"]])
-(root/"pivot").write_text(json.dumps(dict(snapshot=pin, link=candidate["link"])))
-(root/"search").write_text(json.dumps(dict(snapshot=pin, selector=selector, mode="complete")))
-(root/"export").write_text(json.dumps(dict(snapshot=pin, format="ndjson", **selector)))
+demo = pathlib.Path(sys.argv[1])
+page = json.loads((demo / "page.json").read_text())
+print(page["counts"])
+row = page["observations"][0]
+print(row["position"], row["status"], row["local"]["packets"], "packets")
+link = row["candidates"][0]["link"]
+request = dict(snapshot=page["snapshot"], link=link)
+(demo / "open.json").write_text(json.dumps(request))
+only = dict(input=link["input"], sessions=[link["session"]])
+request = dict(only, snapshot=page["snapshot"], format="ndjson")
+(demo / "export.json").write_text(json.dumps(request))
 PY
-"${ws[@]}" resolve-evidence-link "$(cat "$demo/pivot")" > "$demo/session.json"
-"${ws[@]}" search-transactions "$(cat "$demo/search")" > "$demo/rows.json"
-"${ws[@]}" evidence-export "$(cat "$demo/export")" > "$demo/receipt.json"
-read_request=$(python3 -B - "$demo" <<'PY'
-import json, sys
-receipt = json.load(open(sys.argv[1]+"/receipt.json"))
-print(json.dumps({k:receipt[k] for k in ("sha256","format")}))
-PY
-)
-"${ws[@]}" read-evidence-export "$read_request" > "$demo/decoded.json"
+"${ws[@]}" list-observations
+"${ws[@]}" resolve-evidence-link "$(cat "$demo/open.json")" > "$demo/session.json"
+"${ws[@]}" evidence-export "$(cat "$demo/export.json")"
 ```
 
-The export receipt's `file` is relative to the workspace. It also gives the
-file digest, format and row count. The reader checks this digest and the
-ordered row digest before returning the decoded document. The guarded
-loopback routes `/api/workspace/resolve-evidence-link` and
-`/api/workspace/read-evidence-export` take the same requests. The
-[desktop](INVESTIGATOR.md#compare-observations-in-the-desktop) also exposes
-`import-observations` and `evidence-export`. Its forms support one external
-sensor mapping at a time. Use the CLI for detailed interface mappings and
-custom CSV field lists.
+The Python part prints this.
 
-## Input contracts
+```text
+{'different': 1, 'matched': 4, 'not_found': 1}
+9 matched 10 packets
+```
 
-- `system="arkime"`, `version="7"`, `log="sessions"` accepts saved JSON with
-  a `data` array or a bare array. Supply `id`, `source.ip`, `source.port`,
-  `destination.ip`, `destination.port`, `ipProtocol`, `firstPacket` and
-  `lastPacket` in milliseconds. The adapter also reads nested endpoint
-  objects. `node` names the sensor. See the
-  [saved example](../../tools/tests/fixtures/interop/arkime.json).
-- `system="zeek"`, `version="1"`, `log="conn"` or `"modbus"` accepts one
-  JSON object per line. Version 1 names this adapter's saved-field contract.
-  Each record supplies `uid`, `ts`, the two `id.orig_h` / `id.resp_h`
-  addresses and `id.orig_p` / `id.resp_p` ports. Connection rows require
-  `proto`. Modbus defaults to TCP. Use decimal seconds with at most nine
-  fractional digits for `ts` and optional `duration`. Decimal number lexemes
-  are retained as strings to preserve trailing zeros and precision.
-- Supply a [sensor map](../schemas/sensor-map.v1.schema.json) with `bindings`
-  from external names to local `capture_point`. A binding can constrain the
-  `epoch` and `revision` or map `interfaces` from port names to logical
-  integers. Use request `sensor` for records that omit a sensor. Supply
-  `scope` or individual scope keys such as `interface`, `vlans` and
-  `tunnel_path`. An empty path asserts an empty path. Omission leaves it
-  unconstrained. Set `packets_retained` to false for a known metadata-only
-  record. The importer never infers retention from a count.
-- Results keep the source SHA-256 and one-based record position. Unknown
-  fields stay visible as `unsupported`. Unknown adapter versions give an
-  unsupported observation. A malformed supported file fails as a whole.
+In the desktop, use **Investigator**, then **Saved observations and evidence
+exports**. See [the desktop guide](INVESTIGATOR.md#compare-observations-in-the-desktop).
 
-Matching uses TCP or UDP, both endpoints in either direction, point, stated
-scope, Community ID when both sides have one, and overlap with the local
-session's exact times. A time unit of N nanoseconds allows N−1 nanoseconds
-of uncertainty plus optional nonnegative `tolerance_ns` (default zero, at
-most one day). Locally untimed sessions carry `time_unresolved`.
-`ambiguous` lists all candidates, and `count_differs` preserves differing
-packet counts. Inspect `excluded` for scope, Community ID and time conflicts.
-An unmapped sensor returns `no_candidate` with separate unlinked suggestions.
-An explicit point or revision outside the snapshot can give `outside_snapshot`.
-A record outside known coverage gives `capture_not_imported`.
+## What can be read
 
-## Evidence exchange and limits
+| `system` | File | Notes |
+| --- | --- | --- |
+| `zeek` | `conn.log`, as JSON lines or in the default tab-separated form | Compared on endpoints, VLANs, times and packet counts. |
+| `zeek` | Any other log with `uid`, `ts` and the four `id.` columns, such as `dns.log` or `modbus.log` | One moment of a session. There is nothing to count, so `matched` means that one session was open at that time. |
+| `arkime` | A saved reply of `/api/sessions`, or the list in its `data` | With or without `flatten=1`. Ask for the fields in [the Arkime guide](ARKIME.md#save-the-session-list). |
 
-Each [link](../schemas/evidence-link.v1.schema.json) binds the local workspace
-location, snapshot, input, receipt set, session and basis. Moving the workspace
-changes the location binding. Resolving a session performs a fresh verified
-range export. Transaction and value-reference links require the committed
-default replay manifest, verified original records and the pinned row builder.
-A cache eviction can require a new replay. Search catalogs are dispensable.
-Links carry integrity digests. They do not authenticate the external producer.
+Decompress a rotated Zeek log first. The readers follow Zeek 7.0 and Arkime 7
+as their sources write these files. They were checked against the expected
+output in the test suites of [Zeek](ZEEK.md#checked-against-zeeks-own-tests) and
+[Arkime](ARKIME.md#checked-against-arkimes-own-tests), and not against a live
+installation of either.
 
-The [v1 export](../schemas/evidence-export.v1.schema.json) defaults to JSON.
-NDJSON puts the header on line one and one row on each subsequent line.
-The schema describes the assembled document. Filter by `input`, `sessions`
-and `kinds` (session, transaction, coverage, quality). Chains use the latest
-cumulative session segment. Transactions cover available verified Modbus
-register rows. Coverage distinguishes pending sessions, so run a complete
-transaction search first when needed. Quality covers the entire selected
-input. Optional `cases` are local case-manifest digests under this snapshot.
-Reproduction requires the [case package](../cases/PACKAGES.md). The export
-carries no case dependency closure.
+The request takes `snapshot`, `path`, `system` and these options.
 
-| Format | Selection and losses |
+- `capture_point` names the local capture point that saw the same traffic. For
+  a file imported without a name, give the object that `status` shows for it.
+  Without a capture point, records only list local sessions with the same
+  endpoints, and nothing is linked.
+- `node` keeps the records of one Arkime node.
+- `tolerance_ns` accepts a clock difference of up to one day. The default is 0.
+- `limits` lowers any limit below.
+
+## How a record is matched
+
+A record and a session belong together when all of these hold.
+
+- The transport is the same: TCP or UDP.
+- Both endpoints are the same, in either direction.
+- The VLAN tags are the same set, in any order. A record that names no VLAN is
+  not restricted. VLAN 0 is ignored. Arkime makes one session of all packets
+  between two endpoints and lists every tag it saw, so its record can also
+  cover several local sessions which have these tags together.
+- Their times overlap. Zeek times are read to one microsecond, whatever their
+  number of digits. Arkime times are read to one millisecond.
+
+Packet counts and the first and last packet times then decide between `matched`
+and `different`. Both sides are kept in the result.
+
+- Several records can describe one session, and one record several sessions.
+  Either way they must follow each other in time, and their totals are
+  compared. Arkime's linked segments all repeat the time of the first packet,
+  so their shared `rootId` joins them. `group` and `group_records` show which
+  records were taken together.
+- When several sessions fit, one whose count and both times agree exactly is
+  chosen. Otherwise nothing is chosen.
+- Zeek leaves the closing packets of a TCP connection out of its duration. An
+  earlier end with equal packet counts is not a difference.
+- Packets that can belong to two local sessions, as after a quick reuse of a
+  port, are counted as `ambiguous_packets`. So are packets between the same
+  endpoints that fit no local session: they came after the connection closed,
+  or their sequence number is far from its own. A count is a difference only
+  when no share of them explains it.
+
+Community ID, interfaces, tunnels, `history`, `conn_state` and `missed_bytes`
+are kept with the record and not compared.
+
+| Status | Meaning |
 | --- | --- |
-| JSON, NDJSON | All selected native fields, links, typed values and references. No external claims or raw packets. |
-| CSV | Choose exactly one kind and an explicit `fields` list of scalar columns. All unselected fields and row links are omitted. Nested values fail. The first row carries the format ID and JSON metadata, the second lists columns, and each data cell contains a JSON scalar. |
+| `matched` | Every stated count and time agrees. |
+| `different` | The sessions belong together, and `differences` lists what does not agree. |
+| `not_found` | A local input at this capture point has sessions from before the record to after it, and none fits. |
+| `not_comparable` | Nothing can be decided. `reason` says why. |
 
-The [field table](../../tools/tests/fixtures/interop/fields.json) enumerates
-the CSV policy for each native schema. No third-party field equivalence is
-claimed. Local tests use saved synthetic inputs. They do not qualify any
-deployed sensor, Arkime or Zeek installation.
+| Reason | Meaning |
+| --- | --- |
+| `missing_field`, `bad_text`, `bad_number`, `bad_address`, `bad_time` | The value of the column in `field` is absent or unusable. |
+| `not_json`, `not_an_object`, `no_header`, `wrong_column_count`, `record_too_long` | The row itself cannot be read. |
+| `unsupported_transport` | Neither TCP nor UDP. |
+| `other_node` | Left out by `node`. |
+| `capture_point_not_stated` | See `capture_point` above. |
+| `capture_not_imported` | No input has this capture point. |
+| `outside_snapshot` | The session was imported after this snapshot. Use a newer one. |
+| `chain_member_missing` | A rotated capture lacks the file for this time. |
+| `outside_local_traffic` | No local session covers this time. |
+| `endpoints_not_found`, `other_capture_point`, `time_mismatch`, `vlan_mismatch` | The closest miss: no such endpoints here, only elsewhere, only at other times, or only on other VLANs. |
+| `several_sessions`, `several_records` | More than one fits, and nothing settles which. |
+| `session_already_matched` | Another record matches the only fitting session exactly. |
+| `local_time_unknown` | Some local packets have no time. |
 
-Optional `limits` lower the defaults of 8 MiB `file_bytes`, 4,096 `records`,
-256 `candidates` per record including suggestions, 2,000,000 tuple-bucket
-`comparisons`, 8,192 exported `rows` and 16 MiB `output_bytes`. Workspace
-document, replay and disk limits still apply. A failed import publishes no
-partial observations.
+A bad row never stops the import. It keeps its position, which is the line
+number in a Zeek log and the place in the list for Arkime. A file that is no
+such log at all, such as a saved login page, is refused with
+`unreadable_export` and nothing is saved.
+
+## Reopen a saved import
+
+Each import is saved once in the workspace as
+`investigation/observations/<sha256>.ndjson`. The first line describes the
+import and each later line holds one [observation](../schemas/external-observation.v1.schema.json).
+
+- `list-observations` with `{}` lists the saved imports, newest first.
+- `read-observations` takes the `sha256`, and optionally an `offset` and a
+  `status`. It checks the digest of the file.
+
+Both `import-observations` and `read-observations` return up to 200 records.
+Continue at `next_offset`. The links of an import open only under its own
+snapshot.
+
+## Links and exports
+
+Each [link](../schemas/evidence-link.v1.schema.json) names the workspace, the
+snapshot, the input, the session and the digest of the session record.
+Opening one with `resolve-evidence-link` exports the packets again and checks
+every record against its source. A changed link, or a link of another
+workspace or snapshot, is refused. A link to a transaction or a value also
+needs the replay that made it. Run the replay again if it was evicted.
+
+A link proves where local evidence is. It does not prove who wrote the
+external record.
+
+`evidence-export` writes session, transaction, coverage and quality rows with
+their links. It contains nothing from an external record. Filter it by `input`,
+`sessions` and `kinds`. Transactions appear for sessions that were already
+replayed, and the coverage rows show which were not. Run a complete
+[transaction search](../search/TRANSACTIONS.md) first when you need all of them.
+Optional `cases` are digests of [case packages](../cases/PACKAGES.md) of the
+same snapshot. The export names them and does not contain them.
+
+| Format | Contents |
+| --- | --- |
+| JSON, NDJSON | All fields and links of the [export schema](../schemas/evidence-export.v1.schema.json). NDJSON has the header on the first line. |
+| CSV | One kind and the flat columns you list in `fields`. The first row holds the format and its metadata, the second the column names. Each cell is a JSON value, so text is quoted. Nested columns are refused. |
+
+[This table](../../tools/tests/fixtures/interop/fields.json) lists the columns
+CSV can carry for each record type.
+
+## Limits
+
+| Limit | Value | Notes |
+| --- | --- | --- |
+| `file_bytes` | 8 MiB | One import. Split a larger log by time. |
+| `records` | 4,096 | One import. |
+| `candidates` | 256 | Sessions listed per record. `session_count` has the full number. |
+| `rows` | 8,192 | One evidence export. |
+| `output_bytes` | 16 MiB | One saved file. The desktop accepts evidence exports of up to 8 MiB. |
+
+A default evidence export of 900 short sessions fits the desktop limit, and one
+of 1,800 the limit of the command line. Select one `input` or fewer `kinds` for
+more. A request over a limit is refused with the name of the limit, and saves
+nothing.

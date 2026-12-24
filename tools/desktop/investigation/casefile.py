@@ -2,10 +2,8 @@
 
 from hashlib import sha256
 
-from tools.research.contract import decode_json
-
 from . import archive
-from .common import MAX_DOC, Problem, canonical, checked
+from .common import MAX_DOC, Problem, canonical, checked, document_limit, parse
 
 SCHEMA = "pcap-evidence.case-manifest.v1"
 MANIFEST = "manifest.json"
@@ -29,7 +27,7 @@ def require(ok, member, layer="manifest"):
 def document(files, name, layer="manifest"):
     require(name in files, name, layer)
     try:
-        return decode_json(files[name], MAX_DOC)
+        return parse(files[name], document_limit(name))
     except ValueError as exc:
         raise Problem("case_document", name, "check_package", layer=layer) from exc
 
@@ -42,7 +40,7 @@ def encode(fields, files):
     if MANIFEST in files:
         raise ValueError("reserved member")
     raw = canonical(dict(fields, inventory=inventory(files)))
-    decode_json(raw, MAX_DOC)
+    parse(raw, MAX_DOC)
     return checksum(raw), archive.encode({**files, MANIFEST: raw})
 
 

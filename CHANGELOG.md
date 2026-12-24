@@ -2,6 +2,55 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Transaction evidence now covers each transaction's own stream ranges and
+  nearby losses. Its size grows with the number of transactions, no longer
+  with their square, so a connection of about 2,500 polls can be replayed
+  where 100 failed before.
+- [Transaction search](docs/search/TRANSACTIONS.md) adds coil writes, the
+  outcome of each request and an `exchanges` relation covering every Modbus
+  function. A missing rotated file and messages of unknown role now make an
+  answer incomplete.
+- Added a [register search form](docs/search/TRANSACTIONS.md#search-in-the-desktop)
+  and [device names](docs/product/TOPOLOGY.md) to the desktop.
+- [Write questions](docs/product/QUESTIONS.md) now cover coils, mask writes and
+  all units, state each reply and name what they leave out. Saving an answer
+  to a case asks the question again and refuses a different answer. Question
+  providers need the digest of the approved preview, and the built-in one is
+  now named `builtin`.
+- Transaction search accepts `order`, `covers`, `selector.address` and
+  `selector.capture_point`. `open-job` can return one transaction. Workspace
+  commands read a request from `@FILE` or standard input.
+- [Backup and restore](docs/product/DEPLOYMENT.md#back-up-or-restore-an-offline-investigation)
+  moved to `python3 -m tools.desktop.backup`. It refuses damaged evidence and
+  names it, accepts any investigation the workspace accepts, and ships with
+  the movable desktop.
+- Added `snapshots` and `discard-snapshots` to free the space that old
+  [investigation snapshots](docs/product/INVESTIGATOR.md#free-space-from-old-snapshots)
+  keep. They replace `delete-annotations`, which could break an earlier view.
+- A workspace left locked by a stopped process now says which file to check
+  and delete. Ctrl+C, SIGTERM and a closed terminal release it.
+- [Sensor comparison](docs/product/SENSORS.md) compares the bytes of raw Modbus
+  messages, reports what each sensor's files cover, keeps true counts and saves
+  results in pages. It accepts one conversation or time, and the desktop lists,
+  reopens and cites results. The basis `transaction` is now `modbus_message`
+  and the request has no `limits`. Compare again to replace saved results.
+- [Baselines](docs/product/BASELINES.md) count every Modbus request, compare
+  separate files from one capture point and name the addresses, functions and
+  values in each alert. Coverage follows the captured time and the losses that
+  matter to each rule. Rules exclude a `client` address instead of a peer
+  digest. Earlier rules and runs must be created again.
+- [Imported observations](docs/product/INTEROP.md) read saved Zeek logs and
+  Arkime session lists, match them to local sessions on endpoints, VLANs, times
+  and packet counts, and say why a record has no match. The comparisons with
+  [Arkime](docs/product/ARKIME.md) and [Zeek](docs/product/ZEEK.md) use the same
+  matching, cover Modbus fields and messages, and account for the query window
+  or the log's time. Earlier imported observations must be imported again.
+- A Modbus connection whose client happens to use the DNP3 or IEC 104 port is
+  decoded. A search that cannot decide between protocols is now incomplete.
+- An exception response keeps its code for every Modbus function. Before, a
+  refused diagnostic or vendor function had no exception and no outcome.
+- A damaged migrated copy is quarantined under its own identity. Migrating to
+  another verified copy makes the original readable again.
 - Added [finite live capture](docs/product/LIVE_CAPTURE.md) through dumpcap,
   retaining PCAPNG, provisional events and a final replay receipt.
   Verify recordings with `python3 -m tools.product.live verify DIRECTORY`

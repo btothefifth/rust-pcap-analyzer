@@ -1,100 +1,112 @@
-import {StaleResponse} from './state.mjs';
-import {button, el, facts, jsonPreview} from './ui.mjs';
+// Ask which writes a device received before a time, and read the checked answer.
+import {utcNs, utcText} from './model.mjs';
+import {button, el} from './ui.mjs';
+import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
+import {canDecode, coverageNotes, decodeSessions, deviceInput, unitNumber} from './register-search.mjs';
 import {transactionPages} from './witnesses.mjs';
 
-function questionAnswer(data) {
-  const result = el('div');
-  const counts = data.coverage?.counts;
-  result.append(el('p', {class: data.partial ? 'tx-note tx-caution' : 'tx-note'},
-    data.partial ? 'Partial answer' : 'Complete search', ' · ',
-    data.coverage?.coverage ?? 'No query result', ' · ', data.reasons.join(', ')));
-  if (counts) {
-    result.append(facts(counts), el('small', {}, data.coverage.reasons.join(', ')));
-    if (!counts.matched) result.append(el('p', {}, 'No matching writes in evaluated data.'));
+const REASON_WORDS = {
+  device_name_unresolved: 'No device has this name or address. Name it under Device names.',
+  device_name_ambiguous: 'Several devices have this name or address. Give one of them its own name.',
+  context_changed: 'The evidence changed after your preview. Preview it again.',
+  context_bytes: 'The evidence is too large for one answer. Choose an earlier time.',
+  time_ms: 'The question took too long. Choose an earlier time.'
+};
+
+function excludedNotes(excluded) {
+  if (!excluded) return [];
+  const list = (counts, name) => Object.entries(counts).map(([key, n]) => `${name} ${key} (${n})`).join(', ');
+  const notes = [];
+  if (Object.keys(excluded.units).length) {
+    notes.push('Not listed, because you asked about one unit: requests to ' + list(excluded.units, 'unit') + '.');
   }
-  if (data.query) result.append(el('details', {}, el('summary', {}, 'Query as run'), jsonPreview(data.query)));
-  const byRow = new Map(data.evidence.map(item => [item.row, item]));
-  result.append(transactionPages(data.claims, claim => {
-    const row = byRow.get(claim.citation?.row);
-    return el('section', {class: 'ws-section'},
-      el('p', {}, claim.text, ' ', el('strong', {class: 'question-label'}, claim.label)),
-      el('details', {}, el('summary', {}, row ? 'Evidence and original spans' : 'Claim check'),
-        jsonPreview({claim, evidence: row})));
-  }));
-  result.append(el('details', {}, el('summary', {}, 'Tool decisions'), jsonPreview(data.calls)));
-  return result;
+  if (Object.keys(excluded.functions).length) {
+    notes.push('Not decoded, and might have changed data: ' + list(excluded.functions, 'function') + '.');
+  }
+  if (excluded.reply_without_request) {
+    notes.push(`Replies to writes whose request was not captured: ${excluded.reply_without_request}.`);
+  }
+  if (excluded.request_time_unknown) {
+    notes.push(`Writes at an unknown time: ${excluded.request_time_unknown}.`);
+  }
+  if (excluded.outside_label_validity) {
+    notes.push(`Writes at a time when the device did not have this name: ${excluded.outside_label_validity}.`);
+  }
+  return notes;
 }
 
-export function questionPanel({current, request}) {
-  const control = (id, placeholder) => el('input', {id: 'ws-question-' + id,
-    placeholder, autocomplete: 'off', onInput: reset});
-  const text = control('text', 'Writes to the pressure controller before the shutdown');
-  const before = control('time', '1700000015000000000');
-  const unit = control('unit', 'Optional');
-  const output = el('div', {'aria-live': 'polite'});
-  const preview = button('Preview offline context', () => submit(true));
-  const answer = button('Run fake provider', () => submit(false));
-  let snapshot = null;
-  let generation = 0;
-  let approved = null;
-  function reset() {
-    generation++;
-    approved = null;
-    preview.disabled = !snapshot;
-    answer.disabled = true;
-    output.replaceChildren();
+function questionAnswer(data, open, more) {
+  const evidence = new Map(data.evidence.map(item => [item.row, item]));
+  const {coverage} = data;
+  const stopped = data.reasons.filter(reason => REASON_WORDS[reason]).map(reason => REASON_WORDS[reason]);
+  const matched = coverage?.counts.matched ?? 0;
+  const earlier = matched - data.evidence.length;
+  const notes = [...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
+  if (data.reasons.includes('earlier_writes_not_listed')) {
+    notes.unshift(`${earlier} earlier writes are counted but not listed. Choose an earlier time to see them.`);
   }
-  async function submit(show) {
-    current();
-    if (!snapshot || (show ? preview : answer).disabled) return;
-    const args = {snapshot, provider: 'fake', question: text.value.trim(), shutdown_ns: before.value.trim()};
-    if (!args.question || !/^(0|-?[1-9]\d{0,38})$/.test(args.shutdown_ns)) {
-      throw Error('Enter a question and a shutdown time in Unix nanoseconds.');
-    }
-    if (unit.value.trim()) {
-      if (!/^\d{1,3}$/.test(unit.value.trim()) || Number(unit.value) > 255) throw Error('Invalid unit ID');
-      args.unit_id = Number(unit.value);
-    }
-    const token = ++generation;
-    const guard = () => {
-      current();
-      if (token !== generation) throw new StaleResponse();
+  const row = (text, item, label) => el('div', {class: 'register-row'},
+    el('p', {}, el('bdi', {}, text), ' ', el('strong', {class: 'question-label'}, label)),
+    item ? button('Show evidence', () => open(item)) : null);
+  const statements = data.claims.filter(claim => claim.kind !== 'count');
+  return el('div', {},
+    el('div', {class: 'register-summary', 'data-complete': String(!data.partial)},
+      el('strong', {}, !data.claims.length ? 'No answer'
+        : `${matched} ${matched === 1 ? 'write' : 'writes'} before ${utcText(data.shutdown_ns)}` +
+          (data.partial ? '. This answer is incomplete.' : '.')),
+      notes.length ? el('ul', {}, notes.map(text => el('li', {}, text))) : null,
+      !data.claims.length && !notes.length ? taskHint(data.reasons.join(', ').replaceAll('_', ' ')) : null,
+      coverage && canDecode(coverage) ? more : null),
+    transactionPages(statements, claim => row(claim.text, evidence.get(claim.citation?.row), claim.label)),
+    data.omitted.length ? el('div', {class: 'tx-caution'}, taskHint('The provider left out this evidence:'),
+      transactionPages(data.omitted, item => row(item.text, evidence.get(item.row), 'not reported'))) : null,
+    taskDetails('Question, query and checks', {device: data.device, query: data.query, calls: data.calls,
+      reasons: data.reasons, coverage, quality: data.quality, context_sha256: data.context_sha256}));
+}
+
+export function questionPanel(context) {
+  let fields;
+  return taskPanel(context, 'ws-questions', 'What was written before a shutdown?', ({snapshot, form, output, send, action}) => {
+    const before = fields;
+    let approved = null;
+    const changed = () => {
+      approved = null;
+      output.replaceChildren();
     };
-    preview.disabled = answer.disabled = true;
-    output.textContent = 'Reading committed evidence…';
-    try {
-      const data = await request(show ? 'question-preview' : 'question', args, guard);
-      guard();
-      if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
-      output.replaceChildren(el('p', {class: 'tx-note tx-caution'}, data.warning));
-      if (show) {
-        approved = data.context_sha256;
-        if (approved) {
-          output.append(el('details', {}, el('summary', {}, 'Exact context · ', approved),
-            el('pre', {class: 'json'}, data.context)));
-          answer.disabled = false;
-        } else {
-          output.append(el('p', {}, data.reasons.join(', ')));
-        }
-      } else if (!approved || approved !== data.context_sha256) {
-        output.append(el('p', {}, 'Context changed. Preview again. ', data.reasons.join(', ')));
-      } else {
-        output.append(questionAnswer(data));
-      }
-    } catch (error) {
-      guard();
-      output.replaceChildren(el('span', {role: 'alert', class: 'ws-error'}, error.message));
-    } finally {
-      if (token === generation) preview.disabled = !snapshot;
+    fields = {
+      device: deviceInput('ws-question-device', snapshot, send, 'PLC-1 or 192.0.2.2'),
+      time: taskInput('Shutdown · UTC', {id: 'ws-question-time', placeholder: '2024-01-31 08:00:00', onInput: changed}),
+      unit: taskInput('Unit ID', {id: 'ws-question-unit', placeholder: 'All units', onInput: changed})
+    };
+    fields.device.field.addEventListener('input', changed);
+    for (const [key, old] of Object.entries(before ?? {})) fields[key].field.value = old.field.value;
+
+    function asked() {
+      if (!fields.device.read()) throw Error('Enter a device name or address.');
+      return {snapshot, provider: 'builtin', question: `Writes to ${fields.device.read()} before the shutdown`,
+        shutdown_ns: utcNs(fields.time.read()),
+        ...(fields.unit.read() && {unit_id: unitNumber(fields.unit.read())})};
     }
-  }
-  const root = el('details', {class: 'ws-section', id: 'ws-questions'},
-    el('summary', {}, 'Offline write questions · optional'),
-    el('p', {}, 'Uses a scripted provider and committed replays. No network or model. Use the form “Writes to the [alias] before the shutdown”.'),
-    el('label', {}, 'Question', text),
-    el('div', {class: 'ws-grid'}, el('label', {}, 'Shutdown · Unix ns, exclusive', before),
-      el('label', {}, 'Modbus unit ID', unit)),
-    el('div', {class: 'ws-actions'}, preview, answer), output);
-  reset();
-  return {root, adopt(pin) { snapshot = pin; reset(); }};
+    async function answer(progress = null) {
+      const data = await send('question', {...asked(), ...(approved && {approved_sha256: approved})});
+      const more = action('Decode and ask again', async () => {
+        approved = null;
+        await answer(await decodeSessions(send, snapshot, data.query.selector));
+      });
+      output.replaceChildren(el('div', {}, progress ? taskHint(progress) : null,
+        questionAnswer(data, context.openTransaction, more)));
+    }
+    async function preview() {
+      const data = await send('question-preview', asked());
+      approved = data.context_sha256;
+      output.replaceChildren(el('div', {}, el('p', {class: 'tx-note tx-caution'}, data.warning),
+        approved ? el('details', {open: true}, el('summary', {}, 'Exact data the answer uses · ', approved),
+          el('pre', {class: 'json'}, data.context))
+        : taskHint(data.reasons.map(reason => REASON_WORDS[reason] ?? reason.replaceAll('_', ' ')).join(' '))));
+    }
+    form.append(taskHint('Lists every write request the device received, in time order, with its reply. ' +
+      'Fixed rules on this computer write the answer. No model is used and nothing is sent anywhere.'),
+    taskGrid(...Object.values(fields).map(item => item.label)),
+    taskLine(action('Preview the data', preview), action('Show writes', () => answer(), true)));
+  });
 }

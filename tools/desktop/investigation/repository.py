@@ -81,8 +81,24 @@ class Repository:
             raise Problem("identity_mismatch", "descriptor", "restore_dependency")
         return dict(data, directory=self.path / "work" / checked(data["generation"]))
 
+    def publish_snapshot(self, manifest, snapshot, inputs):
+        """Make a new or earlier snapshot current. The caller holds the workspace."""
+        key = digest(snapshot)
+        if manifest["current_snapshot"] != key:
+            seal(self.path / "snapshots" / key, snapshot)
+            manifest["snapshots"][key] = inputs.copy()
+            manifest["current_snapshot"] = key
+            manifest.get("discarded", {}).pop(key, None)
+            self.open_snapshot(manifest, key)
+            self.commit(manifest)
+        else:
+            self.open_snapshot(manifest, key)
+        return key
+
     def open_snapshot(self, manifest, key):
-        if checked(key) not in manifest["snapshots"]:
+        if revision := manifest.get("discarded", {}).get(checked(key)):
+            raise Problem("snapshot_discarded", key, "choose_snapshot", revision=revision)
+        if key not in manifest["snapshots"]:
             raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
         snapshot = self.record("snapshots", key)
         datasets = {}
@@ -151,15 +167,7 @@ class Repository:
             snapshot["projections"]["derived"]["annotations"] = topology.binding(annotations)
         if live := _live_binding(data):
             snapshot["projections"]["derived"]["live"] = live
-        key = digest(snapshot)
-        if manifest["current_snapshot"] != key:
-            seal(self.path / "snapshots" / key, snapshot)
-            manifest["snapshots"][key] = manifest["inputs"].copy()
-            manifest["current_snapshot"] = key
-            self.open_snapshot(manifest, key)
-            self.commit(manifest)
-        else:
-            self.open_snapshot(manifest, key)
+        key = self.publish_snapshot(manifest, snapshot, manifest["inputs"])
         return dict(snapshot=key, **snapshot)
 
 

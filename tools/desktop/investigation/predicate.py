@@ -19,8 +19,17 @@ _OPS = {
     "ge": operator.ge,
 }
 _ENUM = {
-    "operation": ("read", "write"),
-    "space": ("holding_register", "input_register"),
+    "operation": ("read", "write", "read_write", "other"),
+    "space": ("holding_register", "input_register", "coil", "discrete_input"),
+    "outcome": (
+        "answered",
+        "exception",
+        "unanswered",
+        "no_response_expected",
+        "no_request",
+        "ambiguous",
+        "unresolved",
+    ),
     "address_basis": (
         "direct_wire_field",
         "starting_address_plus_record_ordinal",
@@ -38,8 +47,11 @@ _LIMIT = {
     "transaction": 2**32 - 1,
     "unit_id": 255,
     "source_function": 255,
+    "exception_code": 255,
     "transaction_id": 65535,
     "server_port": 65535,
+    "client_port": 65535,
+    "covers": 65535,
     "section": 2**32 - 1,
     "interface": 2**32 - 1,
     "link_interface": 2**32 - 1,
@@ -51,8 +63,26 @@ _NUMERIC = _LIMIT.keys() | _DECIMAL | {"map_value"}
 _TEXT = {"pairing_reason", "map_id", "map_version", "map_name", "map_unit", "map_reason"}
 _DIGEST = {"epoch", "session", "analysis_key", "map_sha256"}
 _SCOPE = {"section", "interface", "link_interface", "vlans", "tunnel_path"}
-_UNAVAILABLE = {"source_quarantined", "member_missing", "replay_failed", "budget_exhausted"}
+_UNAVAILABLE = {
+    "source_quarantined",
+    "member_missing",
+    "replay_failed",
+    "replay_limit",
+    "budget_exhausted",
+}
 _RANGE = "query_literal_out_of_range"
+# A request has no single value or item address. These fields test one item.
+_ITEM = {
+    "value",
+    "address",
+    "address_basis",
+    "starting_address",
+    "ordinal",
+    "member",
+    "frame",
+} | {f"map_{k}" for k in ("id", "version", "sha256", "name", "unit", "reason", "value")}
+_ITEM |= {"map_conversion", "map_status"}
+_EXCHANGE = {"client", "client_port", "covers"}
 
 
 def _need(ok, code="invalid_query"):
@@ -129,7 +159,7 @@ def _literal(field, value):
         except OverflowError:
             raise Problem(_RANGE, "predicate", "check_request") from None
         return exact, rounded
-    elif field == "server":
+    elif field in ("server", "client"):
         _need(isinstance(value, str) and "%" not in value)
         return str(ip_address(value))
     elif field == "capture_point":
@@ -161,7 +191,7 @@ def _literal(field, value):
 
 
 def _compare(field, op, literal):
-    _need(field in _NUMERIC or op in ("eq", "ne"))
+    _need(op in ("eq", "ne") or field in _NUMERIC and field != "covers")
     target = _literal(field, literal)
     comparison = _OPS[op]
 
@@ -195,10 +225,16 @@ def _compare(field, op, literal):
             value = model[field if field in ("map_id", "map_sha256") else field[4:]]
         elif field == "device":
             value = {k: row[k] for k in target}
+        elif field == "covers":
+            spans = [span for span in (row["read"], row["write"]) if span]
+            if not spans and row["space"]:
+                return None  # A reply alone does not say which addresses were asked for.
+            return comparison(any(0 <= target - s["start"] < s["quantity"] for s in spans), True)
         elif field in _SCOPE or field == "vlan":
             value = row["scope"]["vlans" if field == "vlan" else field]
-        elif field in ("server", "server_port"):
-            value = row["server"]["address" if field == "server" else "port"]
+        elif field in ("server", "server_port", "client", "client_port"):
+            endpoint, _, part = field.partition("_")
+            value = row[endpoint][part or "address"]
         else:
             value = row[field]
         if value is None:
@@ -268,8 +304,14 @@ def compile_expression(filters, compare, combine, negate):
         raise Problem("invalid_query", "predicate", "check_request") from exc
 
 
-def compile_query(filters):
-    expression = compile_expression(filters, _compare, _combine, _negate)
+def compile_query(filters, relation="items"):
+    absent = _ITEM if relation == "exchanges" else _EXCHANGE
+
+    def compare(field, op, literal):
+        _need(field not in absent)
+        return _compare(field, op, literal)
+
+    expression = compile_expression(filters, compare, _combine, _negate)
 
     def match(row, maps=()):
         if isinstance(maps, dict):
@@ -323,7 +365,7 @@ def coverage(
     )
 
 
-def summary(records, *, exhausted=False):
+def summary(records, *, exhausted=False, gaps=False):
     """Count sessions once. Matched and unknown predicate counts refer to wire items."""
     counts = dict(
         candidates=0,
@@ -338,6 +380,8 @@ def summary(records, *, exhausted=False):
     )
     seen = set()
     reasons = {"budget_exhausted"} if exhausted else set()
+    if gaps:
+        reasons.add("chain_member_missing")
     for record in records:
         identity = tuple(record[k] for k in ("session", "epoch", "revision", "analysis_key"))
         if identity in seen:

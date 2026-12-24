@@ -1,8 +1,8 @@
 // DOM model only. There is no browser layout or screenshot assertion here.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Element, page, walk} from './dom-harness.test.mjs';
-import {topologyPanel} from './topology.mjs';
+import {Element, mountPanel, page, walk} from './dom-harness.test.mjs';
+import {devicePanel, topologyPanel} from './topology.mjs';
 
 const pin = 'a'.repeat(64), input = 'b'.repeat(64), session = 'c'.repeat(64);
 const link = {snapshot: pin, input, session};
@@ -141,4 +141,42 @@ test('topology distinguishes uncertain coverage and drops superseded replies and
   assert.match(x.ui.root.textContent, /snapshot_mismatch/);
   x.ui.adopt(null, []);
   assert.equal(x.ui.root.textContent, '');
+});
+
+test('a device can be named, renamed and cleared without touching other names', async () => {
+  const [a, b] = ['1', '2'].map(n => n.repeat(64));
+  const node = (endpoint, address) => ({endpoint, address, capture_point: 'alpha', sessions: 2, services: [502],
+    scope: {section: 0, interface: 0, link_interface: null, vlans: [10], tunnel_path: []}});
+  const other = {endpoint: b, name: 'HMI', aliases: [], roles: ['display']};
+  const asset = {id: '3'.repeat(64), name: 'Skid'};
+  let held = {labels: [other], assets: [asset]}, version = 0;
+  const ui = mountPanel(devicePanel, pin, (op, args) => {
+    if (op === 'endpoints') {
+      return {snapshot: args.snapshot, total: 9, endpoints: [node(a, '192.0.2.2'), node(b, '192.0.2.1')], annotations: held};
+    }
+    held = {labels: args.labels, assets: args.assets};
+    return {snapshot: String(++version).repeat(64)};
+  });
+  assert.equal(ui.sent.length, 0);
+  await ui.press('List devices');
+  assert.match(ui.text(), /2 of 9 endpoints listed.*192\.0\.2\.2 alpha · IF 0 · VLAN 10 · 2 sessions · Contacted on TCP 502/);
+  const field = (label, i) => ui.all().filter(n => n.tag === 'label' && n.textContent === label)[i].children.at(-1);
+  field('Name', 0).value = 'PLC-1';
+  field('Other names · separate with commas', 0).value = 'pump, skid pump, pump';
+  await ui.press('Save name', 0);
+  const named = {endpoint: a, name: 'PLC-1', aliases: ['pump', 'skid pump'], roles: []};
+  assert.deepEqual(ui.sent[1], ['annotate', {snapshot: pin, labels: [other, named], assets: [asset]}]);
+  assert.deepEqual(ui.adopted, ['1'.repeat(64)]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(field('Name', 0).value, 'PLC-1');
+  field('Name', 1).value = 'Operator station';
+  await ui.press('Save name', 1);
+  assert.deepEqual(held.labels, [named, {...other, name: 'Operator station'}]);
+  await new Promise(resolve => setImmediate(resolve));
+  field('Name', 0).value = '';
+  await ui.press('Save name', 0);
+  assert.match(ui.text(), /Enter a name as well as the other names/);
+  field('Other names · separate with commas', 0).value = '';
+  await ui.press('Save name', 0);
+  assert.deepEqual(held.labels, [{...other, name: 'Operator station'}]);
 });

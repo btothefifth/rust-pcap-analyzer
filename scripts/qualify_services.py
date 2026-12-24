@@ -23,10 +23,10 @@ from scripts.local_services import (
 from scripts.portable_migration import (
     COPY_LIMIT,
     Rehearsal,
-    check_copy,
     inventory,
     verify,
 )
+from tools.desktop.backup import check_copy
 from tools.desktop.investigation.common import Problem, canonical, confined, digest, read, seal
 
 FIRST = "fixture-data-initial"

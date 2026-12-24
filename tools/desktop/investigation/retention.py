@@ -238,6 +238,13 @@ def verify_journal(root):
     return _Journal(root).tail
 
 
+def active(root):
+    """Return each pin in force with its record, in the order they were made."""
+    journal = _Journal(root)
+    held = set(journal.active.values())
+    return [(token, event) for token, event in journal.pins.items() if token in held]
+
+
 def verified_chain(root):
     """Return committed record digests in order, excluding any sealed orphans."""
     return _Journal(root).chain

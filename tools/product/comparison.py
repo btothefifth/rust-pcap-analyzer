@@ -31,13 +31,13 @@ STATES = {"observed", "candidate", "ambiguous", "incomplete", "unsupported", "re
 MAX_BYTES = 8 * 1024 * 1024
 
 
-def _tree(value):
+def _tree(value, max_nodes=200_000, max_items=10_000, max_text=65_536):
     nodes = 0
 
     def walk(v, depth):
         nonlocal nodes
         nodes += 1
-        if nodes > 200000 or depth > 24:
+        if nodes > max_nodes or depth > 24:
             raise ValueError("JSON tree budget")
         if v is None or type(v) is bool:
             return
@@ -48,15 +48,15 @@ def _tree(value):
             if not math.isfinite(v):
                 raise ValueError("nonfinite JSON number")
         elif type(v) is str:
-            if len(v) > 65536:
+            if len(v) > max_text:
                 raise ValueError("string budget")
         elif type(v) is list:
-            if len(v) > 10000:
+            if len(v) > max_items:
                 raise ValueError("array budget")
             for x in v:
                 walk(x, depth + 1)
         elif type(v) is dict:
-            if len(v) > 4096:
+            if len(v) > min(4096, max_items):
                 raise ValueError("object budget")
             for k, x in v.items():
                 if type(k) is not str or not k or len(k) > 1024:

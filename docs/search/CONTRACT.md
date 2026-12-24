@@ -152,7 +152,10 @@ pcap-search migrate chain.json ledger catalog 2 archive capture-vault v7 /archiv
 
 The [mapping](../schemas/locator-mapping.v1.schema.json) switches only after
 matching length and SHA-256. A changed version, a literal `null` version or
-a delete marker cannot stand in for the original. The native adapter stores
+a delete marker cannot stand in for the original. If the copy later turns out
+to be damaged, reads stop with `source_quarantined`. Migrate again to a good
+copy under a new key or version, since the damaged one stays quarantined.
+The native adapter stores
 a separate CRC32. Library callers can also supply ordered part lengths and a
 composite SHA-256. Its input is the concatenation of binary per-part SHA-256
 digests. A migrated standalone capture uses its original object and original

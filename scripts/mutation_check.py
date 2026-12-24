@@ -197,7 +197,7 @@ MUTANTS = [
     (
         "crates/export/src/source.rs",
         ".map_err(|e| failed(at, e))?;",
-        ".map_err(|e| {let _=store.quarantine(object,&e);failed(at, e)})?;",
+        ".map_err(|e| {let _=store.quarantine(location,&e);failed(at, e)})?;",
         "pcap-evidence-export",
         "retrieval::tests",
         "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",

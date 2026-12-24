@@ -1,26 +1,34 @@
-"""Validate one assertion at a time against pinned write evidence.
+"""Turn stored write requests into evidence, and check statements against it.
 
-Prose never becomes a typed claim. A typed sentence is rendered by the reader
-from exactly the assertion it checked, so extra prose cannot inherit a verdict.
+A sentence about a write is always rendered here from the evidence. A provider
+only says which evidence it means and what it believes, so its own numbers and
+prose never appear as a checked statement.
 """
 
-import hashlib
-import re
+from datetime import datetime, timedelta
 
-from . import case_writer, derivations, job_key, replay
-from .common import MAX_DOC, Problem, canonical, checked, read
-from .repository import file_hash
+from . import job_key, transaction_rows
+from .common import HEX, Problem, canonical
 
-WRITE = (
-    "transaction_id",
-    "source_function",
-    "address",
-    "value",
-    "pairing_status",
-    "pairing_reason",
-)
-BASES = ("stored_bundle", "source_records", "reproduced_derivation")
-_DEPTH = 32
+# The Modbus application protocol names these codes.
+_EXCEPTIONS = {
+    1: "illegal function",
+    2: "illegal data address",
+    3: "illegal data value",
+    4: "server device failure",
+    5: "acknowledge, still processing",
+    6: "server device busy",
+    8: "memory parity error",
+    10: "gateway path unavailable",
+    11: "gateway target failed to respond",
+}
+_REPLIES = {
+    "answered": "The device replied that it accepted the request.",
+    "unanswered": "No reply was captured.",
+    "ambiguous": "Other messages share its transaction ID, so its reply is uncertain.",
+    "unresolved": "Missing or undecoded packets leave its reply unknown.",
+}
+_SHOWN = 8
 
 
 def _require(ok):
@@ -28,23 +36,110 @@ def _require(ok):
         raise Problem("invalid_model_output", "claims", "check_provider")
 
 
-def _span_refs(refs, key):
-    """The start address may be a derived field. Cite its actual wire witnesses."""
-    ref = refs[key]
-    if ref["kind"] == "address":
-        (key,) = ref["inputs"]
-        ref = refs[key]
-    return [refs[k] for k in ref["inputs"]]
+def utc(ns):
+    seconds, nanos = divmod(int(ns), 10**9)
+    try:
+        time = datetime(1970, 1, 1) + timedelta(seconds=seconds)
+    except OverflowError:
+        return f"Unix time {ns} ns"
+    fraction = f".{nanos:09}".rstrip("0") if nanos else ""
+    return f"{time.isoformat(sep=' ')}{fraction} UTC"
 
 
-def evidence(workspace, snapshot, inputs, rows, checkpoint):
-    """Reopen only committed jobs. Do not trust arbitrary references from the provider."""
-    by_job = {}
+def _spans(refs, *keys):
+    """Where these fields are, as one range per packet. The fields follow each other on the wire."""
+    found = {}
+    for key in keys:
+        for span in (refs[k] for k in refs[key]["inputs"]):
+            place = {k: span[k] for k in ("member", "frame", "record_sha256", "record_offset")}
+            start = span["data_offset"] + span["packet_offset"]
+            ranges = found.setdefault(canonical(place), (place, []))[1]
+            ranges.append((start, start + span["length"]))
+    return [
+        dict(place, start=min(ranges)[0], length=max(end for _, end in ranges) - min(ranges)[0])
+        for place, ranges in found.values()
+    ]
+
+
+def _fields(bundle, name):
+    return [f for f in bundle["fields"] if f["role"] == "request" and f["name"] == name]
+
+
+def _item(pin, exchange, projection, bundle):
+    """One write request, its items in address order, and the reply it received."""
+    refs = {r["sha256"]: r for r in bundle["references"]}
+    same = ("bundle_sha256", "message")
+    items = [
+        row
+        for row in projection["rows"]
+        if row["operation"] == "write" and all(row[k] == exchange[k] for k in same)
+    ]
+    maps = {m["row_id"]: m for m in projection["maps"]}
+    masks = None
+    values = [row["value"] for row in items]
+    evidence = [row["value_reference"] for row in items]
+    starts = [row["start_reference"] for row in items[:1]]
+    if exchange["source_function"] == 22:
+        fields = [_fields(bundle, name) for name in ("and_mask", "or_mask")]
+        if all(fields):
+            masks = {name: f[0]["value"] for name, f in zip(("and", "or"), fields, strict=True)}
+            evidence = [f[0]["reference"] for f in fields]
+            starts = [f["reference"] for f in _fields(bundle, "address_zero_based")]
+    readings = [
+        dict(address=row["address"], **{k: maps[row["id"]][k] for k in ("name", "value", "unit")})
+        for row in items
+        if row["id"] in maps and maps[row["id"]]["status"] == "interpreted"
+    ]
+    return dict(
+        row=exchange["id"],
+        citation=dict(snapshot=pin, row=exchange["id"]),
+        write=dict(
+            {
+                k: exchange[k]
+                for k in (
+                    "request_time_ns",
+                    "client",
+                    "server",
+                    "unit_id",
+                    "transaction_id",
+                    "source_function",
+                    "space",
+                    "outcome",
+                    "exception_code",
+                )
+            },
+            span=exchange["write"],
+            values=values or None,
+            masks=masks,
+            readings=readings,
+        ),
+        **{
+            k: exchange[k]
+            for k in (
+                "session",
+                "analysis_key",
+                "bundle_sha256",
+                "first_frame",
+                "response_time_ns",
+                "pairing_status",
+                "pairing_reason",
+            )
+        },
+        references={
+            k: exchange[k + "_reference"]
+            for k in ("request", "response", "unit", "function", "pairing")
+        },
+        spans=dict(address=_spans(refs, *starts), value=_spans(refs, *evidence)),
+    )
+
+
+def evidence(workspace, snapshot, inputs, pin, rows, room, checkpoint):
+    """Reopen the committed replays of `rows`, latest first, and keep what fits in `room` bytes."""
+    sessions = {}
     for row in rows:
-        by_job.setdefault(row["analysis_key"], []).append(row)
-    details = {}
-    remaining = MAX_DOC
-    for key, selected in by_job.items():
+        sessions.setdefault(row["analysis_key"], []).append(row)
+    items = {}
+    for selected in sessions.values():
         checkpoint()
         first = selected[0]
         (data,) = [
@@ -52,276 +147,121 @@ def evidence(workspace, snapshot, inputs, rows, checkpoint):
             for d in inputs.values()
             if all(d["entry"][k] == first[k] for k in ("epoch", "capture_point", "revision"))
         ]
-        job = job_key.envelope(snapshot, data, first["session"])
-        if job["key"] != key:
-            raise Problem("snapshot_mismatch", "analysis_key", "refresh")
-        result = workspace.replays.read_result(job)
+        result = workspace.replays.read_result(job_key.envelope(snapshot, data, first["session"]))
+        projection = transaction_rows.build(result, data)
         bundles = {b["bundle_sha256"]: b for b in result["bundles"]}
         for row in selected:
-            bundle = bundles[row["bundle_sha256"]]
-            refs = {r["sha256"]: r for r in bundle["references"]}
-            ref = row["value_reference"]
-            model = next(
-                (i for i in bundle["interpretations"] if i["field_references"][0] == ref), None
-            )
-            item = dict(
-                row=row["id"],
-                bundle_sha256=row["bundle_sha256"],
-                analysis_key=key,
-                session=row["session"],
-                request_time_ns=row["request_time_ns"],
-                ordinal=row["ordinal"],
-                address_basis=row["address_basis"],
-                starting_address=row["starting_address"],
-                references={
-                    k: row[k + "_reference"]
-                    for k in ("address", "value", "pairing", "request", "function")
-                },
-                spans={k: _span_refs(refs, row[k + "_reference"]) for k in ("address", "value")},
-                write={k: row[k] for k in WRITE},
-                interpretation=(
-                    {k: model[k] for k in ("reference", "value", "status", "map_sha256", "version")}
-                    if model
-                    else None
-                ),
-                citation=dict(
-                    snapshot=job["snapshot"],
-                    epoch=row["epoch"],
-                    revision=row["revision"],
-                    profile_sha256=refs[ref]["profile_sha256"],
-                    row=row["id"],
-                    reference=ref,
-                ),
-            )
-            remaining -= len(canonical(item))
-            if remaining < 0:
-                raise Problem("view_limit", "evidence", "reduce_input")
-            details[row["id"]] = item
-    return [details[r["id"]] for r in rows]
+            items[row["id"]] = _item(pin, row, projection, bundles[row["bundle_sha256"]])
+    kept = []
+    for row in rows:
+        room -= len(canonical(items[row["id"]]))
+        if room < 0:
+            break
+        kept.append(items[row["id"]])
+    return sorted(
+        kept, key=lambda i: (int(i["write"]["request_time_ns"]), int(i["first_frame"]), i["row"])
+    )
 
 
-def _chain(rows, root):
-    if not isinstance(rows, list) or not 1 <= len(rows) <= 4096:
-        raise ValueError
-    refs = derivations._References(rows, {}).refs
-    depths = {}
-
-    def depth(key, n):
-        if n > _DEPTH:
-            raise Problem("limit_exceeded", "reference_depth", "check_provider")
-        if key in depths:
-            return depths[key]
-        ref = refs[key]
-        value = 1 + max((depth(k, n + 1) for k in ref.get("inputs", ())), default=0)
-        if n + value - 1 > _DEPTH:
-            raise Problem("limit_exceeded", "reference_depth", "check_provider")
-        depths[key] = value
-        return value
-
-    depth(root, 1)
-    if len(depths) != len(rows):
-        raise ValueError
+def _place(space, span):
+    name = "coil" if space == "coil" else "holding register"
+    if span is None:
+        return f"an unknown {name}"
+    first, count = span["start"], span["quantity"]
+    return f"{name} {first}" if count == 1 else f"{name}s {first} to {first + count - 1}"
 
 
-def _resolve(answer, citation, items, kind):
+def sentence(write):
+    """Say what was asked and what the device replied, never what happened to the plant."""
+    span, values, masks = write["span"], write["values"], write["masks"]
+    place = _place(write["space"], span)
+    if masks:
+        action = f"change {place} with masks AND 0x{masks['and']:04x} OR 0x{masks['or']:04x}"
+    elif not values:
+        action = f"write to {place} (values not decoded)"
+    else:
+        listed = ", ".join(map(str, values[:_SHOWN]))
+        if len(values) > _SHOWN:
+            listed += f" and {len(values) - _SHOWN} more values"
+        action = f"write {listed} to {place}"
+    named = [f"{r['name']} {r['value']} {r['unit']}".strip() for r in write["readings"][:_SHOWN]]
+    if named:
+        action += f" ({', '.join(named)})"
+    code = write["exception_code"]
+    if code is not None:
+        reply = f"The device rejected it with exception {code}"
+        reply += f" ({_EXCEPTIONS[code]})." if code in _EXCEPTIONS else "."
+    else:
+        reply = _REPLIES.get(write["outcome"], _REPLIES["unresolved"])
+    return (
+        f"{utc(write['request_time_ns'])}: {write['client']['address']} asked "
+        f"{write['server']['address']} unit {write['unit_id']} to {action} "
+        f"(function {write['source_function']}). {reply}"
+    )
+
+
+def _resolve(answer, citation, items):
+    """Return how a citation resolved, and what it names in this answer."""
     if citation is None:
         return "uncited", None
-    if not isinstance(citation, dict):
-        raise ValueError
-    pin = checked(citation["snapshot"])
-    if citation.keys() == {"snapshot", "result_sha256"}:
-        result = checked(citation["result_sha256"])
-        if pin != answer["snapshot"]:
-            return "out_of_scope", None
-        if kind in ("count", "prose") and result == answer["result_sha256"]:
-            return "resolved", None
-        return "unresolvable", None
-    if citation.keys() - {"graph"} != {
-        "snapshot",
-        "epoch",
-        "revision",
-        "profile_sha256",
-        "row",
-        "reference",
-    }:
-        raise ValueError
-    ref = checked(citation["reference"])
-    item = items.get(checked(citation["row"]))
-    epoch = checked(citation["epoch"])
-    profile = checked(citation["profile_sha256"])
-    revision = citation["revision"]
-    if not re.fullmatch("[1-9][0-9]{0,19}", revision) or int(revision) >= 2**64:
-        raise ValueError
-    if "graph" in citation:
-        _chain(citation["graph"], ref)
-    if not any(
-        i["epoch"] == epoch and i["revision"] == revision for i in answer["investigation"]["inputs"]
+    if (
+        not isinstance(citation, dict)
+        or citation.keys() not in ({"snapshot", "row"}, {"snapshot", "result_sha256"})
+        or not all(isinstance(v, str) and HEX.fullmatch(v) for v in citation.values())
     ):
-        return "revision_mismatch", None
-    if pin != answer["snapshot"]:
+        return "malformed", None
+    if citation["snapshot"] != answer["snapshot"]:
         return "out_of_scope", None
-    if not item:
+    if "row" in citation:
+        item = items.get(citation["row"])
+        return ("resolved", item) if item else ("unresolvable", None)
+    if citation["result_sha256"] != answer["result_sha256"]:
         return "unresolvable", None
-    expected = item["citation"]
-    if epoch != expected["epoch"] or revision != expected["revision"]:
-        return "out_of_scope", None
-    if profile != expected["profile_sha256"]:
-        return "profile_mismatch", None
-    if kind == "interpretation":
-        allowed = [(item["interpretation"] or {}).get("reference")]
-    elif kind == "prose":
-        allowed = item["references"].values()
-    elif kind == "write":
-        allowed = [expected["reference"]]
-    else:
-        allowed = []
-    return ("resolved", item) if ref in allowed else ("unresolvable", None)
+    return "resolved", answer["coverage"]["counts"]
 
 
-def _render(claim):
-    _require(isinstance(claim, dict))
-    kind = claim.get("kind")
-    if kind == "prose":
-        _require(claim.keys() - {"citation"} == {"kind", "text"})
+def _check(answer, claim, items):
+    _require(isinstance(claim, dict) and claim.get("kind") in ("write", "count", "prose"))
+    kind = claim["kind"]
+    typed = kind != "prose"
+    _require(claim.keys() - {"citation"} == {"kind", "asserted" if typed else "text"})
+    resolution, cited = _resolve(answer, claim.get("citation"), items)
+    if not typed:
         text = claim["text"]
         _require(isinstance(text, str) and text.strip() and len(text) <= 4096)
-        return text
-    _require(claim.keys() - {"basis"} == {"kind", "citation", "asserted"})
-    _require(claim.get("basis", "stored_bundle") in BASES)
-    asserted = claim["asserted"]
-    if kind == "count":
-        _require(type(asserted) is int and 0 <= asserted < 2**32)
-        return f"The query matched {asserted} register write items."
-    _require(isinstance(asserted, dict))
-    if kind == "interpretation":
-        _require(asserted.keys() == {"value", "status"})
-        _require(asserted["status"] == "interpreted" and isinstance(asserted["value"], str))
-        _require(re.fullmatch(r"[0-9+./eE-]{1,128}", asserted["value"]))
-        return f"The mapped value was {asserted['value']}."
-    _require(kind == "write" and asserted.keys() == set(WRITE))
-    for key in WRITE[:4]:
-        _require(type(asserted[key]) is int and 0 <= asserted[key] <= 65535)
-    for key in WRITE[4:]:
-        _require(isinstance(asserted[key], str) and re.fullmatch("[a-z_]{1,128}", asserted[key]))
-    return (
-        "Transaction {transaction_id} (FC{source_function}) requested {value} at wire address "
-        "{address} ({pairing_status}, {pairing_reason})."
-    ).format(**asserted)
-
-
-def _check(answer, claim, items, verify):
-    text = _render(claim)
-    kind = claim["kind"]
-    out = dict(claim, text=text)
-    try:
-        resolution, item = _resolve(answer, claim.get("citation"), items, kind)
-    except (KeyError, ValueError, AttributeError, TypeError, ArithmeticError) as error:
-        if isinstance(error, Problem) and error.code == "limit_exceeded":
-            return dict(
-                out,
-                failure=error.code,
-                limit=error.artifact,
-                label="limit_exceeded (reference_depth)",
-            )
-        return dict(out, failure="malformed_reference", label="malformed_reference")
-    out["resolution"] = resolution
-    if kind == "prose":
+        _require(text.replace("\n", " ").isprintable())
         label = "citation-resolved only" if resolution == "resolved" else resolution
-        return dict(out, outcome="not_typed", label=label)
-    basis = out.setdefault("basis", "stored_bundle")
+        return dict(claim, resolution=resolution, outcome="unchecked", label=label)
+    if resolution == "resolved" and ("write" in cited) != (kind == "write"):
+        resolution = "unresolvable"
     if resolution != "resolved":
-        return dict(out, outcome="unavailable", reason=resolution, label=resolution)
-    if kind == "count":
-        actual = answer["coverage"]["counts"]["matched"]
-    elif kind == "interpretation":
-        actual = {k: item["interpretation"][k] for k in ("status", "value")}
+        text = f"The provider stated a {kind} without evidence from this answer."
+        return dict(claim, text=text, resolution=resolution, outcome="unchecked", label=resolution)
+    if kind == "write":
+        actual, basis, text = cited["write"], "stored_bundle", sentence(cited["write"])
     else:
-        actual = item["write"]
-    outcome, reason = "verified", None
-    if basis != "stored_bundle":
-        if not item:
-            outcome, reason = "unavailable", "search_result"
-        else:
-            outcome, reason = verify(basis, item)
-            if outcome == "unavailable" and basis == "source_records":
-                out["resolution"] = "source_unavailable"
-    if outcome == "verified" and canonical(actual) != canonical(claim["asserted"]):
-        outcome, reason = "contradicted", "assertion_mismatch"
-    return dict(out, outcome=outcome, reason=reason, label=f"{outcome} ({basis})")
+        actual, basis = cited["matched"], "search_result"
+        text = f"The search matched {actual} write request{'' if actual == 1 else 's'}."
+    outcome = "verified"
+    if canonical(claim["asserted"]) != canonical(actual):
+        outcome, text = "contradicted", "The provider stated something else. Evidence: " + text
+    label = f"{outcome} ({basis})"
+    return dict(claim, text=text, resolution=resolution, outcome=outcome, label=label)
 
 
-def check(answer, completion, verify):
+def check(answer, completion):
+    """Check every claim, and list the evidence which no verified claim reports."""
     _require(isinstance(completion, dict) and completion.keys() == {"claims"})
     claims = completion["claims"]
     _require(isinstance(claims, list) and len(claims) <= 512)
-    items = {hit["row"]: hit for hit in answer["evidence"]}
-    return [_check(answer, claim, items, verify) for claim in claims]
-
-
-def verifier(workspace, snapshot, inputs, checkpoint):
-    """Check only trusted locators and the locally registered producer."""
-    reproduced = {}
-    records = {}
-
-    def verify(basis, item):
-        checkpoint()
-        key = item["analysis_key"]
-        (data,) = [
-            d
-            for d in inputs.values()
-            if job_key.envelope(snapshot, d, item["session"])["key"] == key
-        ]
-        if basis == "source_records":
-            folder = workspace.repo.path / "results" / checked(key)
-            (bundle,) = [
-                b
-                for b in read(folder / "bundles.json")
-                if b["bundle_sha256"] == item["bundle_sha256"]
-            ]
-            for span in bundle["references"]:
-                if span["type"] != "span":
-                    continue
-                identity = span["source_sha256"], span["member"], span["frame"]
-                if identity not in records:
-                    path = data["directory"] / "sources" / f"{span['member']}.pcap"
-                    try:
-                        with path.open("rb") as stream:
-                            stream.seek(int(span["record_offset"]))
-                            raw = stream.read(span["record_length"])
-                    except OSError:
-                        return "unavailable", span["object"] or span["source_sha256"]
-                    records[identity] = hashlib.sha256(raw).hexdigest()
-                if records[identity] != span["record_sha256"]:
-                    return "contradicted", "record_sha256"
-            return "verified", None
-        expected = snapshot["analysis"]["executables"]["pcap-bundle"]
-        path = workspace.native.paths.get("pcap-bundle")
-        if not path or not path.is_file() or file_hash(path) != expected:
-            return "unavailable", dict(producer="pcap-bundle", sha256=expected)
-        try:
-            model = replay.model(workspace.repo, snapshot)
-        except Problem as error:
-            if error.code != "snapshot_dependency_missing":
-                raise
-            return "unavailable", dict(register_map=error.details["missing"][0])
-        if key not in reproduced:
-            indexes = {
-                int(n): data["directory"] / run / "range-index.bin"
-                for n, run in data["runs"].items()
-                if (data["directory"] / run / "range-index.bin").is_file()
-            }
-            point = data["entry"]["capture_point"]
-            fresh = case_writer.build(
-                workspace.native,
-                workspace.repo.path / "results" / key / "export",
-                key,
-                indexes,
-                model,
-                point=point if isinstance(point, str) else "local",
-            )
-            reproduced[key] = {b["bundle_sha256"] for b in fresh}
-        if item["bundle_sha256"] not in reproduced[key]:
-            return "contradicted", "bundle_sha256"
-        return "verified", None
-
-    return verify
+    items = {item["row"]: item for item in answer["evidence"]}
+    checked = [_check(answer, claim, items) for claim in claims]
+    reported = {
+        c["citation"]["row"] for c in checked if c["kind"] == "write" and c["outcome"] == "verified"
+    }
+    omitted = [
+        dict(row=row, text=sentence(item["write"]))
+        for row, item in items.items()
+        if row not in reported
+    ]
+    return checked, omitted

@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,6 +13,8 @@ from .repository import file_hash
 LINK = "pcap-evidence.evidence-link.v1"
 OPERATIONS = {
     "import-observations",
+    "list-observations",
+    "read-observations",
     "resolve-evidence-link",
     "evidence-export",
     "read-evidence-export",
@@ -22,7 +25,6 @@ MAXIMA = dict(
     candidates=256,
     rows=8192,
     output_bytes=MAX_DOC,
-    comparisons=2_000_000,
 )
 
 
@@ -35,7 +37,6 @@ class Limits:
             need(type(n) is int and 0 <= n <= MAXIMA[k], k)
         self.flag = flag
         self.size = 0
-        self.comparisons = 0
 
     def check(self, key, n):
         check_cancel(self.flag)
@@ -70,9 +71,7 @@ def publish(workspace, folder, suffix, raw, limits):
     return dict(file=path.relative_to(workspace.repo.path.parent).as_posix(), sha256=sha)
 
 
-def link(
-    workspace, pin, key, data, row, basis, *, target="session", identifier=None, manifest=None
-):
+def link(workspace, pin, key, data, row, *, target="session", identifier=None, manifest=None):
     body = dict(
         schema=LINK,
         workspace=digest(["local-workspace", str(workspace.repo.path)]),
@@ -81,7 +80,6 @@ def link(
         session=row["identity"],
         entry=data["entry"],
         record_sha256=digest(row),
-        basis=basis,
         target=target,
         identifier=identifier,
         analysis_manifest_sha256=manifest,
@@ -103,6 +101,20 @@ def projected(workspace, snapshot, data, session):
     return job, digest(manifest), transaction_rows.build(result, data), result["bundles"]
 
 
+@contextmanager
+def exported(workspace, snapshot, data, session):
+    """A fresh export of one session, checked record by record. It lasts as long as the block."""
+    if (
+        file_hash(workspace.native.paths["pcap-session"])
+        != snapshot["analysis"]["executables"]["pcap-session"]
+    ):
+        raise Problem("pinned_executable_mismatch", "pcap-session", "register_executable")
+    with TemporaryDirectory(dir=workspace.repo.path) as tmp:
+        out = Path(tmp) / "export"
+        out.mkdir()
+        yield drilldown.export(workspace.native, data, session, digest(snapshot), out), out
+
+
 def resolve(workspace, snapshot, inputs, request):
     need(request.keys() == {"snapshot", "link"}, "link")
     token = request["link"]
@@ -122,29 +134,13 @@ def resolve(workspace, snapshot, inputs, request):
     uid = None if target == "session" else checked(token["identifier"])
     manifest = None if uid is None else checked(token["analysis_manifest_sha256"])
     expected = link(
-        workspace,
-        pin,
-        key,
-        data,
-        row,
-        token["basis"],
-        target=target,
-        identifier=uid,
-        manifest=manifest,
+        workspace, pin, key, data, row, target=target, identifier=uid, manifest=manifest
     )
     if canonical(expected) != canonical(token):
         raise Problem("identity_mismatch", "evidence_link", "reopen_under_snapshot")
     base = dict(snapshot=pin, entry=data["entry"], session=row, link=token)
     if target == "session":
-        if (
-            file_hash(workspace.native.paths["pcap-session"])
-            != snapshot["analysis"]["executables"]["pcap-session"]
-        ):
-            raise Problem("pinned_executable_mismatch", "pcap-session", "register_executable")
-        with TemporaryDirectory(dir=workspace.repo.path) as tmp:
-            out = Path(tmp) / "export"
-            out.mkdir()
-            export = drilldown.export(workspace.native, data, session, pin, out)
+        with exported(workspace, snapshot, data, session) as (export, out):
             return dict(base, export=export, manifest_sha256=file_hash(out / "manifest.json"))
     job, actual, projection, bundles = projected(workspace, snapshot, data, session)
     if actual is None or actual != manifest:
@@ -161,6 +157,10 @@ def resolve(workspace, snapshot, inputs, request):
 def operate(workspace, op, request):
     from . import interop_export, interop_import
 
+    if op == "list-observations":
+        return interop_import.listing(workspace, request)
+    if op == "read-observations":
+        return interop_import.reopen(workspace, request)
     limits = Limits(request, workspace.native.flag)
     if op == "read-evidence-export":
         return interop_export.read_export(workspace, request, limits)

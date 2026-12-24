@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import case_writer, derivations, diff, drilldown, job_key, jobs, records, snapshots
-from .common import MAX_BYTES, Problem, checked, confined, digest, read, seal, sync
+from .common import MAX_RESULT, Problem, checked, confined, digest, read, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {
@@ -88,7 +88,7 @@ def _request(snapshot, datasets, request):
         raise Problem("invalid_request", "options", "check_request")
     job = job_key.envelope(snapshot, data, link["session"], **options)
     limits = job["limits"]
-    if limits["max_bytes"] > 4 * MAX_BYTES or limits["timeout_ms"] > 120000:
+    if limits["max_bytes"] > MAX_RESULT or limits["timeout_ms"] > 120000:
         raise Problem("invalid_request", "limits", "reduce_input")
     return job
 
@@ -149,7 +149,7 @@ class Replay:
                 native, data, options["session"], key, out, options=_options(options)
             )
             checkpoint("export")
-            result = case_writer.replay(native, out, key)
+            result = drilldown.replay(native, out, key)
             seal(stage / "replay.json", result)
             indexes = case_writer.export_indexes(data, export)
             bundles = case_writer.build(
@@ -220,6 +220,21 @@ class Replay:
             digests="digests_consistent",
         )
 
+    def _transaction(self, job, result, wanted):
+        """One transaction stays small enough to show, however busy its connection."""
+        bundles = [b for b in result["bundles"] if b["bundle_sha256"] == wanted]
+        if not bundles:
+            raise Problem("invalid_request", "bundle_sha256", "restart_query")
+        _, chosen = self.selection(job)
+        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
+        (name,) = [k for k, data in inputs.items() if data["entry"] == chosen["entry"]]
+        return dict(
+            {k: result[k] for k in ("state", "snapshot", "key")},
+            link=dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"]),
+            verification=result["export"]["verification"],
+            bundles=bundles,
+        )
+
     def envelope(self, request):
         return self.jobs.envelope(checked(request["key"]), checked(request["snapshot"]))
 
@@ -246,6 +261,8 @@ class Replay:
             result = self.jobs.run(job)
             if result["state"] == "complete":
                 result.update(self.read_result(job))
+                if "bundle_sha256" in request:
+                    return self._transaction(job, result, checked(request["bundle_sha256"]))
             return result
         result = self.jobs.verify(job)
         if result["state"] == "complete":

@@ -111,7 +111,7 @@ pub(crate) fn parse(b: &[u8], role: Role) -> Result<Pdu> {
     super::instrumentation::PARSES.with(|n| n.set(n.get() + 1));
     let f = byte(b, 0)?;
     require(
-        b.len() <= 253 && f & 0x7f != 0 && role != Role::Unknown,
+        b.len() <= 253 && f != 0 && role != Role::Unknown,
         0,
         "modbus_pdu_shape",
     )?;

@@ -11,6 +11,11 @@
     "revision": {"type": "integer", "minimum": 1},
     "inputs": {"$ref": "#/$defs/versions"},
     "snapshots": {"type": "object", "additionalProperties": {"$ref": "#/$defs/versions"}},
+    "discarded": {
+      "description": "Snapshots the operator discarded, each with the revision that dropped it.",
+      "type": "object",
+      "additionalProperties": {"type": "integer", "minimum": 1}
+    },
     "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
   },
   "$defs": {

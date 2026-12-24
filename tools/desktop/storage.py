@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import os
 import re
+import signal
 import stat
 import threading
 from bisect import bisect_right, insort
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,8 +26,67 @@ MAX_EXPORTS = 128
 MIN_JOB_BUDGET = 512 * 1024
 
 
+OWNER = ".owner.lock"
+
+
 class StorageDenied(ValueError):
     """Retained bytes/cardinality or unresolved writer ownership deny admission."""
+
+
+class WorkspaceBusy(FileExistsError):
+    """Another process owns the workspace, or one stopped without releasing it."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            self.pid = int(path.read_bytes()[:20])
+        except (OSError, ValueError):
+            self.pid = None
+        super().__init__(f"{path} marks the workspace as in use{self._owner()}")
+
+    def _owner(self):
+        if self.pid is None or os.name != "posix":
+            return "" if self.pid is None else f" by process {self.pid}"
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return (
+                f" by process {self.pid}, which has ended. Check that no worker still"
+                " uses the workspace, then delete this file"
+            )
+        except OSError:
+            pass
+        return f" by process {self.pid}"
+
+
+def take(root):
+    """Take the workspace for this process. An existing marker is never taken over."""
+    path = Path(root) / OWNER
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        raise WorkspaceBusy(path) from None
+    with os.fdopen(fd, "wb") as marker:
+        marker.write(str(os.getpid()).encode())
+    return path
+
+
+@contextmanager
+def ownership(root):
+    path = take(root)
+    try:
+        yield
+    finally:
+        path.unlink()
+
+
+def interruptible():
+    """Make a request to stop unwind like Ctrl+C, so that the marker is released."""
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        # nohup leaves SIGHUP ignored. Keep it so.
+        if number is not None and signal.getsignal(number) == signal.SIG_DFL:
+            signal.signal(number, signal.default_int_handler)
 
 
 @dataclass

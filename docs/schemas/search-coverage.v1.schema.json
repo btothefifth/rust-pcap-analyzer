@@ -37,7 +37,7 @@
   "allOf": [
     {
       "if": {"properties": {"status": {"const": "unavailable"}}},
-      "then": {"properties": {"reason": {"enum": ["source_quarantined", "member_missing", "replay_failed", "budget_exhausted"]}}},
+      "then": {"properties": {"reason": {"enum": ["source_quarantined", "member_missing", "replay_failed", "replay_limit", "budget_exhausted"]}}},
       "else": {"properties": {"reason": {"const": null}}}
     },
     {

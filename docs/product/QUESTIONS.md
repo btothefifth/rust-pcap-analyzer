@@ -1,145 +1,251 @@
-# Offline questions about register writes
+# Ask what was written before a shutdown
 
-The optional `fake` provider recognizes one question form. Everything runs in
-the workspace process. No model, provider URL, token or weights are needed.
-Omitting `provider` disables the operation. Local servers and hosted providers
-are unsupported.
+There is one question: which writes did a device receive before a given
+time? The answer lists every Modbus TCP write request in time order, says
+what the device replied, and links each statement to its packets. Fixed rules
+write it. No language model is involved and nothing leaves the machine.
 
-## Try the timeline fixture
+## Ask in the desktop
 
-Use the [workspace CLI](INVESTIGATOR.md) with capture root
-`fixtures/semantics`. Import `modbus_setpoint_timeline.pcap` with capture point
-`local`. Refresh with `{"register_map":"modbus_setpoint_timeline.map.json"}`.
-Use [topology](TOPOLOGY.md) to label the observed endpoint at `192.0.2.2`
-with alias `pressure controller`. Use the resulting snapshot digest in
-each subsequent call. Run [register search](../search/TRANSACTIONS.md)
-with `mode` set to `complete` to prepare committed default replays.
+Open **Investigator**, import a capture and choose **Refresh snapshot**.
 
-Pass the same JSON to `question-preview` and `question`, replacing SNAPSHOT.
-In the desktop, open **Investigator → Offline write questions** and enter
-the question, cutoff and unit. Select **Preview offline context**, then
-**Run fake provider**. A changed context requires a fresh preview.
+1. Under **Device names**, choose **List devices** and give the device a name.
+   You can skip this and use its IP address instead.
+2. Under **What was written before a shutdown?**, enter the name or address
+   and the shutdown time in UTC. Add a unit ID to ask about one unit.
+3. Choose **Show writes**. If sessions are not decoded yet, the answer says how
+   many. Choose **Decode and ask again**.
+4. Choose **Show evidence** next to a write to see its request and reply bytes.
 
-```json
-{
-  "snapshot": "SNAPSHOT",
-  "provider": "fake",
-  "question": "Writes to the pressure controller before the shutdown",
-  "shutdown_ns": "1700000015000000000",
-  "unit_id": 1
-}
+**Preview the data** shows the exact text the answer is built from. After a
+preview, **Show writes** answers from that text only, or says that the evidence
+has changed.
+
+To look for reads, single values or other time ranges, use
+[Find register activity](../search/TRANSACTIONS.md#search-in-the-desktop).
+
+## Ask from the command line
+
+Run this from the checkout root after building the binaries as in the
+[offline demo](INVESTIGATOR.md). It imports a small checked-in capture and names
+the device at `192.0.2.2`.
+
+```bash
+demo=$(mktemp -d)
+bin="${CARGO_TARGET_DIR:-target}/debug"
+ws=(python3 -B -m tools.desktop.workspace --workspace "$demo/workspace"
+    --capture-root fixtures/semantics --bin-dir "$bin")
+"${ws[@]}" import '{"path":"modbus_setpoint_timeline.pcap","capture_point":"local"}'
+"${ws[@]}" refresh '{"register_map":"modbus_setpoint_timeline.map.json"}' > "$demo/snapshot.json"
+pin=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["snapshot"])' "$demo/snapshot.json")
+"${ws[@]}" endpoints "{\"snapshot\":\"$pin\",\"address\":\"192.0.2.2\"}" > "$demo/endpoints.json"
+python3 - "$demo/endpoints.json" <<'PY' > "$demo/labels.json"
+import json, sys
+found = json.load(open(sys.argv[1]))
+node, = found["endpoints"]
+label = dict(endpoint=node["endpoint"], name="PLC-1", roles=[], aliases=["pressure controller"])
+print(json.dumps(dict(snapshot=found["snapshot"], labels=[label], assets=[])))
+PY
+"${ws[@]}" annotate "@$demo/labels.json" > "$demo/named.json"
 ```
 
-The analyst supplies an exclusive Unix nanosecond bound. Unit 1 disambiguates
-the fixture's multi-unit server. An unambiguous device can omit `unit_id`.
-A name or alias must identify one annotation and endpoint. Matching uses
-the observed capture point, packet scope, server address and port, and
-units declared by the pinned register map. Map versions supply device
-identities. Interpretation validity stays with the decoder. Asset validity
-also constrains request time. An unresolved or ambiguous selection stops
-the query. A query searches all TCP candidates and never starts a replay.
+A name belongs to a new snapshot, so use the one `annotate` returns. Decode the
+sessions, then ask.
 
-With all nine timeline sessions available, the example matches five items,
-including one FC23 write. Two requests with unknown time cannot satisfy the
-cutoff. A matched word is one item, so two words in one transaction count
-twice. The count and partial flag refer to search coverage. A zero count
-does not establish absence. Pairing statuses and reasons come verbatim
-from the replay, including `paired` with `matching_identifiers_not_causality`.
-No physical effect follows from these observations.
+```bash
+python3 - "$demo/named.json" <<'PY' > "$demo/request.json"
+import json, sys
+print(json.dumps(dict(
+    snapshot=json.load(open(sys.argv[1]))["snapshot"],
+    provider="builtin",
+    question="Writes to the pressure controller before the shutdown",
+    shutdown_ns="1700000015000000000",
+)))
+PY
+pin=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["snapshot"])' "$demo/request.json")
+"${ws[@]}" search-transactions "{\"snapshot\":\"$pin\",\"mode\":\"complete\"}" > "$demo/search.json"
+"${ws[@]}" question "@$demo/request.json" > "$demo/answer.json"
+python3 -c 'import json,sys
+for claim in json.load(open(sys.argv[1]))["claims"]: print(claim["text"])' "$demo/answer.json"
+```
 
-## Read the result
+The last command prints five writes and their count. One of them was rejected
+and one got no reply. After its time in UTC, each reads:
 
-The [answer schema](../schemas/investigation-answer.v1.schema.json) records
-the pinned investigation, query, result digest, tool decisions, coverage,
-claims and their evidence. Use the displayed query with `search-transactions`
-to edit and rerun it. The answer reads committed results independently of
-the writable search cache. Adding or evicting replays can change coverage,
-context and the answer under the same snapshot. Compare their digests.
+```text
+192.0.2.1 asked 192.0.2.2 unit 1 to write 5 to holding register 7 (command 1/20 psi) (function 6). The device rejected it with exception 2 (illegal data address).
+192.0.2.1 asked 192.0.2.2 unit 5 to write 3 to holding register 7 (command 3/100 psi) (function 6). No reply was captured.
+```
 
-Preview returns the exact UTF-8 context string passed to the in-process
-completion step. Payload omission is not anonymization. Addresses, labels,
-times, decoded values and short-range hashes may be sensitive. The call
-trace records tool names, argument and result digests, and refusal reasons.
-The application does not write a prompt or completion log.
+`question` never decodes a session itself. `shutdown_ns` is in Unix nanoseconds
+and is not included in the range. The question must read
+`Writes to NAME before the shutdown`. NAME is a name, another name or an IP
+address, and must match exactly one device. A name that covers several
+endpoints is ambiguous here. A name with a validity period covers only the
+writes within it. `unit_id` is optional. Without a `provider` the operation is
+off.
 
-Typed sentences are rendered from checked values. A stored-bundle verdict
-compares a structured assertion with verified replay data or the search
-count. A resolved citation alone establishes no truth about prose.
-The internal checker also supports source record hashes and fresh bundle
-reproduction for a committed result. Request failures have no outcome.
-Unavailable dependencies and contradicted assertions are separate.
-Opening an investigation still requires its workspace dependencies.
-There is no question service over a detached references-only package.
+## Read the answer
 
-Only the operator can save an answer. Pass `manifest_sha256` and the answer
-object as `answer` to `case-revise` for a case at that snapshot. The new
-revision holds one non-authoritative answer note at `answer.json`.
-It preserves the text note and findings. Replacing an answer creates
-another revision. Verification checks note integrity and structure only.
-Retention holds the note bytes and follows no links from its claims.
+The answer follows the [answer schema](../schemas/investigation-answer.v1.schema.json).
 
-## Bounds
+| Field | Meaning |
+| --- | --- |
+| `claims` | The statements, each with its citation and whether the evidence supports it |
+| `evidence` | Every listed write with its request, reply, values, references and packet positions |
+| `query` | The search behind the answer. Run it again with `search-transactions` |
+| `coverage` | Which sessions the search read, in the [search's own terms](../search/TRANSACTIONS.md#candidates-and-coverage) |
+| `excluded` | Requests that the query passes over although they might be writes |
+| `partial`, `reasons` | Whether anything is missing, and what |
+| `omitted` | Listed writes which the provider did not report |
 
-Optional `limits` can lower the defaults of 8 calls, 200 rows per tool,
-2 MiB of completion context, 1 MiB of model output across planning and
-completion, and 60,000 ms checked between operations. A budget stop
-marks the answer partial. Cancellation returns no answer. Replay requests
-are disabled in both public operations. A test host can separately allow
-a bounded number of pinned submissions. No model output changes policy.
+Each write request is one statement, however many registers it covers. Coils
+(functions 5 and 15), masks (22) and combined reads and writes (23) are
+included. No register map is needed. With one, a statement also gives the names
+and scaled values.
+
+A write is a request. An accepted request does not show what the device or the
+plant did afterwards. A rejected request names the exception code. A request
+without a captured reply says so. When packets are missing, or two messages
+share a transaction ID, the reply is reported as unknown or uncertain.
+
+`excluded` counts these requests and replies to the same address:
+
+- `units`: writes to other units, when you asked about one.
+- `functions`: functions that this product does not decode and that might
+  change data, by function code. They make the answer partial.
+- `reply_without_request`: replies to writes whose request was not captured.
+- `request_time_unknown` and `outside_label_validity`: writes that cannot be
+  placed before the shutdown, or that fall outside the name's validity period.
+
+`partial` is true whenever a session was not decoded, bytes are missing, a
+declared capture file is absent, a condition could not be tested or a limit
+stopped the work. The example answer is partial for two of these reasons. Two
+sessions have missing or conflicting bytes, and three writes have no known time.
+An answer with no writes means that none were found in the sessions it read.
+
+## Save an answer to a case
+
+`case-revise` adds an answer to a [case](../cases/PACKAGES.md) with the same
+snapshot. It runs the question again and saves only an answer that is identical.
+An edited answer is refused with `invalid_answer` or `answer_mismatch`. If a
+session was decoded or a result evicted since, ask again and save the new
+answer. This example makes a case from the first write and adds the answer.
+
+```bash
+python3 -B - "$demo" "$bin" <<'PY'
+import json, sys
+from pathlib import Path
+from tools.desktop.workspace import Workspace
+
+demo, bin_dir = map(Path, sys.argv[1:])
+answer = json.loads((demo / "answer.json").read_bytes())
+first, pin = answer["evidence"][0], answer["snapshot"]
+ws = Workspace(demo / "workspace", Path("fixtures/semantics"), bin_dir)
+sessions = ws.call("query", dict(snapshot=pin))["sessions"]
+link, = [s["link"] for s in sessions if s["identity"] == first["session"]]
+bundle, = [
+    b["bundle_sha256"]
+    for b in ws.call("open", dict(snapshot=pin, link=link))["bundles"]
+    if first["references"]["request"] in {r["sha256"] for r in b["references"]}
+]
+case = ws.call("case-export", dict(snapshot=pin, include_raw_bytes=True,
+                                   selections=[dict(link=link, bundle_sha256=bundle)]))
+request = dict(manifest_sha256=case["manifest_sha256"], answer=answer)
+(demo / "revise.json").write_text(json.dumps(request))
+PY
+"${ws[@]}" case-revise "@$demo/revise.json"
+```
+
+The answer becomes a note at `answer.json` in a new revision of the case. It is
+marked as not authoritative and leaves the text note and findings alone. A
+receiver can check that its statements follow from its own evidence. Checking
+that evidence against packets needs the workspace, or a finding in the case for
+the same transaction. The desktop does not save answers.
+
+## Limits
+
+An answer lists at most 200 writes, the latest before the shutdown. Earlier
+ones are counted, and `earlier_writes_not_listed` makes the answer partial.
+The evidence for a write takes about 1.8 KB. It may fill half of the smaller of
+`context_bytes` and `output_bytes`, so long requests can lower the number of
+listed writes. Lower any of these in `limits`:
+
+| Limit | Default and maximum |
+| --- | ---: |
+| `calls` | 8 |
+| `rows` | 200 |
+| `context_bytes` | 2,097,152 |
+| `output_bytes` | 1,048,576 |
+| `time_ms`, checked between steps | 60,000 |
+
+Only Modbus TCP is covered. One lost packet can leave every reply on that
+connection unknown. A session too large to decode is left out and reported.
+Diagnoses of the capture are summarized in `quality` and never take the place of
+a write.
 
 ## Supply your own question adapter
 
-LLM integration is optional and deferred. A Python host can replace planning,
-completion, or both. The stock CLI and desktop register no extra providers.
-Their JSON requests cannot load code or select a server.
+This is an interface for a Python program that embeds the workspace. It can
+replace the planning step, the completion step or both, for example with a
+model. The product ships no such adapter. A request, the command line or the
+desktop cannot load one, name a server or pass a key.
 
-This example runs the deterministic implementation through the same interface
-a host would use for its own callbacks. Start with the pinned request above
-and the prepared workspace. The embedding must hold exclusive workspace
-ownership, just as it does for other calls.
+This example runs the built-in rules through that interface, with the variables
+from above.
 
-```python
-from tools.desktop.investigation.question import Fake
+```bash
+python3 -B - "$demo" "$bin" <<'PY'
+import json, sys
+from pathlib import Path
+from tools.desktop.investigation.question import Builtin
 from tools.desktop.investigation.question_provider import QuestionProvider
 from tools.desktop.workspace import Workspace
 
-adapter = QuestionProvider("example", plan=Fake.plan, complete=Fake.complete)
-ws = Workspace(work_dir, capture_dir, bin_dir, question_provider=adapter)
+demo, bin_dir = map(Path, sys.argv[1:])
+request = json.loads((demo / "request.json").read_bytes())
+adapter = QuestionProvider("example", plan=Builtin.plan, complete=Builtin.complete)
+ws = Workspace(demo / "workspace", Path("fixtures/semantics"), bin_dir,
+               question_provider=adapter)
 selected = dict(request, provider="example")
 preview = ws.call("question-preview", selected)
-draft = ws.call("question", selected)
+print(len(preview["context"]), "bytes to approve")
+answer = ws.call("question", dict(selected, approved_sha256=preview["context_sha256"]))
+print(len(answer["claims"]), "claims,", len(answer["omitted"]), "omitted")
+PY
 ```
 
-Registration alone does not select a provider. The name must match
-`[a-z][a-z0-9_.-]{0,63}`. The names `fake` and `none` are reserved.
-Both callbacks receive UTF-8 JSON bytes and must return UTF-8 JSON bytes.
+The name must match `[a-z][a-z0-9_.-]{0,63}` and cannot be `builtin` or `none`.
+Both callbacks take and return UTF-8 JSON bytes.
 
-1. `plan` receives only `question`, `snapshot`, `shutdown_ns`, `unit_id` and
-   `rows`. Return an ordered array of objects with `tool` and `arguments`.
-   Include the pinned `snapshot` in every argument object. The write workflow
-   calls `resolve_device` with `name`, then `query_transactions` with
-   `operation="write"`, `before_ns=shutdown_ns` and a positive `rows` within
-   budget, then `get_evidence` and `quality_context`. The host validates
-   scope and executes these tools. It passes no workspace handle to callbacks.
-2. Preview runs the planner and stops before completion. Inspect `context`
-   and its SHA-256. A later call plans and queries again. If approval depends
-   on the exact bytes, have the completion callback check their SHA-256 against
-   the approved digest before forwarding anything.
-3. `complete` receives the prompt fields plus mode, warning, query, coverage,
-   result digest, evidence and quality. Return an object with a `claims` array.
-   Use `Fake.complete` for the exact write and count templates. The host
-   checks assertions against the pinned results and citations. Raw prose cannot
-   substitute for a claim. An adapter can raise `ProviderUnavailable` from
-   the registration module to return a partial draft without exception text.
+1. `plan` receives `question`, `snapshot`, `shutdown_ns`, `unit_id` and `rows`.
+   It returns an array of objects with `tool` and `arguments`, in this order:
+   `resolve_device` with `name`, `query_transactions` with `operation` set to
+   `write`, `before_ns` set to `shutdown_ns` and `rows`, then `get_evidence` and
+   `quality_context`. Every `arguments` object includes `snapshot`. The
+   workspace checks the scope and runs the tools itself.
+2. `question-preview` stops there. It returns the `context` that `complete`
+   would receive and its `context_sha256`. Show it to the person who decides.
+3. `question` needs that digest as `approved_sha256`. The workspace gathers the
+   evidence again and calls `complete` only if the digest is the same.
+   Otherwise the reason is `preview_not_approved` or `context_changed`.
+4. `complete` returns an object with `claims`. A `write` claim cites one evidence
+   row and repeats its `write` object. A `count` claim cites the result. Anything
+   else is `prose`, and prose is shown as unchecked.
 
-Adapters run as trusted Python code in the host. Enforce deadlines, response
-size limits and data handling policy inside the adapter. The host checks time
-and cancellation between calls and cannot interrupt a blocking callback.
-Even the planning prompt can contain sensitive information. Decide on consent,
-retention and any external data transfer before enabling a different host.
+The workspace writes every checked sentence from the evidence. If a claim
+differs from its evidence, it is marked `contradicted` and the sentence shows
+the evidence, not the claim. Writes that no supported claim reports are listed
+in `omitted` and make the answer partial.
 
-Custom results carry the registered provider name and omit `schema`. They are
-in-memory drafts. Only the built-in provider produces v1 case notes. A host
-that needs permanent model output should version its own record, include
-provider and model revisions, and define verification and migration before
-adding a case reader. See the [adapter tests](../../tools/tests/test_question_provider.py).
+Faults are reported as `provider_unavailable` (raise `ProviderUnavailable` or an
+`OSError`), `provider_timeout` (a `TimeoutError`), `provider_failed` (any other
+exception) or `invalid_model_output`. The exception text is not included.
+
+An adapter runs as trusted code inside the host. The workspace cannot interrupt
+it, or see what it sends. `plan` runs before any approval and receives the
+question, which can hold a device name. Set deadlines, size limits and rules for
+handling data in the adapter. The [security notes](../../SECURITY.md) state what
+the workspace guarantees.
+
+An answer from an adapter has no `schema` field and cannot be saved to a case.

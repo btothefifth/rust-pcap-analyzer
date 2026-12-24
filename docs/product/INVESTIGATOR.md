@@ -90,35 +90,44 @@ when comparing the same traffic from several locations. A chain supplies its
 own name. Use **Refresh snapshot** after importing. Leave **Register map**
 blank to keep the current map, or enter a path under the capture directory.
 
-- **Saved observations and evidence exports** reads [saved Arkime or Zeek
-  records](INTEROP.md). To map a sensor, supply its exact external name and
-  pick a local point. An unmapped observation cannot establish a link.
-  Choose **Check candidate** to verify the link and export manifest, then
-  **Open local session** or **Export this session**. Structured exports retain
-  coverage and links. CSV contains a small set of session fields. Select the
-  original format and provide the digest to read an export again.
-- **Compare capture points** runs a pairwise [sensor comparison](SENSORS.md)
-  with exact network scope and up to 16 candidates. The reference point is
-  the first selection. Leave the clocks empty to see unresolved timing, or
-  supply a JSON array of clock models, including one for the reference.
-  Other point combinations, scope mappings and candidate limits are available
-  in the CLI. Reopen a comparison by its version digest under the same snapshot.
+- **Saved observations and evidence exports** reads [Zeek logs and saved Arkime
+  session lists](INTEROP.md). Name the capture point that saw the same traffic.
+  Without one, records only suggest sessions. Pick a status to see its records.
+  **List saved imports** opens an earlier import again. Choose **Check candidate**
+  to verify the link and export manifest, then **Open local session** or
+  **Export this session**. Structured exports retain coverage and links. CSV
+  contains a small set of session fields. Select the original format and provide
+  the digest to read an export again.
+- **Find register activity**, **Device names** and **What was written before a
+  shutdown?** are covered by the [search](../search/TRANSACTIONS.md#search-in-the-desktop)
+  and [question](QUESTIONS.md) guides.
+- **Compare capture points** runs a [sensor comparison](SENSORS.md) of two
+  points. The reference point is the first selection. Without clock models all
+  timing stays unknown. **Fill in a clock template** writes a JSON array to
+  complete, with one model for each point. Limit the work to one conversation
+  or a time if the input is large. If the points see one network on different
+  interfaces or VLANs, open **Same network at both points** in the result and
+  declare it. Each group names the point without a match and what limits that
+  answer. **Cite this comparison in a case** saves it with the exchange.
+  **List saved comparisons** shows those of this snapshot. More than two points
+  at once need the CLI.
 - **Compare Modbus behavior** uses [four rules](BASELINES.md). Supply a named
-  point, two adjoining windows and a bin width. All times are Unix nanoseconds
-  and each end is exclusive. The default rate rule compares against twice the
-  covered peak. A custom rules document overrides the form. Keep the run
-  digest to reopen or compare results. An alert links to the contributing
-  sessions. To review it, save a case with a citation to the first contributing
-  transaction, or enter the digest of an existing case that cites this alert.
-  The checkbox authorizes saving captured bytes to the local case. Each
-  review creates a new revision and preserves the prior one.
+  point, two windows and a bin width. Times are UTC, such as `22:14` after a
+  date, or Unix nanoseconds, and each end is exclusive. The form asks for three
+  quarters of the baseline bins to be covered and alerts on more than twice the
+  busiest bin of writes. A custom rules document overrides the form. Keep the run
+  digest to reopen or compare results. An alert shows who did what, and each
+  contributing transaction opens its session. To review it, save a case with a
+  citation to the first contributing transaction, or enter the digest of an
+  existing case that cites this alert. The checkbox authorizes saving captured
+  bytes to the local case. Each review creates a new revision, adds one line
+  below its note and preserves the prior revision.
 
 Saved files are relative to the workspace. Results are paged for display.
 A snapshot refresh clears the tools. **Cancel task** applies to the active
 request and may arrive after publication. The loopback server limits bodies
-to 8 MiB. It sets an output limit of 8 MiB for runs and exports and reserves
-1 KiB of that allowance for the import receipt. The baseline limit is part
-of the run identity. Use the same limits when comparing a CLI run.
+to 8 MiB. It sets an output limit of 8 MiB for baseline runs and evidence
+exports. The baseline limit is part of the run identity. Use the same limits when comparing a CLI run.
 
 ## Check the loopback workflow in Chrome
 
@@ -132,7 +141,8 @@ python3 -B -m scripts.test_browser
 ```
 
 The test starts an authenticated loopback server with a 512 MiB workspace
-budget. It drives a disposable headless profile on synthetic inputs, checks
+budget. It drives a disposable headless profile on synthetic inputs, names a
+device, searches its registers, asks what was written to it, checks
 clock uncertainty and modeled time, opens the local evidence, compares
 baseline runs, saves and revises an alert case, and reads back an evidence
 export. It also checks the narrow layout for horizontal page overflow.
@@ -141,8 +151,11 @@ or operator data is required.
 
 ## Workspace lifetime and limits
 
-`init` creates an empty offline workspace. The CLI and HTTP server share a
-single owner lock. The service accepts one operation at a time and lets a
+`init` creates an empty offline workspace. A command takes its request as a JSON
+argument, as `@FILE` to read a file, or as `-` to read standard input. An
+operating system can limit one argument to about 128 KiB, so pass larger
+requests such as a saved answer in a file. A request can hold up to 8 MiB. The
+CLI and HTTP server share a single owner lock. The service accepts one operation at a time and lets a
 concurrent `cancel` interrupt copying or indexing. Keep source captures in a
 separate directory. Import a single file with `{"path":"file.pcap"}` and
 an optional `capture_point`. For a rotation, supply the declaration path.
@@ -172,6 +185,33 @@ a default 1 GiB budget within the desktop's shared allowance. Disk admission
 counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
-After a process crash, confirm no writer remains before removing an owner
-marker. Preserve any unpublished generation for inspection. The application
-will refuse to replace it on retry.
+After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).
+An import that stopped halfway leaves an unpublished generation, and a
+retry of the same import refuses to replace it. Remove it with
+`discard-snapshots` and an empty list, described next.
+
+## Free space from old snapshots
+
+Every import, refresh with a change and label edit adds a snapshot. Each
+one keeps its own capture copies and indexes, so a rotation imported file by
+file grows much faster than its captures. List what each snapshot holds,
+then name the ones to discard:
+
+```bash
+"${ws[@]}" snapshots '{}'
+"${ws[@]}" discard-snapshots '{"snapshots":["SNAPSHOT_DIGEST"]}'
+```
+
+`only_here_bytes` is the space that snapshot alone keeps, without its replay
+results. `held_by` says why a snapshot must stay: it is current, a pin names
+it, or a saved baseline, comparison, observation import or evidence export
+cites it. A held snapshot is refused with `snapshot_in_use`. First release the
+pin, or remove the saved result with `baseline-evict` or
+`delete-sensor-correlation`. For an observation import or an evidence export,
+delete the `file` that `held_by` names.
+
+Discarding cannot be undone. It removes captures, indexes, replay results,
+labels and session views that no remaining snapshot uses. Later requests for
+the snapshot fail with `snapshot_discarded` and the workspace revision that
+dropped it. An exported case still verifies from its own package, and
+reports the released local copies as missing.

@@ -16,5 +16,5 @@ postgres = "docker.io/pgvector/pgvector@sha256:a97d77306ff47cc1d8add4d000cec2207
 [migrations]
 state = "6c8c07646184abcbe63aa9491229af32676e2a92336dd13e15ed7b86871deddb"
 sessions = "7a28c9fdda6c78cf9e9feb76c0676664979c16e86b104366c549cd6bbec9dcd7"
-service_templates = "94d9db987f2d2f6f5931f7efa32bfd357f120f909b9d5acd5636b5b2fbdeaa3d"
+service_templates = "b72118bbc8cc7b0ce04170cfc6735e9bdb93e911b3be3bcf36711c586b1db783"
 worker_requirements = "0d3eefc8d7d7b8eeb7be795960627c77adb4f18bdbf31fdbc572bd33d0df4b03"

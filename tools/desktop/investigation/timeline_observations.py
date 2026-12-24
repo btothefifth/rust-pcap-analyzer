@@ -71,7 +71,7 @@ def _events(base, row, bundle):
         kind, basis = "write_response_observed", "read_response"
     else:
         kind = "write_acknowledged"
-        basis = "address_value_echo" if row["source_function"] == 6 else "start_quantity_echo"
+        basis = "address_value_echo" if row["source_function"] in (5, 6) else "start_quantity_echo"
     yield _row(
         base, kind, _clock(row, "response"), references, basis=basis, exception_code=exception
     )

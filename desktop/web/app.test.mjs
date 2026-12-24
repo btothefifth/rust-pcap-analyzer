@@ -1,5 +1,6 @@
 import './decoded-fields.test.mjs';
 import './questions.test.mjs';
+import './register-search.test.mjs';
 import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This
 // proves request/render binding, not browser layout or live HTTP qualification.
@@ -860,6 +861,71 @@ test('workspace checks use the selected link and never a job or another snapshot
   assert.doesNotMatch(inspector.textContent, /same_bytes/);
 });
 
+test('a search row opens only its own transaction, checked under its replay key', async () => {
+  const analysis_key = '4'.repeat(64);
+  for (const wrong of [null, 'key', 'replay', 'bundle', 'session']) {
+    const data = workspaceSample('modbus');
+    const {snapshot, link} = data;
+    const [bundle] = data.bundles;
+    bundle.snapshot_sha256 = wrong === 'replay' ? snapshot : analysis_key;
+    const [reading] = mappedBundle(false).interpretations;
+    const field = bundle.fields[0].reference;
+    bundle.interpretations.push({...reading, field_references: [field]});
+    bundle.references.push({type: 'derived', kind: 'interpretation', sha256: reading.reference, inputs: [field]});
+    const hit = {id: '5'.repeat(64), analysis_key, bundle_sha256: bundle.bundle_sha256, session: link.session,
+      server: {address: '192.0.2.2', port: 502}, unit_id: 1, source_function: 3, operation: 'read',
+      space: 'holding_register', address: 1, value: 2, outcome: 'answered', exception_code: null,
+      request_time_ns: '0', response_time_ns: '0'};
+    const ui = await workspaceUI(data, op => {
+      if (op === 'search-transactions') {
+        return {snapshot, rows: [hit], maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
+          counts: {candidates: 1, evaluated: 1, matched: 1, pending: 0, unavailable: 0, stale_excluded: 0,
+            evaluated_with_undecoded_regions: 0, unknown_predicate: 0}};
+      }
+      if (op === 'open-job') {
+        return {snapshot, key: wrong === 'key' ? snapshot : analysis_key, verification: 'record_verified',
+          link: wrong === 'session' ? {...link, session: snapshot} : link,
+          bundles: [wrong === 'bundle' ? {...bundle, bundle_sha256: snapshot} : bundle]};
+      }
+      if (op === 'evidence') return {snapshot, results: []};
+    });
+    await ui.action('Search');
+    await ui.action('Show evidence');
+    assert.deepEqual(ui.calls.at(-1), ['open-job', {snapshot, key: analysis_key, bundle_sha256: bundle.bundle_sha256}]);
+    if (wrong) {
+      assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
+      continue;
+    }
+    assert.match(ui.roots.get('main').textContent, /pump_speed.*4660 rpm/);
+    await ui.click(ui.button('inspector', 'Check references'));
+    assert.equal(ui.calls.at(-1)[1].analysis_key, analysis_key);
+    await ui.action('Open the whole session');
+    assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
+  }
+});
+
+test('naming a device moves the page to the snapshot that holds the name', async () => {
+  const data = workspaceSample('modbus');
+  const next = 'e'.repeat(64);
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'endpoints') {
+      return {snapshot: args.snapshot, total: 1, annotations: null, endpoints: [{endpoint: '1'.repeat(64),
+        address: '192.0.2.2', capture_point: 'tap', sessions: 1, services: [],
+        scope: {section: 0, interface: 0, link_interface: null, vlans: [], tunnel_path: []}}]};
+    }
+    if (op === 'annotate') {
+      Object.assign(data, workspaceSample('modbus', next));
+      return {snapshot: next};
+    }
+  });
+  await ui.action('List devices');
+  walk(ui.roots.get('main')).find(n => n.tag === 'label' && n.textContent === 'Name').children.at(-1).value = 'PLC-1';
+  await ui.action('Save name');
+  assert.ok(ui.roots.get('main').textContent.includes(next));
+  assert.equal(ui.calls.find(([op]) => op === 'annotate')[1].labels[0].name, 'PLC-1');
+  assert.equal(ui.roots.get('notice').textContent, '');
+});
+
 test('incomplete coverage shows pending inputs, unassigned frames and undecoded bytes', async () => {
   const data = workspaceSample('modbus');
   const bundle = data.bundles[0];
@@ -1161,14 +1227,21 @@ test('a queued import cannot cancel a running export or receive its late cancell
   assert.match(main.textContent, /export_cancelled/);
 });
 
+function observedPage(data, changes = {}, item = {}) {
+  const {snapshot, link} = data;
+  const candidate = {input: link.input, session: link.session, capture_point: 'tap',
+    link: {...link, id: 'a'.repeat(64)}};
+  const row = {position: 9, status: 'different', reason: null, field: null, record: {note: '<img>'}, group_records: 1,
+    differences: [{field: 'packets', external: 9000, local: 5}], candidates: [candidate], ...item};
+  return {snapshot, sha256: 'c'.repeat(64), source: {path: 'conn.log'}, records: 1, capture_point: 'tap',
+    counts: {different: 1}, observations: [row], next_offset: null, ...changes};
+}
+
 test('saved observations require a validated local link before drill-down and expire with their snapshot', async () => {
   const data = workspaceSample('modbus');
-  const {snapshot, link} = data;
-  const claim = {status: 'ambiguous', fields: {supplied: '<img>'}, origin: {position: 1},
-    candidates: [{input: link.input, session: link.session, link: {...link, id: 'a'.repeat(64)}}]};
   const ui = await workspaceUI(data, (op, args) => {
-    if (op === 'import-observations') return {snapshot, observations: [claim]};
-    if (op === 'resolve-evidence-link') return {snapshot, link: {...args.link, id: 'b'.repeat(64)}};
+    if (op === 'import-observations') return observedPage(data);
+    if (op === 'resolve-evidence-link') return {snapshot: data.snapshot, link: {...args.link, id: 'b'.repeat(64)}};
     if (op === 'refresh') {
       Object.assign(data, workspaceSample('modbus', 'f'.repeat(64)));
       return {snapshot: data.snapshot};
@@ -1176,7 +1249,7 @@ test('saved observations require a validated local link before drill-down and ex
   });
   await ui.action('Import observations');
   const main = ui.roots.get('main');
-  assert.match(main.textContent, /ambiguous/);
+  assert.match(main.textContent, /Record 9 · different.*packets: 9000 there, 5 here/);
   assert.ok(!walk(main).some(n => n.tag === 'img'));
   const prior = ui.button('main', 'Check candidate');
   await ui.click(prior);
@@ -1189,6 +1262,52 @@ test('saved observations require a validated local link before drill-down and ex
   await ui.click(prior);
   assert.equal(ui.calls.length, count);
   assert.doesNotMatch(main.textContent, /Check candidate|Evidence link mismatch/);
+});
+
+test('an unnamed capture point can be chosen, and a failed import leaves no earlier records', async () => {
+  const data = workspaceSample('modbus');
+  const unnamed = {store: 'local', key: 'plain.pcap', version: 'v1'};
+  let fail = false;
+  const ui = await workspaceUI(data, op => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs: [{input: 'd'.repeat(64), capture_point: unnamed}]};
+    if (op !== 'import-observations') return;
+    if (fail) throw Error('unreadable_export');
+    return observedPage(data, {capture_point: unnamed});
+  });
+  const main = ui.roots.get('main');
+  const choices = walk(main).find(n => n.attrs.id === 'ws-observed-point');
+  assert.equal(choices.textContent, 'Not known · suggest onlyUnnamed · plain.pcap');
+  ui.fill('observed', 'conn.log');
+  ui.fill('observed-point', '0');
+  await ui.action('Import observations');
+  assert.deepEqual(ui.calls.at(-1)[1],
+    {snapshot: data.snapshot, system: 'zeek', path: 'conn.log', tolerance_ns: 0, capture_point: unnamed});
+  assert.match(main.textContent, /Record 9/);
+  fail = true;
+  await ui.action('Import observations');
+  assert.match(main.textContent, /unreadable_export/);
+  assert.doesNotMatch(main.textContent, /Record 9/);
+});
+
+test('saved imports are listed, reopened by page and status, and offer no links from another snapshot', async () => {
+  const data = workspaceSample('modbus');
+  const older = {snapshot: 'e'.repeat(64), next_offset: 200};
+  const {sha256, ...header} = observedPage(data, older);
+  const ui = await workspaceUI(data, op => {
+    if (op === 'list-observations') return {saved: [{...header, sha256}]};
+    if (op === 'read-observations') return observedPage(data, older);
+  });
+  const main = ui.roots.get('main');
+  await ui.action('List saved imports');
+  assert.match(main.textContent, /conn.log · 1 records · another snapshot/);
+  await ui.action('Open import');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256}]);
+  assert.match(main.textContent, /Record 9[^]*Local session \w+ at tap/);
+  assert.doesNotMatch(main.textContent, /Check candidate/);
+  await ui.action('1 different');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256, status: 'different', offset: 0}]);
+  await ui.action('More records');
+  assert.deepEqual(ui.calls.at(-1), ['read-observations', {sha256, status: 'different', offset: 200}]);
 });
 
 test('a baseline report under another snapshot is never displayed', async () => {
@@ -1205,6 +1324,65 @@ test('a baseline report under another snapshot is never displayed', async () => 
   assert.equal(ui.calls.at(-1)[0], 'baseline-run');
   assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
   assert.doesNotMatch(ui.roots.get('main').textContent, /wrong-version/);
+});
+
+test('a baseline takes UTC times and shows who did what, when, and what was not covered', async () => {
+  const data = workspaceSample('modbus');
+  const run = JSON.parse(readFileSync(new URL('../../tools/tests/fixtures/schema_samples/anomaly-run.v1.json', import.meta.url)));
+  run.basis.snapshot = data.snapshot;
+  for (const row of run.results) {
+    for (const bin of row.bins) for (const item of bin.evidence ?? []) item.link.snapshot = data.snapshot;
+  }
+  const [peer] = run.results.filter(row => row.bins.some(bin => bin.alert));
+  const [{start_ns, evidence: [first]}] = peer.bins.filter(bin => bin.alert);
+  run.not_evaluated.push({capture_point: 'plant', input: first.link.input, session: first.link.session, reason: 'replay_limit',
+    initiator: {address: '2001:db8::1', port: 41000}, responder: {address: '2001:db8::2', port: 502},
+    first_ns: '1700000040000000000', last_ns: null});
+  const side = (outcome, reason, denominator) => ({outcome, reason, denominator, baseline_bins: 5});
+  const change = {change: 'coverage_lost', rule: peer.rule.id, feature_key: peer.feature_key, start_ns,
+    old: side('alert', 'peer_not_in_baseline', 5), new: side('partial_scope', 'baseline_coverage', 4)};
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs: [{input: first.link.input, capture_point: 'plant'}]};
+    if (op === 'baseline-run') return run;
+    if (op === 'baseline-diff') return {...args, changed_inputs: ['rules_sha256'], changes: [change]};
+  });
+  const main = ui.roots.get('main');
+  const field = name => walk(main).find(n => n.tag === 'label' && n.textContent.startsWith(name)).children[1];
+  const times = {'Baseline start': '2023-11-14 22:14:00', 'Baseline end': '2023-11-14T22:19Z',
+    'Comparison start': '1700086440000000000', 'Comparison end': '2023-11-15 22:19:00.000000001 UTC'};
+  for (const [name, value] of Object.entries(times)) field(name).value = value;
+  const refused = async pattern => {
+    const before = ui.calls.length;
+    await ui.action('Run baseline');
+    assert.match(main.textContent, pattern);
+    assert.equal(ui.calls.length, before);
+  };
+  await refused(/whole bin/);
+  field('Comparison end').value = '2023-02-31 00:00';
+  await refused(/Enter a UTC time such as/);
+  field('Comparison end').value = '2023-11-15 22:19:00';
+  await ui.action('Run baseline');
+  const {rules} = ui.calls.at(-1)[1].rules;
+  assert.deepEqual(rules.map(rule => rule.feature), ['new_peer', 'new_function_code', 'write_rate', 'process_range']);
+  for (const rule of rules) {
+    assert.deepEqual([rule.baseline, rule.held_out, rule.bin_ns, rule.minimum_coverage], [
+      ['1700000040000000000', '1700000340000000000'], ['1700086440000000000', '1700086740000000000'],
+      60000000000, {numerator: 3, denominator: 4}]);
+  }
+  for (const shown of [
+    /Client 192\.0\.2\.9 · Server 192\.0\.2\.2:502 · Unit 1/, /Requests in this bin: 2; in the baseline: 0/,
+    /Writes in this bin: 5; most in one baseline bin: 1/, /pressure \(input register 200\)/,
+    /Observed 4\.3 to 9 bar; baseline 4 to 4\.4 bar/,
+    /Not evaluated: \[2001:db8::1\]:41000 → \[2001:db8::2\]:502 · 2023-11-14 22:14:00\.000 UTC to Time unknown · replay_limit/,
+    /5 of 5 baseline bins covered/
+  ]) assert.match(main.textContent, shown);
+  const link = walk(main).find(n => n.tag === 'button' && n.textContent.includes('192.0.2.9:'));
+  assert.match(link.textContent, /^2023-11-15 22:.* · 192\.0\.2\.9:\d+ → 192\.0\.2\.2:502 · function \d+ · /);
+  await ui.click(link);
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: first.link}]);
+  field('Earlier run').value = run.run;
+  await ui.action('Compare runs');
+  assert.match(main.textContent, /coverage_lost · .*Client 192\.0\.2\.9.*Earlier: alert .*5 of 5.*Selected: partial_scope \(baseline_coverage\), 4 of 5/);
 });
 
 

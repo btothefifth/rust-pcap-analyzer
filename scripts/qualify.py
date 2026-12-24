@@ -13,16 +13,11 @@ import time
 from pathlib import Path
 
 from scripts import demo
-from scripts.portable_migration import (
-    COPY_LIMIT,
-    Rehearsal,
-    datasets,
-    inventory,
-    search,
-    verify,
-)
+from scripts.portable_migration import COPY_LIMIT, Rehearsal, inventory, verify
+from tools.desktop.backup import search
 from tools.desktop.investigation import snapshots
 from tools.desktop.investigation.common import Problem, canonical, digest
+from tools.desktop.investigation.integrity import datasets
 from tools.desktop.investigation.repository import file_hash
 from tools.desktop.storage import census
 
@@ -34,7 +29,7 @@ PROBES = {
     "removing_a_nonmember_or_stale_marker_fails_the_entire_request",
     "conditional_read": "source::tests::exact_versions_delete_markers_and_conditional_reads",
     "quarantine": "source::tests::"
-    "unavailable_is_retryable_but_a_confirmed_truncation_quarantines_the_original",
+    "unavailable_is_retryable_but_a_confirmed_truncation_quarantines_that_copy",
     "interrupted_publication": "catalog::tests::"
     "interrupted_publication_only_exposes_a_complete_member",
     "process_recovery": "catalog::tests::processes_race_the_cursor_and_recover_after_abrupt_stop",
@@ -180,7 +175,7 @@ def rehearsal(root, binary, report):
             manager.prepare(operation)
             manager.activate(operation)
             current = manager.current()
-            for data in datasets(current.repo):
+            for data in datasets(current.repo, current.repo.load()):
                 if data["projection"]:
                     search(current, data, "compact", "0")
             verify_case(current, request, case)

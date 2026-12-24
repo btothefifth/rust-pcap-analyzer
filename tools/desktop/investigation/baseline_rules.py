@@ -1,33 +1,47 @@
-"""Exact comparisons over projected Modbus register items and scoped quality evidence."""
+"""Compare two windows of one capture point under exact rules.
+
+What was seen counts, however little of its bin was captured. What was not seen
+counts only where the bin is covered.
+"""
 
 import time
 from collections import Counter, defaultdict
 from fractions import Fraction
+from ipaddress import ip_address
 from pathlib import Path
 
 from tools.schemas import Validator
 
+from .baseline_inputs import Loss
 from .common import MAX_DOC, Problem, canonical, check_cancel, digest, need, read
 
 RULES = "pcap-evidence.baseline-rules.v1"
 RUN = "pcap-evidence.anomaly-run.v1"
 DEFAULTS = dict(
-    feature_keys=256,
-    bins=4096,
+    feature_keys=1024,
+    bins=131072,
     state_bytes=4 << 20,
-    alerts=256,
-    evidence_links=128,
-    time_ms=60000,
+    alerts=1024,
+    evidence_links=16,
+    time_ms=300000,
     output_bytes=MAX_DOC,
 )
 SCHEMAS = Path(__file__).resolve().parents[3] / "docs/schemas"
 NOVELTY = ("new_peer", "new_function_code")
+# What each rule compares, beside the capture point, scope, server and unit.
+FIELDS = dict(
+    new_peer=("client",),
+    new_function_code=("function",),
+    write_rate=(),
+    process_range=("space", "address", "model"),
+)
 REASONS = dict(
     new_peer="peer_not_in_baseline",
     new_function_code="function_not_in_baseline",
     write_rate="write_rate_above_threshold",
     process_range="outside_baseline_range",
 )
+WINDOWS = ("baseline", "held_out")
 
 
 class Budget:
@@ -35,7 +49,7 @@ class Budget:
         need(isinstance(limits, dict) and limits.keys() <= DEFAULTS.keys(), "limits")
         self.limits = DEFAULTS | limits
         for k, v in self.limits.items():
-            need(type(v) is int and 0 <= v <= DEFAULTS[k], k)
+            need(type(v) is int and (k == "evidence_links") <= v <= DEFAULTS[k], k)
         self.usage = Counter()
         self.flag = flag
         self.start = time.monotonic_ns()
@@ -48,10 +62,15 @@ class Budget:
         self.usage[key] += n
         self.bound(key, self.usage[key])
 
+    def _elapsed_ms(self):
+        return (time.monotonic_ns() - self.start + 999999) // 1000000
+
     def check(self):
         check_cancel(self.flag)
-        elapsed = time.monotonic_ns() - self.start
-        self.bound("time_ms", (elapsed + 999999) // 1000000)
+        self.bound("time_ms", self._elapsed_ms())
+
+    def remaining_ms(self):
+        return max(0, self.limits["time_ms"] - self._elapsed_ms())
 
 
 def fraction(pair):
@@ -75,20 +94,20 @@ def validate(rules):
             "threshold",
         )
         if "minimum_coverage" in rule:
-            need(
-                feature not in NOVELTY and fraction(rule["minimum_coverage"]) <= 1,
-                "minimum_coverage",
-            )
+            need(fraction(rule["minimum_coverage"]) <= 1, "minimum_coverage")
         width = rule["bin_ns"]
         start, end, first, last = (int(n) for n in rule["baseline"] + rule["held_out"])
-        need(
-            start < end <= first < last and all(n % width == 0 for n in (start, end, first, last)),
-            "windows",
-        )
+        need(start < end <= first < last, "windows")
+        need(all(n % width == 0 for n in (start, end, first, last)), "bin_alignment")
         for exclusion in rule["exclusions"]:
             if "interval" in exclusion:
                 left, right = map(int, exclusion["interval"])
                 need(left < right, "interval")
+            if "client" in exclusion:
+                try:
+                    ip_address(exclusion["client"])
+                except ValueError:
+                    need(False, "client")
 
 
 def _bins(rule, name):
@@ -96,217 +115,312 @@ def _bins(rule, name):
     return range(start, end, rule["bin_ns"])
 
 
-def coverage(rule, times, bands, budget):
-    """Only a timed packet in this scope can give a bin positive coverage."""
+def _window(rule, at):
+    """The window an exact time lies in."""
+    for name in WINDOWS:
+        bins = _bins(rule, name)
+        if bins.start <= at < bins.stop:
+            return name
+    return None
+
+
+def _touched(bins, start, end):
+    """Bins that share a moment with the closed interval. None is an unknown bound."""
+    lo = bins.start if start is None else max(bins.start, start // bins.step * bins.step)
+    hi = bins.stop if end is None else min(bins.stop, end + 1)
+    return range(lo, hi, bins.step)
+
+
+def _relevant(loss, key, feature):
+    if loss.readings and feature != "process_range":
+        return False
+    if loss.scope is None or "server" not in key:
+        return True
+    server = key["server"]
+    return (
+        loss.scope == canonical(key["scope"]).decode()
+        and (server["address"], server["port"]) in loss.ends
+        and ("client" not in key or key["client"] in (address for address, _ in loss.ends))
+    )
+
+
+def overlaps(captures):
+    """Times that two files of one point both cover. A packet may be in each."""
+    rows = sorted(captures, key=lambda c: (c["first"], c["last"], c["input"]))
+    return [
+        dict(inputs=[a["input"], b["input"]], first=b["first"], last=min(a["last"], b["last"]))
+        for i, a in enumerate(rows)
+        for b in rows[i + 1 :]
+        if b["first"] < a["last"]
+    ]
+
+
+def coverage(rule, key, point, losses, budget):
+    """A bin is covered when captures span it and nothing the key depends on may be missing."""
     width = rule["bin_ns"]
-    states = {}
-    counts = {}
-    for name in ("baseline", "held_out"):
+    captures = [
+        c
+        for c in point.captures
+        if "scope" not in key or key["scope"]["interface"] in c["interfaces"]
+    ]
+    spans = []
+    for first, last in sorted((c["first"], c["last"]) for c in captures):
+        if spans and first <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], last)
+        else:
+            spans.append([first, last])
+    found = {loss for loss in losses if _relevant(loss, key, rule["feature"])}
+    doubled = set()
+    counts, states = {}, {}
+    for name in WINDOWS:
+        budget.check()
         bins = _bins(rule, name)
         # Avoid len(range(...)) on untrusted, potentially enormous intervals.
         budget.charge("bins", (bins.stop - bins.start) // width)
-        status = {start: ("covered" if start in times else "unknown") for start in bins}
-        for band in bands:
-            budget.check()
-            kind = band["kind"]
-            reason = band["reason"]
-            if kind == "informational":
-                continue
-            if kind == "pairing-limiting" or reason == "midstream_start":
-                if rule["feature"] != "process_range":
-                    continue
-            left, right = band["from_ns"], band["to_ns"]
-            lo = bins.start if left is None else int(left)
-            hi = bins.stop if right is None else int(right)
-            if left is not None and right is not None and hi < lo:
-                lo, hi = hi, lo
-            severity = (
-                "unknown" if reason in ("chain_gap", "unclosed_end", "not_replayed") else "partial"
+        status = dict.fromkeys(bins, "unknown")
+        reasons = defaultdict(set)
+        for first, last in spans:
+            for start in _touched(bins, first, last):
+                if first <= start and last >= start + width - 1:
+                    status[start] = "covered"
+                else:
+                    status[start] = "partial"
+                    reasons[start].add("partly_captured")
+        hidden = [(loss.reason, loss.start, loss.end) for loss in found]
+        if name == "baseline" and rule["feature"] in NOVELTY:
+            hidden.extend(
+                ("excluded_interval", int(e["interval"][0]), int(e["interval"][1]) - 1)
+                for e in rule["exclusions"]
+                if "interval" in e
             )
-            for start in range(max(bins.start, lo // width * width), min(bins.stop, hi + 1), width):
+        if rule["feature"] == "write_rate":
+            for row in overlaps(captures):
+                hidden.append(("overlapping_files", row["first"], row["last"]))
+                doubled.update(_touched(bins, row["first"], row["last"]))
+        for reason, first, last in hidden:
+            for start in _touched(bins, first, last):
                 if status[start] != "unknown":
-                    status[start] = severity
+                    status[start] = "partial"
+                    reasons[start].add(reason)
         tally = Counter(status.values())
+        uncovered = []
+        for start, state in status.items():
+            if state == "covered":
+                continue
+            why = sorted(reasons[start]) or ["not_captured"]
+            last = uncovered[-1] if uncovered else None
+            if last and (last["end_ns"], last["reasons"]) == (str(start), why):
+                last["end_ns"] = str(start + width)
+            else:
+                uncovered.append(
+                    dict(start_ns=str(start), end_ns=str(start + width), status=state, reasons=why)
+                )
         counts[name] = dict(
             covered=tally["covered"],
             partial=tally["partial"],
             unknown=tally["unknown"],
-            uncovered=[
-                dict(start_ns=str(s), end_ns=str(s + width), status=v)
-                for s, v in status.items()
-                if v != "covered"
-            ],
+            uncovered=uncovered,
         )
         states.update(status)
-    return counts, states
+    return counts, states, doubled
 
 
-def _feature(feature, row):
-    if feature == "write_rate" and row["operation"] != "write":
-        return None
-    if feature == "process_range" and (row["operation"] != "read" or row.get("continuation")):
-        return None
-    if feature in NOVELTY and not row["request"]:
-        return None
-    key = dict(
-        input=row["input"],
-        capture_point=row["capture_point"],
-        scope=row["scope"],
-        service=row["service"],
-        unit_id=row["unit_id"],
-    )
-    if feature == "new_peer":
-        key.update(peer=row["peer"])
-    if feature == "new_function_code":
-        key.update(function=row["function"], role="request")
-    if feature == "process_range":
-        key.update(address=row["address"], space=row["space"], model=row["model"])
-    return key
+def _register(row):
+    return canonical([row[k] for k in ("scope", "server", "unit_id", "space", "address")])
 
 
-def _excluded(item, row, at):
-    if "peer" in item:
-        return row["peer"] == item["peer"]
-    if "function" in item:
-        return row["function"] == item["function"]
-    start, end = map(int, item["interval"])
-    return at is not None and start <= at < end
-
-
-def _group(rule, rows, budget):
-    groups = {}
-    seen = set()
+def _group(rule, point, budget):
+    """Observations by key, unusable readings by register, and a count for each skip."""
     feature = rule["feature"]
-    base, test = _bins(rule, "baseline"), _bins(rule, "held_out")
-    for row in rows:
-        if row["capture_point"] != rule["scope"]["capture_point"]:
+    groups, unread, skipped = {}, defaultdict(list), Counter()
+
+    def outside(at):
+        return at is not None and _window(rule, at) is None
+
+    for row in point.readings if feature == "process_range" else point.requests:
+        if outside(row["at"]) or feature == "write_rate" and not row["write"]:
             continue
-        key = _feature(feature, row)
-        if key is None:
+        if feature == "process_range" and row["value"] is None:
+            skipped[row["reason"]] += 1
+            loss = Loss(row["reason"], row["at"], row["at"], readings=True)
+            unread[_register(row)].append(loss)
             continue
-        stamp = row["response_ns" if feature == "process_range" else "request_ns"]
-        at = None if stamp is None else int(stamp)
-        if at is not None and not (base.start <= at < base.stop or test.start <= at < test.stop):
-            continue
-        if feature in NOVELTY:
-            # An FC23 request may also contribute multiple response words.
-            if (row["input"], row["request"]) in seen:
-                continue
-            seen.add((row["input"], row["request"]))
-        token = digest(key)
+        key = dict(
+            capture_point=rule["scope"]["capture_point"],
+            **{k: row[k] for k in ("scope", "server", "unit_id", *FIELDS[feature])},
+        )
+        token = canonical(key)
         if token not in groups:
             budget.charge("feature_keys")
             groups[token] = (key, [])
-        groups[token][1].append((at, row))
-    return [groups[k] for k in sorted(groups)]
+        groups[token][1].append(row)
+    if feature != "process_range":
+        skipped.update(reason for reason, at in point.skipped if not outside(at))
+    return [groups[token] for token in sorted(groups)], unread, skipped
 
 
-def _statistics(feature, values, covered):
-    if not covered:
-        return None
+def _excluded(item, row):
+    if "client" in item:
+        return ip_address(row["client"]) == ip_address(item["client"])
+    if "function" in item:
+        return row["function"] == item["function"]
+    start, end = map(int, item["interval"])
+    return row["at"] is not None and start <= row["at"] < end
+
+
+def _statistics(feature, bins):
+    """The highest count of a bin, the range of values, or how often the key was seen."""
     if feature == "process_range":
-        numbers = [Fraction(r["value"]) for rows in values for r in rows if r["value"] is not None]
-        if not numbers:
+        values = [Fraction(row["value"]) for rows in bins for row in rows]
+        if not values:
             return None
-        return dict(minimum=str(min(numbers)), maximum=str(max(numbers)))
-    sizes = [len(rows) for rows in values]
-    return max(sizes) if feature == "write_rate" else sum(sizes)
+        return dict(minimum=str(min(values)), maximum=str(max(values)), readings=len(values))
+    sizes = [len(rows) for rows in bins]
+    return max(sizes, default=0) if feature == "write_rate" else sum(sizes)
 
 
-def _decide(rule, denominator, status, unknown, baseline, observed, rows):
-    feature = rule["feature"]
-    if not denominator or status != "covered":
-        return "insufficient_data", "no_covered_baseline" if not denominator else "held_out_gap"
-    covered = Fraction(denominator, len(_bins(rule, "baseline")))
+def _beyond(value, baseline):
+    return not Fraction(baseline["minimum"]) <= Fraction(value) <= Fraction(baseline["maximum"])
+
+
+def _differs(rule, baseline, observed):
+    if rule["feature"] == "process_range":
+        return any(_beyond(observed[k], baseline) for k in ("minimum", "maximum"))
+    if rule["feature"] == "write_rate":
+        return (observed or 0) > fraction(rule["threshold"]) * baseline
+    return bool(observed) and not baseline
+
+
+def _decide(rule, basis, status, observed, *, doubled, unread, hidden):
+    feature, baseline = rule["feature"], basis["baseline"]
+    covered = status == "covered"
+    incomparable = feature == "process_range" and None in (baseline, observed)
+    if incomparable and unread:
+        return "uninterpreted", "no_usable_value"
+    if not basis["denominator"]:
+        return "insufficient_data", "no_covered_baseline"
+    if doubled:
+        return "insufficient_data", "overlapping_files"
+    if incomparable:
+        return "insufficient_data", "no_comparable_value" if covered else "held_out_gap"
+    differs = _differs(rule, baseline, observed)
+    if not differs and not covered:
+        return "insufficient_data", "held_out_gap"
     minimum = fraction(rule["minimum_coverage"]) if "minimum_coverage" in rule else 1
-    if covered < minimum:
+    if differs and (hidden or Fraction(basis["denominator"], basis["baseline_bins"]) < minimum):
         return "partial_scope", "baseline_coverage"
-    if feature == "process_range" and any(r["value"] is None for r in rows):
-        return "uninterpreted", "map_unavailable"
-    if unknown:
+    # An observation without a time cannot make a known peer or function new.
+    if basis["unknown_time"] and not (feature in NOVELTY and baseline):
         return "partial_scope", "unknown_time"
-    if feature == "process_range":
-        if baseline is None or observed is None:
-            return "insufficient_data", "no_comparable_value"
-        differs = Fraction(observed["minimum"]) < Fraction(baseline["minimum"]) or Fraction(
-            observed["maximum"]
-        ) > Fraction(baseline["maximum"])
-    elif feature == "write_rate":
-        differs = observed > fraction(rule["threshold"]) * baseline
-    else:
-        differs = observed > 0 and not baseline
     return ("alert", REASONS[feature]) if differs else ("no_alert", "condition_not_met")
 
 
-def evaluate(rules, rows, views, run_key, budget):
-    """views is keyed by (input, width, packet scope digest). No user-supplied observations."""
-    results = []
+def _proof(rule, rows, baseline, limit):
+    """The observations that show the alert come first, then the others by time."""
+
+    def rank(row):
+        inside = rule["feature"] == "process_range" and not _beyond(row["value"], baseline)
+        return inside, row["at"], row["evidence"]["id"]
+
+    rows = sorted(rows, key=rank)
+    clients = Counter(row["client"] for row in rows).most_common(limit)
+    return dict(
+        evidence=[row["evidence"] for row in rows[:limit]],
+        evidence_count=len(rows),
+        clients=[dict(address=address, count=n) for address, n in clients],
+    )
+
+
+def _result(rule, key, rows, point, losses, unread, run_key, budget):
+    feature, width = rule["feature"], rule["bin_ns"]
+    counts, states, doubled = coverage(rule, key, point, [*losses, *unread], budget)
+    excluded = [
+        dict(exclusion=e, baseline=0, held_out=0, unknown_time=0) for e in rule["exclusions"]
+    ]
+    by_bin, unknown = defaultdict(list), 0
+    for row in rows:
+        at = row["at"]
+        for item in excluded:
+            if _excluded(item["exclusion"], row):
+                item["unknown_time" if at is None else _window(rule, at)] += 1
+                break
+        else:
+            if at is None:
+                unknown += 1
+            else:
+                by_bin[at // width * width].append(row)
+    denominator = counts["baseline"]["covered"]
+    seen = [by_bin[b] for b in _bins(rule, "baseline") if b in by_bin and b not in doubled]
+    basis = dict(
+        rule=rule,
+        feature_key=key,
+        coverage=counts,
+        denominator=denominator,
+        baseline_bins=sum(counts["baseline"][k] for k in ("covered", "partial", "unknown")),
+        baseline=_statistics(feature, seen) if denominator else None,
+        unknown_time=unknown,
+        excluded=excluded,
+    )
+    budget.charge("state_bytes", len(canonical(basis)))
+    # Absence from the baseline means nothing if the rule itself removed the key there.
+    hidden = feature in NOVELTY and any(
+        item["baseline"] for item in excluded if "interval" in item["exclusion"]
+    )
+    held = _bins(rule, "held_out")
+    blind = {start for loss in unread for start in _touched(held, loss.start, loss.end)}
+    bins = []
+    for start in held:
+        found = by_bin.get(start, [])
+        observed = None
+        if start not in doubled and (found or states[start] == "covered"):
+            observed = _statistics(feature, [found])
+        outcome, reason = _decide(
+            rule,
+            basis,
+            states[start],
+            observed,
+            doubled=start in doubled,
+            unread=start in blind,
+            hidden=hidden,
+        )
+        item = dict(start_ns=str(start), observed=observed, outcome=outcome, reason=reason)
+        if outcome == "alert":
+            budget.charge("alerts")
+            item.update(
+                alert=digest([run_key, rule["id"], rule["version"], key, str(start)]),
+                **_proof(rule, found, basis["baseline"], budget.limits["evidence_links"]),
+            )
+        bins.append(item)
+    return dict(basis, bins=bins)
+
+
+def evaluate(rules, points, run_key, budget):
+    """One result per rule and key, and the observations each rule could not use."""
+    results, omitted = [], []
     for rule in rules["rules"]:
-        feature = rule["feature"]
+        point = points[rule["scope"]["capture_point"]]
         width = rule["bin_ns"]
-        groups = _group(rule, rows, budget)
-        if not groups:
-            groups = [(dict(capture_point=rule["scope"]["capture_point"]), [])]
-        for key, items in groups:
-            budget.check()
-            times, bands = views.get(
-                (key.get("input"), width, digest(key.get("scope"))), (set(), [])
+        # Times within one bin act alike. A capture of cut frames would list each of them.
+        losses = {
+            loss._replace(
+                start=None if loss.start is None else loss.start // width * width,
+                end=None if loss.end is None else loss.end // width * width,
             )
-            counts, states = coverage(rule, times, bands, budget)
-            by_bin = defaultdict(list)
-            excluded = [dict(exclusion=e, removed=0) for e in rule["exclusions"]]
-            unknown = 0
-            for at, row in items:
-                for ex in excluded:
-                    if _excluded(ex["exclusion"], row, at):
-                        ex["removed"] += 1
-                        break
-                else:
-                    if at is None:
-                        unknown += 1
-                    else:
-                        start = at // width * width
-                        if states[start] == "covered":
-                            by_bin[start].append(row)
-            denominator = counts["baseline"]["covered"]
-            values = [by_bin[b] for b in _bins(rule, "baseline") if states[b] == "covered"]
-            baseline = _statistics(feature, values, denominator)
-            basis = dict(
-                rule=rule,
-                feature_key=key,
-                coverage=counts,
-                denominator=denominator,
-                baseline_bins=len(_bins(rule, "baseline")),
-                baseline=baseline,
-                unknown_time=unknown,
-                excluded=excluded,
-            )
-            budget.charge("state_bytes", len(canonical(basis)))
-            for start in _bins(rule, "held_out"):
-                selected = by_bin[start]
-                observed = _statistics(
-                    feature, [selected], denominator and states[start] == "covered"
-                )
-                outcome, reason = _decide(
-                    rule, denominator, states[start], unknown, baseline, observed, selected
-                )
-                alert = None
-                links = []
-                if outcome == "alert":
-                    budget.charge("alerts")
-                    budget.bound("evidence_links", len(selected))
-                    links = sorted((r["evidence"] for r in selected), key=canonical)
-                    alert = digest([run_key, rule["id"], rule["version"], key, str(start)])
-                result = dict(
-                    **basis,
-                    start_ns=str(start),
-                    observed=observed,
-                    outcome=outcome,
-                    reason=reason,
-                    alert=alert,
-                    evidence=links,
-                    evidence_count=len(links),
-                )
-                budget.charge("output_bytes", len(canonical(result)))
-                results.append(result)
-    return results
+            for loss in point.losses
+        }
+        groups, unread, skipped = _group(rule, point, budget)
+        omitted.extend(dict(rule=rule["id"], reason=k, count=n) for k, n in sorted(skipped.items()))
+        everything = [loss for rows in unread.values() for loss in rows]
+        for key, rows in groups or [(dict(capture_point=rule["scope"]["capture_point"]), [])]:
+            blind = unread.get(_register(key), []) if "address" in key else everything
+            result = _result(rule, key, rows, point, losses, blind, run_key, budget)
+            budget.charge("output_bytes", len(canonical(result)))
+            results.append(result)
+    return results, omitted
+
+
+def comparisons(run):
+    """Each compared bin together with the basis its result states."""
+    for result in run["results"]:
+        for item in result["bins"]:
+            yield {**{k: v for k, v in result.items() if k != "bins"}, **item}

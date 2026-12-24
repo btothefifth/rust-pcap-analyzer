@@ -119,9 +119,13 @@ const CRC: [u32; 256] = {
 };
 
 impl Objects {
-    fn mark(&self, original: &Digest, reason: &'static str, offset: u64) -> Result<()> {
-        let record = Json::object([("reason", reason.into()), ("offset", Json::int(offset))]);
-        let marker = format!("quarantine/{}", name(original));
+    /// Name the exact registration whose file contradicted its binding.
+    pub(super) fn mark(&self, object: &ObjectIdentity, cause: &Error) -> Result<()> {
+        let record = Json::object([
+            ("reason", cause.field.into()),
+            ("offset", Json::int(cause.offset)),
+        ]);
+        let marker = format!("quarantine/{}", name(&key(object)?));
         match self.db.create(&marker, record.encode().as_bytes()) {
             Err(e) if e.code == ErrorCode::OutputExists => Ok(()),
             result => result,
@@ -154,12 +158,7 @@ impl Objects {
         })
     }
 
-    pub(super) fn verify(
-        &self,
-        original: &ObjectIdentity,
-        version: &Version,
-        sink: &mut dyn Write,
-    ) -> Result<()> {
+    pub(super) fn verify(&self, version: &Version, sink: &mut dyn Write) -> Result<()> {
         let (binding, checksum) = match transfer(
             &version.path,
             self.limits.max_source_bytes,
@@ -168,14 +167,14 @@ impl Objects {
         ) {
             Err(e) if e.code == ErrorCode::SourceMismatch => {
                 let error = mismatch();
-                self.quarantine(original, &error)?;
+                self.mark(&version.object, &error)?;
                 return Err(error);
             }
             other => other?,
         };
         if binding != version.binding {
             let error = mismatch();
-            self.quarantine(original, &error)?;
+            self.mark(&version.object, &error)?;
             return Err(error);
         }
         if checksum != version.checksum {
@@ -203,7 +202,13 @@ impl Store for Objects {
         if total != version.binding.bytes {
             // A stat on this open file confirms a length contradiction even
             // when EOF also makes the returned range shorter than requested.
-            self.mark(&version.original, "source_length_mismatch", range.start)?;
+            let error = Error::new(
+                ErrorCode::SourceMismatch,
+                range.start,
+                "source_length_mismatch",
+                "file length differs from the version binding",
+            );
+            self.mark(&version.object, &error)?;
         }
         // A shorter file cannot satisfy a range crossing EOF. Return the
         // actual extent, never a fabricated version or padded byte string.
@@ -229,13 +234,16 @@ impl Store for Objects {
     }
 
     fn quarantined(&self, original: &ObjectIdentity) -> Result<bool> {
+        // An unreadable registration fails on its own when it is located.
+        let current = self.resolve(original).map(|version| version.object);
+        let object = current.as_ref().unwrap_or(original);
         Ok(self
             .db
-            .read(&format!("quarantine/{}", name(&key(original)?)))?
+            .read(&format!("quarantine/{}", name(&key(object)?)))?
             .is_some())
     }
 
-    fn quarantine(&self, original: &ObjectIdentity, cause: &Error) -> Result<()> {
-        self.mark(&key(original)?, cause.field, cause.offset)
+    fn quarantine(&self, location: &Location, cause: &Error) -> Result<()> {
+        self.mark(&location.object, cause)
     }
 }

@@ -1,308 +1,286 @@
-"""Compare saved Arkime v7 sessions with native segments. See docs/product/ARKIME.md."""
+"""Compare one saved Arkime session list with the sessions of one snapshot.
 
-import argparse
-import csv
-import io
-from collections import defaultdict
-from ipaddress import ip_address
+See docs/product/ARKIME.md. Nothing here contacts Arkime.
+"""
+
+import math
+import re
+import sys
 from pathlib import Path
+from urllib.parse import parse_qs
 
-from tools import arkime, arkime_packets
-from tools.evidence.common import canonical, digest_hex, load_json
-from tools.zeek_scope import mismatch
+from tools import arkime_packets, saved_logs
+from tools import comparison_report as shared
+from tools.desktop.investigation.common import Problem
 
-MAX_ROWS = 10000
-MIB = 1 << 20
-
-
-def _tuple(protocol, a, b):
-    return (protocol, *sorted((str(ip_address(ip)), port) for ip, port in (a, b)))
-
-
-def _segments(data, point):
-    rows = {}
-    for i, line in enumerate(io.BytesIO(data), 1):
-        if i > MAX_ROWS:
-            raise ValueError("native segment limit")
-        s = load_json(line)
-        if s["schema"] not in (
-            "pcap-evidence.session-segment.v1",
-            "pcap-evidence.session-record.v1",
-        ):
-            raise ValueError("expected bounded segment NDJSON")
-        sid = s["identity"]
-        digest_hex(sid)
-        ends = [(s[k]["address"], s[k]["port"]) for k in ("initiator", "responder")]
-        session = dict(
-            identity=sid,
-            capture_point=point,
-            scope=s["scope"],
-            community_id=s.get("community_id"),
-            key=_tuple(s["protocol"], *ends),
-        )
-        if sid not in rows:
-            rows[sid] = dict(session, members={}, first_timestamp_ns=None, last_timestamp_ns=None)
-        row = rows[sid]
-        if any(v != row[k] for k, v in session.items()) or s.get("member", 0) in row["members"]:
-            raise ValueError("inconsistent or repeated segment")
-        row["members"][s.get("member", 0)] = int(s["frames"]["count"])
-        for name, select in (("first_timestamp_ns", min), ("last_timestamp_ns", max)):
-            if s[name] is not None:
-                n = int(s[name])
-                row[name] = n if row[name] is None else select(n, row[name])
-    return rows
+SCHEMA = "pcap-evidence.arkime-comparison.v1"
+MILLISECOND = saved_logs.MILLISECOND
+BOUNDINGS = ("first", "last", "both", "either", "database")
+SHOWN = 20
 
 
-def _external(data, csv_format):
-    if not csv_format:
-        yield from arkime.records(load_json(data))
+class Query:
+    """What the saved request asked for. It decides which sessions the export should hold."""
+
+    def __init__(self, text):
+        if text.startswith(("/", "http")):
+            text = text.partition("?")[2]
+        fields = parse_qs(text, keep_blank_values=True)
+        self.parameters = {name: values[-1] for name, values in sorted(fields.items())}
+        get = self.parameters.get
+        # A view is a stored expression.
+        self.filtered = bool(get("expression") or get("view"))
+        self.length = self._whole("length") or 100
+        # Arkime reads `strictly` as `both`, and a bounding it does not know as `last`.
+        self.bounding = "both" if get("strictly") == "true" else get("bounding", "last")
+        if self.bounding not in BOUNDINGS:
+            self.bounding = "last"
+        self.window = None
+        if get("date") == "-1" or get("segments") == "all":
+            self.window = -math.inf, math.inf
+        elif "startTime" in self.parameters and "stopTime" in self.parameters:
+            self.window = self._whole("startTime") * 1000, self._whole("stopTime") * 1000
+
+    def _whole(self, name):
+        text = self.parameters.get(name, "0")
+        if not (text.isascii() and text.isdecimal()):
+            raise ValueError(f"{name} must be a whole number")
+        return int(text)
+
+    def crossed(self, first, last):
+        """Whether some of a session lies outside the window. Times are in milliseconds."""
+        return first < self.window[0] or last > self.window[1]
+
+    def returns(self, first, last):
+        """Whether Arkime returns part of a session with these times. Both ends are inclusive."""
+        start, stop = self.window
+        return dict(
+            first=start <= first <= stop,
+            last=start <= last <= stop,
+            both=start <= first and last <= stop,
+            either=first <= stop and last >= start,
+        )[self.bounding]
+
+
+def _milliseconds(times):
+    return [int(times[k]) // MILLISECOND for k in ("first_timestamp_ns", "last_timestamp_ns")]
+
+
+def _unsure(query, truncated):
+    """Why the export may lack a session Arkime holds, whatever the session's times are."""
+    if truncated:
+        return "export_truncated"
+    if query.filtered:
+        return "query_expression"
+    if query.window is None:
+        return "relative_window"
+    return "query_window" if query.bounding == "database" else None
+
+
+def _part(result, rows, query, truncated, known):
+    """Why Arkime returned only part of these sessions, or None for a real difference."""
+    lacks = dict(
+        packets=lambda there, here: there < here,
+        first_timestamp_ns=lambda there, here: int(there) > int(here),
+        last_timestamp_ns=lambda there, here: int(there) < int(here),
+    )
+    for d in result.differences:
+        if d["field"] not in lacks or not lacks[d["field"]](d["external"], d["local"]):
+            return None
+    roots = {rows[n]["claim"]["root"] for n in result.pairs} - {None}
+    if roots - known:
+        return "earlier_segment_not_exported"
+    if query.window and query.crossed(*_milliseconds(result.local)):
+        return "query_window"
+    return _unsure(query, truncated)
+
+
+def _row(result, rows, status, reason=None, **details):
+    return dict(
+        dict(field=None, differences=[]),
+        records=[rows[n]["position"] for n in sorted(result.pairs)],
+        sessions=[shared.name(s) for s in result.sessions],
+        status=status,
+        reason=reason,
+        **details,
+    )
+
+
+def _values(records, name):
+    """One field over all documents of a connection. Arkime writes a list or a single value."""
+    found = set()
+    for record in records:
+        value = saved_logs.lookup(record, name)
+        if value is not None:
+            found.update(value if isinstance(value, list) else [value])
+    # Arkime writes the numbers of a longer list as text.
+    return {int(v) if isinstance(v, str) and re.fullmatch("[0-9]{1,5}", v) else v for v in found}
+
+
+def _modbus(result, rows, local):
+    """Arkime's Modbus fields as sets against the messages decoded here."""
+    records = [rows[n]["record"] for n in result.pairs]
+    there = {name: _values(records, "modbus." + name) for name in FIELDS}
+    if not any(there.values()):
         return
-    table = csv.DictReader(io.StringIO(data.decode("utf-8-sig")))
-    if not table.fieldnames or len(set(table.fieldnames)) != len(table.fieldnames):
-        raise ValueError("missing or duplicate CSV column")
-    for count, row in enumerate(table, 1):
-        if count > MAX_ROWS:
-            raise ValueError("session limit")
-        if None in row or None in row.values():
-            raise ValueError("inconsistent CSV columns")
-        yield from arkime.records([{k: v for k, v in row.items() if v != ""}])
-
-
-def _scope(item, query):
-    scope = dict(query.get("scope", {}))
-    row_scope = dict(item.get("scope", {}))
-    if "vlan" in item:
-        tag = item["vlan"]
-        tags = [int(t) for t in (tag if isinstance(tag, list) else [tag])]
-        if row_scope.get("vlans", tags) != tags:
-            raise ValueError("inconsistent VLAN fields")
-        row_scope["vlans"] = tags
-    for k, v in row_scope.items():
-        if k in scope and v != scope[k]:
-            raise ValueError("inconsistent Arkime scope")
-        scope[k] = v
-    return dict(
-        scope=scope,
-        capture_point=item.get("capture_point", query["capture_point"]),
-        community_id=item.get("network.community_id"),
-    )
-
-
-def _window(row, q):
-    if "date" in q:
-        return "unresolved_relative_time"
-    first, last = row["first_timestamp_ns"], row["last_timestamp_ns"]
-    if first is None or last is None:
-        return "missing_time"
-    start, stop = q["startTime"] * 10**9, q["stopTime"] * 10**9
-    if first >= stop or last < start:
-        return "outside_window"
-    if q["strictly"]:
-        inside = start <= first and last < stop
-    elif q["bounding"] == "first":
-        inside = start <= first < stop
-    elif q["bounding"] == "last":
-        inside = start <= last < stop
-    else:
-        return "check_bounding"
-    return "only_here" if inside else "range_semantics"
-
-
-def _fields(native, items):
-    fields = {k for k in native if k.startswith(("modbus.", "dnp3."))}
-    fields.update(k for item in items for k in item if k.startswith(("modbus.", "dnp3.")))
-    results = []
-    for name in sorted(fields):
-        values = [item[name] for item in items if name in item]
-        if name not in native or not values:
-            status = "classification_difference"
-        else:
-            status = "matched" if all(v == native[name] for v in values) else "different"
-        results.append(dict(field=name, status=status, native=native.get(name), arkime=values))
-    return results
-
-
-def _query(read, query):
-    params = query["parameters"]
-    if not isinstance(query["capture_point"], str) or not query["capture_point"]:
-        raise ValueError("named capture point required")
-    if "date" not in params and not (
-        type(params.get("startTime")) is int
-        and type(params.get("stopTime")) is int
-        and params["startTime"] < params["stopTime"]
-    ):
-        raise ValueError("expected increasing absolute times")
-    if (
-        not {"expression", "fields", "length", "bounding", "strictly"} <= params.keys()
-        or ("date" not in params and not {"startTime", "stopTime"} <= params.keys())
-        or type(params["strictly"]) is not bool
-    ):
-        raise ValueError("incomplete query parameters")
-    local = _segments(read(query["segments"]), query["capture_point"])
-    by_key = defaultdict(list)
-    for sid, row in local.items():
-        if row["first_timestamp_ns"] is not None:
-            by_key[row["key"], row["first_timestamp_ns"] // 1000000].append(sid)
-    groups = defaultdict(list)
-    seen = set()
-    path = query["arkime"]
-    for row in _external(read(path), path.lower().endswith(".csv")):
-        if row["id"] in seen or len(seen) >= MAX_ROWS:
-            raise ValueError("duplicate ID or session limit")
-        seen.add(row["id"])
-        groups[row.get("rootId") or row["id"]].append(row)
-    edges = defaultdict(list)
-    results = []
-    cost = 0
-    for group, items in groups.items():
-        first = min(x["firstPacket"] for x in items)
-        keys = {
-            _tuple(
-                x["ipProtocol"],
-                (x["source.ip"], x["source.port"]),
-                (x["destination.ip"], x["destination.port"]),
-            )
-            for x in items
-        }
-        if len(keys) != 1:
-            raise ValueError("linked documents disagree on endpoints")
-        key = next(iter(keys))
-        scopes = [_scope(x, query) for x in items]
-        starts = sorted({x["firstPacket"] for x in items})
-        pools = []
-        for stamp in starts:
-            pool = by_key[key, stamp]
-            cost += (len(pool) + 1) * len(items)
-            if cost > 100000:
-                raise ValueError("candidate budget")
-            pools.append(
-                [sid for sid in pool if all(not mismatch(local[sid], s, 0) for s in scopes)]
-            )
-        candidates = sorted({sid for bucket in pools for sid in bucket})
-        ordered = [local[bucket[0]] for bucket in pools if len(bucket) == 1]
-        merged = len(ordered) == len(pools) > 1 and all(
-            a["last_timestamp_ns"] is not None
-            and a["last_timestamp_ns"] < b["first_timestamp_ns"]
-            and a["scope"] == b["scope"]
-            for a, b in zip(ordered, ordered[1:], strict=False)
+    here = {name: set() for name in FIELDS}
+    gap = None
+    for session in result.sessions:
+        exchanges, missing = local.exchanges(session)
+        gap = gap or missing
+        for exchange in exchanges:
+            if exchange["request_reference"]:
+                here["funccode"].add(exchange["source_function"])
+                here["transactionid"].add(exchange["transaction_id"])
+            if exchange["exception_code"] is not None:
+                here["exccode"].add(exchange["exception_code"])
+            here["unitid"].add(exchange["unit_id"])
+    for name in FIELDS:
+        excess, lacking = there[name] - here[name], here[name] - there[name]
+        # Arkime keeps the unit of the first message in each direction only.
+        partial = result.status == "partial" or name == "unitid"
+        status, reason = "matched", None
+        if excess and gap:
+            status, reason = "not_comparable", gap
+        elif lacking and not there[name]:
+            status, reason = "not_comparable", "not_stated"
+        elif excess or (lacking and not partial):
+            status = "different"
+        difference = dict(
+            field="modbus." + name,
+            external=sorted(excess, key=str)[:SHOWN],
+            local=sorted(lacking)[:SHOWN],
         )
-        for sid in candidates:
-            edges[sid].append(group)
-        results.append(
-            dict(
-                root=group,
-                documents=[x["id"] for x in items],
-                candidates=candidates,
-                arkime_first_ms=first,
-                relationship=("merged" if merged else "unresolved" if not pools[0] else None),
-            )
+        yield _row(
+            result,
+            rows,
+            status,
+            reason,
+            field="modbus." + name,
+            differences=[difference] if status == "different" else [],
         )
-    samples = dict(query.get("samples", {}))
-    for result in results:
-        candidates = result["candidates"]
-        group = result["root"]
-        relationship = result.pop("relationship")
-        if not candidates:
-            result["status"] = "only_in_arkime"
-        elif any(len(edges[s]) > 1 for s in candidates):
-            result["status"] = "unresolved"
-        elif relationship:
-            result["status"] = relationship
-        elif len(candidates) > 1:
-            result["status"] = "unresolved"
-        else:
-            sid = candidates[0]
-            row = local[sid]
-            items = groups[group]
-            result.update(
-                status="split" if len(items) > 1 else "matched",
-                native_first_ns=str(row["first_timestamp_ns"]),
-                members=sorted(row["members"]),
-                fields=_fields(query.get("native_fields", {}).get(sid, {}), items),
-            )
-            if sid in samples:
-                sample = samples.pop(sid)
-                result["packets"] = (
-                    dict(status="packets_unavailable", reason=sample["unavailable"])
-                    if "unavailable" in sample
-                    else arkime_packets.compare(read, sample, row)
-                )
-    for sid, row in local.items():
-        if sid not in edges:
-            results.append(dict(status=_window(row, params), identity=sid))
-    if samples:
-        raise ValueError("sample lacks a unique session match")
-    return dict(
-        parameters=params,
-        capture_point=query["capture_point"],
-        native_window="overlap_half_open",
-        sessions=results,
-    )
 
 
-def compare(path):
-    root = path.parent.resolve()
-    remaining = 128 * MIB
-
-    def read(name):
-        nonlocal remaining
-        file = (root / name).resolve()
-        if not file.is_relative_to(root) or not file.is_file() or file.stat().st_size > remaining:
-            raise ValueError("need local files within 128 MiB input limit")
-        with file.open("rb") as stream:
-            data = stream.read(remaining + 1)
-        remaining -= len(data)
-        if remaining < 0:
-            raise ValueError("input limit")
-        return data
-
-    doc = load_json(read(path.name))
-    if (
-        doc["api_version"] != "7"
-        or not 1 <= len(doc["queries"]) <= 100
-        or not {
-            "tcpTimeout",
-            "udpTimeout",
-            "tcpSaveTimeout",
-            "maxPackets",
-            "freeSpaceG",
-            "s3ExpireDays",
-            "metadataOnly",
-            "rules",
-        }
-        <= doc["settings"].keys()
-    ):
-        raise ValueError("pin Arkime API 7, settings and queries")
-    if doc.get("measurements") is not None and not isinstance(doc["measurements"], dict):
-        raise ValueError("measurements must be an object")
-    return dict(
-        schema="pcap-evidence.arkime-comparison.v1",
-        api_version="7",
-        settings=doc["settings"],
-        measurements=doc.get("measurements"),
-        queries=[_query(read, q) for q in doc["queries"]],
-    )
+FIELDS = ("unitid", "funccode", "exccode", "transactionid")
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("spec", type=Path)
+def _packets(path, result, rows, local):
+    """One Arkime PCAP against the export of the sessions its record was matched to."""
+    if result is None:
+        return dict(status="not_comparable", reason="unknown_id")
+    if result.status not in ("matched", "different", "partial"):
+        return dict(status="not_comparable", reason=result.reason)
     try:
-        data = canonical(compare(p.parse_args().spec))
-        if len(data) > 16 * MIB:
-            raise ValueError("report over 16 MiB")
-    except (
-        KeyError,
-        AttributeError,
-        RecursionError,
-        TypeError,
-        ValueError,
-        OSError,
-        csv.Error,
-    ) as exc:
-        p.error(str(exc))
-    print(data.decode())
+        with path.open("rb") as stream:
+            raw = stream.read(shared.FILE_BYTES + 1)
+        if len(raw) > shared.FILE_BYTES:
+            raise arkime_packets.Refused("file_too_large")
+        external = arkime_packets.packets(raw)
+        ours = []
+        for session in result.sessions:
+            ours += arkime_packets.packets(local.export(session))
+            if len(ours) > arkime_packets.PACKETS:
+                raise arkime_packets.Refused("too_many_packets")
+        return arkime_packets.compare(ours, external)
+    except Problem as problem:
+        return dict(status="not_comparable", reason=problem.code)
+    except arkime_packets.Refused as refused:
+        return dict(status="not_comparable", reason=str(refused))
+    except OSError:
+        return dict(status="not_comparable", reason="unreadable_file")
+
+
+def compare(local, sessions, query, node=None, pcaps=()):
+    """The report and its Markdown summary. `pcaps` pairs Arkime ids with files."""
+    query = Query(query)
+    rows, source, about = shared.load("arkime", sessions)
+    saved_logs.keep_node(rows, node)
+    matching = about.get("records_filtered")
+    truncated = len(rows) >= query.length if matching is None else matching > len(rows)
+    results = local.match(rows)
+    known = {row["claim"]["id"] for row in rows if row["claim"]}
+    by_id = {}
+    for result in results:
+        if result.status == "different":
+            if reason := _part(result, rows, query, truncated, known):
+                result.status, result.reason = "partial", reason
+        for n in result.pairs:
+            if rows[n]["claim"]:
+                by_id[rows[n]["claim"]["id"]] = result
+
+    def absent(session):
+        if session.row["transport"] not in ("tcp", "udp"):
+            return "not_comparable", "unsupported_transport"
+        if not session.timed:
+            return "not_comparable", "local_time_unknown"
+        if reason := _unsure(query, truncated):
+            return "not_comparable", reason
+        times = session.first // MILLISECOND, session.last // MILLISECOND
+        if query.returns(*times):
+            return shared.ONLY_HERE, None
+        return "not_comparable", "query_window"
+
+    table, counts = shared.tabulate("arkime", rows, results, local, absent)
+    decided = [r for r in results if r.status in ("matched", "different", "partial")]
+    fields = [row for result in decided for row in _modbus(result, rows, local)]
+    samples = []
+    for identity, path in pcaps:
+        found = by_id.get(identity)
+        outcome = _packets(path, found, rows, local)
+        place = _row(found, rows, **outcome) if found else dict(records=[], sessions=[], **outcome)
+        samples.append(dict(dict(field=None, differences=[]), id=identity, file=path.name, **place))
+    report = shared.header(
+        SCHEMA,
+        local,
+        node=node,
+        query=query.parameters,
+        source=source,
+        records_filtered=matching,
+        truncated=truncated,
+        counts=counts,
+        sessions=table,
+        modbus=dict(
+            counts=shared.tally(fields), rows=[r for r in fields if r["status"] != "matched"]
+        ),
+        packets=samples,
+    )
+    notes = [f"{source['name']}: {source['records']} records"]
+    if truncated:
+        total = "more" if matching is None else str(matching)
+        notes.append(f"The export is cut off. Arkime had {total} matching sessions.")
+    notes.append(f"Capture point: {local.point}. Snapshot: {local.pin[:12]}.")
+    every = {"Arkime records": counts["records"], "Local sessions": counts["sessions"]}
+    for label, found in (("Modbus fields", fields), ("Packet samples", samples)):
+        if found:
+            every[label] = shared.tally(found)
+    tables = {source["name"]: table, "Modbus fields": fields, "Packets": samples}
+    return report, shared.summary("Arkime sessions against local sessions", notes, every, tables)
+
+
+def _sample(text):
+    identity, _, path = text.partition("=")
+    if not identity or not path:
+        raise ValueError
+    return identity, Path(path)
+
+
+def main(argv=None):
+    parser = shared.arguments(__doc__.splitlines()[0])
+    parser.add_argument("--sessions", type=Path, required=True, help="a saved /api/sessions reply")
+    parser.add_argument("--query", required=True, help="the query string of that request")
+    parser.add_argument("--node", help="compare only this Arkime node's sessions")
+    parser.add_argument(
+        "--pcap",
+        type=_sample,
+        action="append",
+        default=[],
+        metavar="ID=FILE",
+        help="a PCAP Arkime exported for one session id; repeat for more",
+    )
+    return shared.run(
+        parser, lambda local, o: compare(local, o.sessions, o.query, o.node, o.pcap), argv
+    )
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

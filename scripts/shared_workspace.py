@@ -7,12 +7,12 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from scripts import demo
-from scripts.backup_workspace import owner
 from tools.desktop.investigation.common import Problem, canonical, checked
 from tools.desktop.shared.application import inventory, open_reader
 from tools.desktop.shared.objects import client
 from tools.desktop.shared.profile import ROOT, Profile, check_bundle
 from tools.desktop.shared.state import State, migrate
+from tools.desktop.storage import ownership
 from tools.desktop.workspace import REQUEST_LIMIT, Workspace
 from tools.research.contract import decode_json
 
@@ -57,7 +57,7 @@ def execute(args, stack):
         return gens.retention()
     if args.action == "stage":
         state.authorize("editor")
-        with owner(args.source):
+        with ownership(args.source):
             native = project(args.source, args.bin, state)
             doc = inventory(native)
             cursor = (

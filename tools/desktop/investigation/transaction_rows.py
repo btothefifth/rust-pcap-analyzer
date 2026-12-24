@@ -1,10 +1,50 @@
-"""Project verified replay results to wire items, retaining their original evidence links."""
+"""Project verified replay results, retaining their original evidence links.
+
+`rows` hold one item for each register or coil whose value a message carries.
+`exchanges` hold one entry for every Modbus request, with or without its
+response, and for every response without a request. Reads of packed bits, mask
+writes, rejected and unanswered requests appear only there.
+"""
 
 from collections import defaultdict
 
-from .common import MAX_DOC, Problem, canonical, digest
+from .common import MAX_REPLAY, Problem, canonical, digest
 
 SCHEMA = "pcap-evidence.transaction-row.v1"
+EXCHANGE = "pcap-evidence.modbus-exchange.v1"
+# The field with one entry per item, by function, for each role.
+_ITEMS = {
+    "request": {
+        5: "coil_value",
+        6: "wire_value",
+        15: "value",
+        16: "register_u16",
+        23: "register_u16",
+    },
+    "response": {3: "register_u16", 4: "register_u16", 23: "register_u16"},
+}
+_SPACES = {1: "coil", 2: "discrete_input", 4: "input_register", 5: "coil", 15: "coil"}
+_SPACES |= dict.fromkeys((3, 6, 16, 22, 23), "holding_register")
+_READS = {
+    1: ("starting_address_zero_based", "quantity"),
+    2: ("starting_address_zero_based", "quantity"),
+    3: ("starting_address_zero_based", "quantity"),
+    4: ("starting_address_zero_based", "quantity"),
+    23: ("read_start_zero_based", "read_quantity"),
+}
+_WRITES = {
+    5: ("address_zero_based", None),
+    6: ("address_zero_based", None),
+    15: ("starting_address_zero_based", "quantity"),
+    16: ("starting_address_zero_based", "quantity"),
+    22: ("address_zero_based", None),
+    23: ("write_start_zero_based", "write_quantity"),
+}
+_UNANSWERED = {
+    "response_not_observed": "unanswered",
+    "captured_function_explicitly_suppresses_response": "no_response_expected",
+    "request_not_observed": "no_request",
+}
 
 
 def _require(ok):
@@ -25,7 +65,7 @@ def order(row):
         int(row["revision"]),
         row["session"],
         int(row["first_frame"]),
-        row["ordinal"],
+        row.get("ordinal", 0),
         row["id"],
     )
 
@@ -62,6 +102,7 @@ def _messages(bundle, candidate, analysis, packets):
                 first=first,
                 timestamp=packet["metadata"]["timestamp"],
                 server=packet["destination" if role == "request" else "source"],
+                client=packet["source" if role == "request" else "destination"],
                 reference=values["transaction_id"][0]["reference"],
             )
 
@@ -87,14 +128,18 @@ def _address(word, function, ordinal, request, response, pair, candidate, refs):
     name = "starting_address_zero_based"
     if function == 23:
         name = "read_start_zero_based" if reading else "write_start_zero_based"
-    elif function == 6:
+    elif function in (5, 6):
         name = "address_zero_based"
     (start,) = request["fields"][name]
     first = start["value"]
-    if function == 6:
+    if function in (5, 6):
         _require(ordinal == 0)
         reference = start["reference"]
         basis = "direct_wire_field"
+    elif function == 15:
+        # The bundle derives no reference for each of up to 1,968 coils.
+        reference = start["reference"]
+        basis = "starting_address_plus_record_ordinal"
     else:
         reference = word["address_reference"]
         derived = refs[reference]
@@ -125,32 +170,114 @@ def _time(message):
     return (timestamp["unix_ns"], timestamp["raw"]) if timestamp else (None, None)
 
 
-def _items(bundle, candidate, analysis, packets, base):
+def _first(fields, name):
+    return fields[name][0]["value"] if name in fields else None
+
+
+def _outcome(pair, request, response):
+    """An exception rejects the request. An echo or a value reports success."""
+    code = _first(response["fields"], "exception_code") if response else None
+    if code is not None:
+        return dict(outcome="exception", exception_code=code)
+    if pair["status"] == "paired":
+        outcome = "answered"
+    elif pair["status"] == "ambiguous":
+        outcome = "ambiguous"
+    else:
+        # Loss and unverified messages leave the other side undetermined.
+        outcome = _UNANSWERED.get(pair["reason"], "unresolved")
+    return dict(outcome=outcome, exception_code=None)
+
+
+def _span(fields, names, function):
+    if fields is None or function not in names:
+        return None
+    start, quantity = names[function]
+    if start not in fields:
+        return None
+    return dict(start=_first(fields, start), quantity=_first(fields, quantity) if quantity else 1)
+
+
+def _exchanges(bundle, messages, matched, base):
+    """One entry per request with its response. Other responses stand alone."""
+    pair = bundle["pairing"]
+    for msg in messages:
+        asking = msg["role"] == "request"
+        if matched and not asking:
+            continue
+        request = msg if asking else None
+        response = matched.get("response") if asking else msg
+        fields = msg["fields"]
+        function = fields["function"][0]["value"] & 0x7F
+        read, write = (_span(request and fields, names, function) for names in (_READS, _WRITES))
+        kinds = [k for k, names in (("read", _READS), ("write", _WRITES)) if function in names]
+        identity = dict(
+            schema=EXCHANGE,
+            **base,
+            flow=int(bundle["flow"]),
+            transaction=int(bundle["transaction"]),
+            message=msg["event"],
+            role=msg["role"],
+            transaction_id=fields["transaction_id"][0]["value"],
+            source_function=function,
+            operation="_".join(kinds) or "other",
+            space=_SPACES.get(function),
+            client=msg["client"],
+            server=msg["server"],
+            unit_id=fields["unit_id"][0]["value"],
+        )
+        yield dict(
+            identity,
+            id=digest(identity),
+            **_outcome(pair, request, response),
+            read=read,
+            write=write,
+            first_frame=str(min(m["first"] for m in (request, response) if m)),
+            **_times(request, response),
+            pairing_status=pair["status"],
+            pairing_reason=pair["reason"],
+            pairing_reference=pair["reference"],
+            unit_reference=fields["unit_id"][0]["reference"],
+            function_reference=fields["function"][0]["reference"],
+            bundle_sha256=bundle["bundle_sha256"],
+        )
+
+
+def _times(request, response):
+    req_ns, req_raw = _time(request)
+    rsp_ns, rsp_raw = _time(response)
+    return dict(
+        request_time_ns=req_ns,
+        request_clock=req_raw,
+        response_time_ns=rsp_ns,
+        response_clock=rsp_raw,
+        request_reference=request and request["reference"],
+        response_reference=response and response["reference"],
+    )
+
+
+def _items(bundle, messages, matched, candidate, packets, base):
     refs = {r["sha256"]: r for r in bundle["references"]}
     pair = bundle["pairing"]
-    messages = list(_messages(bundle, candidate, analysis, packets))
-    matched = {}
-    if pair["status"] == "paired":
-        matched = {msg["role"]: msg for msg in messages}
-        _require(len(messages) == len(matched) == 2)
     for msg in messages:
         fields = msg["fields"]
         function = fields["function"][0]["value"]
         writing = msg["role"] == "request"
-        if function not in ((6, 16, 23) if writing else (3, 4, 23)):
+        if function not in _ITEMS[msg["role"]]:
             continue
         request = msg if writing else matched.get("request")
         response = matched.get("response") if writing else msg
-        req_ns, req_raw = _time(request)
-        rsp_ns, rsp_raw = _time(response)
+        outcome = _outcome(pair, request, response)
         first = min(m["first"] for m in (request, response) if m)
-        words = fields["wire_value" if function == 6 else "register_u16"]
+        words = fields[_ITEMS[msg["role"]][function]]
+        space = _SPACES[function]
         for ordinal, word in enumerate(words):
-            _require(
-                word["status"] == "observed"
-                and type(word["value"]) is int
-                and 0 <= word["value"] <= 65535
-            )
+            value = word["value"]
+            _require(word["status"] == "observed")
+            if space == "coil":
+                _require(type(value) is bool)
+                value = int(value)
+            _require(type(value) is int and 0 <= value <= 65535)
             span = min(
                 (refs[ref] for ref in word["witnesses"]), key=lambda s: packets[_origin(s)][0]
             )
@@ -175,15 +302,11 @@ def _items(bundle, candidate, analysis, packets, base):
                 first_frame=str(first),
                 member=span["member"],
                 frame=span["frame"],
-                space="input_register" if function == 4 else "holding_register",
-                value=word["value"],
+                space=space,
+                value=value,
                 value_reference=word["reference"],
-                request_time_ns=req_ns,
-                request_clock=req_raw,
-                response_time_ns=rsp_ns,
-                response_clock=rsp_raw,
-                request_reference=request and request["reference"],
-                response_reference=response and response["reference"],
+                **_times(request, response),
+                **outcome,
                 pairing_status=pair["status"],
                 pairing_reason=pair["reason"],
                 pairing_reference=pair["reference"],
@@ -209,8 +332,21 @@ def _build(result, entry, services_only):
         analysis_key=result["key"],
     )
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
-    rows, maps, regions, units = [], [], {}, {}
-    remaining = MAX_DOC
+    rows, exchanges, maps, units = [], [], [], {}
+    # The engine decodes nothing when a connection could be two protocols.
+    regions = {
+        ("flow", app["flow"]): "protocol_ambiguous"
+        for app in analysis["applications"]
+        if app["protocol"] == "ambiguous"
+    }
+    remaining = MAX_REPLAY
+
+    def charge(item, artifact):
+        nonlocal remaining
+        remaining -= len(canonical(item)) + 1
+        if remaining < 0:
+            raise Problem("view_limit", artifact, "reduce_input", limit=MAX_REPLAY)
+
     for bundle in result["bundles"]:
         if bundle["protocol"] != "modbus":
             continue
@@ -222,15 +358,24 @@ def _build(result, entry, services_only):
         flow = str(bundle["flow"])
         candidate = candidates[flow][int(bundle["transaction"])]
         _require(candidate["protocol"] == "modbus")
+        if candidate.get("unclassified_messages"):
+            regions[bundle["pairing"]["reference"]] = "message_role_unknown"
+        messages = list(_messages(bundle, candidate, analysis, packets))
+        matched = {}
+        if bundle["pairing"]["status"] == "paired":
+            matched = {msg["role"]: msg for msg in messages}
+            _require(len(messages) == len(matched) == 2)
+        scoped = dict(base, scope=scopes[flow])
+        for exchange in _exchanges(bundle, messages, matched, scoped):
+            server, unit = exchange["server"], exchange["unit_id"]
+            units[digest(server), unit] = dict(server=server, unit_id=unit)
+            charge(exchange, "exchanges")
+            if not services_only:
+                exchanges.append(exchange)
         ids = {}
-        for row in _items(bundle, candidate, analysis, packets, dict(base, scope=scopes[flow])):
-            remaining -= len(canonical(row)) + 1
-            if remaining < 0:
-                raise Problem("view_limit", "transaction_rows", "reduce_input")
-            if services_only:
-                server, unit = row["server"], row["unit_id"]
-                units[digest(server), unit] = dict(server=server, unit_id=unit)
-            else:
+        for row in _items(bundle, messages, matched, candidate, packets, scoped):
+            charge(row, "transaction_rows")
+            if not services_only:
                 rows.append(row)
             ids[row["value_reference"]] = row["id"]
         # Multi-word interpretations apply at their starting address once.
@@ -238,14 +383,17 @@ def _build(result, entry, services_only):
             row_id = ids.get(model["field_references"][0])
             if row_id:
                 projected = dict(model, row_id=row_id)
-                remaining -= len(canonical(projected)) + 1
-                if remaining < 0:
-                    raise Problem("view_limit", "transaction_maps", "reduce_input")
+                charge(projected, "transaction_maps")
                 if not services_only:
                     maps.append(projected)
     if services_only:
         return list(units.values())
-    return dict(rows=sorted(rows, key=order), maps=maps, undecoded=list(regions.values()))
+    return dict(
+        rows=sorted(rows, key=order),
+        exchanges=sorted(exchanges, key=order),
+        maps=maps,
+        undecoded=list(regions.values()),
+    )
 
 
 def build(result, data):
@@ -254,7 +402,7 @@ def build(result, data):
 
 
 def service_units(result, data):
-    """Charge and validate the same rows as build, retaining only distinct server/unit pairs."""
+    """Charge and validate the same evidence as build, retaining only server/unit pairs."""
     return _validated(result, data, services_only=True)
 
 
