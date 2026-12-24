@@ -11,7 +11,7 @@ mod tests;
 use crate::{bad, Limits};
 use input::Input;
 pub use part::Part;
-use part::{Between, Window};
+use part::{At, Between, Window};
 use pcap_evidence_core::{hex, json::Json, Error, Result};
 use pcap_evidence_index::{
     build::{SESSIONS, SESSION_FRAMES, UNASSIGNED},
@@ -33,7 +33,13 @@ pub struct Options {
     pub include_ambiguous: bool,
     /// Takes one session, without predecessors or ambiguous packets.
     pub part: Option<Part>,
+    /// Read only these members of a rotation, as if it ended with the last of them.
+    /// Whatever the selection needs from before the first is an error.
+    pub members: Option<Members>,
 }
+
+/// A run of members, by number.
+pub type Members = std::ops::RangeInclusive<u32>;
 
 #[derive(Debug)]
 pub struct Selection {
@@ -140,15 +146,12 @@ impl Selection {
     pub fn single(dir: &Path, options: &Options, limits: &Limits) -> Result<Self> {
         let (input, point) = Input::single(dir, limits)?;
         let mut budget = Budget::new(limits);
-        let pins = Json::object([
-            ("capture_point", point.into()),
-            ("epoch", Json::Null),
-            ("revision", Json::Null),
-            ("cursor_sequence", Json::Null),
-            ("receipts", Json::array([input.pin.clone()])),
-        ]);
-        budget.charge(pins.encoded_len_bounded(limits.max_document_bytes)?)?;
-        scan::select(vec![input], options, pins, &mut budget)
+        if options.members.is_some() {
+            return Err(bad("export_members"));
+        }
+        budget.charge(input.pin.encoded_len_bounded(limits.max_document_bytes)?)?;
+        let source = [("capture_point", point.into()), ("epoch", Json::Null)];
+        scan::select(vec![input], options, source, &mut budget)
     }
 
     pub fn chain(
@@ -161,23 +164,15 @@ impl Selection {
         let view = chain.pin(revision, cursor_sequence)?;
         let declaration = chain.declaration();
         let mut budget = Budget::new(limits);
-        let mut inputs = Input::chain(&view, declaration, &mut budget)?;
-        let receipts = inputs
-            .iter_mut()
-            .map(|input| std::mem::replace(&mut input.pin, Json::Null))
-            .collect();
-        let pins = Json::object([
+        let inputs = Input::chain(&view, declaration, options.members.clone(), &mut budget)?;
+        let source = [
             (
                 "capture_point",
                 declaration.header.capture_point.as_str().into(),
             ),
             ("epoch", hex::encode(&declaration.header.epoch).into()),
-            ("revision", Json::int(revision)),
-            ("cursor_sequence", Json::int(view.sequence())),
-            ("receipts", Json::Array(receipts)),
-        ]);
-        pins.encoded_len_bounded(limits.max_document_bytes)?;
-        scan::select(inputs, options, pins, &mut budget)
+        ];
+        scan::select(inputs, options, source, &mut budget)
     }
 }
 

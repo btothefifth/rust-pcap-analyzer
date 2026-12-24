@@ -31,9 +31,9 @@ GOLDEN = HERE.parent / "fixtures/schema_samples/transaction-projection-manifest.
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
 
 
-def dataset(epoch="one", revision="1"):
+def dataset(epoch="one", revision="1", file=None):
     point = dict(capture_point="local", epoch=digest(epoch))
-    receipt = digest([epoch, revision])
+    receipt = digest([epoch, file or revision])
     projection = dict(
         schema="pcap-evidence.projection-manifest.v1",
         **point,
@@ -61,7 +61,7 @@ def snapshot(*datasets, profile="base", version="1", engine="first", builder="v1
 
 
 def items(view, data, session="first", *, empty=False, part=None, options=OPTIONS):
-    job = job_key.envelope(view, data, digest(session), part=part, **options)
+    job = job_key.envelope(view, data, digest(session), part=part, members=(1, 1), **options)
     entry = data["entry"]
     rows = []
     maps = []
@@ -102,7 +102,7 @@ def items(view, data, session="first", *, empty=False, part=None, options=OPTION
                 )
             )
     undecoded = ["missing_capture_bytes"] if empty else []
-    coverage = predicate.coverage(job, "projected", epoch=entry["epoch"], undecoded=undecoded)
+    coverage = predicate.coverage(job, "projected", entry=entry, undecoded=undecoded)
     gaps = [dict(reason=reason, start_ns=None, end_ns=None) for reason in undecoded]
     projection = dict(rows=rows, exchanges=exchanges, maps=maps, gaps=gaps, undecoded=undecoded)
     return job, data, projection, coverage, digest([job["key"], "result"])
@@ -197,7 +197,9 @@ class TransactionStore(unittest.TestCase):
             document = json.loads(
                 zlib.decompress(tx.db.execute("SELECT document FROM projections").fetchone()[0])
             )
-            self.assertEqual(document["coverage"], items(self.view, self.data)[3])
+            coverage = items(self.view, self.data)[3]
+            self.assertEqual(coverage.pop("revision"), "1")
+            self.assertEqual(document["coverage"], coverage)
             missing = items(self.view, self.data, "gap", empty=True)
             tx.put(*missing)
             self.assertEqual(held(tx, missing), missing[2])
@@ -314,6 +316,23 @@ class TransactionStore(unittest.TestCase):
         with closing(sqlite3.connect(store.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM projections").fetchone(), (1,))
             self.assertEqual(db.execute("SELECT count(*) FROM coverage").fetchone(), (2,))
+
+    def test_a_later_version_of_the_rotation_shares_a_projection(self):
+        """A repair changes the version, not the files that a finished session needs."""
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+        later = dataset(revision="2", file="1")
+        view = snapshot(later)
+        new = items(view, later)
+        self.assertEqual(new[0]["key"], self.first[0]["key"])
+        with Store(self.root, view, OPTIONS).batch() as tx:
+            self.assertFalse(tx.stale(later, new[0]))
+            found = held(tx, new)
+            self.assertEqual(found, new[2])
+            self.assertEqual({row["revision"] for row in found["rows"]}, {"2"})
+            tx.put(*new)
+        with self.store.batch() as tx:
+            self.assertEqual(held(tx, self.first), self.first[2])
 
     def test_a_reader_writes_nothing(self):
         with self.store.reader() as tx:

@@ -121,6 +121,12 @@ impl Pinned<'_> {
         self.chain.resolve_in(&self.view, self.revision, n)
     }
 
+    /// Whether this member was declared missing. Nothing of it is opened.
+    pub fn is_gap(&self, n: u32) -> Result<bool> {
+        let entry = self.view.lookup(&self.chain.store, self.revision, n)?;
+        Ok(entry.status == Status::Gap)
+    }
+
     /// Resolve the member and check its range index during artifact verification.
     /// A declared gap has no range index.
     pub fn resolve_with_ranges(

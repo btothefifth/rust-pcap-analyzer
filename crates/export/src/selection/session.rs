@@ -57,11 +57,13 @@ impl Sessions {
         chain: &Chain,
         revision: u64,
         cursor_sequence: Option<u64>,
+        members: Option<Members>,
         ids: &[String],
         limits: &Limits,
     ) -> Result<Self> {
         let view = chain.pin(revision, cursor_sequence)?;
-        let inputs = Input::chain(&view, chain.declaration(), &mut Budget::new(limits))?;
+        let budget = &mut Budget::new(limits);
+        let inputs = Input::chain(&view, chain.declaration(), members, budget)?;
         Self::locate(inputs, ids, limits)
     }
 

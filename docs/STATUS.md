@@ -506,10 +506,13 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
 - Files this small take 3.1 times their captures. Large ones come close to 1.2 times.
 - Making the search catalog of 1,024 small files again took 49 s. That happens after a
   restore or if the catalog is damaged.
-- **Transactions in a rotation of hundreds of files are not all searchable.** A
-  connection is still decoded with all files of the snapshot, even if it is in one of
-  them. One took about 1 s at 200 files. At 400 files none could be decoded, and the
-  search reported `replay_limit` for them.
+- A connection is decoded with the [files that it follows from](export/CONTRACT.md), so
+  the length of the rotation does not count. With 400 files the last snapshot decoded a
+  connection of 50 polls in about 0.4 s, as the first one did. After the next file only
+  the connections with packets in it are decoded again, and of a long one the parts at
+  its end.
+- A search still reads the stored result of every connection that it covers. With 160
+  connections of 50 polls that took 2.5 s when all of them were decoded already.
 - There is no quality view above 1 GiB of captures or 4,096 connections, counted once
   for each file that contains them. A search then says that its view is missing.
 - One evidence export takes at most 512 files.

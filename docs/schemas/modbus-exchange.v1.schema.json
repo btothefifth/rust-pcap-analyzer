@@ -73,6 +73,22 @@
     "analysis_key": {
       "$ref": "#/$defs/hash"
     },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "last"
+      ],
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/positive"
+        },
+        "last": {
+          "$ref": "#/$defs/positive"
+        }
+      }
+    },
     "scope": {
       "$ref": "#/$defs/scope"
     },

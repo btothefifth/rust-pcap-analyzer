@@ -73,7 +73,7 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
     )
     if entry["header_sha256"] is not None:
         require(
-            all(entry[k] == pins[k] for k in ("capture_point", "epoch", "revision"))
+            all(entry[k] == pins[k] for k in ("capture_point", "epoch"))
             and digest([entry["capture_point"], entry["epoch"]]) == link["input"],
             "manifest.json",
         )

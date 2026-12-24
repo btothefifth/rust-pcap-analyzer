@@ -17,6 +17,16 @@
   space themselves.
 - An import no longer fails if a program that it started removes a scratch directory
   while the workspace is measured.
+- The next file of a rotation no longer makes every decoded connection pending. A
+  [replay](docs/product/replay-jobs.md) is now identified by the files it follows from,
+  so only connections with packets in the new file are decoded again, and of a long one
+  only the last parts. Row IDs stay the same with it. Stored replays and timeline cases of earlier
+  builds have other keys and have to be made again.
+- An export reads and pins only the files that it follows from.
+  [`--members`](docs/export/CONTRACT.md) names them. The manifest has `part.continues`
+  instead of `part.session_packets`.
+- A search row opens its evidence even after both the result and its record were
+  removed to make room.
 - `remove-inputs` leaves a capture or rotation out of later snapshots, so that its
   space can be freed. `verify-workspace` reads every stored file again and lists
   what is missing or changed.

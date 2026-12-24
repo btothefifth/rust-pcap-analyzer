@@ -9,7 +9,7 @@ use pcap_evidence_export::{
     export_session,
     parts::{session_parts, Size},
     replay_session, retrieval_plan,
-    selection::{verified_source, Member, Options, Part, Selection, Sessions},
+    selection::{verified_source, Member, Members, Options, Part, Selection, Sessions},
     source::{self, Local},
     writer::Format,
     Digest, Limits,
@@ -32,7 +32,10 @@ pcap-session audit-source RUN SOURCE [--source-bytes N]
 DIRECTORY must exist. A standalone RUN is a published pcap-index run directory.
 For a rotation use --chain DECLARATION --revision N [--cursor-sequence N].
 RUN then names the chain root and SOURCE contains 1.pcap, 2.pcap, ...
-Pass the same index profile options as pcap-index chain.
+Pass the same index profile options as pcap-index chain. --members FIRST-LAST
+reads only those files, as if the rotation ended with the last of them. The
+receipts in a manifest name the files that an export follows from. The same
+export needs no others.
 
 Options: --session SESSION (repeatable), --include-ambiguous, --with-predecessors
          --part FIRST-LAST selects some packets of one long session, counted
@@ -138,6 +141,13 @@ fn part(text: &str) -> Result<Part> {
         .ok_or_else(|| usage("--part takes FIRST-LAST, counted from 1"))
 }
 
+fn members(text: &str) -> Result<Members> {
+    text.split_once('-')
+        .and_then(|(first, last)| Some(first.parse().ok()?..=last.parse().ok()?))
+        .filter(|members| !members.is_empty() && *members.start() > 0)
+        .ok_or_else(|| usage("--members takes FIRST-LAST, counted from 1"))
+}
+
 fn open_chain(
     dir: &Path,
     declaration: Declaration,
@@ -204,6 +214,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             "--with-predecessors" if task != Task::Parts => options.with_predecessors = true,
             "--include-ambiguous" if task != Task::Parts => options.include_ambiguous = true,
             "--part" if task != Task::Parts => options.part = Some(part(&args.text("part")?)?),
+            "--members" => options.members = Some(members(&args.text("members")?)?),
             "--format" if dest.is_some() => {
                 format = Format::parse(&args.text("format")?)
                     .map_err(|_| usage("unknown export format"))?
@@ -241,7 +252,11 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             open_chain(&dir, declaration, profile, records, sequence)?,
             revision,
         ))
-    } else if revision.is_some() || sequence.is_some() || !profile.is_empty() {
+    } else if revision.is_some()
+        || sequence.is_some()
+        || options.members.is_some()
+        || !profile.is_empty()
+    {
         return Err(usage("unknown option or chain options without --chain"));
     } else {
         None
@@ -249,7 +264,9 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     if task == Task::Parts {
         let ids = &options.sessions;
         let sessions = match &chain {
-            Some((chain, revision)) => Sessions::chain(chain, *revision, sequence, ids, l)?,
+            Some((chain, revision)) => {
+                Sessions::chain(chain, *revision, sequence, options.members, ids, l)?
+            }
             None => Sessions::single(&dir, ids, l)?,
         };
         let store = store(root, &source, sessions.members())?;

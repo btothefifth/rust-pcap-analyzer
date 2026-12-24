@@ -71,6 +71,11 @@ def order(row):
     )
 
 
+def _id(row):
+    """A row stays the same when files that do not concern it join the rotation."""
+    return digest({k: v for k, v in row.items() if k != "revision"})
+
+
 def _origin(span):
     return span["member"], span["frame"]
 
@@ -255,7 +260,7 @@ def _exchanges(bundle, messages, matched, base):
         )
         yield dict(
             identity,
-            id=digest(identity),
+            id=_id(identity),
             **_outcome(pair, request, response),
             read=read,
             write=write,
@@ -324,7 +329,7 @@ def _items(bundle, messages, matched, candidate, packets, base):
             address = _address(word, function, ordinal, request, response, pair, candidate, refs)
             yield dict(
                 **identity,
-                id=digest(identity),
+                id=_id(identity),
                 **address,
                 first_frame=str(first),
                 member=span["member"],
@@ -386,6 +391,9 @@ def _build(result, entry, services_only):
         session=result["inputs"]["session"],
         analysis_key=result["key"],
     )
+    if "part" in result["inputs"]:
+        # With the session it is enough to make the replay again.
+        base["part"] = result["inputs"]["part"]
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
     rows, exchanges, maps, units = [], [], [], {}
     # The engine decodes nothing when a connection could be two protocols.

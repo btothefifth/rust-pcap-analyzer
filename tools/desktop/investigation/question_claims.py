@@ -116,6 +116,7 @@ def _item(pin, exchange, projection, bundle):
         **{
             k: exchange[k]
             for k in (
+                *({"part"} & exchange.keys()),
                 "session",
                 "analysis_key",
                 "bundle_sha256",

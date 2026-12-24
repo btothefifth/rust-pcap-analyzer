@@ -874,6 +874,7 @@ test('a search row opens only its own transaction, checked under its replay key'
     bundle.interpretations.push({...reading, field_references: [field]});
     bundle.references.push({type: 'derived', kind: 'interpretation', sha256: reading.reference, inputs: [field]});
     const hit = {id: '5'.repeat(64), analysis_key, bundle_sha256: bundle.bundle_sha256, session: link.session,
+      ...link.part && {part: link.part},
       server: {address: '192.0.2.2', port: 502}, unit_id: 1, source_function: 3, operation: 'read',
       space: 'holding_register', address: 1, value: 2, outcome: 'answered', exception_code: null,
       request_time_ns: '0', response_time_ns: '0'};
@@ -893,7 +894,9 @@ test('a search row opens only its own transaction, checked under its replay key'
     });
     await ui.action('Search');
     await ui.action('Show evidence');
-    assert.deepEqual(ui.calls.at(-1), ['open-job', {snapshot, key: analysis_key, bundle_sha256: bundle.bundle_sha256}]);
+    // With the session and the part, the workspace can make a removed result again.
+    assert.deepEqual(ui.calls.at(-1), ['open-job', {snapshot, key: analysis_key, session: link.session,
+      ...link.part && {part: link.part}, bundle_sha256: bundle.bundle_sha256}]);
     if (wrong && !link.part) {
       assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
       continue;

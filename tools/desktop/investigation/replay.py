@@ -79,15 +79,6 @@ def model(repo, snapshot):
     return path
 
 
-def _options(inputs):
-    flags = [*drilldown.part_flags(inputs.get("part"))]
-    if inputs["with_predecessors"]:
-        flags.append("--with-predecessors")
-    if inputs["include_ambiguous"]:
-        flags.append("--include-ambiguous")
-    return flags
-
-
 def _request(snapshot, datasets, request):
     link = request["link"]
     snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
@@ -158,7 +149,14 @@ class Replay:
             # binds that result to the investigation which requested it.
             key = job["key"]
             export = drilldown.export(
-                native, data, options["session"], key, out, options=_options(options)
+                native,
+                data,
+                options["session"],
+                key,
+                out,
+                part=options.get("part"),
+                linked=options["with_predecessors"],
+                ambiguous=options["include_ambiguous"],
             )
             checkpoint("export")
             result = drilldown.replay(native, out, key)
@@ -277,16 +275,41 @@ class Replay:
 
     def envelope(self, request):
         """The recipe of a result under a snapshot. A search of a newer snapshot reuses the
-        results of an older one without another record."""
+        results of an older one without another record. A request that names the session, as
+        each row does, works even after the record was removed to make room. It must name
+        the session, and the part of it, that the key stands for."""
         key, pin = checked(request["key"]), checked(request["snapshot"])
+        job = self._envelope(key, pin, request)
+        if "session" in request:
+            inputs = job["inputs"]
+            if (inputs["session"], inputs.get("part")) != (request["session"], request.get("part")):
+                raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+        return job
+
+    def _envelope(self, key, pin, request):
         try:
             return self.jobs.envelope(key, pin)
         except Problem as problem:
+            if problem.code == "job_missing" and "session" in request:
+                return self._rewrite(key, pin, checked(request["session"]), request.get("part"))
             if problem.code != "snapshot_mismatch":
                 raise
         job = dict(self.jobs.recipe(key), snapshot=pin)
         self.selection(job)
         return job
+
+    def _rewrite(self, key, pin, session, part):
+        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), pin)
+        for data in inputs.values():
+            try:
+                job = job_key.envelope(snapshot, data, session, part=part)
+            except Problem as problem:
+                if problem.code != "invalid_request":
+                    raise
+                continue  # Another rotation has the session.
+            if job["key"] == key:
+                return job
+        raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
 
     def operate(self, op, request):
         if op == "job-status":

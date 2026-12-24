@@ -88,8 +88,13 @@ def _restore(packed):
 
 
 def _document(projection, coverage):
-    """Per-query counts and time filtering do not identify a physical projection."""
-    raw = canonical({k: list(_shorten(projection[k])) for k in _LISTS} | dict(coverage=coverage))
+    """Per-query counts and time filtering do not identify a physical projection. Neither does
+    the version of the rotation: a later one has the same rows."""
+    lists = {
+        name: list(_shorten({k: v for k, v in item.items() if k != "revision"} for item in items))
+        for name, items in ((name, projection[name]) for name in _LISTS)
+    }
+    raw = canonical(lists | dict(coverage={k: v for k, v in coverage.items() if k != "revision"}))
     _bound(len(raw))
     return raw
 
@@ -318,6 +323,8 @@ class _Batch:
             _require(hashlib.sha256(raw).hexdigest() == row[4] and HEX.fullmatch(row[3]))
             doc = parse(raw, MAX_REPLAY)
             projection = {name: list(_restore(doc[name])) for name in _LISTS}
+            for item in projection["rows"] + projection["exchanges"]:
+                item["revision"] = data["entry"]["revision"]
             projection["undecoded"] = doc["coverage"]["undecoded"]
         except Problem:
             raise
@@ -378,12 +385,13 @@ class _Batch:
             session,
             part=job["inputs"].get("part"),
             limits=job["limits"],
+            members=job_key.members(job["inputs"]),
             **store.options,
         )
         _require(canonical(expected) == canonical(job))
         entry = data["entry"]
         neutral = predicate.coverage(
-            job, "projected", epoch=entry["epoch"], undecoded=projection["undecoded"]
+            job, "projected", entry=entry, undecoded=projection["undecoded"]
         )
         _require(
             canonical(dict(coverage, matched=0, unknown_predicate=0, time_unknown=False))

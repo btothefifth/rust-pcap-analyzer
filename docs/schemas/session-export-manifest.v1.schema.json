@@ -54,28 +54,6 @@
             }
           ]
         },
-        "revision": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "cursor_sequence": {
-          "anyOf": [
-            {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "receipts": {
           "type": "array",
           "items": {
@@ -164,8 +142,6 @@
       "required": [
         "capture_point",
         "epoch",
-        "revision",
-        "cursor_sequence",
         "receipts"
       ],
       "additionalProperties": false
@@ -194,9 +170,8 @@
           "type": "string",
           "pattern": "^(0|[1-9][0-9]*)$"
         },
-        "session_packets": {
-          "type": "string",
-          "pattern": "^(0|[1-9][0-9]*)$"
+        "continues": {
+          "type": "boolean"
         },
         "first_frame": {
           "type": "string",
@@ -225,7 +200,7 @@
       "required": [
         "first",
         "last",
-        "session_packets",
+        "continues",
         "first_frame",
         "last_frame",
         "previous_last_frame",

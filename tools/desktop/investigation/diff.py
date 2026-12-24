@@ -295,6 +295,12 @@ def _row(left, right, changes):
     )
 
 
+def _filled(old, new):
+    """Whether a file that was missing is there now."""
+    missing, found = ({r["member"] for r in x[k]} for x, k in ((old, "gaps"), (new, "receipts")))
+    return bool(missing & found)
+
+
 def compare(old, new):
     """Each verified side has key, snapshot, key inputs, export and transaction bundles."""
 
@@ -314,8 +320,7 @@ def compare(old, new):
     repair = (
         a.get("header_sha256") is not None
         and "header_sha256" not in changes
-        and "gaps" in changes
-        and "revision" in changes
+        and (_filled(a, b) or _filled(b, a))
     )
     before, after = _Regions(old, repair), _Regions(new, repair)
     left, right = _fields(old, before, after), _fields(new, after, before)

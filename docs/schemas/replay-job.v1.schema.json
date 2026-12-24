@@ -22,13 +22,11 @@
     "inputs": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session", "revision", "header_sha256", "cursor_sequence", "receipts", "gaps", "executables", "profile_sha256", "maps", "with_predecessors", "include_ambiguous", "payload_bytes_omitted"],
+      "required": ["session", "header_sha256", "receipts", "gaps", "executables", "profile_sha256", "maps", "with_predecessors", "include_ambiguous", "payload_bytes_omitted"],
       "properties": {
         "session": {"$ref": "#/$defs/hash"},
-        "revision": {"$ref": "#/$defs/ordinal"},
         "header_sha256": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/hash"}]},
-        "cursor_sequence": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/ordinal"}]},
-        "receipts": {"type": "array", "minItems": 1, "maxItems": 1024, "uniqueItems": true, "items": {"$ref": "#/$defs/pin"}},
+        "receipts": {"description": "The files that the replay follows from, without a hole between them and the gaps.", "type": "array", "minItems": 1, "maxItems": 1024, "uniqueItems": true, "items": {"$ref": "#/$defs/pin"}},
         "gaps": {"type": "array", "maxItems": 1024, "uniqueItems": true, "items": {"$ref": "#/$defs/pin"}},
         "executables": {
           "type": "object",
@@ -53,15 +51,12 @@
       "if": {"properties": {"header_sha256": {"type": "null"}}},
       "then": {
         "properties": {
-          "cursor_sequence": {"type": "null"},
-          "revision": {"const": "1"},
           "receipts": {"maxItems": 1, "items": {"properties": {"member": {"const": 0}}}},
           "gaps": {"maxItems": 0}
         }
       },
       "else": {
         "properties": {
-          "cursor_sequence": {"$ref": "#/$defs/ordinal"},
           "receipts": {"items": {"properties": {"member": {"minimum": 1}}}},
           "gaps": {"items": {"properties": {"member": {"minimum": 1}}}}
         }

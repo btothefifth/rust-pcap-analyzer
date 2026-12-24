@@ -97,7 +97,8 @@ service. Provide a snapshot and optionally these inputs.
   missing sessions within budget. A coverage record names each session,
   epoch, revision, analysis key and receipt set. Missing results are pending,
   older projections with different analysis keys are stale and failures
-  carry a reason. Both modes report a decode that failed earlier as
+  carry a reason. The next file of a rotation makes only the sessions with
+  packets in it pending, and of a long one only the parts at its end. Both modes report a decode that failed earlier as
   `unavailable`, and `complete` tries it again. Counts cover the query before paging. Missing predicate
   values are counted separately from undecoded regions. `counts.parts` says how
   many candidates are parts of long sessions. A rotated file that
@@ -121,7 +122,8 @@ service. Provide a snapshot and optionally these inputs.
   as `cursor` with the same query. A changed snapshot, projection manifest or
   session coverage requires a restart.
 - `order` sorts all matches before paging. `session` (default) follows capture
-  point, epoch, revision, session, first frame, item ordinal and row ID. `time`
+  point, epoch, revision, session, first frame, item ordinal and row ID. A row ID stays
+  the same as long as the [replay of its session](../product/replay-jobs.md) does. `time`
   puts the oldest request first and `latest` the newest. A row without a
   request time uses its response time, and rows without either come last.
 

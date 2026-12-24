@@ -98,15 +98,44 @@ struct Span {
     row: String,
 }
 
+/// The run of members which the selection follows from. Whatever comes after it changes
+/// nothing, unless a selected session goes on there.
 #[derive(Default)]
-struct Scan {
+struct Basis {
+    first: Option<u32>,
+    last: u32,
+}
+
+impl Basis {
+    fn from(&mut self, number: u32) {
+        self.first = Some(self.first.map_or(number, |n| n.min(number)));
+    }
+
+    fn to(&mut self, number: u32) {
+        self.last = self.last.max(number);
+    }
+}
+
+/// The missing members directly before one.
+#[derive(Clone, Copy, Default)]
+struct Gaps {
+    first: Option<u32>,
+    /// There are more before the first member that is read.
+    more: bool,
+}
+
+struct Scan<'a> {
+    request: &'a Requested,
     spans: BTreeMap<String, Span>,
     boundaries: Vec<Boundary>,
+    basis: Basis,
+    /// Predecessors that are not selected themselves, once their end was read.
+    ended: BTreeSet<String>,
     window: Option<Window>,
     between: Between,
 }
 
-impl Scan {
+impl Scan<'_> {
     fn mark(
         &mut self,
         budget: &mut Budget<'_>,
@@ -125,13 +154,63 @@ impl Scan {
         Ok(())
     }
 
-    fn sessions(
+    /// The session ends here, at a break. If it is the predecessor of a selected one, that
+    /// one needs to know.
+    fn end(&mut self, number: u32, id: &str, selected: bool) {
+        if selected {
+            self.basis.to(number);
+        } else {
+            self.basis.from(number);
+            self.ended.insert(id.into());
+        }
+    }
+
+    fn birth(
         &mut self,
-        input: &mut Input,
-        request: &Requested,
-        first_gap: Option<u32>,
+        at: At,
+        id: &str,
+        row: &Receipt<'_>,
+        gaps: Gaps,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
+        let (number, start) = at;
+        if self.window.as_ref().is_some_and(Window::later) {
+            // Such a part does not follow from anything before the birth. The caller may have
+            // left that out.
+            return Ok(());
+        }
+        self.basis.from(gaps.first.unwrap_or(number));
+        if gaps.more {
+            return Err(bad("export_members"));
+        }
+        let linked = row.raw("possible_predecessor")? != "null";
+        if row.raw("tcp")? != "null" && row.raw("tcp.midstream")? == "true" {
+            self.mark(budget, number, start, id, "midstream_start")?;
+            // A missing first member has no session to close. Keep
+            // the preceding gap on the midstream birth itself.
+            if let Some(first) = gaps.first.filter(|_| !linked) {
+                for missing in first..number {
+                    self.mark(budget, missing, 0, id, "chain_gap")?;
+                }
+            }
+        }
+        if linked {
+            let prior = row.string("possible_predecessor")?;
+            if self.request.selected.contains(&prior) {
+                let birth = decimal(row, "birth_frame")?;
+                if self.spans.get(&prior).is_none_or(|s| s.birth >= birth) {
+                    return Err(bad("export_session_link"));
+                }
+                self.mark(budget, number, start, id, "session_link")?;
+            } else if !self.ended.contains(&prior) {
+                return Err(bad("export_members"));
+            }
+        }
+        Ok(())
+    }
+
+    fn sessions(&mut self, input: &mut Input, gaps: Gaps, budget: &mut Budget<'_>) -> Result<()> {
+        let request = self.request;
         let member = &mut input.member;
         let number = member.number;
         let gap = input.boundary == Some("chain_gap");
@@ -154,12 +233,17 @@ impl Scan {
                     return Ok(());
                 };
                 if gap {
+                    self.end(number, &id, selected);
                     return self.mark(budget, number, 0, affected, "chain_gap");
                 }
                 if number != 0 && decimal(row, "frame_base")? != input.base {
                     return Err(bad("export_frame_base"));
                 }
-                match row.string("end.reason")?.as_str() {
+                let reason = row.string("end.reason")?;
+                if matches!(&*reason, "ledger_cut" | "chain_boundary") {
+                    self.end(number, &id, selected);
+                }
+                match &*reason {
                     "ledger_cut" => {
                         let frame = decimal(row, "end.frame")?
                             .checked_sub(input.base)
@@ -182,6 +266,7 @@ impl Scan {
                 let first = decimal(row, "first_frame")?;
                 let last = decimal(row, "last_frame")?;
                 let birth = decimal(row, "birth_frame")?;
+                let count = decimal(row, "frames.count")?;
                 if first == 0 || first > birth || birth > last || last > input.base + input.count {
                     return Err(bad("export_session_span"));
                 }
@@ -192,10 +277,6 @@ impl Scan {
                     span.first = span.first.min(first);
                     span.last = span.last.max(last);
                 } else {
-                    let start = first
-                        .checked_sub(input.base)
-                        .filter(|f| *f > 0)
-                        .ok_or_else(|| bad("export_session_birth"))?;
                     budget.charge(text.len())?;
                     self.spans.insert(
                         id.clone(),
@@ -206,26 +287,20 @@ impl Scan {
                             row: text.into(),
                         },
                     );
-                    if row.raw("tcp")? != "null" && row.raw("tcp.midstream")? == "true" {
-                        self.mark(budget, number, start, &id, "midstream_start")?;
-                        // A missing first member has no session to close. Keep
-                        // the preceding gap on the midstream birth itself.
-                        if let Some(first) = first_gap {
-                            if row.raw("possible_predecessor")? == "null" {
-                                for missing in first..number {
-                                    self.mark(budget, missing, 0, &id, "chain_gap")?;
-                                }
-                            }
+                    if number != 0 && row.raw("birth_member")? != number.to_string() {
+                        // Only a part can do without the start of its session.
+                        let before = (self.window.as_mut())
+                            .zip(packets(row)?.checked_sub(count))
+                            .is_some_and(|(window, before)| window.skip(before));
+                        if !before {
+                            return Err(bad("export_members"));
                         }
-                    }
-                    if row.raw("possible_predecessor")? != "null" {
-                        let prior = row.string("possible_predecessor")?;
-                        if request.selected.contains(&prior) {
-                            if self.spans.get(&prior).is_none_or(|s| s.birth >= birth) {
-                                return Err(bad("export_session_link"));
-                            }
-                            self.mark(budget, number, start, &id, "session_link")?;
-                        }
+                    } else {
+                        let start = first
+                            .checked_sub(input.base)
+                            .filter(|f| *f > 0)
+                            .ok_or_else(|| bad("export_session_birth"))?;
+                        self.birth((number, start), &id, row, gaps, budget)?;
                     }
                 }
                 if number > 0 && row.raw("coverage")? == "\"sequence_gap\"" {
@@ -237,8 +312,24 @@ impl Scan {
                 let offset = decimal(row, "frames.offset")?
                     .checked_mul(8)
                     .ok_or_else(|| bad("export_frames"))?;
-                let count = decimal(row, "frames.count")?;
-                let part = self.window.as_ref().map_or(0..count, |w| w.next(count));
+                let part = match &mut self.window {
+                    Some(window) => {
+                        if window.passed + count != packets(row)? {
+                            return Err(bad("export_session_packets"));
+                        }
+                        // Where a part starts, so that nothing before it counts.
+                        if window.ahead() {
+                            if let Some(span) = self.spans.get_mut(&id) {
+                                span.row = text.into();
+                            }
+                        }
+                        window.next(number, count)
+                    }
+                    None => 0..count,
+                };
+                if count > 0 {
+                    self.basis.to(number);
+                }
                 let offset = part
                     .start
                     .checked_mul(8)
@@ -294,6 +385,26 @@ impl Scan {
         self.boundaries.retain(|b| between.holds(b.member, b.frame));
         self.between = between;
         Ok(())
+    }
+
+    /// What the selection follows from: the receipts of its members, from the first to the
+    /// last that it needs. Each of them seals all members before it as well.
+    fn pins(&self, inputs: &mut [Input], source: [(&'static str, Json); 2]) -> Result<Json> {
+        let part = self.window.as_ref();
+        let first = part.and_then(|w| w.members.0).or(self.basis.first);
+        let last = part.and_then(|w| w.members.1).unwrap_or(self.basis.last);
+        let basis = first.ok_or_else(|| bad("export_members"))?..=last;
+        let receipts = inputs
+            .iter_mut()
+            .filter(|input| basis.contains(&input.member.number))
+            .map(|input| std::mem::replace(&mut input.pin, Json::Null))
+            .collect();
+        let [point, epoch] = source;
+        Ok(Json::object([
+            point,
+            epoch,
+            ("receipts", Json::Array(receipts)),
+        ]))
     }
 
     // Breaks apply to the entire packet scope even when separate selected
@@ -365,6 +476,7 @@ impl Scan {
                     for i in 0..row.array_len("candidate_sessions")? {
                         let id = row.string(&format!("candidate_sessions.{i}"))?;
                         if self.spans.contains_key(&id) {
+                            self.basis.to(n);
                             if include {
                                 budget.charge(id.len())?;
                                 ids.push(id);
@@ -417,10 +529,17 @@ impl Scan {
     }
 }
 
+/// The packets of a session up to the end of this member.
+fn packets(row: &Receipt<'_>) -> Result<u64> {
+    let [a, b] = ["initiator", "responder"].map(|side| decimal(row, &format!("packets.{side}")));
+    a?.checked_add(b?)
+        .ok_or_else(|| bad("export_session_packets"))
+}
+
 pub(super) fn select(
     mut inputs: Vec<Input>,
     options: &Options,
-    pins: Json,
+    source: [(&'static str, Json); 2],
     budget: &mut Budget<'_>,
 ) -> Result<Selection> {
     let whole = options.with_predecessors || options.include_ambiguous;
@@ -429,16 +548,22 @@ pub(super) fn select(
     }
     let request = requested(&inputs, options, budget)?;
     let mut scan = Scan {
+        request: &request,
         window: options.part.map(Window::new).transpose()?,
-        ..Default::default()
+        spans: BTreeMap::new(),
+        boundaries: Vec::new(),
+        basis: Basis::default(),
+        ended: BTreeSet::new(),
+        between: Between::default(),
     };
-    let mut first_gap = None;
+    let mut gaps = Gaps::default();
     for input in &mut inputs {
-        scan.sessions(input, &request, first_gap, budget)?;
+        gaps.more |= input.follows_gap;
+        scan.sessions(input, gaps, budget)?;
         if input.boundary == Some("chain_gap") {
-            first_gap.get_or_insert(input.member.number);
+            gaps.first.get_or_insert(input.member.number);
         } else {
-            first_gap = None;
+            gaps = Gaps::default();
         }
     }
     if scan.spans.len() != request.selected.len() {
@@ -449,6 +574,8 @@ pub(super) fn select(
         scan.unassigned(input, options.include_ambiguous, budget)?;
     }
     scan.transitions(&inputs, budget)?;
+    let pins = scan.pins(&mut inputs, source)?;
+    pins.encoded_len_bounded(budget.limits.max_document_bytes)?;
     let mut sessions: Vec<_> = scan.spans.into_iter().collect();
     sessions.sort_by_key(|(_, span)| span.birth);
     scan.boundaries.sort();

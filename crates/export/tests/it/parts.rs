@@ -250,8 +250,9 @@ fn a_part_exports_its_packets_and_a_margin() {
         let doc = run.export(&options).unwrap();
         assert_eq!(doc.array_at("packets"), &packets[shown.clone()]);
         assert_eq!(doc.str_at("coverage"), "partial");
-        let part = ["first", "last", "session_packets"].map(|k| doc.dec_at(&format!("part.{k}")));
-        assert_eq!(part, [first, last, 100]);
+        let part = ["first", "last"].map(|k| doc.dec_at(&format!("part.{k}")));
+        assert_eq!(part, [first, last]);
+        assert_eq!(doc.bool_at("part.continues"), shown.end < 100);
         let frames = ["first_frame", "last_frame"].map(|k| doc.dec_at(&format!("part.{k}")));
         assert_eq!(frames.map(|n| n + shown.start as u64), [first, last]);
     }
@@ -363,7 +364,6 @@ fn a_part_whose_numbers_disagree_is_refused() {
         ("first", 0),
         ("last", 181),
         ("last", u64::MAX),
-        ("session_packets", 180),
         ("first_frame", 1),
         ("first_frame", 0),
         ("last_frame", 1000),
@@ -405,7 +405,7 @@ fn a_part_can_cross_a_rotation() {
         assert!(prepared.commit().unwrap());
     }
     let limits = Limits::default();
-    let sessions = Sessions::chain(&chain, 1, None, &[id.into()], &limits).unwrap();
+    let sessions = Sessions::chain(&chain, 1, None, None, &[id.into()], &limits).unwrap();
     let docs = session_parts(sessions, &store, size(2, 1 << 20), &limits).unwrap();
     let doc = json::document(docs[0].encode());
     let rows = columns(&doc, ["first", "last", "packets_without_timestamp"]);

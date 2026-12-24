@@ -75,6 +75,8 @@ pub(super) struct Input {
     pub base: u64,
     pub count: u64,
     pub boundary: Option<&'static str>,
+    /// The first member that is read, directly after a missing one that is not.
+    pub follows_gap: bool,
     pub pin: Json,
 }
 
@@ -111,29 +113,39 @@ impl Input {
         Ok((input, point))
     }
 
-    /// Every member of a pinned generation, in order.
+    /// The members of a pinned generation, in order. All of them, unless some are named.
     pub(super) fn chain(
         view: &Pinned<'_>,
         declaration: &Declaration,
+        members: Option<Members>,
         budget: &mut Budget<'_>,
     ) -> Result<Vec<Self>> {
         let limits = budget.limits;
         let mut inputs = Vec::new();
-        let mut base = 0u64;
-        for n in 1..=view.members() {
+        let members = members.unwrap_or(1..=view.members());
+        if *members.start() == 0 || members.is_empty() || *members.end() > view.members() {
+            return Err(bad("export_members"));
+        }
+        // The first frame number of a later member follows from its receipt.
+        let start = *members.start();
+        let mut base = (start == 1).then_some(0);
+        for n in members {
             let declared = declaration
                 .members
                 .get(n as usize - 1)
                 .ok_or_else(|| bad("export_member"))?;
-            let input = Self::chained(
+            let mut input = Self::chained(
                 view.resolve_with_ranges(n, limits.max_metadata_records)?,
                 declared,
                 base,
                 limits,
             )?;
-            base = base
-                .checked_add(input.count)
-                .ok_or_else(|| bad("export_frame_base"))?;
+            input.follows_gap = n == start && n > 1 && view.is_gap(n - 1)?;
+            base = Some(
+                (input.base)
+                    .checked_add(input.count)
+                    .ok_or_else(|| bad("export_frame_base"))?,
+            );
             budget.charge(input.pin.encoded_len_bounded(limits.max_document_bytes)?)?;
             budget.charge(input.member.logical.len() * 12)?;
             if inputs.len() >= MAX_OPEN {
@@ -147,7 +159,7 @@ impl Input {
     fn chained(
         (committed, index): (Committed, Option<RangeIndex>),
         declared: &Declared,
-        base: u64,
+        base: Option<u64>,
         limits: &Limits,
     ) -> Result<Self> {
         let Committed { entry, directory } = committed;
@@ -156,7 +168,7 @@ impl Input {
             return Err(bad("export_receipt"));
         }
         let binding = receipt(&text)?;
-        let mut input = Self::new(entry.member, directory, declared.object.clone(), base);
+        let mut input = Self::new(entry.member, directory, declared.object.clone(), 0);
         let dir = &input.member.directory;
         let mut artifacts = vec![artifact(CHECKPOINT, entry.checkpoint)];
         let source = match entry.status {
@@ -193,9 +205,10 @@ impl Input {
                 Some(input.member.source_sha256)
             }
         };
-        if base.checked_add(input.count) != Some(decimal(&binding, "through_frame")?) {
-            return Err(bad("export_frame_base"));
-        }
+        input.base = decimal(&binding, "through_frame")?
+            .checked_sub(input.count)
+            .filter(|&n| base.is_none_or(|base| base == n))
+            .ok_or_else(|| bad("export_frame_base"))?;
         input.pin = input.pin_json(entry.receipt, source, artifacts);
         Ok(input)
     }
@@ -217,6 +230,7 @@ impl Input {
             base,
             count: 0,
             boundary: None,
+            follows_gap: false,
             pin: Json::Null,
         }
     }

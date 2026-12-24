@@ -266,12 +266,13 @@ class ReplayDiff(unittest.TestCase):
             out = self.root / f"{fixture_name}-{gapped}"
             out.mkdir()
             session = target["resume_identity" if gapped else "identity"]
-            manifest = drilldown.export(
-                lambda *args: service.native(*args, "--with-predecessors"), data, session, pin, out
-            )
+            manifest = drilldown.export(service.native, data, session, pin, out, linked=True)
             flags = []
-            gaps = []
+            receipts, gaps = [], []
             for row in manifest["pins"]["receipts"]:
+                (receipts if row["source_sha256"] else gaps).append(
+                    dict(member=row["member"], sha256=row["receipt_sha256"])
+                )
                 if row["source_sha256"]:
                     member = str(row["member"])
                     flags.extend(
@@ -281,8 +282,6 @@ class ReplayDiff(unittest.TestCase):
                             data["directory"] / data["runs"][member] / "range-index.bin",
                         )
                     )
-                else:
-                    gaps.append(row["receipt_sha256"])
             if mapped:
                 flags.extend(
                     (
@@ -299,8 +298,8 @@ class ReplayDiff(unittest.TestCase):
                 bundles,
                 manifest,
                 session=session,
-                revision=data["entry"]["revision"],
                 header_sha256=data["entry"]["header_sha256"],
+                receipts=receipts,
                 gaps=gaps,
             )
             result["snapshot"] = pin

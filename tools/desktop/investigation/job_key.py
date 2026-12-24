@@ -3,7 +3,7 @@
 import hashlib
 import struct
 
-from . import snapshots
+from . import basis, snapshots
 from .common import HEX, MAX_MEMBERS, MAX_RESULT, Problem, digest
 
 SCHEMA = "pcap-evidence.replay-job.v1"
@@ -12,9 +12,7 @@ ROLES = ("pcap-bundle", "pcap-session")
 FLAGS = ("with_predecessors", "include_ambiguous", "payload_bytes_omitted")
 _FIELDS = {
     "session",
-    "revision",
     "header_sha256",
-    "cursor_sequence",
     "receipts",
     "gaps",
     "executables",
@@ -71,13 +69,11 @@ def encode(inputs):
     A whole session has no member `part`."""
     _shape(inputs, _FIELDS | (inputs.keys() & {"part"} if isinstance(inputs, dict) else set()))
     raw = bytearray(DOMAIN)
-    raw += _hash(inputs["session"]) + _number(inputs["revision"])
+    raw += _hash(inputs["session"])
     header = inputs["header_sha256"]
     raw.append(header is not None)
     if header is not None:
-        raw += _hash(header) + _number(inputs["cursor_sequence"])
-    else:
-        _need(inputs["cursor_sequence"] is None and inputs["revision"] == "1")
+        raw += _hash(header)
 
     seen = set()
     for name in ("receipts", "gaps"):
@@ -138,14 +134,17 @@ def validate(job):
     _limits(job["limits"])
     inputs = job["inputs"]
     _need(job["key"] == key(inputs))
-    if inputs["header_sha256"] is not None:
-        members = [row["member"] for row in inputs["receipts"] + inputs["gaps"]]
-        _need(sorted(members) == list(range(1, len(members) + 1)))
+    first, last = members(inputs)
+    _need(last - first + 1 == len(inputs["receipts"]) + len(inputs["gaps"]))
 
 
-def _pins(snapshot, data):
-    # #8 emits every receipt in the committed prefix, including the gaps that
-    # explain midstream births even when predecessors are not requested.
+def members(inputs):
+    """The first and the last file that the replay reads. All between them belong to it."""
+    numbers = [row["member"] for name in ("receipts", "gaps") for row in inputs[name]]
+    return min(numbers), max(numbers)
+
+
+def _pins(snapshot, data, chosen):
     entry = data["entry"]
     if snapshot["schema"] != snapshots.SCHEMA or entry not in snapshot["inputs"]:
         raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
@@ -155,20 +154,16 @@ def _pins(snapshot, data):
         sha = dependencies[data["runs"]["0"] + "/receipt.json"]
         row = dict(member=0, status="committed", receipt_sha256=sha)
         _need(digest([row]) == entry["receipts_sha256"])
-        return [dict(member=0, sha256=sha)], [], None
+        return [dict(member=0, sha256=sha)], []
 
-    projection = data["projection"]
-    header = dict(
-        capture_point=entry["capture_point"], epoch=entry["epoch"], sha256=entry["header_sha256"]
-    )
-    _need(snapshots.chain_entry(header, projection) == entry)
     receipts, gaps = [], []
-    for row in projection["members"]:
+    first, last = chosen
+    for row in data["projection"]["members"][first - 1 : last]:
         n, sha = row["member"], row["receipt_sha256"]
         _need(dependencies[data["runs"][str(n)] + "/member.json"] == sha)
         target = gaps if row["status"] == "gap" else receipts
         target.append(dict(member=n, sha256=sha))
-    return receipts, gaps, projection["cursor_sequence"]
+    return receipts, gaps
 
 
 def envelope(
@@ -181,16 +176,21 @@ def envelope(
     payload_bytes_omitted=False,
     part=None,
     limits=None,
+    members=None,
 ):
-    """Build a detached request from the dataset returned by Repository.open_snapshot."""
+    """Build a detached request from the dataset returned by Repository.open_snapshot.
+
+    It names the files that the replay follows from, and nothing about what came later. So
+    snapshots of a growing rotation share the key and the result. `members` are the first and
+    last of these files, for a verifier that has only their receipts."""
+    if members is None:
+        members = basis.members(data, session, part=part, linked=with_predecessors)
     try:
-        receipts, gaps, cursor = _pins(snapshot, data)
+        receipts, gaps = _pins(snapshot, data, members)
         analysis = snapshot["analysis"]
         inputs = dict(
             session=session,
-            revision=data["entry"]["revision"],
             header_sha256=data["entry"]["header_sha256"],
-            cursor_sequence=cursor,
             receipts=receipts,
             gaps=gaps,
             executables={role: analysis["executables"][role] for role in ROLES},

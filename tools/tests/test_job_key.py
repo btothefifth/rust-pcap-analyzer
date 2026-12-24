@@ -9,7 +9,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from tools.desktop.investigation import drilldown, job_key, snapshots
+from tools.desktop.investigation import basis, drilldown, job_key, snapshots
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
@@ -64,9 +64,14 @@ def fixture():
     return snapshots.build([entry], analysis), data
 
 
+def envelope(*source, members=(1, 3), **options):
+    """The example has receipts but no index that would tell which of them are needed."""
+    return job_key.envelope(*source, members=members, **options)
+
+
 def example():
     snapshot, data = fixture()
-    return job_key.envelope(snapshot, data, AFTER_GAP, with_predecessors=True)
+    return envelope(snapshot, data, AFTER_GAP, with_predecessors=True)
 
 
 class ReplayKeyTests(unittest.TestCase):
@@ -85,8 +90,6 @@ class ReplayKeyTests(unittest.TestCase):
         other = "f" * 64
         for path, replacement in (
             (("session",), other),
-            (("revision",), "2"),
-            (("cursor_sequence",), "5"),
             (("header_sha256",), other),
             (("receipts", 0, "sha256"), other),
             (("gaps", 0, "sha256"), other),
@@ -113,23 +116,23 @@ class ReplayKeyTests(unittest.TestCase):
 
     def test_unrelated_snapshot_input_and_fail_only_limits_do_not_change_key(self):
         snapshot, data = fixture()
-        before = job_key.envelope(snapshot, data, AFTER_GAP)
+        before = envelope(snapshot, data, AFTER_GAP)
         unrelated = dict(data["entry"], capture_point="other", epoch="a" * 64)
         after = snapshots.build([data["entry"], unrelated], snapshot["analysis"])
-        second = job_key.envelope(after, data, AFTER_GAP)
+        second = envelope(after, data, AFTER_GAP)
         self.assertNotEqual(second["snapshot"], before["snapshot"])
         self.assertEqual(second["key"], before["key"])
         for name in before["limits"]:
             limits = dict(before["limits"])
             limits[name] += 1
-            changed = job_key.envelope(snapshot, data, AFTER_GAP, limits=limits)
+            changed = envelope(snapshot, data, AFTER_GAP, limits=limits)
             self.assertNotEqual(changed["limits"], before["limits"])
             self.assertEqual(changed["key"], before["key"])
         snapshot["analysis"]["executables"]["pcap-search"] = "7" * 64
-        self.assertEqual(job_key.envelope(snapshot, data, AFTER_GAP)["key"], before["key"])
+        self.assertEqual(envelope(snapshot, data, AFTER_GAP)["key"], before["key"])
         snapshot["analysis"]["maps"][0]["version"] = "2"
         self.assertEqual(before["inputs"]["maps"][0]["version"], "1")
-        self.assertNotEqual(job_key.envelope(snapshot, data, AFTER_GAP)["key"], before["key"])
+        self.assertNotEqual(envelope(snapshot, data, AFTER_GAP)["key"], before["key"])
 
     def test_snapshot_and_committed_receipts_must_match(self):
         for field in ("header", "receipt", "dependency", "status"):
@@ -143,8 +146,12 @@ class ReplayKeyTests(unittest.TestCase):
                     data["dependencies"][data["runs"]["2"] + "/member.json"] = "a" * 64
                 else:
                     data["projection"]["members"][1].update(status="committed", reason=None)
+                if field == "status":
+                    with self.assertRaises(Problem):
+                        basis.members(dict(data, directory="none"), AFTER_GAP)
+                    continue
                 with self.assertRaises(Problem):
-                    job_key.envelope(snapshot, data, AFTER_GAP)
+                    envelope(snapshot, data, AFTER_GAP)
 
     def test_reject_malformed_envelopes_and_noncanonical_inputs(self):
         job = example()
@@ -154,8 +161,8 @@ class ReplayKeyTests(unittest.TestCase):
             dict(job, limits={"max_bytes": True, "timeout_ms": 1}),
             dict(job, snapshot="bad"),
             dict(job, path="external"),
-            dict(job, inputs=dict(inputs, revision="01")),
-            dict(job, inputs=dict(inputs, revision=str(2**64))),
+            dict(job, inputs=dict(inputs, part=dict(first="01", last="2"))),
+            dict(job, inputs=dict(inputs, part=dict(first="1", last=str(2**64)))),
             dict(job, inputs=dict(inputs, receipts=inputs["receipts"][::-1])),
             dict(job, inputs=dict(inputs, maps=inputs["maps"] * 2)),
             dict(job, inputs=dict(inputs, include_ambiguous=1)),
@@ -189,15 +196,15 @@ class ReplayKeyTests(unittest.TestCase):
             out = root / "export"
             out.mkdir()
             exported = drilldown.export(
-                lambda *args: ws.native(*args, "--with-predecessors"),
+                ws.native,
                 data,
                 successor,
                 pin,
                 out,
+                linked=True,
             )
             self.assertEqual(len(exported["sessions"]), 2)
             self.assertIn("chain_gap", [b["reason"] for b in exported["boundaries"]])
-            self.assertEqual(inputs["cursor_sequence"], exported["pins"]["cursor_sequence"])
             self.assertEqual([row["member"] for row in inputs["receipts"]], [1, 3])
             self.assertEqual(
                 inputs["gaps"],
@@ -213,7 +220,6 @@ class ReplayKeyTests(unittest.TestCase):
             standalone = job_key.envelope(snapshot, datasets[lone], selected["identity"])
             job_key.validate(standalone)
             self.assertIsNone(standalone["inputs"]["header_sha256"])
-            self.assertIsNone(standalone["inputs"]["cursor_sequence"])
             self.assertEqual(standalone["inputs"]["receipts"][0]["member"], 0)
             reused = job_key.envelope(
                 snapshot, datasets[ids["input"]], successor, with_predecessors=True
