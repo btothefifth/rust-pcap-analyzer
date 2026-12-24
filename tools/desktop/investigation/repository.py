@@ -47,6 +47,15 @@ def _live_binding(datasets):
     return None
 
 
+def versions(manifest, dropped=()):
+    """Every input version a snapshot or the next refresh depends on."""
+    found = set(manifest["inputs"].values())
+    for pin, inputs in manifest["snapshots"].items():
+        if pin not in dropped:
+            found.update(inputs.values())
+    return sorted(found)
+
+
 class Repository:
     def __init__(self, root):
         self.path = Path(root) / "investigation"
@@ -94,6 +103,26 @@ class Repository:
         if digest(data) != version:
             raise Problem("identity_mismatch", "descriptor", "restore_dependency")
         return dict(data, directory=self.path / "work" / checked(data["generation"]))
+
+    def places(self, version):
+        """The directories an input version needs. Two versions share one copy of the captures
+        when a recording was imported as a file first and as a verified recording later."""
+        directory = self.dataset(version)["directory"]
+        if not directory.is_dir():
+            raise Problem("snapshot_dependency_missing", version, "restore_dependency")
+        return {self.path / "datasets" / version, directory}
+
+    def unused(self, manifest):
+        """The input directories nothing in this state needs. A damaged version refuses the
+        answer, because then nobody can tell which directory belongs to it."""
+        needed = set().union(*(self.places(version) for version in versions(manifest)))
+        return [
+            path
+            for folder in ("datasets", "work")
+            if (self.path / folder).is_dir()
+            for path in sorted((self.path / folder).iterdir())
+            if path not in needed
+        ]
 
     def publish_snapshot(self, manifest, snapshot, inputs):
         """Make a new or earlier snapshot current. The caller holds the workspace."""
@@ -382,7 +411,12 @@ def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
     generation = digest([key, envelope, objects, manifest["inputs"].get(key)])
     directory = repo.path / "work" / generation
     if directory.exists():
-        raise Problem("interrupted_generation", "generation", "inspect_workspace")
+        # This import was started before and never published.
+        unused = repo.unused(manifest)
+        if directory not in unused:
+            raise Problem("interrupted_generation", "generation", "inspect_workspace")
+        for path in unused:
+            shutil.rmtree(path)
     directory.mkdir()
     try:
         sources = directory / "sources"

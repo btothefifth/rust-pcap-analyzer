@@ -3,8 +3,12 @@
 Counts retained files (including hardlink names) conservatively, never deletes
 retained evidence, and reserves coexistence peaks before writers start. This is
 not a filesystem quota: external writers/trusted executables and sampled native
-SQLite allocation are outside an exact physical-cap guarantee. The manager's
-create-new owner marker prevents restart from reclaiming uncertain live writers.
+SQLite allocation are outside an exact physical-cap guarantee.
+
+One process owns the workspace through a marker file. On POSIX it also locks the
+file, and the programs it starts inherit that lock. The system releases the lock
+when the last of them ends, however it ends. Only then may another process take the
+marker over. Elsewhere an existing marker is never taken over.
 """
 
 from __future__ import annotations
@@ -18,6 +22,11 @@ from bisect import bisect_right, insort
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 
 MAX_ENTRIES = 32768
 MAX_JOBS = 128
@@ -40,9 +49,9 @@ class WorkspaceBusy(FileExistsError):
     def __init__(self, path):
         self.path = path
         try:
-            self.pid = int(path.read_bytes()[:20])
-        except (OSError, ValueError):
-            self.pid = None
+            self.pid, self.locked = _marker(path.read_bytes())
+        except OSError:
+            self.pid, self.locked = None, False
         super().__init__(f"{path} marks the workspace as in use{self._owner()}")
 
     def _owner(self):
@@ -51,6 +60,11 @@ class WorkspaceBusy(FileExistsError):
         try:
             os.kill(self.pid, 0)
         except ProcessLookupError:
+            if self.locked:
+                return (
+                    f" by process {self.pid}, which has ended. A program that it started"
+                    " still runs. Retry when that has ended"
+                )
             return (
                 f" by process {self.pid}, which has ended. Check that no worker still"
                 " uses the workspace, then delete this file"
@@ -60,16 +74,87 @@ class WorkspaceBusy(FileExistsError):
         return f" by process {self.pid}"
 
 
-def take(root):
-    """Take the workspace for this process. An existing marker is never taken over."""
-    path = Path(root) / OWNER
+def _marker(raw):
+    """The process that wrote a marker, and whether it locked the file."""
+    pid, _, rest = raw[:64].partition(b"\n")
+    return (int(pid), rest.startswith(b"locked\n")) if pid.isdigit() else (None, False)
+
+
+class Owner:
+    """Exclusive use of a workspace. `ended` is the process it was taken over from."""
+
+    held = {}  # The locks of this process, which its children must inherit.
+
+    def __init__(self, path, fd, ended=None):
+        self.path = path
+        self.fd = fd
+        self.ended = ended
+        if fcntl:
+            self.held[fd] = path
+
+    def release(self):
+        # Without the file nobody can open this lock again. Another process may already
+        # have it open, and then finds that the file is gone.
+        self.path.unlink(missing_ok=True)
+        if self.held.pop(self.fd, None):
+            os.close(self.fd)
+
+
+def inherited():
+    """What a child process gets, so that it keeps the workspace if this process is killed."""
+    return dict(pass_fds=tuple(Owner.held))
+
+
+def _current(path, fd):
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        raise WorkspaceBusy(path) from None
-    with os.fdopen(fd, "wb") as marker:
-        marker.write(str(os.getpid()).encode())
-    return path
+        return os.path.samestat(os.fstat(fd), path.lstat())
+    except FileNotFoundError:
+        return False
+
+
+def take(root):
+    """Take the workspace for this process, also from a locked owner that has ended."""
+    path = Path(root) / OWNER
+    created = f"{os.getpid()}\n{'locked' if fcntl else ''}\n".encode()
+    if fcntl is None:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            raise WorkspaceBusy(path) from None
+        with os.fdopen(fd, "wb") as marker:
+            marker.write(created)
+        return Owner(path, None)
+    while True:
+        try:
+            fd, new = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600), True
+        except FileExistsError:
+            try:
+                fd, new = os.open(path, os.O_RDWR | os.O_NOFOLLOW), False
+            except FileNotFoundError:
+                continue  # It was released just now.
+            except OSError:
+                raise WorkspaceBusy(path) from None
+        try:
+            try:
+                # Nobody else keeps a new marker. They may only look at it.
+                fcntl.flock(fd, fcntl.LOCK_EX | (0 if new else fcntl.LOCK_NB))
+            except BlockingIOError:
+                raise WorkspaceBusy(path) from None
+            if not _current(path, fd):
+                os.close(fd)
+                continue
+            ended, locked = (None, True) if new else _marker(os.pread(fd, 64, 0))
+            if not new and not (ended and locked):
+                # An earlier version did not lock the file, so its owner may still run.
+                raise WorkspaceBusy(path)
+            os.pwrite(fd, created, 0)
+            os.ftruncate(fd, len(created))
+        except BaseException:
+            if new:
+                path.unlink(missing_ok=True)
+            os.close(fd)
+            raise
+        return Owner(path, fd, ended)
 
 
 @contextmanager
@@ -88,14 +173,14 @@ def _uninterrupted():
 
 @contextmanager
 def ownership(root):
-    path = None
+    owner = None
     try:
         with _uninterrupted():
-            path = take(root)
-        yield
+            owner = take(root)
+        yield owner
     finally:
-        if path is not None:
-            path.unlink()
+        if owner is not None:
+            owner.release()
 
 
 def interruptible():
@@ -105,6 +190,26 @@ def interruptible():
         # nohup leaves SIGHUP ignored. Keep it so.
         if number is not None and signal.getsignal(number) == signal.SIG_DFL:
             signal.signal(number, signal.default_int_handler)
+
+
+def private(root):
+    """Create the workspace directory, or close an existing one to other users."""
+    root = Path(root)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix":
+        mode = stat.S_IMODE(root.stat().st_mode)
+        if mode & 0o077:
+            try:
+                root.chmod(mode & ~0o077)
+            except PermissionError:
+                raise StorageDenied(
+                    "other users can open the workspace directory, and another user owns it"
+                ) from None
+
+
+def private_files():
+    """Let only this user read what this process and its children write."""
+    os.umask(0o077)
 
 
 @dataclass

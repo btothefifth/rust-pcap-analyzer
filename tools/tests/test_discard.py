@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from tools.desktop.investigation import integrity
-from tools.desktop.investigation.common import Problem, canonical, read
+from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.storage import census
 from tools.schemas import Validator
 from tools.tests import ROOT
@@ -109,6 +109,39 @@ class Discard(unittest.TestCase):
         )
         self.assertFalse(stray.exists())
         self.assertEqual(self.call("snapshots", {})["interrupted"]["generations"], 0)
+
+    def test_a_damaged_version_refuses_the_cleanup_and_nothing_is_removed(self):
+        """Without its description nobody can tell which captures a needed version uses."""
+        stray = self.repo.path / "work" / ("a" * 64)
+        stray.mkdir()
+        current = self.repo.dataset(next(iter(self.repo.load()["inputs"].values())))
+        descriptor = (
+            self.repo.path
+            / "datasets"
+            / digest({k: v for k, v in current.items() if k != "directory"})
+        )
+        moved = self.site.root / "moved"
+        for path in (descriptor / "descriptor.json", current["directory"]):
+            with self.subTest(path=path.name):
+                path.rename(moved)
+                before = census(self.repo.path).files, self.repo.pointer.read_bytes()
+                for request in ([], [self.first]):
+                    self.refused(
+                        "snapshot_dependency_missing",
+                        "discard-snapshots",
+                        dict(snapshots=request),
+                    )
+                self.assertEqual(
+                    (census(self.repo.path).files, self.repo.pointer.read_bytes()), before
+                )
+                moved.rename(path)
+        # A damaged version that nothing needs stops no one.
+        unneeded = self.repo.path / "datasets" / ("b" * 64)
+        unneeded.mkdir()
+        (unneeded / "descriptor.json").write_bytes(b"{")
+        self.call("discard-snapshots", dict(snapshots=[]))
+        self.assertFalse(stray.exists() or unneeded.exists())
+        self.assertEqual(integrity.damage(self.repo), [])
 
 
 if __name__ == "__main__":

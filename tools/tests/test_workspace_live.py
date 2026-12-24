@@ -12,13 +12,26 @@ from threading import Event
 from unittest.mock import patch
 
 from scripts.make_fixtures import epb, eth, idb, ipv4, shb, udp
-from tools.desktop.investigation import repository
+from tools.desktop.investigation import integrity, repository
 from tools.desktop.investigation.common import Problem, digest
 from tools.desktop.workspace import Workspace
 from tools.product import live
 from tools.schemas import Validator
 from tools.tests import ROOT, test_live
 from tools.tests.native import require_binary
+
+
+def listed_first(order):
+    """Make the disk list the stored input versions in this order."""
+    real = Path.iterdir
+
+    def iterdir(path):
+        found = list(real(path))
+        return iter(
+            sorted(found, key=lambda p: order.index(p.name)) if path.name == "datasets" else found
+        )
+
+    return patch.object(Path, "iterdir", iterdir)
 
 
 class DescriptorPublication(unittest.TestCase):
@@ -232,6 +245,49 @@ class WorkspaceLive(unittest.TestCase):
         manifest["snapshots"][after["snapshot"]] = manifest["snapshots"][before["snapshot"]]
         with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
             repo.open_snapshot(manifest, after["snapshot"])
+
+    def test_discarding_the_file_import_keeps_the_captures_of_the_verified_one(self):
+        """Both snapshots share one copy of the captures. Neither the order in which the disk
+        lists their descriptors nor an interrupted import may decide what goes."""
+        source = self.request["path"] + "/capture.pcapng"
+        self.cli("import", dict(path=source))
+        old = self.cli("refresh")["snapshot"]
+        repo = repository.Repository(self.ws)
+        first = repo.load()["inputs"]
+        self.cli("import", self.request)
+        new = self.cli("refresh")["snapshot"]
+        (key, verified), (_, raw) = *repo.load()["inputs"].items(), *first.items()
+        expected = {pin: self.cli("query", dict(snapshot=pin)) for pin in (old, new)}
+        for reverse in (False, True):
+            order = sorted((raw, verified), reverse=reverse)
+            with self.subTest(order=order), listed_first(order):
+                copy = self.root / f"copy-{reverse}"
+                shutil.copytree(self.ws, copy)
+                workspace = Workspace(copy, self.captures, self.product.parent)
+                rows = workspace.call("snapshots", {})["snapshots"]
+                size = {row["snapshot"]: row["only_here_bytes"] for row in rows}
+                descriptor = copy / "investigation/datasets" / raw / "descriptor.json"
+                # Only the small description belongs to the old snapshot alone.
+                self.assertEqual(size[old], descriptor.stat().st_size)
+                result = workspace.call("discard-snapshots", dict(snapshots=[old]))
+                self.assertEqual(result["generations"], 0)
+                self.assertFalse(descriptor.exists())
+                self.assertEqual(workspace.call("query", dict(snapshot=new)), expected[new])
+                self.assertEqual(integrity.damage(workspace.repo), [])
+
+                # The other way round: the import that made the second version never finished.
+                copy = self.root / f"interrupted-{reverse}"
+                shutil.copytree(self.ws, copy)
+                workspace = Workspace(copy, self.captures, self.product.parent)
+                state = workspace.repo.load()
+                state["inputs"] = {key: raw}
+                del state["snapshots"][new]
+                state["current_snapshot"] = old
+                workspace.repo.commit(state)
+                workspace.call("discard-snapshots", dict(snapshots=[]))
+                self.assertFalse((copy / "investigation/datasets" / verified).exists())
+                self.assertEqual(integrity.damage(workspace.repo), [])
+                self.assertEqual(workspace.call("query", dict(snapshot=old)), expected[old])
 
     def test_same_source_different_live_receipts_are_scoped_to_object_versions(self):
         first = self.cli("import", self.request)

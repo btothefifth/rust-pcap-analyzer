@@ -14,6 +14,13 @@ service, or defects in dependencies/toolchains. Logical caps are not an RSS boun
 Default source analysis is limited to 256 MiB; reports and retained reconstructions
 add memory. OS process memory/CPU/time limits remain recommended for hostile input.
 
+On Linux and macOS the desktop and the workspace command line keep the workspace
+directory closed to other users, whatever the umask is, and create files that only
+their user can read. Windows access rules are neither set nor checked. A native
+program that the workspace starts may write only as much output as the caller
+reads, must finish before a deadline, and on Linux gets at most 4 GiB of address
+space. These bound accidents and malformed captures. They are not a sandbox.
+
 No packet sending, remote execution, secret collection or telemetry is
 implemented. The desktop and the workspace command line send nothing off the
 machine by default. The desktop listens on `127.0.0.1` only. An operator has to

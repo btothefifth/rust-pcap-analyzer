@@ -168,10 +168,12 @@ current workspace, and inspector actions retain the job that produced their even
 - One active analysis job per workspace; subprocess output and request/response
   sizes are bounded. Cancellation targets the owned worker group on POSIX.
   Windows cancellation behavior still requires platform validation.
-- The workspace is exclusive via `.owner.lock`. An abandoned lock is never taken
-  over. The error names the file and the process that wrote it. See
+- The workspace is exclusive via `.owner.lock`. On Linux and macOS the lock of a
+  killed process is taken over once the programs it started have ended too. See
   [recovery](DEPLOYMENT.md#recover-from-an-interrupted-run). Interrupted jobs
   retain partial/provisional state.
+- On Linux and macOS only your user can open the workspace directory. An existing
+  one is closed to other users when it is opened.
 - The page loads nothing from other sites and the server opens no outgoing
   connection by default. A [startup profile](PORTABLE_STORAGE.md) can name a
   PostgreSQL server.

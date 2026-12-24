@@ -197,9 +197,8 @@ counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
 After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).
-An import that stopped halfway leaves an unpublished generation, and a
-retry of the same import refuses to replace it. Remove it with
-`discard-snapshots` and an empty list, described next.
+The next command after a killed one removes what an unfinished import left. So
+does a retry of that import.
 
 ## Free space from old snapshots
 
@@ -221,7 +220,15 @@ pin, or remove the saved result with `baseline-evict` or
 `delete-sensor-correlation`. For an observation import or an evidence export,
 delete the `file` that `held_by` names.
 
-Discarding cannot be undone. It removes captures, indexes, replay results,
+> **Earlier versions could remove captures that were still needed.** Your version
+> is affected if its `status` has no `recovery` member. This happened if a recording had been imported as a file first, then as a
+> verified recording directory, and the older snapshot was discarded. The current
+> snapshot then fails to open. Restore the workspace from a
+> [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation), or import the original recording into
+> a new workspace. No other kind of import shares its captures between two versions.
+
+A damaged workspace refuses to discard anything, because it cannot tell which
+captures the damaged part needs. Discarding cannot be undone. It removes captures, indexes, replay results,
 labels and session views that no remaining snapshot uses. Later requests for
 the snapshot fail with `snapshot_discarded` and the workspace revision that
 dropped it. An exported case still verifies from its own package, and

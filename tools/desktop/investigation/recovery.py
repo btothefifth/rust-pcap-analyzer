@@ -1,0 +1,80 @@
+"""Tidy a workspace whose owner was killed. Only what was never published goes.
+
+The current pointer selects everything that counts, and one atomic rename replaces it. So a
+killed process leaves either the old state or the new one, and perhaps files that neither
+names. Nothing here decides between two states.
+"""
+
+import re
+import shutil
+from datetime import UTC, datetime
+
+from ..resources import publish_state
+from ..storage import census
+from . import jobs
+from .common import Problem, read, sync
+
+RECEIPT = "last-recovery"
+SCHEMA = "pcap-evidence.workspace-recovery.v1"
+# The names tempfile, publish_state and the session index give to what they stage.
+_FOLDER = re.compile(r"tmp[a-z0-9_]{8}|\.building-[a-z0-9_]{8}")
+_FILE = re.compile(r".+\.[0-9a-f]{32}\.next")
+
+
+def _staged(root):
+    """The scratch directories and unfinished files of operations that never returned."""
+    found = []
+    for folder in (root, root / "maps", *(root / "session-views").glob("*")):
+        if folder.is_dir():
+            found += (p for p in folder.iterdir() if p.is_dir() and _FOLDER.fullmatch(p.name))
+    inside = set(found)
+    found += (
+        path
+        for path in census(root).files
+        if _FILE.fullmatch(path.name) and inside.isdisjoint(path.parents)
+    )
+    return sorted(found)
+
+
+def _remove(path):
+    size = census(path).bytes if path.is_dir() else path.stat().st_size
+    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    return size
+
+
+def recover(repo, ended):
+    """Return and keep a receipt. `ended` is the process that owned the workspace."""
+    if not repo.path.is_dir():
+        return None
+    removed = _staged(repo.path)
+    refused = None
+    try:
+        removed += repo.unused(repo.load())
+    except Problem as problem:
+        # The published state is damaged. Leave everything that might help to repair it.
+        refused = problem.as_dict()
+    receipt = dict(
+        schema=SCHEMA,
+        ended_process=ended,
+        time=datetime.now(UTC).isoformat(timespec="seconds"),
+        imports=sum(path.parent == repo.path / "work" for path in removed),
+        removed=len(removed),
+        bytes=sum(_remove(path) for path in removed),
+        interrupted_replays=0,
+        refused=refused,
+    )
+    if (repo.path / "replay-jobs").is_dir():
+        try:
+            # The next search or request runs them again. Do not hold up the start for them.
+            receipt["interrupted_replays"] = len(jobs.Jobs(repo.path, None).recover())
+        except Problem as problem:
+            receipt["refused"] = refused or problem.as_dict()
+    for path in {path.parent for path in removed}:
+        sync(path)
+    publish_state(repo.path / RECEIPT, receipt)
+    return receipt
+
+
+def last(repo):
+    path = repo.path / RECEIPT
+    return read(path, 65536) if path.is_file() else None

@@ -10,6 +10,7 @@ import shutil
 from ..storage import census
 from . import job_key, job_store, retention
 from .common import HEX, Problem, checked, digest, read, sync
+from .repository import versions
 
 OPERATIONS = {"snapshots", "discard-snapshots"}
 # Saved findings that open their snapshot again.
@@ -17,19 +18,8 @@ SAVED = ("baselines", "correlations", "evidence-exports", "observations")
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 
 
-def _generations(repo):
-    """Map each stored input version to its directories. Include interrupted imports."""
-    found = {}
-    staged = {path.name: path for path in (repo.path / "work").iterdir()}
-    for path in (repo.path / "datasets").iterdir():
-        found[path.name] = [path]
-        if (path / "descriptor.json").is_file():
-            generation = staged.pop(repo.dataset(path.name)["directory"].name, None)
-            if generation is not None:
-                found[path.name].append(generation)
-    # A generation without a descriptor was never committed.
-    found.update((name, [path]) for name, path in staged.items())
-    return found
+def _captures(paths):
+    return sum(path.parent.name == "work" for path in paths)
 
 
 def _holders(repo, state):
@@ -50,33 +40,25 @@ def _holders(repo, state):
     return held
 
 
-def _needed(state, dropped=()):
-    versions = set(state["inputs"].values())
-    for pin, inputs in state["snapshots"].items():
-        if pin not in dropped:
-            versions.update(inputs.values())
-    return versions
-
-
 def _size(paths):
     return sum(census(path).bytes for path in paths)
 
 
 def listing(repo, state):
-    generations = _generations(repo)
     held = _holders(repo, state)
-    sizes = {version: _size(paths) for version, paths in generations.items()}
+    places = {version: repo.places(version) for version in versions(state)}
+    everything = set().union(*places.values())
     rows = []
     for pin in state["snapshots"]:
-        only = _needed(state) - _needed(state, {pin})
+        others = set().union(*(places[version] for version in versions(state, {pin})))
         rows.append(
-            dict(snapshot=pin, held_by=held[pin], only_here_bytes=sum(sizes[v] for v in only))
+            dict(snapshot=pin, held_by=held[pin], only_here_bytes=_size(everything - others))
         )
-    unused = generations.keys() - _needed(state)
+    unused = repo.unused(state)
     return dict(
         snapshots=rows,
         discarded=state.get("discarded", {}),
-        interrupted=dict(generations=len(unused), bytes=sum(sizes[v] for v in unused)),
+        interrupted=dict(generations=_captures(unused), bytes=_size(unused)),
     )
 
 
@@ -111,20 +93,15 @@ def discard(repo, state, chosen):
         if held[pin]:
             raise Problem("snapshot_in_use", pin, "keep_snapshot", held_by=held[pin])
     before = census(repo.path).bytes
+    for pin in chosen:
+        del state["snapshots"][pin]
+        state.setdefault("discarded", {})[pin] = state["revision"] + 1
+    unused = repo.unused(state)
     if chosen:
-        for pin in chosen:
-            del state["snapshots"][pin]
-            state.setdefault("discarded", {})[pin] = state["revision"] + 1
         # From here on nothing opens them. A later run finishes an interrupted cleanup.
         repo.commit(state)
-    needed = _needed(state)
-    removed = 0
-    for version, paths in _generations(repo).items():
-        if version not in needed:
-            # Remove the descriptor last, since it names the other directory.
-            for path in reversed(paths):
-                shutil.rmtree(path)
-            removed += 1
+    for path in unused:
+        shutil.rmtree(path)
     kept = {
         repo.record("snapshots", pin)["analysis"]["annotation_revision"]
         for pin in state["snapshots"]
@@ -141,7 +118,7 @@ def discard(repo, state, chosen):
         sync(repo.path / name)
     return dict(
         discarded=sorted(chosen),
-        generations=removed,
+        generations=_captures(unused),
         replay_results=evicted,
         freed_bytes=before - census(repo.path).bytes,
     )

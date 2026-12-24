@@ -369,29 +369,31 @@ def coverage(
     )
 
 
-def summary(records, *, exhausted=False, gaps=False):
+class Summary:
     """Count each session or part once. Matched and unknown predicate counts refer to wire items."""
-    counts = dict(
-        candidates=0,
-        parts=0,
-        evaluated=0,
-        matched=0,
-        pending=0,
-        unavailable=0,
-        stale_excluded=0,
-        time_unknown=0,
-        evaluated_with_undecoded_regions=0,
-        unknown_predicate=0,
-    )
-    seen = set()
-    reasons = {"budget_exhausted"} if exhausted else set()
-    if gaps:
-        reasons.add("chain_member_missing")
-    for record in records:
+
+    def __init__(self):
+        self.counts = dict(
+            candidates=0,
+            parts=0,
+            evaluated=0,
+            matched=0,
+            pending=0,
+            unavailable=0,
+            stale_excluded=0,
+            time_unknown=0,
+            evaluated_with_undecoded_regions=0,
+            unknown_predicate=0,
+        )
+        self.seen = set()
+        self.reasons = set()
+
+    def add(self, record):
         identity = tuple(record[k] for k in ("session", "epoch", "revision", "analysis_key"))
-        if identity in seen:
+        if identity in self.seen:
             raise Problem("invalid_projection", "duplicate_coverage", "rebuild")
-        seen.add(identity)
+        self.seen.add(identity)
+        counts, reasons = self.counts, self.reasons
         counts["candidates"] += 1
         counts["parts"] += "part" in record
         counts["time_unknown"] += record["time_unknown"]
@@ -410,6 +412,20 @@ def summary(records, *, exhausted=False, gaps=False):
             label = "stale_excluded" if status == "stale" else "pending"
             counts[label] += 1
             reasons.add(label)
-    return dict(
-        counts=counts, coverage="incomplete" if reasons else "complete", reasons=sorted(reasons)
-    )
+
+    def result(self, *, exhausted=False, gaps=False):
+        reasons = self.reasons | ({"budget_exhausted"} if exhausted else set())
+        if gaps:
+            reasons.add("chain_member_missing")
+        return dict(
+            counts=dict(self.counts),
+            coverage="incomplete" if reasons else "complete",
+            reasons=sorted(reasons),
+        )
+
+
+def summary(records, *, exhausted=False, gaps=False):
+    found = Summary()
+    for record in records:
+        found.add(record)
+    return found.result(exhausted=exhausted, gaps=gaps)

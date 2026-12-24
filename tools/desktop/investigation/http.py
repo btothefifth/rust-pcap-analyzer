@@ -122,6 +122,7 @@ class Endpoint:
                     session_provider=self.manager.session_provider,
                     shared=self.manager.shared,
                 )
+                self.service.recover(self.manager.owner)
             self.active += 1
         # The service owns operation admission, including concurrent cancellation.
         try:
