@@ -1,0 +1,873 @@
+"""Take in the files of a recorder as it finishes them. One call does one bounded step.
+
+The published inputs say which files the workspace has, so a step that was interrupted leaves
+nothing to repair here. What the state file adds are notes: since when a file waits, why one
+was refused, how many packets came and what is decoded. If they are lost, a refused file is
+tried once more, the waiting time and the figures start again, and the results are looked up."""
+
+import time
+from typing import NamedTuple
+
+from ..resources import publish_state
+from . import decoding, repository, rotation, snapshots, transaction_store
+from . import recorder as recorders
+from .common import (
+    HEX,
+    MAX_DOC,
+    MAX_SOURCE,
+    MIB,
+    Problem,
+    canonical,
+    check_cancel,
+    digest,
+    need,
+    patience,
+    read,
+)
+
+STATE = "pcap-evidence.recorder-state.v1"
+STATUS = "pcap-evidence.recorder-status.v1"
+FOLDER = "recorders"
+# What one step imports at most: so many files, and no further file after so many bytes.
+FILES = 32
+BYTES = 256 * MIB
+# A program that dies on a file could do so for a passing reason, but not for ever.
+ATTEMPTS = 3
+# Look again after so many seconds whether the system lets a file be read now.
+UNREADABLE = 60
+DECODE_MS = 5000
+# Look for new files this often meanwhile. They go first.
+GLANCE_MS = 1000
+# What one step adds to a declaration, which has a size limit, counting missing files.
+ENTRIES = 256
+DECLARED = 768 << 10
+SHOWN = 20
+LAGS = 1000
+_CRASHES = ("native_failure", "native_timeout")
+# Native programs name the file as the cause of every error, but these say nothing about it.
+_ELSEWHERE = ("io", "usage", "invalid_index", "output_exists", "invariant")
+_TOO_LARGE = ("import_bytes", "document_bytes", "document_structure", "late_member_outside_horizon")
+
+
+class Input(NamedTuple):
+    """One input of the workspace that holds files of this recorder, and their places."""
+
+    key: str
+    data: dict
+    places: list
+
+
+class Item(NamedTuple):
+    place: object
+    # None for a file that never came. One that was refused has a name and is lost too.
+    name: str | None
+    lost: bool = False
+
+
+class Group(NamedTuple):
+    """What goes into one input by one import."""
+
+    into: Input | None
+    header: dict
+    # An item, its description of the interfaces and its survey, if it has one.
+    rows: list
+
+
+def _stop(reason, place, **details):
+    return dict(reason=reason, place=place, **details)
+
+
+def _view(row):
+    return {k: v for k, v in row.items() if k not in ("signature", "programs", "since")}
+
+
+def _at_fault(problem):
+    """Whether a problem says something about the file, so that trying again is of no use."""
+    if problem.code in _TOO_LARGE:
+        # Lists of the workspace have a digest for a name. They grow too large by themselves.
+        return not HEX.fullmatch(str(problem.artifact))
+    return problem.action == "replace_member" and problem.code not in _ELSEWHERE
+
+
+def _some(rows):
+    rows = list(rows)
+    return dict(count=len(rows), first=rows[:SHOWN])
+
+
+class Follower:
+    def __init__(self, workspace, request):
+        need(request.keys() == {"path"}, "request")
+        self.workspace, self.repo = workspace, workspace.repo
+        self.recorder = recorders.load(workspace.capture_root, request["path"])
+        self.path = self.repo.path / FOLDER / f"{self.recorder.key}.json"
+        self.executables = snapshots.executable_hashes(workspace.native.paths)
+        self.programs = digest(self.executables)
+        self.surveys = {}
+        self.took = {}
+        self.done = []
+        # Whether there is no room for more decoded results, and what else stops the decoding.
+        self.full = False
+        self.undecodable = None
+        self.state = dict(
+            schema=STATE,
+            waiting={},
+            refused={},
+            changed={},
+            crashes={},
+            # What the import that is going on adds to the figures below.
+            importing=[],
+            # The round of decoding that is going on, and the last one that is finished.
+            round=None,
+            decoded=None,
+            lags=[],
+            batch=FILES,
+            packets=0,
+            cut=0,
+            dropped=None,
+        )
+        try:
+            found = read(self.path, MAX_DOC) if self.path.is_file() else {}
+        except (Problem, ValueError):
+            found = {}
+        if isinstance(found, dict) and found.get("schema") == STATE:
+            self.state |= found
+        self.look()
+
+    def look(self):
+        """Compare the folder with the workspace."""
+        self.manifest = self.repo.load()
+        self.files = recorders.scan(self.workspace.capture_root, self.recorder)
+        self.inputs = self._inputs(self.manifest["inputs"])
+        self.gaps, self.have = {}, {}
+        for one in self.inputs:
+            for n, (place, row) in enumerate(zip(one.places, one.data["objects"], strict=True), 1):
+                (self.gaps if row["status"] == "gap" else self.have)[place] = one, n
+        self.claims = self._claims()
+        self.ahead, self.late, self.ignored = self._sort()
+        self._count()
+
+    def _inputs(self, versions):
+        found = []
+        recorder = self.recorder
+        for key, version in versions.items():
+            data = self.repo.dataset(version)
+            declared = data.get("declared")
+            if declared is None:
+                continue
+            if declared["members"][0]["object"]["version"] != recorder.version:
+                continue
+            header = declared["header"]
+            places = [recorder.place(row["object"]) for row in declared["members"]]
+            here = header["capture_point"] == recorder.point
+            same = None not in places and header["epoch"] == recorder.epoch(places[0])
+            if here != same:
+                raise Problem("recorder_changed", "recorder", "name_new_recording", input=key)
+            if here:
+                found.append(Input(key, data, places))
+        return sorted(found, key=lambda one: one.places[0])
+
+    def _claims(self):
+        """The places that two files claim, also if one of them is only in the workspace now.
+        Below the first place nothing is imported any more."""
+        claims = dict(self.files.twice)
+        for place, (one, n) in self.have.items():
+            _, _, mine = one.data["objects"][n - 1]["object"]["key"].rpartition("/")
+            name = self.files.sealed.get(place, mine)
+            # A file that came late keeps the name that was made up for its gap. The rest of
+            # a name that has only the number in it cannot differ.
+            if name != mine and "*" in self.recorder.names.pattern and "*" not in mine:
+                claims[place] = sorted([name, mine])
+        first = self.inputs[0].places[0] if self.inputs else self.recorder.first
+        return {p: names for p, names in claims.items() if first is None or p >= first}
+
+    def _mixed(self):
+        """Whether two files claim a place that is imported or was given up. The recorder was
+        probably started again, so nobody can tell which other files belong together."""
+        return bool(self.claims and self.inputs) and min(self.claims) <= self.inputs[-1].places[-1]
+
+    def _sort(self):
+        """The files that come after those in the workspace, those that fill a gap, and those
+        that came too late for a place."""
+        if self.inputs:
+            last = self.inputs[-1].places[-1]
+            after = {place for place in self.files.sealed if place > last}
+        else:
+            first = self.recorder.first
+            after = {place for place in self.files.sealed if first is None or place >= first}
+        late = sorted(place for place in self.files.sealed if place in self.gaps)
+        known = after | self.have.keys() | self.gaps.keys()
+        return sorted(after), late, sorted(p for p in self.files.sealed if p not in known)
+
+    def _late(self):
+        """The late files that can be tried now."""
+        if self._mixed():
+            return []
+        return [place for place in self.late if not self._refused(self.files.sealed[place])]
+
+    def _signature(self, name):
+        return recorders.signature(self.files.folder, name, self.recorder.sealed)
+
+    def _refused(self, name):
+        row = self.state["refused"].get(name)
+        if row is None:
+            return None
+        # A file that came again and a new version of the programs are both worth a try.
+        if row["programs"] != self.programs or row["signature"] != self._signature(name):
+            del self.state["refused"][name]
+            return None
+        # What keeps the system from reading a file can pass without a change of the file.
+        if row["error"] == "file_unreadable" and abs(time.time() - row["since"]) >= UNREADABLE:
+            return None
+        return row
+
+    def _refuse(self, name, problem, signature):
+        before = self.state["refused"].get(name)
+        self.state["refused"][name] = dict(
+            file=name,
+            **problem.as_dict(),
+            signature=signature,
+            programs=self.programs,
+            since=time.time(),
+        )
+        if before is None or before["error"] != problem.code:
+            self.done.append(dict(refused=name, reason=problem.code))
+
+    def _plan(self):
+        """What comes next, in order, and what stops it after that."""
+        items, stop = self._next()
+        if all(item.lost for item in items) and self._full():
+            items = []  # A new input takes its interfaces from a file.
+        return items, stop
+
+    def _full(self):
+        """Whether the next file needs a new input."""
+        if not self.inputs:
+            return True
+        last = self.inputs[-1]
+        return (
+            len(last.places) >= self.recorder.files_per_input
+            or len(canonical(last.data["declared"])) > DECLARED
+        )
+
+    def _next(self):
+        recorder, ahead = self.recorder, self.ahead
+        items = []
+
+        def lost(place, index, name=None, **why):
+            """Whether enough files came after one to go on without it."""
+            later = len(ahead) - index
+            if recorder.missing_after is not None and later >= recorder.missing_after:
+                items.append(Item(place, name, lost=True))
+                return None
+            return _stop(
+                "refused_file" if name else "missing_file",
+                place,
+                later_files=later,
+                goes_on_after=recorder.missing_after,
+                **why,
+            )
+
+        if self.inputs:
+            last = self.inputs[-1].places[-1]
+        elif recorder.first is not None:
+            last = recorder.first - 1
+        else:
+            last = None
+        claimed = min(self.claims, default=None)
+        for index, place in enumerate(ahead):
+            if claimed is not None and claimed < place:
+                return items, self._claimed(claimed)
+            if recorder.names.numbered and last is not None:
+                if place - last - 1 > recorders.MAX_MISSING:
+                    return items, _stop("numbers_jump", last + 1, next=place)
+                for missing in range(last + 1, place):
+                    if stop := lost(missing, index):
+                        return items, stop
+            name = self.files.sealed[place]
+            if row := self._refused(name):
+                if stop := lost(place, index + 1, name, file=_view(row)):
+                    return items, stop
+            else:
+                items.append(Item(place, name))
+                if sum(not item.lost for item in items) >= self.state["batch"]:
+                    return items, None
+            last = place
+        # Nothing comes after it, so it says nothing about a file in between.
+        return items, None if claimed is None else self._claimed(claimed)
+
+    def _claimed(self, place):
+        return _stop("two_files_one_number", place, files=self.claims[place])
+
+    def _survey(self, name):
+        """Read a file once and say what it holds. Refuse one that cannot be imported."""
+        if name in self.surveys:
+            return self.surveys[name]
+        native, path = self.workspace.native, self.files.folder / name
+        signature = self._signature(name)
+        try:
+            if signature is None:
+                raise Problem("capture_missing", "member", "supply_member")
+            size = signature[2]
+            if size > MAX_SOURCE:
+                raise Problem("import_bytes", "source", "reduce_input", limit=MAX_SOURCE)
+            try:
+                with path.open("rb") as stream:
+                    stream.read(1)
+                found = native(
+                    "pcap-index",
+                    "survey",
+                    path,
+                    "--source-bytes",
+                    str(MAX_SOURCE),
+                    seconds=patience(size),
+                )
+            except FileNotFoundError:
+                raise Problem("capture_missing", "member", "supply_member") from None
+            except OSError as error:
+                raise recorders.unreadable("member", error) from error
+            except Problem as problem:
+                if problem.code != "io":
+                    raise
+                # A survey writes no file, so it can only be this one.
+                raise recorders.unreadable("member") from problem
+            expected = None
+            if self.recorder.sealed == "sha256":
+                expected = recorders.checksum(self.files.folder, name)
+                if expected != found["sha256"]:
+                    raise Problem("source_mismatch", "member", "replace_member", field="checksum")
+            if not found["interfaces"]:
+                raise Problem("no_interfaces", "member", "replace_member")
+        except Problem as problem:
+            if problem.code == "capture_missing":
+                raise
+            self._blame(name, problem, signature)
+            return None
+        self.surveys[name] = dict(found, signature=signature, expected=expected)
+        return self.surveys[name]
+
+    def _blame(self, name, problem, signature):
+        """Refuse the file that a problem is about, or pass the problem on. The signature is
+        that of the file which was read. The recorder can have written it again since."""
+        if problem.code in _CRASHES:
+            count = self.state["crashes"].get(name, 0) + 1
+            self.state["crashes"][name] = count
+            if count < ATTEMPTS:
+                raise problem
+        elif problem.code != "file_unreadable" and not _at_fault(problem):
+            raise problem
+        self.state["crashes"].pop(name, None)
+        self._refuse(name, problem, signature)
+
+    def _member(self, n, item, mappings, survey):
+        name = item.name
+        if item.lost:
+            # The file that may fill the gap one day can have another name.
+            name = self.recorder.names.name(item.place, self._example())
+        return dict(
+            sequence=n,
+            object=self.recorder.object(name),
+            expected_sha256=survey["expected"] if survey else None,
+            mappings=mappings,
+        )
+
+    def _example(self):
+        """Any name shows how many digits a number has."""
+        for name in self.files.sealed.values():
+            return name
+        return self.inputs[-1].data["objects"][0]["object"]["key"].rpartition("/")[2]
+
+    def _group(self, items, fresh):
+        """The first of these that go into one input together. The next step takes the rest."""
+        into = None if fresh or self._full() else self.inputs[-1]
+        room = self.recorder.files_per_input
+        if into:
+            room -= len(into.places)
+            header = into.data["declared"]["header"]
+            known = into.data["declared"]["members"][-1]["mappings"]
+        else:
+            # A new input takes its interfaces from a file, even if so many are missing before
+            # that one that it is for the next step.
+            survey = self._survey(next(item.name for item in items if not item.lost))
+            if survey is None:
+                return None
+            epoch = self.recorder.epoch(items[0].place)
+            header = recorders.header(self.recorder.point, epoch, survey)
+            known = recorders.mappings(header, survey)
+        rows, size = [], 0
+        for item in items[: min(room, ENTRIES)]:
+            if item.lost:
+                rows.append((item, known, None))
+                continue
+            try:
+                survey = self._survey(item.name)
+            except Problem:
+                check_cancel(self.workspace.native.flag)
+                if not size:
+                    raise
+                break  # Those before it do not wait for it.
+            if survey is None:
+                break
+            mappings = recorders.mappings(header, survey)
+            if mappings is None:
+                # The recorder listens to something else now, which needs an input of its own.
+                if into and not rows:
+                    return self._group(items, True)
+                break
+            known = mappings
+            rows.append((item, mappings, survey))
+            size += int(survey["bytes"])
+            if size >= BYTES:
+                break
+        return Group(into, header, rows) if rows else None
+
+    def _take(self, items):
+        """Import the first of these, as many as one input and one step can hold."""
+        fresh = False
+        while items:
+            group = self._group(items, fresh)
+            if group is None:
+                return
+            count = sum(not item.lost for item, _, _ in group.rows)
+            try:
+                self._add(group)
+            except Problem as problem:
+                crowded = problem.code == "import_sessions"
+                if not (crowded or problem.code in _CRASHES or _at_fault(problem)) or not count:
+                    raise
+                if crowded and group.into:
+                    # The connections of the files before it fill this input.
+                    fresh = True
+                    continue
+                if count == 1:
+                    name = next(item.name for item, _, _ in group.rows if not item.lost)
+                    signature = self.surveys[name]["signature"]
+                    if crowded:
+                        self._refuse(name, problem, signature)
+                    else:
+                        self._blame(name, problem, signature)
+                    return
+                # With fewer files either this passes or the one at fault is alone.
+                self.state["batch"] = max(1, count // 2)
+                kept = [i for i, item in enumerate(items) if not item.lost][: self.state["batch"]]
+                items = items[: kept[-1] + 1]
+            else:
+                self.state["batch"] = min(FILES, 2 * max(count, self.state["batch"]))
+                return
+
+    def _row(self, n, member, survey):
+        """What `repository.collect` finds out about a file of an ordinary import."""
+        return dict(
+            member=n,
+            object=member["object"],
+            bytes=int(survey["bytes"]) if survey else 0,
+            sha256=survey["sha256"] if survey else None,
+            status="committed" if survey else "gap",
+        )
+
+    def _commit(self, header, members, objects, files, names, again=()):
+        key = rotation.key(header)
+        _, seen = rotation.imported(self.repo, self.manifest, key)
+        found = repository.Collected(
+            key,
+            dict(schema="pcap-evidence.capture-chain.v1", header=header, members=members),
+            objects,
+            files,
+            None,
+            seen | {str(n): rotation.signature(path) for n, path in files.items()},
+        )
+        size = sum(objects[n - 1]["bytes"] for n in files)
+        work = repository.Work(size, sum(again), 0, max(1, len(files)) + len(again))
+        self.state["importing"] = [self._figures(name) for name in names.values()]
+        # A step that is killed right after the import would not count them.
+        self._save()
+        workspace = self.workspace
+        started = time.monotonic()
+        workspace.admit(
+            work,
+            lambda: repository.add(self.repo, self.repo.load(), found, workspace.native),
+        )
+        self.took["import"] = self.took.get("import", 0) + time.monotonic() - started
+        for name in names.values():
+            self.state["refused"].pop(name, None)
+            self.done.append(dict(imported=name, packets=self.surveys[name]["packets"]))
+        self.look()
+
+    def _figures(self, name):
+        survey = self.surveys[name]
+        rows = [
+            row
+            for row in survey["interfaces"]
+            if row["isb_ifdrop"] is not None or row["isb_osdrop"] is not None
+        ]
+        dropped = None
+        if rows:
+            total = sum(int(row[k] or 0) for row in rows for k in ("isb_ifdrop", "isb_osdrop"))
+            dropped = dict(file=name, packets=total)
+        return dict(
+            place=self.recorder.names.place(name),
+            packets=int(survey["packets"]),
+            cut=int(survey["packets_cut_by_snaplen"]),
+            dropped=dropped,
+        )
+
+    def _count(self):
+        """Add the figures of an import once it is published."""
+        for row in self.state["importing"]:
+            if row["place"] in self.have:
+                self.state["packets"] += row["packets"]
+                self.state["cut"] += row["cut"]
+                # The recorder counts from its start, so the newest file has the last word.
+                self.state["dropped"] = row["dropped"] or self.state["dropped"]
+        self.state["importing"] = []
+
+    def _add(self, group):
+        old = group.into.data if group.into else None
+        members = list(old["declared"]["members"]) if old else []
+        objects = list(old["objects"]) if old else []
+        files, names = {}, {}
+        for item, mappings, survey in group.rows:
+            n = len(members) + 1
+            members.append(self._member(n, item, mappings, survey))
+            objects.append(self._row(n, members[-1], survey))
+            if survey:
+                files[n], names[n] = self.files.folder / item.name, item.name
+        self._commit(group.header, members, objects, files, names)
+        lost = [item.place for item, _, _ in group.rows if item.lost]
+        self.done += [dict(given_up=place) for place in lost]
+
+    def _fill(self, place):
+        """Put a file that came late into its gap. The ledger decides whether it still can."""
+        into, n = self.gaps[place]
+        name = self.files.sealed[place]
+        survey = self._survey(name)
+        if survey is None:
+            return
+        declared = into.data["declared"]
+        member = declared["members"][n - 1]
+        if recorders.mappings(declared["header"], survey) != member["mappings"]:
+            problem = Problem("other_interfaces", "member", "import_standalone", member=n)
+            self._refuse(name, problem, survey["signature"])
+            return
+        objects = list(into.data["objects"])
+        objects[n - 1] = self._row(n, member, survey)
+        again = [row["bytes"] for row in objects[n:]]
+        try:
+            self._commit(
+                declared["header"],
+                declared["members"],
+                objects,
+                {n: self.files.folder / name},
+                {n: name},
+                again,
+            )
+        except Problem as problem:
+            if problem.code == "import_sessions":
+                # The connections of the other files leave it no room in this input.
+                self._refuse(name, problem, survey["signature"])
+            else:
+                self._blame(name, problem, survey["signature"])
+
+    def _recheck(self):
+        """Find imported files that the recorder has written again. The workspace keeps what it
+        has, because its evidence names those bytes."""
+        changed = self.state["changed"]
+        for one in self.inputs:
+            _, seen = rotation.imported(self.repo, self.manifest, one.key)
+            fresh = {}
+            for n, (place, row) in enumerate(zip(one.places, one.data["objects"], strict=True), 1):
+                name = self.files.sealed.get(place)
+                if name is None or row["status"] == "gap":
+                    continue
+                path = self.files.folder / name
+                try:
+                    now = rotation.signature(path)
+                    if now == seen.get(str(n)) or now == changed.get(name):
+                        continue
+                    _, sha = repository.inspect_file(path, self.workspace.native.flag)
+                except (OSError, Problem) as error:
+                    if getattr(error, "code", None) == "import_cancelled":
+                        raise
+                    continue
+                if sha == row["sha256"]:
+                    fresh[str(n)] = now
+                    changed.pop(name, None)
+                else:
+                    changed[name] = now
+            if fresh:
+                rotation.remember(self.repo, one.key, seen | fresh)
+
+    def _current(self):
+        """Whether the current snapshot has every imported file and suits the programs."""
+        pin = self.manifest["current_snapshot"]
+        return self._suits(pin) and self.manifest["snapshots"][pin] == self.manifest["inputs"]
+
+    def _suits(self, pin):
+        """Whether the programs can still open a snapshot."""
+        if pin not in self.manifest["snapshots"]:
+            return False
+        snapshot = self.repo.record("snapshots", pin)
+        made = snapshot["projections"]["derived"]
+        return snapshot["analysis"] == self._analysis(snapshot) and all(
+            made.get(name) == identity for name, identity in repository.derived().items()
+        )
+
+    def _analysis(self, snapshot):
+        return self.workspace.analysis(snapshot, self.executables)
+
+    def _publish(self):
+        if not self.inputs or self._current():
+            return
+        started = time.monotonic()
+        self.workspace.refresh()
+        self.took["refresh"] = time.monotonic() - started
+        self.manifest = self.repo.load()
+
+    def _note_waits(self):
+        """Since when each file waits, by the clock of this computer. The times of the files
+        say when the recorder wrote, which is not when they came."""
+        now = time.time()
+        waiting = self.state["waiting"]
+        known = {self.files.sealed[place] for place in (*self.ahead, *self.late)}
+        for name in known - waiting.keys():
+            waiting[name] = now
+        if self._current():
+            for name in [name for name in waiting if name not in known]:
+                since = waiting.pop(name)
+                if self.recorder.names.place(name) in self.have:
+                    self.state["lags"].append(round(max(0.0, now - since), 3))
+            del self.state["lags"][:-LAGS]
+
+    def _results(self):
+        """What results the current snapshot asks for. None without a snapshot."""
+        if (pin := self.manifest["current_snapshot"]) is None:
+            return None
+        analysis = self._analysis(self.repo.record("snapshots", pin))
+        return decoding.results(self.repo.path, self.recorder.ports, analysis)
+
+    def _record(self):
+        """What the last finished round had, if the results are still there and are those that
+        the description and the programs ask for now."""
+        found = self.state["decoded"]
+        return found if found and found["results"] == self._results() else None
+
+    def _undecoded(self):
+        record = self._record()
+        return decoding.left(self.inputs, record["inputs"] if record else {})
+
+    def _round(self):
+        """The round to go on with. It keeps its snapshot, or it would never end."""
+        now, results = self.state["round"], self._results()
+        if now and now["results"] == results and self._suits(now["snapshot"]):
+            return now
+        self.state["round"] = None
+        jobs, files = self._undecoded()
+        if jobs:
+            record = self._record()
+            self.state["round"] = dict(
+                snapshot=self.manifest["current_snapshot"],
+                through=self._through(self.inputs),
+                results=results,
+                inputs=decoding.covered(self.inputs),
+                files=files,
+                jobs=jobs,
+                failed=record["failed"] if record else {},
+            )
+        return self.state["round"]
+
+    def _decode(self):
+        """Decode one snapshot after the other, as time allows."""
+        if not self.recorder.ports:
+            self.state |= dict(round=None, decoded=None)
+            return
+        if not self._current() or not (now := self._round()):
+            return
+        started = time.monotonic()
+        self.took["decode"] = 0
+        while now["jobs"]:
+            if self.took["decode"] > DECODE_MS / 1000 or self.took["decode"] and self._awaited():
+                return
+            job = now["jobs"][0]
+            with self.workspace.decoding(*decoding.peak()):
+                found = decoding.advance(
+                    self.workspace,
+                    now["snapshot"],
+                    job,
+                    self.recorder.ports,
+                    now["failed"],
+                    GLANCE_MS,
+                )
+            self.took["decode"] = time.monotonic() - started
+            # The first results of all have made the file for them.
+            now |= dict(failed=found.failed, results=self._results())
+            job["after"] = found.after
+            if found.problem:
+                raise found.problem
+            if found.full:
+                self.full = True
+                return
+            if found.finished:
+                now["jobs"].pop(0)
+        self.state["round"] = None
+        kept = ("snapshot", "through", "results", "inputs", "failed")
+        self.state["decoded"] = {name: now[name] for name in kept}
+        self.done.append(dict(decoded=now["through"], files=now["files"]))
+
+    def _awaited(self):
+        """Whether another recorder waits, or this one finished a file since the step began."""
+        if self.workspace.line:
+            return True
+        files = recorders.scan(self.workspace.capture_root, self.recorder)
+        return not files.sealed.keys() <= self.files.sealed.keys()
+
+    def _try_decoding(self):
+        """What is wrong with the decoding does not hold up the next files."""
+        try:
+            with self.workspace.giving_way():
+                self._decode()
+        except Problem as problem:
+            if problem.code == "import_cancelled":
+                raise
+            if problem.code == "workspace_disk_budget":
+                self.full = True
+            else:
+                self.undecodable = problem.as_dict()
+
+    def step(self):
+        """Import and publish, or else decode, so that a report of new files does not wait for
+        their decoding. A late file goes first, because it changes how those after it go on."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        error = None
+        try:
+            self._note_waits()
+            self._recheck()
+            for place in self._late():
+                self._fill(place)
+                if self.done:
+                    break
+            else:
+                self._take(self._plan()[0])
+            self._publish()
+            self._note_waits()
+            if not self.done:
+                self._try_decoding()
+        except Problem as problem:
+            if problem.code == "import_cancelled":
+                raise
+            error = problem.as_dict()
+        finally:
+            self._save()
+        return self.report(error)
+
+    def _save(self):
+        names = set(self.files.sealed.values())
+        for field in ("waiting", "refused", "changed", "crashes"):
+            self.state[field] = {k: v for k, v in self.state[field].items() if k in names}
+        publish_state(self.path, self.state, maximum=MAX_DOC)
+
+    def _through(self, inputs):
+        """The last file up to which nothing is left out but what was given up."""
+        return inputs[-1].places[-1] if inputs else None
+
+    def _pending(self):
+        names = [self.files.sealed[p] for p in (*self.ahead, *self.late)]
+        names = [name for name in names if name not in self.state["refused"]]
+        size = 0
+        for name in names:
+            found = self._signature(name)
+            size += found[2] if found else 0
+        since = [self.state["waiting"][n] for n in names if n in self.state["waiting"]]
+        oldest = round(max(0.0, time.time() - min(since)), 3) if since else None
+        return dict(files=len(names), bytes=size, oldest_seconds=oldest)
+
+    def report(self, error=None):
+        items, stop = self._plan()
+        pin = self.manifest["current_snapshot"]
+        searchable = self._inputs(self.manifest["snapshots"][pin]) if pin else []
+        jobs, undecoded = self._undecoded() if self.recorder.ports else ([], None)
+        record = self._record() if self.recorder.ports else None
+        decoded = record if record and record["snapshot"] in self.manifest["snapshots"] else {}
+        if record and not jobs and self._current():
+            # Also after somebody removed old inputs or made another snapshot.
+            decoded = dict(through=self._through(self.inputs), snapshot=pin)
+        lags = sorted(self.state["lags"])
+        more = bool(items or self._late() or self.inputs and not self._current())
+        left = bool(jobs) and not self.full and not self.undecodable
+        if error:
+            condition = "failing"
+        elif more:
+            condition = "importing"
+        elif stop:
+            condition = "waiting"
+        elif self.undecodable:
+            condition = "failing"
+        elif left:
+            condition = "decoding"
+        else:
+            condition = "current"
+        refused = [_view(row) for row in self.state["refused"].values()]
+        refused += [
+            dict(file=name, **Problem("file_name", "member", "rename_file").as_dict())
+            for name in self.files.unusable
+        ]
+        return dict(
+            schema=STATUS,
+            recording=self.recorder.recording,
+            capture_point=self.recorder.point,
+            condition=condition,
+            # Whether another step has something to do right now.
+            more=error is None and (more or left),
+            stopped_by=stop,
+            error=error,
+            decode_error=self.undecodable,
+            being_written=self.files.writing,
+            sealed_through=max(self.files.sealed, default=None),
+            indexed_through=self._through(self.inputs),
+            searchable_through=self._through(searchable),
+            decoded_through=decoded.get("through"),
+            pending=self._pending(),
+            decode_pending=undecoded,
+            not_decoded=_some(
+                dict(session=session, reason=reason)
+                for session, reason in (record["failed"] if record else {}).items()
+            ),
+            decode_storage_full=self.full,
+            decoded_dropped=bool(self.recorder.ports) and transaction_store.dropped(self.repo.path),
+            seconds_to_searchable=dict(
+                files=len(lags),
+                median=lags[len(lags) // 2] if lags else None,
+                p95=lags[max(0, -(-len(lags) * 95 // 100) - 1)] if lags else None,
+                longest=lags[-1] if lags else None,
+            ),
+            files=len(self.have),
+            packets=self.state["packets"],
+            packets_cut_by_snaplen=self.state["cut"],
+            packets_dropped_by_recorder=self.state["dropped"],
+            missing=_some(sorted(self.gaps)),
+            refused=_some(refused),
+            changed_after_import=_some(sorted(self.state["changed"])),
+            too_late=_some(self.files.sealed[p] for p in self.ignored),
+            inputs=[one.key for one in self.inputs],
+            snapshot=pin,
+            # A search of this one finds everything decoded. Later ones can have connections
+            # that went on.
+            decoded_snapshot=decoded.get("snapshot"),
+            done=self.done,
+            seconds={name: round(value, 3) for name, value in self.took.items()},
+        )
+
+
+def step(workspace, request):
+    check_cancel(workspace.native.flag)
+    return Follower(workspace, request).step()
+
+
+def status(workspace, request):
+    """The same report without doing anything."""
+    return Follower(workspace, request).report()
+
+
+OPERATIONS = {"follow": step, "follow-status": status}
+
+
+def operate(workspace, op, request):
+    return OPERATIONS[op](workspace, request)

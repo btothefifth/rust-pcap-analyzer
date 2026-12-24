@@ -121,7 +121,8 @@ result that a case holds, and removes nothing if that would not free enough byte
 A snapshot pin keeps the captures and indexes of the snapshot, from which the results
 can be made again. It does not keep the results themselves. `open-job` makes a removed
 result again and refuses it with `reproduction_mismatch` if it differs from the
-first one. Links and evidence exports do the same. The rows of a transaction search stay
+first one. Links and evidence exports do the same. Decoding that
+[follows a recorder](RECORDER.md) keeps only the rows, and no result or record. The rows of a transaction search stay
 in its index. The quality view and the topology read only the results that are there, so
 they show a connection as `not_replayed` or `undecided` until its result is made again.
 

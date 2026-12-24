@@ -9,6 +9,7 @@ import threading
 from array import array
 from bisect import bisect_right
 from collections import OrderedDict
+from contextlib import contextmanager
 
 from . import snapshots, views
 from .common import Problem, need
@@ -110,15 +111,19 @@ class _Chain:
             first = min(first, session.first)
         return first, last
 
+    def changed(self, head, since):
+        for identity, session in self.sessions.items():
+            end = bisect_right(session.members, head)
+            if end and session.members[end - 1] >= since:
+                yield identity
+
 
 _chains = OrderedDict()
 _lock = threading.Lock()
 
 
-def members(data, session, *, part=None, linked=False):
-    """The first and the last file that the replay needs. 0 is a capture of its own."""
-    if data["projection"] is None:
-        return 0, 0
+@contextmanager
+def _chain(data):
     key = str(data["directory"]), data["entry"]["header_sha256"], data["entry"]["revision"]
     with _lock:
         chain = _chains.pop(key, None) or _Chain()
@@ -129,4 +134,20 @@ def members(data, session, *, part=None, linked=False):
         _chains[key] = chain
         while len(_chains) > _CHAINS:
             _chains.popitem(last=False)
+        yield chain
+
+
+def members(data, session, *, part=None, linked=False):
+    """The first and the last file that the replay needs. 0 is a capture of its own."""
+    if data["projection"] is None:
+        return 0, 0
+    with _chain(data) as chain:
         return chain.needs(session, len(data["projection"]["members"]), part, linked)
+
+
+def changed(data, since):
+    """The sessions of a rotation whose replay is another one because of a file or of those
+    after it. Not all have packets in them: a missing file ends a session, and a packet that
+    could belong to it counts too."""
+    with _chain(data) as chain:
+        return set(chain.changed(len(data["projection"]["members"]), since))

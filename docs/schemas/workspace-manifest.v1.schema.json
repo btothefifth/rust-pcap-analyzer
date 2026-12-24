@@ -10,7 +10,20 @@
     "profile": {"const": "offline"},
     "revision": {"type": "integer", "minimum": 1},
     "inputs": {"$ref": "#/$defs/versions"},
-    "snapshots": {"type": "object", "additionalProperties": {"$ref": "#/$defs/versions"}},
+    "snapshots": {
+      "description": "Each snapshot in the order of its creation, as the difference from the inputs of the one before.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["snapshot", "changed", "removed"],
+        "properties": {
+          "snapshot": {"$ref": "#/$defs/sha256"},
+          "changed": {"$ref": "#/$defs/versions"},
+          "removed": {"type": "array", "items": {"$ref": "#/$defs/sha256"}}
+        }
+      }
+    },
     "discarded": {
       "description": "Snapshots the operator discarded, each with the revision that dropped it.",
       "type": "object",

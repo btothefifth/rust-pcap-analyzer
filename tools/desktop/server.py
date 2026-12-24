@@ -92,6 +92,7 @@ PAGE_FILES = (
     "decoded-fields.css",
     "inspector.mjs",
     "timeline.mjs",
+    "recorders.mjs",
     "research.mjs",
     "catalog.mjs",
 )
@@ -909,6 +910,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/config":
             return {
                 "workspace_available": m.investigation.bin_dir is not None,
+                "recorders": len(m.investigation.recorders),
                 "engine_available": m.engine is not None,
                 "bundle_available": m.bundle_engine is not None,
                 "register_map": m.register_map.public() if m.register_map else None,
@@ -1058,6 +1060,13 @@ def main():
     p.add_argument("--port", type=int, default=0)
     p.add_argument("--disk-budget", type=int, default=DISK_BUDGET)
     p.add_argument("--profile", type=Path)
+    p.add_argument(
+        "--follow",
+        action="append",
+        default=[],
+        metavar="DESCRIPTION",
+        help="import what a recorder writes, as described in this file below the capture root",
+    )
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
@@ -1075,6 +1084,10 @@ def main():
         **providers.load(a.profile),
     )
     server = Server(("127.0.0.1", a.port), m)
+    if a.follow and m.investigation.bin_dir is None:
+        raise ValueError("--follow needs --engine")
+    for path in a.follow:
+        m.investigation.follow(path)
     print(server.origin + "/#token=" + server.token, flush=True)
     try:
         server.serve_forever()

@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from tools.desktop.investigation import integrity
+from tools.desktop.investigation import integrity, repository
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.storage import census
 from tools.schemas import Validator
@@ -59,7 +59,7 @@ class Discard(unittest.TestCase):
         self.assertEqual(integrity.damage(self.repo), [])
         state = self.repo.load()
         schema = Validator(read(ROOT / "docs/schemas/workspace-manifest.v1.schema.json"))
-        self.assertEqual(schema.errors(state), [])
+        self.assertEqual(schema.errors(repository.stored(state)), [])
         self.refused("snapshot_missing", "discard-snapshots", dict(snapshots=[self.first]))
 
     def test_results_only_old_snapshots_could_open_are_evicted(self):

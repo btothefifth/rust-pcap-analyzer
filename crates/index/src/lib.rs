@@ -19,6 +19,7 @@ mod probe;
 pub mod range;
 pub mod receipt;
 pub mod sort;
+pub mod survey;
 
 pub use build::{build, Built};
 pub use config::{IndexConfig, LedgerFull, ObjectIdentity, TcpPolicy};

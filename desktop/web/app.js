@@ -22,6 +22,7 @@ async function init() {
   if ($('#layout')) $('#layout').value = c.event_layout ?? 'legacy';
   S.bundleAvailable = c.bundle_available === true;
   S.registerMap = c.register_map ?? null;
+  S.recorders = c.recorders > 0;
   $('#mode').value = c.engine_available ? 'rust' : 'container';
   $('#profile').disabled = !c.engine_available;
   $('#mode option[value="rust"]').disabled = !c.engine_available;

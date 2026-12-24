@@ -12,6 +12,7 @@ from pathlib import Path
 from .investigation import (
     case_operations,
     drilldown,
+    follow,
     job_store,
     parts,
     quality,
@@ -19,6 +20,7 @@ from .investigation import (
     replay,
     repository,
     snapshots,
+    transaction_store,
     views,
 )
 from .investigation.common import (
@@ -59,6 +61,10 @@ IMPORT_ENTRIES = 32
 SESSIONS_PEAK = 8 * MAX_LINES
 EXPORT_PEAK = 4 * MAX_DOC
 REQUEST_LIMIT = 8 * MIB
+# These read published files only, so they can run beside a step that follows a recorder.
+BESIDE = ("status", "search-sessions", "follow-status")
+# Everything else waits for the step to end: at worst for the import of one large file.
+PATIENCE = 120
 _DIGEST = re.compile(rb'"([0-9a-f]{64})"')
 
 
@@ -97,32 +103,51 @@ class Workspace:
         self.parts = parts.Plans(self.native)
         self.quality = quality.Passes()
         self.repo.before_publish = lambda: self.native.check_space()
-        self.control = threading.Lock()
+        self.control = threading.Condition()
         self.active = False
+        # The operation belongs to a program that follows a recorder and not to a person.
+        self.background = False
+        # Those programs wait here for their turn, and so many people for one of them.
+        self.line = []
+        self.wanted = 0
+        self.withdrawn = 0
+        self.yields = False
+        self.interrupted = False
+        self.beside = None
         self.closing = False
         self.replays = None
         self.session_index = None
         self.pending = None
         self.named = frozenset()
 
-    def _make_room(self, peak, entries):
-        """Drop old replay results rather than refuse the operation."""
+    def _make_room(self, peak, entries, rows=True):
+        """Drop old replay results rather than refuse the operation, and the `rows` of searches
+        if even that is not enough. All of it can be made again."""
         if not (self.repo.path / "results").is_dir():
             return
         size, entries = self.budget.short(peak, entries)
         # The investigation may have only a share of the budget.
         size = max(size, census(self.repo.path).bytes + peak - self.limit)
-        if max(size, entries) > 0:
-            job_store.Store(self.repo.path).reclaim(
-                size, entries, snapshots.executable_hashes(self.native.paths), self.named
-            )
+        if max(size, entries) <= 0:
+            return
+        reclaim = job_store.Store(self.repo.path).reclaim
+        rest = snapshots.executable_hashes(self.native.paths), self.named
+        store = self.repo.path / transaction_store.NAME
+        if reclaim(size, entries, *rest) or not rows:
+            return
+        if store.is_file() and not store.is_symlink():
+            if reclaim(size - store.stat().st_size, entries, *rest):
+                store.unlink()
 
     @contextmanager
-    def reserve(self, peak, entries=2048, *, frees=False):
+    def reserve(self, peak, entries=2048, *, frees=False, rows=True):
         """Admit a writer. One that frees space is admitted even where there is none left."""
-        if not frees:
-            self._make_room(peak, entries)
-        claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
+        try:
+            if not frees:
+                self._make_room(peak, entries, rows)
+            claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
+        except StorageDenied as error:
+            raise _denied() from error
 
         def check_space():
             check_cancel(self.native.flag)
@@ -143,13 +168,133 @@ class Workspace:
     def recover(self, owner):
         recovery.after(owner, self.repo)
 
+    def admit(self, work, ingest):
+        """Run an import with the space that it takes."""
+        # An index takes about as much space as its capture.
+        peak = max(IMPORT_PEAK, 3 * work.added + 2 * work.again) + work.moved
+        entries = max(2048, IMPORT_ENTRIES * work.files)
+
+        def reserved(peak):
+            with self.reserve(peak, entries):
+                self.repo.prepare()
+                return ingest()
+
+        try:
+            return reserved(peak)
+        except Problem as error:
+            if error.code != "workspace_disk_budget":
+                raise
+        # A connection of one packet takes 100 times the space of the packet.
+        return reserved(peak + min(100 * (work.added + work.again), SESSIONS_PEAK))
+
+    def decoding(self, peak, entries):
+        """Admit decoding in advance. It never takes the space of the rows that it makes, or of
+        the next import, which would drop them all again."""
+        return self.reserve(peak + IMPORT_PEAK, entries + 2048, rows=False)
+
+    @staticmethod
+    def analysis(snapshot, executables):
+        """How these programs analyze a snapshot, with the maps and notes that it has."""
+        made = snapshot["analysis"]
+        return snapshots.analysis(
+            executables, digest(PROFILE), made["maps"], made["annotation_revision"]
+        )
+
+    def refresh(self, request=None):
+        """Make a snapshot of the current inputs."""
+        with self.reserve(2 * MAX_DOC):
+            self.repo.prepare()
+            maps = replay.select_maps(self, request or {})
+            return self.repo.refresh(self.repo.load(), self.native, PROFILE, maps)
+
     def shutdown(self):
         """Fence in-flight admissions and signal active work under the same lock."""
         with self.control:
             self.closing = True
             self.native.flag.set()
+            self.control.notify_all()
+        if self.beside is not None:
+            self.beside.shutdown()
 
-    def call(self, operation, request):
+    def close(self):
+        """Let go of what the session index holds open."""
+        for one in (self, self.beside):
+            if one is not None and one.session_index is not None:
+                one.session_index.close()
+
+    @contextmanager
+    def giving_way(self):
+        """Let any person who asks stop the work in this block, which goes on at the next step."""
+        with self.control:
+            self.yields = True
+            if self.wanted:
+                self._interrupt()
+        try:
+            yield
+        except Problem as error:
+            with self.control:
+                if error.code != "import_cancelled" or self.closing or not self.interrupted:
+                    raise
+        finally:
+            with self.control:
+                self.yields = self.interrupted = False
+                if not self.closing:
+                    self.native.flag.clear()
+
+    def _interrupt(self):
+        self.interrupted = True
+        self.native.flag.set()
+
+    def _wait(self, ready):
+        """Wait on the control lock, which the caller holds."""
+        done = self.control.wait_for(lambda: self.closing or ready(), PATIENCE)
+        if self.closing:
+            raise Problem("workspace_closing", "workspace", "reopen_workspace")
+        if not done:
+            raise Problem("workspace_busy", "operation", "retry")
+
+    def _turn(self):
+        """Let a person wait for a step that follows a recorder."""
+        before = self.withdrawn
+        self.wanted += 1
+        if self.yields:
+            self._interrupt()
+        try:
+            self._wait(lambda: self.withdrawn != before or not (self.active and self.background))
+        finally:
+            self.wanted -= 1
+            self.control.notify_all()
+        if self.withdrawn != before:
+            raise Problem("import_cancelled", "operation", "retry_import")
+
+    def _line_up(self):
+        """Let a program that follows a recorder wait for people, and for those before it."""
+        ticket = object()
+        self.line.append(ticket)
+        try:
+            self._wait(lambda: not (self.active or self.wanted) and self.line[0] is ticket)
+        finally:
+            self.line.remove(ticket)
+            self.control.notify_all()
+
+    def _beside(self):
+        """The same workspace for reading, with a state and a cancellation of its own."""
+        if self.beside is None:
+            self.beside = Workspace(
+                self.budget.root,
+                self.capture_root,
+                self.native.paths["pcap-index"].parent,
+                max_bytes=self.limit,
+                budget=self.budget,
+                session_provider=self.session_provider,
+            )
+        return self.beside
+
+    def follow(self, request):
+        """Do one step for a recorder when nobody else is using the workspace."""
+        return self.call("follow", request, background=True)
+
+    def call(self, operation, request, *, background=False):
         if not isinstance(request, dict) or len(canonical(request)) > REQUEST_LIMIT:
             raise Problem("invalid_request", "request", "check_request")
         if self.shared is not None:
@@ -179,18 +324,25 @@ class Workspace:
             if operation in ("cancel-job", "job-status") and self.replays:
                 return self.replays.operate(operation, request)
             if operation == "cancel":
-                if self.active:
-                    self.native.flag.set()
-                return dict(requested=self.active)
-            if self.active:
+                return dict(requested=self._cancel())
+            if background:
+                self._line_up()
+            elif self.active and self.background and operation not in BESIDE:
+                self._turn()
+            beside = waiting = None
+            if self.active and self.background:
+                beside = self._beside()
+            elif self.active:
                 if ticket is None or self.pending is None or self.pending[0] != ticket:
                     raise Problem("workspace_busy", "operation", "retry")
                 waiting = self.pending[1]
             else:
-                waiting = None
                 self.native.flag.clear()
                 self.active = True
+                self.background = background
                 self.pending = (ticket, Future()) if ticket else None
+        if beside is not None:
+            return beside.call(operation, request)
         if waiting is not None:
             return waiting.result()
         try:
@@ -205,7 +357,22 @@ class Workspace:
         finally:
             with self.control:
                 self.active = False
+                self.background = False
                 self.pending = None
+                self.control.notify_all()
+
+    def _cancel(self):
+        """Stop what a person asked for, also if it has not begun. Nobody waits for the end of
+        a step that follows a recorder."""
+        mine = self.active and not self.background
+        if mine:
+            self.native.flag.set()
+        waiting = self.wanted > 0
+        if waiting:
+            self.withdrawn += 1
+            self.control.notify_all()
+        beside = self.beside is not None and self.beside.call("cancel", {})["requested"]
+        return mine or waiting or beside
 
     def _execute(self, operation, request):
         try:
@@ -254,31 +421,18 @@ class Workspace:
                 raise Problem("invalid_request", "import", "check_request")
             # Shared storage holds a capture as one small object.
             maximum = MAX_SOURCE if self.shared is None else MAX_BYTES
-            work = repository.size(repo, self.capture_root, request, maximum)
-            # An index takes about as much space as its capture.
-            peak = max(IMPORT_PEAK, 3 * work.added + 2 * work.again) + work.moved
-            entries = max(2048, IMPORT_ENTRIES * work.files)
-
-            def ingest(peak):
-                with self.reserve(peak, entries):
-                    repo.prepare()
-                    return repository.ingest(
-                        repo, repo.load(), self.capture_root, request, self.native, maximum
-                    )
-
-            try:
-                return ingest(peak)
-            except Problem as error:
-                if error.code != "workspace_disk_budget":
-                    raise
-            # A connection of one packet takes 100 times the space of the packet.
-            return ingest(peak + min(100 * (work.added + work.again), SESSIONS_PEAK))
+            return self.admit(
+                repository.size(repo, self.capture_root, request, maximum),
+                lambda: repository.ingest(
+                    repo, repo.load(), self.capture_root, request, self.native, maximum
+                ),
+            )
         if op == "refresh":
-            with self.reserve(2 * MAX_DOC):
-                repo.prepare()
-                return repo.refresh(
-                    manifest, self.native, PROFILE, replay.select_maps(self, request)
-                )
+            return self.refresh(request)
+        if op in follow.OPERATIONS:
+            if self.shared is not None:
+                raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
+            return follow.operate(self, op, request)
         from .investigation import discard, integrity
 
         if op == "verify-workspace":
@@ -287,6 +441,10 @@ class Workspace:
             if self.shared is not None:
                 # The shared state names every snapshot its readers may still open.
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
+            if self.beside is not None:
+                # It may still read what this removes. No new reading starts meanwhile.
+                with self.beside.control:
+                    self.beside.control.wait_for(lambda: not self.beside.active)
             with self.reserve(2 * MAX_DOC, 0, frees=True):
                 repo.prepare()
                 return discard.operate(self, op, request)
@@ -396,12 +554,7 @@ class Workspace:
 
             plan = session_query.Plan.parse(request)
         snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
-        current = snapshots.analysis(
-            snapshots.executable_hashes(self.native.paths),
-            digest(PROFILE),
-            snapshot["analysis"]["maps"],
-            snapshot["analysis"]["annotation_revision"],
-        )
+        current = self.analysis(snapshot, snapshots.executable_hashes(self.native.paths))
         if current != snapshot["analysis"]:
             raise Problem(
                 "snapshot_dependency_missing",

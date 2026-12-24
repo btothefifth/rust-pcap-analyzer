@@ -2,6 +2,17 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The desktop and a command [follow the files of a recorder](docs/product/RECORDER.md).
+  Each finished file is imported, becomes searchable and can be decoded in advance. The
+  status says which file is searchable, how long that takes, and which files are missing, damaged,
+  late or changed. Searching for sessions goes on during an import.
+- `pcap-index survey` reads what a capture holds without indexing it.
+- The state of a workspace names for each snapshot only what differs from the one before, so
+  10,000 snapshots of a recorder take 2 MB instead of up to 35 MB, which was over the limit. A
+  [workspace manifest](docs/schemas/workspace-manifest.v1.schema.json) of an earlier build cannot
+  be read.
+- `cancel` also reaches a request that still waits for an import.
+- A workspace may have 262,144 files and directories instead of 65,536.
 - A [rotation](docs/adr/0006-rotation-store.md) that is imported file by file is
   stored once. Every import used to copy all earlier files and their index, so 32
   files took the space of 33 times their captures. They now take about twice their

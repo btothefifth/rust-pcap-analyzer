@@ -14,7 +14,7 @@ from .storage import census, interruptible, ownership, private_files
 from .workspace import Workspace
 
 # Rebuilt from the evidence on first use, or left by an interrupted replay.
-SKIPPED = {"session-views", "replay-work", "search.v1", recovery.RECEIPT}
+SKIPPED = {"session-views", "replay-work", "search.v1", "recorders", recovery.RECEIPT}
 
 
 def require(ok, code, artifact, action="check_request", **details):

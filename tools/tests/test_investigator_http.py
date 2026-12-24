@@ -7,6 +7,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
@@ -14,13 +15,14 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.product_fixtures import packet, pcap
-from tools.desktop.investigation import drilldown
+from tools.desktop.investigation import drilldown, recorder
 from tools.desktop.investigation import http as routes
 from tools.desktop.investigation.common import Problem
 from tools.desktop.server import Manager, Server
 from tools.research.contract import canonical
 from tools.tests.captures import Plant
 from tools.tests.native import require_binary
+from tools.tests.test_rotation_store import recorded
 
 
 class WorkspaceHttpTests(unittest.TestCase):
@@ -379,3 +381,53 @@ class WorkspaceHttpTests(unittest.TestCase):
             [dict(value="udp", sessions=101)],
         )
         self.assertFalse(self.manager.budget.reservations)
+
+    def recorders(self, ready):
+        """Ask until every recorder has a report that is ready."""
+        for _ in range(600):
+            found = {row["path"]: row["report"] for row in self.ok("recorders")["recorders"]}
+            if all(report and ready(report) for report in found.values()):
+                return found
+            time.sleep(0.05)
+        self.fail(found)
+
+    def test_the_server_follows_recorders_while_it_answers(self):
+        self.assertEqual(self.ok("/api/config", method="GET")["recorders"], 0)
+        self.assertEqual(self.ok("recorders"), dict(recorders=[]))
+        raw = recorded(3)
+        for name in ("one", "two"):
+            folder = self.captures / name
+            folder.mkdir()
+            described = dict(
+                schema=recorder.SCHEMA,
+                capture_point=name,
+                recording="run",
+                files="{n}.pcap",
+                sealed="renamed",
+            )
+            (folder / "recorder.json").write_bytes(canonical(described))
+            (folder / "1.pcap").write_bytes(raw[0])
+        follow = self.manager.investigation.follow
+        for path in ("one/recorder.json", "two/recorder.json", "one/recorder.json"):
+            follow(path)
+        self.assertEqual(self.ok("/api/config", method="GET")["recorders"], 2)
+        found = self.recorders(lambda report: report["searchable_through"] == 1)
+        self.assertEqual({r["condition"] for r in found.values()}, {"current"})
+        self.assertNotIn("done", found["one/recorder.json"])
+        (self.captures / "one" / "2.pcap").write_bytes(raw[1])
+        # One that a person imports takes its turn, and every snapshot has everything so far.
+        (self.captures / "mine.pcap").write_bytes(pcap([packet(b"test", "udp")]))
+        self.ok("import", {"path": "mine.pcap"})
+        files = dict(one=2, two=1)
+        self.recorders(lambda report: report["files"] == files[report["capture_point"]])
+        pin = self.ok("refresh")["snapshot"]
+        rows = self.ok("search-sessions", dict(snapshot=pin))["rows"]
+        self.assertEqual(len({row["input"] for row in rows}), 3)
+        # A description that is wrong or gone says so and is tried again.
+        (self.captures / "two" / "recorder.json").unlink()
+        broken = self.recorders(
+            lambda report: report["condition"] == "failing" or report["files"] == 2
+        )
+        self.assertEqual(broken["two/recorder.json"]["error"]["error"], "recorder_missing")
+        self.manager.close()
+        self.assertFalse(any(thread.is_alive() for _, thread in self.manager.investigation.loops))

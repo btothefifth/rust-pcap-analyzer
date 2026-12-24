@@ -99,6 +99,7 @@ BY_ID = {
     "pcap-evidence.session-parts.v1": "session-parts.v1.schema.json",
     "pcap-evidence.session-replay.v1": "session-replay.v1.schema.json",
     "pcap-evidence.capture-chain.v1": "capture-chain.v1.schema.json",
+    "pcap-evidence.capture-survey.v1": "capture-survey.v1.schema.json",
     "pcap-evidence.chain-cursor.v1": "chain-cursor.v1.schema.json",
     "pcap-evidence.chain-checkpoint.v1": "chain-checkpoint.v1.schema.json",
     "pcap-evidence.chain-receipt.v1": "chain-receipt.v1.schema.json",

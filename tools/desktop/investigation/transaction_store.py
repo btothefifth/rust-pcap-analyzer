@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import secrets
 import sqlite3
 import zlib
 from contextlib import closing, contextmanager
@@ -13,7 +14,8 @@ from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
 
 SCHEMA = "pcap-evidence.transaction-projection-manifest.v1"
-MAX_BYTES = 256 << 20
+NAME = "search.v1"
+MAX_BYTES = 1 << 30
 MAX_RESULTS = 16384
 MAX_VIEWS = 8
 # Stop a search before its next projection could overfill the file.
@@ -35,16 +37,47 @@ CREATE TABLE IF NOT EXISTS projections(
     document BLOB NOT NULL, PRIMARY KEY(analysis_key, builder)
 );
 CREATE INDEX IF NOT EXISTS previous ON projections(chain_id, session, part);
+CREATE TABLE IF NOT EXISTS latest(
+    chain_id TEXT, session TEXT, analysis_key TEXT, PRIMARY KEY(chain_id, session, analysis_key)
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS coverage(
     view_id TEXT, analysis_key TEXT, builder TEXT NOT NULL, entry TEXT NOT NULL,
     PRIMARY KEY(view_id, analysis_key),
     FOREIGN KEY(analysis_key, builder) REFERENCES projections
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS viewed ON coverage(analysis_key, builder);
 CREATE TABLE IF NOT EXISTS findings(
     analysis_key TEXT PRIMARY KEY, builder TEXT NOT NULL, result_sha256 TEXT NOT NULL,
     findings_sha256 TEXT NOT NULL, document BLOB NOT NULL
 );
 """
+
+
+# A connection that goes on in the next file has a new result, and so has the last part of a
+# long one. Nobody needs the shorter result once no view has it. Any other stays, because a
+# later view can have the same one. Decoding in advance says which results the newest
+# snapshot has. Without that it is the last one that was made for a part that begins at the
+# same packet.
+_UNSEEN = """NOT EXISTS (
+    SELECT 1 FROM coverage c
+    WHERE c.analysis_key=projections.analysis_key AND c.builder=projections.builder
+)"""
+_LATEST = """
+    SELECT 1 FROM latest n
+    WHERE n.chain_id=projections.chain_id AND n.session=projections.session
+"""
+_NEWEST = f"EXISTS ({_LATEST} AND n.analysis_key=projections.analysis_key)"
+_SUPERSEDED = f"""{_UNSEEN} AND (builder != ? OR CASE WHEN EXISTS ({_LATEST})
+    THEN NOT {_NEWEST}
+    ELSE EXISTS (
+        SELECT 1 FROM projections n
+        WHERE n.chain_id=projections.chain_id AND n.session=projections.session
+        AND n.rowid > projections.rowid
+        AND substr(n.part, 1, instr(n.part, ',"last"'))
+            = substr(projections.part, 1, instr(projections.part, ',"last"'))
+    ) END)
+"""
+_DROPPED = "PRAGMA application_id=1"
 
 
 def _invalid():
@@ -59,6 +92,26 @@ def _require(ok):
 def _bound(size, limit=MAX_REPLAY):
     if size > limit:
         raise Problem("view_limit", "search.v1", "reduce_input")
+
+
+def _header(root, place):
+    """One of the two numbers that SQLite keeps for an application at the start of a file."""
+    try:
+        with (root / NAME).open("rb") as stream:
+            return int.from_bytes(stream.read(100)[place : place + 4])
+    except FileNotFoundError:
+        return 0
+
+
+def identity(root):
+    """The number that this file of results got when it was made. None if there is none. The
+    file goes when its space is needed, and the next one has another number."""
+    return _header(root, 60) or None
+
+
+def dropped(root):
+    """Whether results that the newest snapshot has ever had to make room for others."""
+    return bool(_header(root, 68))
 
 
 def _chain(entry):
@@ -107,7 +160,7 @@ def _document(projection, coverage):
 
 class Store:
     def __init__(self, root, snapshot, options):
-        self.path = root / "search.v1"
+        self.path = root / NAME
         self.snapshot = deepcopy(snapshot)
         self.pin = digest(snapshot)
         _require(
@@ -119,17 +172,21 @@ class Store:
         self.builder = checked(self.spec["builder_sha256"])
         self.view = digest([self.pin, self.options])
 
-    def _prune(self, db, keep):
+    def _prune(self, db, keep, *, everything=False):
+        """Drop old views, and what was only for them. Or everything that this one lacks."""
         # Delete children first. Free pages can be reused without copying the database.
         others = db.execute(
             "SELECT view_id FROM manifests WHERE view_id != ? ORDER BY rowid DESC", (self.view,)
         ).fetchall()
         for table in ("coverage", "manifests"):
             db.executemany(f"DELETE FROM {table} WHERE view_id=?", others[keep:])
-        db.execute(
-            "DELETE FROM projections WHERE NOT EXISTS (SELECT 1 FROM coverage c WHERE "
-            "c.analysis_key=projections.analysis_key AND c.builder=projections.builder)"
-        )
+        if everything:
+            newest = f"SELECT 1 FROM projections WHERE {_UNSEEN} AND {_NEWEST}"
+            if db.execute(newest).fetchone():
+                db.execute(_DROPPED)
+            db.execute(f"DELETE FROM projections WHERE {_UNSEEN}")
+        else:
+            db.execute(f"DELETE FROM projections WHERE {_SUPERSEDED}", (self.builder,))
         db.execute(
             "DELETE FROM findings WHERE NOT EXISTS (SELECT 1 FROM projections p WHERE "
             "p.analysis_key=findings.analysis_key)"
@@ -175,6 +232,8 @@ class Store:
                 pages = db.execute(f"PRAGMA max_page_count={MAX_BYTES // page_size}").fetchone()[0]
                 _bound(pages * page_size, MAX_BYTES)
                 db.executescript(_BEGIN)
+                if db.execute("PRAGMA user_version").fetchone() == (0,):
+                    db.execute(f"PRAGMA user_version={1 + secrets.randbelow((1 << 31) - 1)}")
                 tx = _Batch(db, self, pages)
                 yield tx
                 if tx.dirty:
@@ -192,10 +251,12 @@ class Store:
                 with closing(sqlite3.connect(self.path, isolation_level=None)) as cleanup:
                     cleanup.execute("BEGIN IMMEDIATE")
                     removable = cleanup.execute(
-                        "SELECT 1 FROM manifests WHERE view_id != ?", (self.view,)
+                        "SELECT 1 FROM projections WHERE analysis_key NOT IN "
+                        "(SELECT analysis_key FROM coverage WHERE view_id=?)",
+                        (self.view,),
                     ).fetchone()
                     if removable:
-                        self._prune(cleanup, 0)
+                        self._prune(cleanup, 0, everything=True)
                     cleanup.commit()
                 raise Problem(
                     "view_limit", "search.v1", "retry" if removable else "reduce_input"
@@ -210,6 +271,7 @@ class _Batch:
         self.store = store
         self.view = store.view
         self.dirty = False
+        self.settled = False
         self.used = set()
         self.oldest = None
         row = db.execute("SELECT document FROM manifests WHERE view_id=?", (self.view,)).fetchone()
@@ -261,23 +323,22 @@ class _Batch:
         return count - free
 
     def _cramped(self):
-        return (
-            self.covered >= MAX_RESULTS
-            or self._used() + ROOM * self.pages // MAX_BYTES > self.pages
-        )
+        return self._used() + ROOM * self.pages // MAX_BYTES > self.pages
 
     def full(self):
-        """Make room for another projection. Give up other views first, then the oldest of this
-        view. Return whether only those used by this search are left."""
+        """Make room for another projection. Give up the oldest that this search does not use,
+        and every other view with them. Return whether only those in use are left."""
+        if self.covered >= MAX_RESULTS:
+            self._uncover()
         if not self._cramped():
-            return False
+            return self.covered >= MAX_RESULTS
         self.store._prune(self.db, 0)
         old = self.db.execute(
-            "SELECT rowid,analysis_key FROM projections ORDER BY rowid"
+            f"SELECT rowid,analysis_key,{_NEWEST} AS newest FROM projections ORDER BY newest,rowid"
         ).fetchall()
-        for rowid, key in old:
+        for rowid, key, newest in old:
             if not self._cramped():
-                return False
+                break
             if key not in self.used:
                 gone = self.db.execute(
                     "DELETE FROM coverage WHERE analysis_key=? AND builder=?",
@@ -287,7 +348,9 @@ class _Batch:
                 self.db.execute("DELETE FROM projections WHERE rowid=?", (rowid,))
                 self.db.execute("DELETE FROM findings WHERE analysis_key=?", (key,))
                 self.dirty = True
-        return self._cramped()
+                if newest:
+                    self.db.execute(_DROPPED)
+        return self._cramped() or self.covered >= MAX_RESULTS
 
     def _covered(self, key):
         """Whether the projection of this key is part of the view."""
@@ -339,6 +402,47 @@ class _Batch:
             raise _invalid() from exc
         self._cover(key, data["entry"])
         return projection, row[3]
+
+    def holds(self, job, data):
+        """Whether the projection is there, without reading it. The view then has it."""
+        found = self.knows(job)
+        if found:
+            self._cover(job["key"], data["entry"])
+        return found
+
+    def knows(self, job):
+        """Whether the projection is there, in this view or not."""
+        key = checked(job["key"])
+        query = "SELECT 1 FROM projections WHERE analysis_key=? AND builder=?"
+        return bool(
+            self._covered(key) or self.db.execute(query, (key, self.store.builder)).fetchone()
+        )
+
+    def settle(self, data, session, keys):
+        """Say which results a session has in the newest snapshot, whether they are there or
+        not. Earlier ones of the session are of no use, unless a view has them."""
+        if not self.settled:
+            # Nothing is the newest of an input that is gone.
+            chains = [_chain(entry) for entry in self.store.snapshot["inputs"]]
+            marks = ",".join("?" for _ in chains)
+            self.db.execute(f"DELETE FROM latest WHERE chain_id NOT IN ({marks})", chains)
+            self.settled = True
+        place = _chain(data["entry"]), checked(session)
+        known = self.db.execute(
+            "SELECT analysis_key FROM latest WHERE chain_id=? AND session=?", place
+        ).fetchall()
+        if {key for (key,) in known} != set(keys):
+            self.db.execute("DELETE FROM latest WHERE chain_id=? AND session=?", place)
+            self.db.executemany(
+                "INSERT INTO latest VALUES (?,?,?)", [(*place, checked(key)) for key in keys]
+            )
+
+    def source(self, job):
+        """The digest of the replay result that a projection came from."""
+        return self.db.execute(
+            "SELECT result_sha256 FROM projections WHERE analysis_key=? AND builder=?",
+            (checked(job["key"]), self.store.builder),
+        ).fetchone()[0]
 
     def keep(self, job, result_sha256, findings):
         """Remember what a result says about lost bytes. It goes with its projection."""

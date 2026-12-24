@@ -9,6 +9,7 @@ use pcap_evidence_index::chain::{
     Chain, RepairResult,
 };
 use pcap_evidence_index::range::RangeIndex;
+use pcap_evidence_index::survey::survey;
 use pcap_evidence_index::{build, IndexConfig, ObjectIdentity, Result};
 use std::collections::BTreeSet;
 use std::process::ExitCode;
@@ -18,6 +19,7 @@ const HELP: &str = r#"pcap-index 0.1.0 — index a sealed capture or a declared 
 pcap-index build CAPTURE ROOT --object-key KEY --object-version VERSION [OPTIONS]
 pcap-index inspect RUN_DIRECTORY [--frames FIRST..LAST] [--metadata-records N]
                    [--packet-entries N]
+pcap-index survey CAPTURE [--source-bytes N] [--metadata-records N] [--evidence]
 pcap-index chain DECLARATION ROOT SOURCES [OPTIONS]
 pcap-index chain-gap DECLARATION ROOT MEMBER WAITED LIMIT [OPTIONS]
 pcap-index repair-chain DECLARATION ROOT SOURCES MEMBER [OPTIONS]
@@ -36,6 +38,8 @@ inspect reads a run's range index, holding at most --metadata-records
 non-packet records (default 65536), and prints the packet entries of the
 --frames range; a range holding more than --packet-entries entries is refused
 (default 65536).
+survey reads CAPTURE once and prints its digest, interfaces, packet counts and
+time range, which is what a declaration has to say about the file.
 
   --measure-work            Print peak and per-sort spill bytes to stderr (build only).
   --object-store NAME       Store the object version belongs to (default local).
@@ -121,6 +125,25 @@ fn build_command(mut cursor: ArgCursor) -> Result<()> {
         build(&capture, &root, &c)?
     };
     println!("{}", built.receipt);
+    Ok(())
+}
+
+fn survey_command(mut cursor: ArgCursor) -> Result<()> {
+    let capture = cursor.path("capture path")?;
+    let mut c = IndexConfig::new(ObjectIdentity {
+        store: String::new(),
+        key: String::new(),
+        version: String::new(),
+    });
+    while let Some(flag) = cursor.next_text("option")? {
+        match flag.as_str() {
+            "--source-bytes" | "--metadata-records" | "--evidence" => {
+                option(&mut c, &mut cursor, &flag)?;
+            }
+            _ => return Err(usage(format!("unexpected option {flag}"))),
+        }
+    }
+    println!("{}", survey(&capture, &c)?.encode());
     Ok(())
 }
 
@@ -256,6 +279,7 @@ fn run() -> Result<()> {
     match cursor.text("command")?.as_str() {
         "build" => build_command(cursor),
         "inspect" => inspect_command(cursor),
+        "survey" => survey_command(cursor),
         cmd @ ("chain" | "verify-chain" | "chain-gap" | "repair-chain") => {
             chain_command(cmd, cursor)
         }

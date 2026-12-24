@@ -164,11 +164,14 @@ identifies the snapshot, analysis options and row builder. A transaction
 commits the coverage, wire rows, exchanges, interpretations, findings for the
 [quality view](../product/QUALITY.md) and manifest together.
 Cancellation rolls that transaction back. Complete replay artifacts can
-survive and are verified before reuse. The database has a 256 MiB limit.
+survive and are verified before reuse. The database has a 1 GiB limit.
 It retains up to eight views and 16,384 results in each. The space holds
-about 100,000 polls of 10 registers. A full
-database first gives up other views, then its oldest entries. If the current
+about 400,000 polls of 10 registers. Rows stay when their view is gone, because a later
+snapshot can have the same ones. Only those of a connection that has gone on since are
+dropped. A full database gives up its oldest entries. If the current
 search needs all that is left, it stops with `projection_bytes` in `exhausted`.
+If the workspace has no room for an operation even after it removed all replay results, it
+removes this file too.
 Rebuilding uses the original replay results, or makes them again.
 With the workspace closed, deleting the projection leaves the receipts,
 cases and results intact. Rerun the same selection to rebuild from those

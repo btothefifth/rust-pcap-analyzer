@@ -107,6 +107,10 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Offline investigation workspace** ([demo](product/INVESTIGATOR.md)).
   Import captures or rotations, pin search results across refreshes, and
   inspect field witnesses through the CLI or local desktop server.
+- **Following a recorder** ([guide](product/RECORDER.md), [measurements](#following-a-recorder)).
+  Import each file of a recorder when it is finished, decode Modbus in advance, and show what is
+  missing, refused, late or lost. Search sessions meanwhile. Tested with synthetic traffic, also
+  written by `dumpcap`, and with no real network.
 - **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).
   The offline examples cover two protocols, remapped interfaces, a missing
   member and replay across a ledger cut.
@@ -529,6 +533,35 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
 - No run used a real recorder, a network disk or a second program that reads at the same
   time. The captures were in the page cache of the host, so reading from a slow disk was
   not measured.
+
+### Following a recorder
+
+These runs used the [follower](product/RECORDER.md) with release binaries on the same host.
+`dumpcap` wrote the files, but it read synthetic Modbus polls from a pipe and not from a
+network interface. Meanwhile somebody asked for the newest sessions every five seconds.
+
+| Ten minutes, a new file every ten seconds | 1,000 polls a second, 200 connections | 50 polls a second, 50 connections, decoded in advance |
+|---|---:|---:|
+| Packets in 60 files | 1,801,197 | 90,297 |
+| Missing after the import | 0 | 0 |
+| Time from first seeing a file until it can be searched, middle and longest | 0.54 s, 0.74 s | 0.25 s, 0.36 s |
+| List of sessions, middle and longest | 0.03 s, 0.11 s | 0.05 s, 0.47 s |
+| Workspace, compared with the captures | 2.0 times | 27.3 times |
+| Memory of the follower | 39 MB | 263 MB |
+
+- A new file is seen after at most two seconds, which comes on top of the time above.
+- **Decoding in advance is slower than a busy network.** One processor core decodes about 400 polls
+  a second. An open connection is decoded again from its beginning after each file, or from its
+  last part once it has more than about 2,500 polls. In the run above up to 11 files waited
+  for it, and it took another 158 s after the last file. They can be searched by session
+  meanwhile.
+- The rows for register searches take most of the space of the second run. They are kept up to
+  1 GiB for all recorders together.
+- 3,000 files of 34 KB with 200 polls each: a person with a full folder waits 386 s for all of
+  them. After that one more file takes 2.4 s, the list of sessions of all files 1.2 s
+  and the status 0.2 s. Each file takes 21 to 25 entries of the 262,144 that a workspace may have.
+- `verify-workspace` found nothing wrong after each run.
+- No real network was followed, and no run took longer than ten minutes.
 
 ## Not done
 

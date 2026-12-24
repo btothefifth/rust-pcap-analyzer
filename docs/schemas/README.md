@@ -24,6 +24,7 @@ around the event (`event`, `previous_sha256`, `event_sha256`).
 | `session-record.v1.schema.json` | `pcap-evidence.session-record.v1` | `pcap-index build` `sessions.ndjson` lines |
 | `unassigned-frame.v1.schema.json` | `pcap-evidence.unassigned-frame.v1` | `pcap-index build` `unassigned-frames.ndjson` lines |
 | `range-index.v1.schema.json` | `pcap-evidence.range-index.v1` | `pcap-index inspect` |
+| `capture-survey.v1.schema.json` | `pcap-evidence.capture-survey.v1` | `pcap-index survey` |
 | `live.v1.schema.json` | `pcap-evidence.live.v1` | `pcap-product live` capture and event receipt |
 | `live-preview.v1.schema.json` | `pcap-evidence.live-preview.v1` | `pcap-product preview` provisional NDJSON lines |
 | `live-watch.v1.schema.json` | `pcap-evidence.live-watch.v1` | `python3 -m tools.product.live watch` NDJSON summaries and verification marker |

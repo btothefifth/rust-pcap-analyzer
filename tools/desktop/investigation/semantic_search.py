@@ -1,5 +1,6 @@
 """Search committed register items under one investigation snapshot."""
 
+import math
 import time
 from collections import defaultdict, deque
 from ipaddress import ip_address
@@ -42,6 +43,9 @@ _LIMITED = (
     "job_time_budget",
     "job_byte_budget",
 )
+_BUDGETS = ("job_time_budget", "job_byte_budget")
+# These say something about the disk and nothing about the session.
+PASSING = ("workspace_disk_budget", "workspace_io", "transient_io")
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
 
 
@@ -146,10 +150,10 @@ def candidates(inputs, selector, check=lambda: None):
     return sorted(result, key=lambda c: c[:3])
 
 
-def _plan(workspace, data, session, others, budget):
+def divide(workspace, data, session, others, budget):
     """Divide a long session. Do the others that this search will reach at the same time,
     which is far quicker. None if the search ran out of time."""
-    with workspace.native.until(budget.deadline / 1e9):
+    with workspace.native.until(math.inf if budget.patient else budget.deadline / 1e9):
         try:
             workspace.parts.plan(data, others)
         except Problem as error:
@@ -157,12 +161,21 @@ def _plan(workspace, data, session, others, budget):
             if error.code == "import_cancelled":
                 raise
         try:
-            (plan,) = workspace.parts.plan(data, [session])
+            (found,) = workspace.parts.plan(data, [session])
         except Problem as error:
             if error.code == "native_timeout" and not budget.within_time():
                 return None
             raise
-    return plan
+    return found
+
+
+def replay_of(snapshot, data, candidate, part=None):
+    """The replay of a whole session or of a part."""
+    if part is None:
+        job = job_key.envelope(snapshot, data, candidate.session)
+        return Unit(job, candidate.input, data, candidate.time_unknown)
+    job = job_key.envelope(snapshot, data, candidate.session, part=part.inputs())
+    return Unit(job, candidate.input, data, part.untimed, part)
 
 
 def _units(workspace, snapshot, inputs, selected, selector, budget):
@@ -180,7 +193,7 @@ def _units(workspace, snapshot, inputs, selected, selector, budget):
             ahead[c.input].append(c.session)
     for c in selected:
         data = inputs[c.input]
-        whole = Unit(job_key.envelope(snapshot, data, c.session), c.input, data, c.time_unknown)
+        whole = replay_of(snapshot, data, c)
         if parts.fits(c.row):
             yield whole
         elif not (named or parts.modbus(c.row)):
@@ -189,19 +202,18 @@ def _units(workspace, snapshot, inputs, selected, selector, budget):
             yield whole  # The caller reports what the budget left out.
         else:
             try:
-                plan = _plan(workspace, data, c.session, ahead.pop(c.input, ()), budget)
+                division = divide(workspace, data, c.session, ahead.pop(c.input, ()), budget)
             except Problem as error:
                 if error.code == "import_cancelled":
                     raise
-                yield whole._replace(reason=_reason(error.code))
+                yield whole._replace(reason=why(error.code))
                 continue
-            if plan is None:
+            if division is None:
                 yield whole
                 continue
-            for part in plan:
+            for part in division:
                 if part.overlaps(window):
-                    job = job_key.envelope(snapshot, data, c.session, part=part.inputs())
-                    yield Unit(job, c.input, data, part.untimed, part)
+                    yield replay_of(snapshot, data, c, part)
 
 
 def peak(request):
@@ -217,12 +229,14 @@ def peak(request):
 
 
 class Budget:
-    def __init__(self, limits):
+    def __init__(self, limits, patient=False):
         _need(isinstance(limits, dict) and not limits.keys() - DEFAULTS.keys(), "limits")
         self.left = DEFAULTS | limits
         for name, n in self.left.items():
             _need(type(n) is int and 0 <= n <= MAXIMUM[name], name)
         self.deadline = time.monotonic_ns() + 1_000_000 * self.left["time_ms"]
+        # Whether something that began in time may finish later.
+        self.patient = patient
         self.exhausted = set()
 
     def within_time(self):
@@ -239,35 +253,46 @@ class Budget:
         return True
 
 
-def _reason(code):
+def why(code):
     if code in _LIMITED:
         return "replay_limit"
     return code if code in ("source_quarantined", "member_missing") else "replay_failed"
 
 
-def _refused(service, key):
-    """Why the last attempt failed for good. A budget set by one query is no such reason."""
+def given_up(service, key):
+    """Why the last attempt failed for good. A budget set by one query is no such reason, and
+    neither is a disk that was full."""
     try:
         state = service.jobs.state(key)
     except Problem:
         return None
     error = state.get("error")
-    if state["state"] != "failed" or error in ("job_time_budget", "job_byte_budget"):
+    if state["state"] != "failed" or error in _BUDGETS or error in PASSING:
         return None
-    return _reason(error)
+    return why(error)
 
 
 class Retained:
     """Results of one search stay for opening, up to a size. Older ones can be made again.
-    Quality views read the results of whole sessions, so the parts go first."""
+    Quality views read the results of whole sessions, so the parts go first. Decoding in
+    advance is for the rows. A result takes 40 times their space, so none of them stays."""
 
-    def __init__(self, service, limit):
+    def __init__(self, service, limit, passing=False):
         self.service = service
         self.left = limit
         self.parts, self.whole = deque(), deque()
+        self.passing = [] if passing else None
+
+    def committed(self):
+        """The rows are safe now."""
+        for key in self.passing or ():
+            self.service.jobs.forget(key)
 
     def add(self, job, size):
         self.left -= size
+        if self.passing is not None:
+            self.passing.append(job["key"])
+            return
         while self.left < 0 and (self.parts or self.whole):
             key, freed = (self.parts or self.whole).popleft()
             self.service.jobs.evict(key)
@@ -278,13 +303,18 @@ class Retained:
 def _cached(service, tx, job, data):
     """The projection of a result, unless a later result could differ from that one."""
     found = tx.get(job, data)
-    if found is None or service.jobs.expected(job["key"]) != found[1]:
+    if found is None or not service.jobs.agrees(job["key"], found[1]):
         return None
     return found[0]
 
 
 def project(service, tx, job, data, budget, complete, retained):
     key = job["key"]
+    if budget.patient:
+        if tx.holds(job, data):
+            return "projected", None, None
+        if refused := given_up(service, key):
+            return "unavailable", None, refused
     cached = _cached(service, tx, job, data)
     current = (service.jobs.results / key).is_dir()
     if current:
@@ -298,7 +328,7 @@ def project(service, tx, job, data, budget, complete, retained):
     if cached is not None:
         return "projected", cached, None
     if not current and not complete:
-        refused = _refused(service, key)
+        refused = given_up(service, key)
         if refused:
             return "unavailable", None, refused
         return ("stale" if tx.stale(data, job) else "pending"), None, None
@@ -313,17 +343,22 @@ def project(service, tx, job, data, budget, complete, retained):
             return "pending", None, None
         limits = job["limits"].copy()
         limits["max_bytes"] = min(budget.left["replay_bytes"], limits["max_bytes"])
-        remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
-        limits["timeout_ms"] = min(limits["timeout_ms"], remaining_ms)
+        if not budget.patient:
+            remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
+            limits["timeout_ms"] = min(limits["timeout_ms"], remaining_ms)
         result = service.jobs.run(job, limits=limits)
         if result["state"] != "complete":
+            # A search that was stopped says nothing about the session.
+            check_cancel(service.workspace.native.flag)
             reason = result.get("error")
-            if reason == "job_time_budget" and not budget.within_time():
+            if reason == "job_time_budget" and not budget.patient and not budget.within_time():
                 return "pending", None, None
             if reason == "job_byte_budget" and limits["max_bytes"] < job["limits"]["max_bytes"]:
                 budget.exhausted.add("replay_bytes")
                 return "pending", None, None
-            return "unavailable", None, _reason(reason)
+            if budget.patient and reason in PASSING:
+                raise Problem(reason, "replay", "retry")
+            return "unavailable", None, why(reason)
         retained.add(job, job_store.manifest_size(result["manifest"]))
     manifest, result = service.read_verified(job)
     projection = transaction_rows.build(result, data)
@@ -405,13 +440,13 @@ def _committed(workspace, tx, data, job, manifests):
     """Read or rebuild a projection without writing one or submitting a job."""
     cached = _cached(workspace.replays, tx, job, data) if tx else None
     if cached is not None:
-        manifests.append((job["key"], workspace.replays.jobs.expected(job["key"])))
+        manifests.append((job["key"], tx.source(job)))
         return "projected", cached, None
     try:
         manifest, result = workspace.replays.read_verified(job)
     except Problem as error:
         if error.code == "cache_entry_missing":
-            refused = _refused(workspace.replays, job["key"])
+            refused = given_up(workspace.replays, job["key"])
             return ("unavailable" if refused else "pending"), None, refused
         if error.code != "cache_entry_corrupt":
             raise

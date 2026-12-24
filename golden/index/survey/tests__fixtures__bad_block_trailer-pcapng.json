@@ -1,0 +1,5 @@
+{
+ "exit": 4,
+ "stderr": "{\"error\":{\"code\":\"length_mismatch\",\"offset\":\"24\",\"field\":\"block_trailer\",\"detail\":\"leading and trailing lengths differ\"}}\n",
+ "stdout": ""
+}
