@@ -165,8 +165,8 @@ Defaults live in [Limits](../../crates/search/src/lib.rs). The local backend
 uses one shard per index. It bounds visible indices and shards at 2,048 each,
 members at 4,096, documents at 65,536, each document at 1 MiB, the combined
 projection at 64 MiB and each source at 1 GiB. Carried member time extraction
-also uses the [export limits](../../crates/export/src/lib.rs) on selected
-records, ranges and metadata. Querying reads the bounded projection in memory.
+reads the packets in batches that keep to the
+[export limits](../../crates/export/src/lib.rs). Querying reads the bounded projection in memory.
 The byte budgets constrain encoded data. Allocations, file metadata, transient
 copies and earlier immutable generations require additional space.
 
