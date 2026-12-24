@@ -350,6 +350,7 @@
   ],
   "pcap-evidence.session-closure.v1": [],
   "pcap-evidence.session-export-manifest.v1": [],
+  "pcap-evidence.session-parts.v1": [],
   "pcap-evidence.session-record.v1": [],
   "pcap-evidence.session-replay.v1": [],
   "pcap-evidence.session-search.v1": [],

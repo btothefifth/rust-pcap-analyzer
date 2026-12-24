@@ -21,8 +21,17 @@ pub struct Boundary {
     pub row: J,
 }
 
+/// Which export frames a part of a longer session answers for.
+#[derive(Clone, Debug)]
+pub struct Part {
+    pub owned: std::ops::RangeInclusive<u64>,
+    /// The last frame that the previous part shows, or 0 without one.
+    pub previous: u64,
+}
+
 pub struct Input {
     pub bytes: Vec<u8>,
+    pub part: Option<Part>,
     pub frames: Vec<Frame>,
     pub boundaries: Vec<Boundary>,
     pub manifest: String,
@@ -91,6 +100,8 @@ fn packet(row: &Receipt<'_>) -> Result<Frame> {
             interface: number(row, "logical_interface")?,
             epoch: 0,
             pairing_epoch: 0,
+            resumes: false,
+            continues: false,
         },
     })
 }
@@ -126,6 +137,39 @@ fn boundary(r: &Receipt<'_>) -> Result<Boundary> {
         reason,
         row,
     })
+}
+
+fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
+    let number = |name: &str| decimal(r, &format!("part.{name}"));
+    let (first, last) = (number("first")?, number("last")?);
+    let owned = number("first_frame")?..=number("last_frame")?;
+    let previous = number("previous_last_frame")?;
+    let shown = frames.len() as u64;
+    // The export frames count on without a gap from the packets of the session.
+    let before = first.checked_sub(*owned.start());
+    let after = (shown.checked_sub(*owned.end()))
+        .and_then(|n| last.checked_add(n))
+        .and_then(|n| number("session_packets").ok()?.checked_sub(n));
+    let fits = *owned.start() > 0
+        && last.checked_sub(first) == owned.end().checked_sub(*owned.start())
+        && if first == 1 {
+            previous == 0
+        } else {
+            (*owned.start()..=shown).contains(&previous)
+        };
+    let (Some(before), Some(after), true) = (before, after, fits) else {
+        return Err(bad("manifest_part"));
+    };
+    if r.string("coverage")? != "partial" {
+        return Err(bad("manifest_part"));
+    }
+    if let Some(first) = frames.first_mut() {
+        first.replay.resumes = before > 0;
+    }
+    if let Some(last) = frames.last_mut() {
+        last.replay.continues = after > 0;
+    }
+    Ok(Part { owned, previous })
 }
 
 pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Input> {
@@ -187,6 +231,10 @@ pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Inp
         f.replay.pairing_epoch = pairing.get(&f.scope).copied().unwrap_or_default();
         frames.push(f);
     }
+    let part = match r.raw("part") {
+        Ok(_) => Some(part(&r, &mut frames)?),
+        Err(_) => None,
+    };
     let size = decimal(&r, "bytes")?;
     if size > limits.max_bytes {
         return Err(Error::limit("export_bytes"));
@@ -199,6 +247,7 @@ pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Inp
         return Err(bad("export_digest"));
     }
     Ok(Input {
+        part,
         frames,
         boundaries,
         bytes,

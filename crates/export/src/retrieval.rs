@@ -13,13 +13,18 @@ use pcap_evidence_core::{
     json::Json,
     sha256,
     time::{Resolution, Timestamp},
-    Error, Result,
+    Error, ErrorCode, Result,
 };
 use pcap_evidence_index::{
     range::{MetadataEntry, MetadataKind, PacketEntry, RangeIndex},
     ObjectIdentity,
 };
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::BTreeMap,
+    fs::File,
+    io::{Read, Seek, SeekFrom},
+    ops::Range,
+};
 
 struct Block {
     length: u32,
@@ -59,6 +64,54 @@ pub struct Packet {
     pub time: Option<Timestamp>,
     pub original_len: u32,
     pub data: Vec<u8>,
+}
+
+/// Up to `count` frame numbers from position `first` of a `session-frames.bin`.
+pub fn frame_numbers(file: &mut File, first: u64, count: usize) -> Result<Vec<u64>> {
+    let offset = first.checked_mul(8).ok_or_else(|| bad("export_frames"))?;
+    let mut raw = vec![0; count * 8];
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(&mut raw)?;
+    Ok(raw
+        .chunks_exact(8)
+        .filter_map(|n| n.try_into().ok().map(u64::from_le_bytes))
+        .collect())
+}
+
+/// Read and verify a list of packets that can be longer than one export. The
+/// limits bound each batch. `frames` takes a position in the list and returns
+/// at most the given number from there, or none at the end.
+pub fn each_packet(
+    store: &impl Store,
+    member: u32,
+    index: &mut RangeIndex,
+    limits: &Limits,
+    mut frames: impl FnMut(u64, usize) -> Result<Vec<u64>>,
+    mut visit: impl FnMut(&Packet),
+) -> Result<()> {
+    // Reading a gap of up to about 64 KiB costs no more than another read. The packets
+    // of a session often have gaps, because those of other sessions lie between them.
+    let limits = &Limits {
+        coalesce_bytes: limits
+            .coalesce_bytes
+            .max((limits.max_bytes >> 10).min(32 << 10)),
+        ..limits.clone()
+    };
+    let (mut position, mut batch) = (0, limits.max_packets);
+    loop {
+        let list = frames(position, batch)?;
+        let count = list.len();
+        if count == 0 {
+            return Ok(());
+        }
+        match Plan::build(store, member, index, list, limits, &mut Usage::default()) {
+            Err(e) if e.code == ErrorCode::LimitExceeded && count > 1 => batch = count / 2,
+            plan => {
+                plan?.fetch(store)?.iter().for_each(&mut visit);
+                position += count as u64;
+            }
+        }
+    }
 }
 
 impl Plan {

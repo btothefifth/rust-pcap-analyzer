@@ -471,7 +471,7 @@ class Coverage(Case):
     def test_a_run_that_spent_its_replay_budget_continues_when_repeated(self):
         plant = polling(polling(), name="other", client=OTHER)
         site = Site(self, {("a.pcap", "local"): in_order(plant)})
-        with patch.dict(semantic_search.DEFAULTS, replay_bytes=1_000_000):
+        with patch.dict(semantic_search.MAXIMUM, replay_jobs=1):
             first, second = (self.compare(site, rule_set("write_rate")) for _ in range(2))
         self.assertEqual([row["reason"] for row in first["not_evaluated"]], ["replay_budget"])
         self.assertEqual(self.row(first, "write_rate")["denominator"], 0)
@@ -952,7 +952,7 @@ class Rules(unittest.TestCase):
                 budget.charge(name)
             self.assertEqual(issue.exception.artifact, name)
         self.assertLessEqual(
-            case_operations.PEAK, semantic_search.peak({}) + rules.DEFAULTS["output_bytes"]
+            case_operations.PEAK, semantic_search.peak({})[0] + rules.DEFAULTS["output_bytes"]
         )
 
 

@@ -111,6 +111,7 @@ function topologyView(data, load, guard) {
   const byId = new Map(wires.map(n => [n.id, n]));
   const missing = wires.filter(n => n.coverage !== 'observed');
   const rest = data.overflow;
+  const unchecked = Object.values(data.quality ?? {}).includes(null);
   const title = id => byId.get(id).address;
   const device = id => title(id) + ' · ' + topologyScope(byId.get(id));
   function communicationRow(edge) {
@@ -135,6 +136,8 @@ function topologyView(data, load, guard) {
     wires.length ? el('div', {class: 'topology-scroll'}, topologyDrawing(wires, data.edges))
       : el('p', {}, 'No endpoints observed for these filters.'),
     missing.map(n => el('p', {class: 'topology-overflow'}, device(n.id), ' · ', n.coverage)),
+    unchecked ? el('p', {class: 'topology-overflow'},
+      'A capture here is too large to check for lost packets. Devices can be missing without a note.') : null,
     wires.length ? el('small', {}, 'Green · decoded protocol. Blue · protocol undecided. ',
       'Line weight shows session count. Positions carry no physical meaning.') : null,
     el('details', {class: 'topology-inventory'},

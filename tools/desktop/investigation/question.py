@@ -71,8 +71,12 @@ class _Excluded:
     def __init__(self, device, unit, before):
         self.device, self.unit, self.before = device, unit, before
         self.units, self.functions, self.other = Counter(), Counter(), Counter()
+        self.jobs = {}
 
-    def __call__(self, projection):
+    def __call__(self, unit, status, reason, projection):
+        if projection is None:
+            return
+        self.jobs[unit.job["key"]] = unit.job
         rows = [
             row
             for row in projection["exchanges"]
@@ -190,6 +194,8 @@ class Session:
         self.workspace = SimpleNamespace(
             repo=workspace.repo,
             native=workspace.native,
+            parts=workspace.parts,
+            quality=workspace.quality,
             replays=replay.Replay(workspace, read_only=True),
         )
         self.start = monotonic_ns()
@@ -314,7 +320,7 @@ class Session:
         )
         excluded = _Excluded(device, self.unit, int(before))
         result = semantic_search.search(self.workspace, query, read_only=True, observe=excluded)
-        self.rows = result["rows"]
+        self.rows, self.jobs = result["rows"], excluded.jobs
         coverage = {
             k: result[k] for k in ("counts", "coverage", "reasons", "exhausted", "missing_members")
         }
@@ -336,7 +342,7 @@ class Session:
         room = min(self.limits["context_bytes"], self.limits["output_bytes"]) // 2
         out = self.answer
         out["evidence"] = question_claims.evidence(
-            self.workspace, self.snapshot, self.inputs, self.pin, self.rows, room, self.checkpoint
+            self.workspace, self.inputs, self.pin, self.rows, self.jobs, room, self.checkpoint
         )
         if len(out["evidence"]) < out["coverage"]["counts"]["matched"]:
             out["reasons"].append("earlier_writes_not_listed")
@@ -363,6 +369,8 @@ class Session:
                 kept.append(row)
             summary = dict(view, rows=len(kept), total=len(view["rows"]))
             self.answer["quality"].append(summary)
+            if view["view_sha256"] is None:
+                self.answer["reasons"].append("capture_quality_unavailable")
             self.diagnostics.append(dict(summary, rows=kept))
         return self.diagnostics
 

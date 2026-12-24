@@ -1,7 +1,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 
-fn rows(
+pub(super) fn rows(
     path: &Path,
     limit: usize,
     mut visit: impl FnMut(&str, &Receipt<'_>) -> Result<()>,
@@ -102,6 +102,8 @@ struct Span {
 struct Scan {
     spans: BTreeMap<String, Span>,
     boundaries: Vec<Boundary>,
+    window: Option<Window>,
+    between: Between,
 }
 
 impl Scan {
@@ -235,8 +237,15 @@ impl Scan {
                 let offset = decimal(row, "frames.offset")?
                     .checked_mul(8)
                     .ok_or_else(|| bad("export_frames"))?;
+                let count = decimal(row, "frames.count")?;
+                let part = self.window.as_ref().map_or(0..count, |w| w.next(count));
+                let offset = part
+                    .start
+                    .checked_mul(8)
+                    .and_then(|skipped| offset.checked_add(skipped))
+                    .ok_or_else(|| bad("export_frames"))?;
                 file.seek(SeekFrom::Start(offset))?;
-                for _ in 0..decimal(row, "frames.count")? {
+                for _ in part {
                     budget.packet()?;
                     let mut raw = [0; 8];
                     file.read_exact(&mut raw)?;
@@ -260,10 +269,31 @@ impl Scan {
                     {
                         return Err(bad("export_frame_owner"));
                     }
+                    if let Some(window) = &mut self.window {
+                        window.visit((number, frame), input.base + frame);
+                    }
+                }
+                if let Some(window) = &mut self.window {
+                    window.passed += count;
                 }
                 Ok(())
             },
         )
+    }
+
+    /// Leave out what the scan found beyond the packets it read for a part.
+    fn narrow(&mut self) -> Result<()> {
+        let Some(window) = &self.window else {
+            return Ok(());
+        };
+        let (between, [first, last]) = window.between()?;
+        for span in self.spans.values_mut() {
+            span.first = first.unwrap_or(span.first);
+            span.last = last.unwrap_or(span.last);
+        }
+        self.boundaries.retain(|b| between.holds(b.member, b.frame));
+        self.between = between;
+        Ok(())
     }
 
     // Breaks apply to the entire packet scope even when separate selected
@@ -327,6 +357,9 @@ impl Scan {
                     return Err(bad("export_frame"));
                 }
                 let reason = row.string("reason")?;
+                if !self.between.holds(n, frame) {
+                    return Ok(());
+                }
                 if reason == "ambiguous_tcp_generation" {
                     let mut ids = Vec::new();
                     for i in 0..row.array_len("candidate_sessions")? {
@@ -390,8 +423,15 @@ pub(super) fn select(
     pins: Json,
     budget: &mut Budget<'_>,
 ) -> Result<Selection> {
+    let whole = options.with_predecessors || options.include_ambiguous;
+    if options.part.is_some() && (whole || options.sessions.len() != 1) {
+        return Err(bad("export_part"));
+    }
     let request = requested(&inputs, options, budget)?;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        window: options.part.map(Window::new).transpose()?,
+        ..Default::default()
+    };
     let mut first_gap = None;
     for input in &mut inputs {
         scan.sessions(input, &request, first_gap, budget)?;
@@ -404,6 +444,7 @@ pub(super) fn select(
     if scan.spans.len() != request.selected.len() {
         return Err(bad("export_session_missing"));
     }
+    scan.narrow()?;
     for input in &mut inputs {
         scan.unassigned(input, options.include_ambiguous, budget)?;
     }
@@ -429,5 +470,6 @@ pub(super) fn select(
         pins,
         boundaries: scan.boundaries,
         excluded,
+        window: scan.window,
     })
 }

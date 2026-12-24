@@ -17,18 +17,33 @@ const OUTCOME_WORDS = {
   no_response_expected: 'No reply expected'
 };
 
+const LIMIT_WORDS = {
+  candidates: 'sessions',
+  projection_bytes: 'index size',
+  replay_bytes: 'decoded data',
+  replay_jobs: 'decoded sessions',
+  time_ms: 'time'
+};
+const NARROW = 'Choose a device or a shorter time.';
+
 const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 
 // Say what a search could not cover, and what to do about it. `coverage` comes from a
 // search result or from an answer, which both report it in the same shape.
 export function coverageNotes({counts, reasons, exhausted, missing_members: missing}) {
   const notes = [];
+  // A long session is decoded and counted in parts.
+  const unit = counts.parts ? 'session part' : 'session';
   const waiting = counts.pending + counts.stale_excluded;
   if (waiting) {
-    notes.push(`${waiting} of ${quantity(counts.candidates, 'session')} not decoded yet. ` +
+    notes.push(`${waiting} of ${quantity(counts.candidates, unit)} not decoded yet. ` +
       'Decode them to include their registers.');
   }
-  const unread = quantity(counts.unavailable, 'session');
+  const unread = quantity(counts.unavailable, unit);
+  if (reasons.includes('no_modbus_sign')) {
+    notes.push(`Of ${unread} left out, some are long and show no sign of Modbus. ` +
+      'If you expect Modbus there, enter its TCP port.');
+  }
   if (reasons.includes('replay_limit')) {
     notes.push(`Of ${unread} left out, some are too large to decode. ` +
       'Import a capture that covers a shorter time.');
@@ -44,16 +59,18 @@ export function coverageNotes({counts, reasons, exhausted, missing_members: miss
       'Import the chain again once you have the file.');
   }
   if (counts.evaluated_with_undecoded_regions) {
-    notes.push(`${quantity(counts.evaluated_with_undecoded_regions, 'session')} ` +
+    notes.push(`${quantity(counts.evaluated_with_undecoded_regions, unit)} ` +
       'with lost or undecoded packets. Requests in them can be missing here.');
   }
   if (counts.unknown_predicate) {
     notes.push(`${quantity(counts.unknown_predicate, 'message')} could not be compared with every filter, ` +
       'for example because its time or address is unknown. Remove a filter to see them.');
   }
-  if (exhausted.length) {
-    notes.push('The search reached its limit on ' + exhausted.join(', ').replaceAll('_', ' ') +
-      '. Choose a device or a shorter time.');
+  if (exhausted.includes('rows')) notes.push('There are more matches than a search can list. ' + NARROW);
+  const spent = exhausted.filter(name => name !== 'rows');
+  if (spent.length) {
+    notes.push('The search reached its limit on ' +
+      spent.map(name => LIMIT_WORDS[name] ?? name.replaceAll('_', ' ')).join(', ') + '. ' + NARROW);
   }
   return notes;
 }
@@ -66,9 +83,12 @@ export function canDecode({counts, reasons}) {
 // Decode the sessions a search passed over. Progress is kept, so asking again continues.
 export async function decodeSessions(send, snapshot, selector) {
   const done = await send('search-transactions', {snapshot, selector, mode: 'complete',
-    relation: 'exchanges', page_size: 1, include_quality: false, limits: {candidates: 4096}});
+    relation: 'exchanges', page_size: 1, include_quality: false,
+    include_sessions: false, limits: {candidates: 4096}});
   const left = done.counts.pending + done.counts.stale_excluded;
-  return left && done.exhausted.length ? quantity(left, 'session') + ' left to decode. Continue when ready.' : null;
+  if (!left || !done.exhausted.length) return null;
+  return quantity(left, done.counts.parts ? 'session part' : 'session') + ' left to decode. ' +
+    (done.exhausted.includes('projection_bytes') ? 'The search index is full. ' + NARROW : 'Continue when ready.');
 }
 
 // One field for a device. Names and addresses are read when it is first used.
@@ -135,8 +155,9 @@ function registerQuery(fields, directory) {
   if (read.device) {
     const device = deviceTerms(read.device, directory);
     terms.push(device.where);
-    selector = device.selector;
+    selector = {...device.selector};
   }
+  if (read.port) selector.port = wholeNumber(read.port, 'TCP port', 65535);
   if (read.unit) terms.push({unit_id: unitNumber(read.unit)});
   if (read.activity) {
     terms.push(items ? {operation: read.activity}
@@ -154,7 +175,8 @@ function registerQuery(fields, directory) {
   if (until) terms.push({request_time_ns_lt: until});
   if (from || until) selector.time_ns = [from || EARLIEST_NS, until || LATEST_NS];
   return {relation: read.relation, selector, where: terms.length ? {and: terms} : {},
-    order: 'time', page_size: REGISTER_PAGE, include_quality: false, limits: REGISTER_LIMITS};
+    order: 'time', page_size: REGISTER_PAGE, include_quality: false, include_sessions: false,
+    limits: REGISTER_LIMITS};
 }
 
 function registerPlace(space, start, size = 1) {
@@ -199,6 +221,7 @@ export function registerPanel(context) {
     fields = {
       relation: input('relation', 'Look for', {choices: [['items', 'Register values'], ['exchanges', 'Requests and replies']]}),
       device: deviceInput('ws-register-device', snapshot, send, 'Any device'),
+      port: input('port', 'TCP port', {placeholder: 'Any'}),
       unit: input('unit', 'Unit ID', {placeholder: 'Any'}),
       activity: input('activity', 'Activity', {choices: [['', 'Reads and writes'], ['write', 'Writes'], ['read', 'Reads']]}),
       address: input('address', 'Address · from 0', {placeholder: 'Any'}),
@@ -227,7 +250,7 @@ export function registerPanel(context) {
             : counts.evaluated ? 'Nothing matched in the decoded sessions.'
             : counts.candidates ? 'Nothing decoded yet.' : 'No TCP session involves this device and time.'),
           notes.length ? el('ul', {}, notes.map(text => el('li', {}, text)))
-            : el('small', {}, quantity(counts.evaluated, 'session'), ' searched in full.'),
+            : el('small', {}, quantity(counts.evaluated, counts.parts ? 'session part' : 'session'), ' searched in full.'),
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
         ...data.rows.map(row => registerRow(row, readings.get(row.id), context.openTransaction)),

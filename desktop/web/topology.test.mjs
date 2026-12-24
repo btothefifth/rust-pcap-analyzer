@@ -70,8 +70,11 @@ test('topology draws a deterministic bounded subset and reports the complete ove
   assert.equal(first.filter(e => e['data-edge']).length, 32);
   assert.match(x.ui.root.textContent, /4968 more edges · 49936 sessions · 4976 more nodes/);
   assert.equal(x.all().filter(e => e.tag === 'button' && e.textContent === '2 sessions').length, 6);
+  assert.doesNotMatch(x.ui.root.textContent, /too large to check for lost packets/);
+  data.quality = {[input]: null};
   await x.click('Show topology');
   assert.deepEqual(drawing(), first);
+  assert.match(x.ui.root.textContent, /too large to check for lost packets/);
   for (data of [example(25, 32), example(24, 33)]) {
     await x.click('Show topology');
     assert.match(x.ui.root.textContent, /Invalid topology page/);

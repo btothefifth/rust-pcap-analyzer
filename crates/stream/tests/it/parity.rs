@@ -355,8 +355,9 @@ fn dnp3_clock_reversal(repository: &Path) -> Vec<u8> {
 }
 
 /// One Modbus connection whose client gives every request the identifier 7, or
-/// each its own. `back` is the frame stamped before the first one.
-fn modbus_polls(reused: bool, handshake: bool, back: Option<usize>) -> Vec<u8> {
+/// each its own. `back` is the frame stamped before the first one. With `swapped`, the
+/// capture holds each response just before its request.
+fn modbus_polls(reused: bool, handshake: bool, back: Option<usize>, swapped: bool) -> Vec<u8> {
     use pcap_evidence_testkit::{
         modbus::adu,
         tiny_capture::{capture, tcp},
@@ -374,6 +375,10 @@ fn modbus_polls(reused: bool, handshake: bool, back: Option<usize>) -> Vec<u8> {
         client += request.len() as u32;
         frames.push(tcp(true, server, client, 0x18, &response));
         server += response.len() as u32;
+        if swapped {
+            let last = frames.len() - 1;
+            frames.swap(last - 1, last);
+        }
     }
     let mut bytes = capture(&frames);
     if let Some(back) = back {
@@ -392,16 +397,29 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
     };
     let stream_options = stream_config(&base);
     let rows = allowlist::rows();
-    for (reused, handshake, back, reason) in [
-        (false, true, None, "matching_identifiers_not_causality"),
-        (true, true, None, "matched_by_order"),
-        (true, false, None, "matched_by_order_unverified_boundary"),
-        // A clock that ran backwards leaves only the order open.
-        (false, true, Some(5), "matching_identifiers_not_causality"),
-        (true, true, Some(5), "identifier_reuse"),
+    const UNIQUE: &str = "matching_identifiers_not_causality";
+    for (reused, handshake, back, swapped, reason) in [
+        (false, true, None, false, UNIQUE),
+        (true, true, None, false, "matched_by_order"),
+        (
+            true,
+            false,
+            None,
+            false,
+            "matched_by_order_unverified_boundary",
+        ),
+        // A clock that ran backwards leaves only the order open, and so does a response
+        // that acknowledges a request captured after it.
+        (false, true, Some(5), false, UNIQUE),
+        (true, true, Some(5), false, "identifier_reuse"),
+        (false, true, None, true, UNIQUE),
+        (false, false, None, true, "candidate_unverified_boundary"),
+        (true, true, None, true, "identifier_reuse"),
+        (true, false, None, true, "identifier_reuse"),
     ] {
-        let bytes = modbus_polls(reused, handshake, back);
-        let name = format!("reused {reused}, handshake {handshake}, back {back:?}");
+        let bytes = modbus_polls(reused, handshake, back, swapped);
+        let name =
+            format!("reused {reused}, handshake {handshake}, back {back:?}, swapped {swapped}");
         let analysis = pcap_evidence::engine::analyze(&bytes, base.clone()).unwrap();
         let reasons: Vec<_> = analysis
             .transactions

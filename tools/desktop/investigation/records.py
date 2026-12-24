@@ -5,12 +5,13 @@ import io
 import struct
 from collections import defaultdict
 from contextlib import contextmanager
+from functools import cached_property
+from mmap import ACCESS_READ, mmap
 
 from tools.evidence.common import unsigned
 from tools.evidence.containers import SHB, Reader
 
-from .archive import MAX_MEMBER
-from .common import HEX, MAX_BYTES, MAX_MEMBERS, Problem
+from .common import HEX, MAX_BYTES, MAX_MEMBERS, MAX_SOURCE, Problem
 
 # crates/index/src/range.rs, range-index.v1. The seal covers everything before it.
 _PACKET = struct.Struct("<QQIIII32s")
@@ -62,7 +63,7 @@ def _plan(manifest, coordinates):
             ordinal = unsigned(frame)
             _require(ordinal > 0 and (n, ordinal) > previous)
             offset = unsigned(origin["record_offset"])
-            _require(offset < MAX_BYTES and (n != previous[0] or offset > last_offset))
+            _require(offset < MAX_SOURCE and (n != previous[0] or offset > last_offset))
             previous = (n, ordinal)
             last_offset = offset
             pin = by_member[n]
@@ -101,13 +102,37 @@ def _pinned_index(pin):
     return expected
 
 
-def _ranges(raw, pin, rows):
+class Index:
+    """The bytes of a packet index. Its digests are computed once for any number of parts."""
+
+    def __init__(self, raw):
+        self.raw = raw
+
+    @cached_property
+    def sha256(self):
+        return _sha(self.raw)
+
+    @cached_property
+    def sealed(self):
+        seal = hashlib.sha256(b"pcap-evidence.range-index.v1\0")
+        seal.update(memoryview(self.raw)[:-32])
+        return seal.digest() == self.raw[-32:]
+
+
+def index(data, member):
+    """The packet index of one run, read once for as long as the caller holds `data`."""
+    known = data.setdefault("indexes", {})
+    if member not in known:
+        with (data["directory"] / data["runs"][str(member)] / _INDEX).open("rb") as stream:
+            known[member] = Index(mmap(stream.fileno(), 0, access=ACCESS_READ))
+    return known[member]
+
+
+def _ranges(index, pin, rows):
     """Read only the selected packet entries and their interpreting metadata."""
-    _require(len(raw) <= MAX_MEMBER and raw.startswith(b"PCRIX001\x01\x00"))
-    _require(_sha(raw) == _pinned_index(pin))
-    seal = hashlib.sha256(b"pcap-evidence.range-index.v1\0")
-    seal.update(memoryview(raw)[:-32])
-    _require(seal.digest() == raw[-32:])
+    raw = index.raw
+    _require(raw[:10] == b"PCRIX001\x01\x00")
+    _require(index.sha256 == _pinned_index(pin) and index.sealed)
     footer = len(raw) - 48
     trailer, count = struct.unpack_from("<QQ", raw, footer)
     _require(trailer == 10 + count * _PACKET.size and trailer < footer)
@@ -125,7 +150,7 @@ def _ranges(raw, pin, rows):
     _require(pos + 48 == footer)
     size, source, records = struct.unpack_from("<Q32sQ", raw, pos)
     _require(
-        source.hex() == pin["source_sha256"] and size <= MAX_BYTES and count + blocks == records
+        source.hex() == pin["source_sha256"] and size <= MAX_SOURCE and count + blocks == records
     )
     ranges = {}
     end = 0
@@ -164,8 +189,7 @@ def collect(data, manifest, coordinates=None):
     budget = MAX_BYTES
     for n, rows in groups.items():
         with _checking(f"indexes/{n}", "index_binding"):
-            with (root / data["runs"][str(n)] / _INDEX).open("rb") as stream:
-                ranges = _ranges(stream.read(MAX_MEMBER + 1), pins[n], rows)
+            ranges = _ranges(index(data, n), pins[n], rows)
         with (root / "sources" / f"{n}.pcap").open("rb") as source:
             for frame, (start, length, sha) in ranges.items():
                 with _checking(_path((n, frame))):
@@ -204,7 +228,7 @@ def _packets(n, rows, records, source):
         with _checking(_path((n, frame))):
             _require(start >= next_offset and record.raw == raw)
             next_offset = start + len(raw)
-            _require(next_offset <= MAX_BYTES)
+            _require(next_offset <= MAX_SOURCE)
             if frame not in rows:
                 if record.kind == "pcap_header":
                     snaplens.append(struct.unpack_from(record.endian + "I", raw, 16)[0])
@@ -309,7 +333,9 @@ def verify(manifest, records, indexes, receipts, sources, *, mode, session=None)
                 _require(_sha(source) == pin["source_sha256"])
         if indexed:
             with _checking(f"indexes/{n}", "index_binding"):
-                spans = _ranges(indexes[n], pin, rows)
+                found = indexes[n]
+                found = found if isinstance(found, Index) else Index(found)
+                spans = _ranges(found, pin, rows)
             if not references:
                 for frame, (_, length, sha) in spans.items():
                     with _checking(_path((n, frame))):

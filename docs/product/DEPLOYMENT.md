@@ -112,8 +112,8 @@ A second workspace receives just the package. Expect one JSON line with
 Executable changes can change these digests. All fixture copies are temporary.
 
 Each rotation has a 64 KiB source allowance and a 128 KiB expected-answer
-allowance. Workspace limits include 320 MiB per workspace, a 16 MiB index
-work limit, 512 KiB sort memory, 4,096 sessions and 16,384 search documents.
+allowance. Workspace limits include 320 MiB per workspace, 16 MiB of sort
+memory, 65,536 sessions and as many search documents.
 Replay jobs have an 8 MiB limit and a 30 second deadline. Native calls time
 out after 30 seconds. A Python audit hook denies socket connects, address
 lookups and datagram sends. It does not sandbox child executables. The test

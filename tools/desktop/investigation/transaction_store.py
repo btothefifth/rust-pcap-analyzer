@@ -1,51 +1,42 @@
 """Disposable SQLite projection. Only the committed replay results are authoritative."""
 
+import hashlib
 import sqlite3
+import zlib
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
 from . import job_key, predicate
-from .common import MAX_REPLAY, Problem, canonical, checked, digest, parse
+from .common import HEX, MAX_REPLAY, Problem, canonical, checked, digest, parse
 from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
 
 SCHEMA = "pcap-evidence.transaction-projection-manifest.v1"
 MAX_BYTES = 256 << 20
-MAX_SESSIONS = 16384
+MAX_RESULTS = 16384
 MAX_VIEWS = 8
+# Stop a search before its next projection could overfill the file.
+ROOM = 8 << 20
+_LISTS = ("rows", "exchanges", "maps", "gaps")
 
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
+# Views of different snapshots share the projection of one replay key.
 _BEGIN = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS manifests(
     view_id TEXT PRIMARY KEY, document BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS projections(
+    analysis_key TEXT, builder TEXT, chain_id TEXT NOT NULL, session TEXT NOT NULL,
+    part TEXT NOT NULL, result_sha256 TEXT NOT NULL, projection_sha256 TEXT NOT NULL,
+    document BLOB NOT NULL, PRIMARY KEY(analysis_key, builder)
+);
+CREATE INDEX IF NOT EXISTS previous ON projections(chain_id, session, part);
 CREATE TABLE IF NOT EXISTS coverage(
-    view_id TEXT, analysis_key TEXT, entry TEXT NOT NULL, chain_id TEXT NOT NULL,
-    session TEXT NOT NULL, builder TEXT NOT NULL, document BLOB NOT NULL,
-    projection_sha256 TEXT NOT NULL,
-    PRIMARY KEY(view_id, analysis_key), UNIQUE(view_id, entry, session)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS previous ON coverage(chain_id, session);
-CREATE TABLE IF NOT EXISTS wire(
-    view_id TEXT, analysis_key TEXT, position INTEGER NOT NULL, id TEXT,
-    operation TEXT NOT NULL, address INTEGER, value INTEGER NOT NULL, document BLOB NOT NULL,
-    PRIMARY KEY(view_id, analysis_key, id), UNIQUE(view_id, analysis_key, position),
-    FOREIGN KEY(view_id, analysis_key) REFERENCES coverage
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS wire_items ON wire(view_id, analysis_key, operation, address, value);
-CREATE TABLE IF NOT EXISTS exchanges(
-    view_id TEXT, analysis_key TEXT, position INTEGER NOT NULL, id TEXT,
-    source_function INTEGER NOT NULL, outcome TEXT NOT NULL, document BLOB NOT NULL,
-    PRIMARY KEY(view_id, analysis_key, id), UNIQUE(view_id, analysis_key, position),
-    FOREIGN KEY(view_id, analysis_key) REFERENCES coverage
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS interpretations(
-    view_id TEXT, analysis_key TEXT, position INTEGER NOT NULL, row_id TEXT,
-    version TEXT, document BLOB NOT NULL,
-    PRIMARY KEY(view_id, analysis_key, row_id, version), UNIQUE(view_id, analysis_key, position),
-    FOREIGN KEY(view_id, analysis_key, row_id) REFERENCES wire
+    view_id TEXT, analysis_key TEXT, builder TEXT NOT NULL, entry TEXT NOT NULL,
+    PRIMARY KEY(view_id, analysis_key),
+    FOREIGN KEY(analysis_key, builder) REFERENCES projections
 ) WITHOUT ROWID;
 """
 
@@ -64,42 +55,43 @@ def _bound(size, limit=MAX_REPLAY):
         raise Problem("view_limit", "search.v1", "reduce_input")
 
 
-def _document(raw):
-    try:
-        value = parse(raw, MAX_REPLAY)
-        _require(isinstance(value, dict) and canonical(value) == raw)
-        return value
-    except Problem:
-        raise
-    except (ValueError, TypeError) as exc:
-        raise _invalid() from exc
-
-
 def _chain(entry):
     return digest([entry["capture_point"], entry["epoch"]])
 
 
-def _wire(row):
-    for n in (row["value"], row["address"] if row["address"] is not None else 0):
-        _require(type(n) is int and 0 <= n <= 65535)
-    _require(row["operation"] in ("read", "write"))
-    return checked(row["id"]), row["operation"], row["address"], row["value"]
+def _part(job):
+    part = job["inputs"].get("part")
+    return canonical(part).decode() if part else ""
 
 
-def _exchange(row):
-    _require(type(row["source_function"]) is int and isinstance(row["outcome"], str))
-    return checked(row["id"]), row["source_function"], row["outcome"]
+def _same(a, b):
+    return a is b or (type(a) is type(b) and a == b)
 
 
-def _model(item):
-    return checked(item["row_id"]), item["version"] or ""
+def _shorten(items):
+    """Items of one message repeat most members. Keep what differs from the item before."""
+    previous = {}
+    for item in items:
+        changed = {k: v for k, v in item.items() if k not in previous or not _same(previous[k], v)}
+        gone = [k for k in previous if k not in item]
+        yield [changed, gone] if gone else [changed]
+        previous = item
 
 
-def _content(projection, coverage):
-    # Per-query counts and time filtering do not identify a physical projection.
-    return digest(
-        dict({k: projection[k] for k in ("rows", "exchanges", "maps")}, coverage=coverage)
-    )
+def _restore(packed):
+    item = {}
+    for changed, *gone in packed:
+        item = {**item, **changed}
+        for name in gone[0] if gone else ():
+            del item[name]
+        yield item
+
+
+def _document(projection, coverage):
+    """Per-query counts and time filtering do not identify a physical projection."""
+    raw = canonical({k: list(_shorten(projection[k])) for k in _LISTS} | dict(coverage=coverage))
+    _bound(len(raw))
+    return raw
 
 
 class Store:
@@ -121,8 +113,37 @@ class Store:
         others = db.execute(
             "SELECT view_id FROM manifests WHERE view_id != ? ORDER BY rowid DESC", (self.view,)
         ).fetchall()
-        for table in ("interpretations", "wire", "exchanges", "coverage", "manifests"):
+        for table in ("coverage", "manifests"):
             db.executemany(f"DELETE FROM {table} WHERE view_id=?", others[keep:])
+        db.execute(
+            "DELETE FROM projections WHERE NOT EXISTS (SELECT 1 FROM coverage c WHERE "
+            "c.analysis_key=projections.analysis_key AND c.builder=projections.builder)"
+        )
+
+    @contextmanager
+    def reader(self):
+        """The committed projections, or None without any. No projection is written."""
+        if self.path.is_symlink():
+            raise _invalid()
+        if not self.path.is_file():
+            yield None
+            return
+        try:
+            if self.path.with_name(self.path.name + "-journal").exists():
+                # A search was killed. Only a writable connection can undo its changes.
+                with closing(sqlite3.connect(self.path, timeout=1)) as db:
+                    db.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            if not self.path.stat().st_size:
+                # The first search never finished.
+                yield None
+                return
+            uri = self.path.absolute().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None)) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                db.execute("BEGIN")
+                yield _Batch(db, self, 0)
+        except sqlite3.Error as exc:
+            raise _invalid() from exc
 
     @contextmanager
     def batch(self):
@@ -146,6 +167,7 @@ class Store:
                         "INSERT OR REPLACE INTO manifests VALUES (?,?)",
                         (self.view, canonical(tx.manifest())),
                     )
+                    self._prune(db, MAX_VIEWS - 1)
                 db.commit()
         except sqlite3.Error as exc:
             if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
@@ -173,8 +195,11 @@ class _Batch:
         self.store = store
         self.view = store.view
         self.dirty = False
+        self.used = set()
+        self.oldest = None
         row = db.execute("SELECT document FROM manifests WHERE view_id=?", (self.view,)).fetchone()
         current = self.manifest()
+        self.covered = sum(len(item["results"]) for item in current["inputs"])
         if row:
             _require(canonical(current) == row[0])
         else:
@@ -185,20 +210,22 @@ class _Batch:
         store = self.store
         entries = {digest(e): dict(entry=e, results=[]) for e in store.snapshot["inputs"]}
         result = self.db.execute(
-            "SELECT entry,chain_id,builder,session,analysis_key,projection_sha256 "
-            "FROM coverage WHERE view_id=? ORDER BY analysis_key",
+            "SELECT entry,chain_id,builder,session,part,analysis_key,projection_sha256 "
+            "FROM coverage JOIN projections USING (analysis_key, builder) "
+            "WHERE view_id=? ORDER BY analysis_key",
             (self.view,),
         )
-        for count, (entry, chain, builder, session, key, sha) in enumerate(result, 1):
-            _bound(count, MAX_SESSIONS)
+        for count, (entry, chain, builder, session, part, key, sha) in enumerate(result, 1):
+            _bound(count, MAX_RESULTS)
             _require(
                 entry in entries
                 and _chain(entries[entry]["entry"]) == chain
                 and builder == store.builder
             )
-            entries[entry]["results"].append(
-                dict(session=checked(session), key=checked(key), projection_sha256=checked(sha))
-            )
+            item = dict(session=checked(session), key=checked(key), projection_sha256=checked(sha))
+            if part:
+                item["part"] = parse(part.encode())
+            entries[entry]["results"].append(item)
         manifest = dict(
             schema=SCHEMA,
             snapshot=store.pin,
@@ -211,74 +238,130 @@ class _Batch:
         _bound(len(canonical(manifest)))
         return manifest
 
-    def stale(self, data, session_id, key):
-        """A different epoch at the same capture point is a separate source."""
-        if self.db.execute(
-            "SELECT 1 FROM coverage WHERE view_id=? AND analysis_key=?",
-            (self.view, checked(key)),
-        ).fetchone():
-            return False
+    def _used(self):
+        (count,), (free,) = (
+            self.db.execute(f"PRAGMA {name}").fetchone()
+            for name in ("page_count", "freelist_count")
+        )
+        return count - free
+
+    def _cramped(self):
         return (
-            self.db.execute(
-                "SELECT 1 FROM coverage WHERE chain_id=? AND session=? "
+            self.covered >= MAX_RESULTS
+            or self._used() + ROOM * self.pages // MAX_BYTES > self.pages
+        )
+
+    def full(self):
+        """Make room for another projection. Give up other views first, then the oldest of this
+        view. Return whether only those used by this search are left."""
+        if not self._cramped():
+            return False
+        self.store._prune(self.db, 0)
+        old = self.db.execute(
+            "SELECT rowid,analysis_key FROM projections ORDER BY rowid"
+        ).fetchall()
+        for rowid, key in old:
+            if not self._cramped():
+                return False
+            if key not in self.used:
+                gone = self.db.execute(
+                    "DELETE FROM coverage WHERE analysis_key=? AND builder=?",
+                    (key, self.store.builder),
+                )
+                self.covered -= gone.rowcount
+                self.db.execute("DELETE FROM projections WHERE rowid=?", (rowid,))
+                self.dirty = True
+        return self._cramped()
+
+    def _covered(self, key):
+        """Whether the projection of this key is part of the view."""
+        return self.db.execute(
+            "SELECT 1 FROM coverage WHERE view_id=? AND analysis_key=?", (self.view, checked(key))
+        ).fetchone()
+
+    def stale(self, data, job):
+        """A different epoch at the same capture point is a separate source."""
+        key = checked(job["key"])
+        return (
+            not self._covered(key)
+            and self.db.execute(
+                "SELECT 1 FROM projections WHERE chain_id=? AND session=? AND part=? "
                 "AND (analysis_key!=? OR builder!=?) LIMIT 1",
-                (_chain(data["entry"]), checked(session_id), checked(key), self.store.builder),
+                (
+                    _chain(data["entry"]),
+                    checked(job["inputs"]["session"]),
+                    _part(job),
+                    key,
+                    self.store.builder,
+                ),
             ).fetchone()
             is not None
         )
 
-    def get(self, key):
-        pair = (self.view, checked(key))
+    def get(self, job, data):
+        """The projection and the digest of the replay result it came from."""
+        key = checked(job["key"])
         row = self.db.execute(
-            "SELECT document,projection_sha256 FROM coverage WHERE view_id=? AND analysis_key=?",
-            pair,
+            "SELECT chain_id,session,part,result_sha256,projection_sha256,document "
+            "FROM projections WHERE analysis_key=? AND builder=?",
+            (key, self.store.builder),
         ).fetchone()
         if row is None:
+            _require(not self._covered(key))
             return None
-        coverage = _document(row[0])
-        total = len(row[0])
-
-        def read(sql, columns):
-            nonlocal total
-            items = []
-            for pos, *stored, raw in self.db.execute(sql, pair):
-                total += len(raw)
-                _bound(total)
-                doc = _document(raw)
-                _require(pos == len(items) and tuple(stored) == columns(doc))
-                items.append(doc)
-            return items
-
         try:
-            projection = dict(
-                rows=read(
-                    "SELECT position,id,operation,address,value,document FROM wire "
-                    "WHERE view_id=? AND analysis_key=? ORDER BY position",
-                    _wire,
-                ),
-                exchanges=read(
-                    "SELECT position,id,source_function,outcome,document FROM exchanges "
-                    "WHERE view_id=? AND analysis_key=? ORDER BY position",
-                    _exchange,
-                ),
-                maps=read(
-                    "SELECT position,row_id,version,document FROM interpretations "
-                    "WHERE view_id=? AND analysis_key=? ORDER BY position",
-                    _model,
-                ),
-                undecoded=coverage["undecoded"],
-            )
-            _require(_content(projection, coverage) == row[1])
-            return projection
-        except (KeyError, TypeError) as exc:
+            _require(row[:3] == (_chain(data["entry"]), job["inputs"]["session"], _part(job)))
+            inflate = zlib.decompressobj()
+            raw = inflate.decompress(row[5], MAX_REPLAY + 1)
+            _bound(len(raw))
+            _require(inflate.eof and not inflate.unused_data)
+            _require(hashlib.sha256(raw).hexdigest() == row[4] and HEX.fullmatch(row[3]))
+            doc = parse(raw, MAX_REPLAY)
+            projection = {name: list(_restore(doc[name])) for name in _LISTS}
+            projection["undecoded"] = doc["coverage"]["undecoded"]
+        except Problem:
+            raise
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError, zlib.error) as exc:
             raise _invalid() from exc
+        self._cover(key, data["entry"])
+        return projection, row[3]
 
-    def put(self, job, data, projection, coverage):
+    def _cover(self, key, entry):
+        self.used.add(key)
+        if self.pages and not self._covered(key):
+            if self.covered >= MAX_RESULTS:
+                self._uncover()
+            self.db.execute(
+                "INSERT INTO coverage VALUES (?,?,?,?)",
+                (self.view, key, self.store.builder, digest(entry)),
+            )
+            self.covered += 1
+            self.dirty = True
+
+    def _uncover(self):
+        """Take the oldest result out of the view that this search does not use."""
+        if self.oldest is None:
+            rows = self.db.execute(
+                "SELECT analysis_key FROM coverage JOIN projections USING (analysis_key, builder) "
+                "WHERE view_id=? ORDER BY projections.rowid",
+                (self.view,),
+            )
+            self.oldest = iter(rows.fetchall())
+        for (key,) in self.oldest:
+            if key not in self.used:
+                gone = self.db.execute(
+                    "DELETE FROM coverage WHERE view_id=? AND analysis_key=?", (self.view, key)
+                )
+                self.covered -= gone.rowcount
+                if gone.rowcount:
+                    return
+
+    def put(self, job, data, projection, coverage, result_sha256):
         # A caller may recover from an exhausted budget inside this query.
         # Keep even a caught failure from publishing any part of the session.
         self.db.execute("SAVEPOINT session")
         try:
-            self._stage(job, data, projection, coverage)
+            self._stage(job, data, projection, coverage, result_sha256)
         except Exception:
             if self.db.in_transaction:
                 self.db.execute("ROLLBACK TO session")
@@ -286,11 +369,16 @@ class _Batch:
             raise
         self.db.execute("RELEASE session")
 
-    def _stage(self, job, data, projection, coverage):
+    def _stage(self, job, data, projection, coverage, result_sha256):
         store = self.store
         session = job["inputs"]["session"]
         expected = job_key.envelope(
-            store.snapshot, data, session, limits=job["limits"], **store.options
+            store.snapshot,
+            data,
+            session,
+            part=job["inputs"].get("part"),
+            limits=job["limits"],
+            **store.options,
         )
         _require(canonical(expected) == canonical(job))
         entry = data["entry"]
@@ -301,61 +389,42 @@ class _Batch:
             canonical(dict(coverage, matched=0, unknown_predicate=0, time_unknown=False))
             == canonical(neutral)
         )
-        pair = (self.view, job["key"])
-        previous = self.get(job["key"])
+        for items, schema in (
+            (projection["rows"], ROW_SCHEMA),
+            (projection["exchanges"], EXCHANGE),
+        ):
+            for row in items:
+                _require(
+                    row["schema"] == schema
+                    and row["analysis_key"] == job["key"]
+                    and row["session"] == session
+                    and all(row[k] == entry[k] for k in ("epoch", "capture_point", "revision"))
+                )
+        for row in projection["rows"]:
+            for n in (row["value"], row["address"] if row["address"] is not None else 0):
+                _require(type(n) is int and 0 <= n <= 65535)
+        raw = _document(projection, neutral)
+        sha = hashlib.sha256(raw).hexdigest()
+        previous = self.db.execute(
+            "SELECT projection_sha256,result_sha256 FROM projections "
+            "WHERE analysis_key=? AND builder=?",
+            (job["key"], store.builder),
+        ).fetchone()
         if previous is not None:
-            _require(canonical(previous) == canonical(projection))
+            _require(previous == (sha, checked(result_sha256)))
+            self._cover(job["key"], entry)
             return
-        if not self.dirty:
-            used = (
-                self.db.execute("PRAGMA page_count").fetchone()[0]
-                - self.db.execute("PRAGMA freelist_count").fetchone()[0]
-            )
-            store._prune(self.db, 0 if used * 2 >= self.pages else MAX_VIEWS - 1)
-        raw = canonical(neutral)
-        total = len(raw)
-        _bound(total)
         self.db.execute(
-            "INSERT INTO coverage VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO projections VALUES (?,?,?,?,?,?,?,?)",
             (
-                *pair,
-                digest(entry),
+                job["key"],
+                store.builder,
                 _chain(entry),
                 session,
-                store.builder,
-                raw,
-                _content(projection, neutral),
+                _part(job),
+                checked(result_sha256),
+                sha,
+                zlib.compress(raw, 1),
             ),
         )
-
-        def bind(row, schema):
-            _require(
-                row["schema"] == schema
-                and row["analysis_key"] == job["key"]
-                and row["session"] == session
-                and all(row[k] == entry[k] for k in ("epoch", "capture_point", "revision"))
-            )
-            return canonical(row)
-
-        for i, row in enumerate(projection["exchanges"]):
-            raw = bind(row, EXCHANGE)
-            total += len(raw)
-            _bound(total)
-            self.db.execute(
-                "INSERT INTO exchanges VALUES (?,?,?,?,?,?,?)", (*pair, i, *_exchange(row), raw)
-            )
-        for i, row in enumerate(projection["rows"]):
-            raw = bind(row, ROW_SCHEMA)
-            total += len(raw)
-            _bound(total)
-            self.db.execute(
-                "INSERT INTO wire VALUES (?,?,?,?,?,?,?,?)", (*pair, i, *_wire(row), raw)
-            )
-        for i, item in enumerate(projection["maps"]):
-            raw = canonical(item)
-            total += len(raw)
-            _bound(total)
-            self.db.execute(
-                "INSERT INTO interpretations VALUES (?,?,?,?,?,?)", (*pair, i, *_model(item), raw)
-            )
-        self.dirty = True
+        self._cover(job["key"], entry)

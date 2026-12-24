@@ -5,6 +5,7 @@ import time
 from . import (
     job_key,
     job_store,
+    parts,
     quality,
     replay,
     semantic_search,
@@ -20,7 +21,10 @@ MAX_PAGE = 200
 
 
 def _jobs(workspace, snapshot, inputs, selector):
-    source = {"input": selector["input"]} if "input" in selector else {}
+    # Every row of a device lies in a connection to its address and port.
+    source = {k: selector[k] for k in ("input", "scope", "time_ns") if k in selector}
+    if "server" in selector:
+        source.update(selector["server"])
     selected = semantic_search.candidates(inputs, source)
     if len(selected) > MAX_SESSIONS:
         timeline._limit("sessions", MAX_SESSIONS)
@@ -28,8 +32,10 @@ def _jobs(workspace, snapshot, inputs, selector):
     deadline = time.monotonic_ns() + 60_000_000_000
     remaining = MAX_RESULT
     jobs = []
-    for session, name, _ in selected:
+    for session, name, _, row in selected:
         check_cancel(workspace.native.flag)
+        if not parts.fits(row):
+            timeline._limit("session_bytes", parts.WHOLE)
         job = job_key.envelope(snapshot, inputs[name], session)
         limits = job["limits"].copy()
         millis = (deadline - time.monotonic_ns()) // 1_000_000

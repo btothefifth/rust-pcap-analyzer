@@ -9,10 +9,20 @@ import re
 from io import BytesIO
 
 from . import snapshots
-from .common import MAX_DOC, Problem, canonical, checked, confined, digest, parse
+from .common import (
+    MAX_DOC,
+    MAX_LINES,
+    MAX_SESSIONS,
+    Problem,
+    canonical,
+    checked,
+    confined,
+    digest,
+    parse,
+)
 from .ingest import SEARCH_FLAGS
 
-MAX_ROWS = 16384
+MAX_ROWS = MAX_SESSIONS
 PAGE_SIZE = 100
 SELECTORS = {"scope", "tuple", "time_ns", "transport"}
 # Only unavailable or mismatched projections may be skipped. Cancellation,
@@ -43,6 +53,7 @@ def _native(call, record, operation, *flags):
             *record["pin"],
             *SEARCH_FLAGS,
             *flags,
+            limit=MAX_LINES,
         )
     except Problem as error:
         if error.code == "invalid_index" and error.details.get("field") in PENDING:
@@ -165,8 +176,8 @@ def _read_rows(record, member, name, schema):
     if not path.is_file():
         raise Problem("snapshot_dependency_missing", name, "restore_dependency", member=member)
     with path.open("rb") as stream:
-        data = stream.read(MAX_DOC + 1)
-    if len(data) > MAX_DOC or data.count(b"\n") > MAX_ROWS:
+        data = stream.read(MAX_LINES + 1)
+    if len(data) > MAX_LINES or data.count(b"\n") > MAX_ROWS:
         raise Problem("view_limit", name, "reduce_input")
     if data and not data.endswith(b"\n"):
         raise Problem("invalid_index", name, "restore_dependency")

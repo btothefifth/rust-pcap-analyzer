@@ -165,13 +165,11 @@ def observations(name, data, result, clocks):
                 )
             yield event, overlay, r["request_time_ns"]
     seen = set()
-    scopes = {
-        int(flow["id"]): dict({"tunnel_path": []}, **flow["scope"]) for flow in analysis["flows"]
-    }
+    scopes = transaction_rows.flow_scopes(result)
     for bundle in bundles.values():
         for region in bundle["undecoded"]:
             if region["reference"] in seen:
                 continue
             seen.add(region["reference"])
-            base = context(bundle, scopes[int(bundle["flow"])], None, None)
+            base = context(bundle, scopes[str(bundle["flow"])], None, None)
             yield _marker(bundle, region, clocks, base), None, None

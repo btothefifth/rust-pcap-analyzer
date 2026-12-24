@@ -24,6 +24,7 @@ MAX_JOBS = 128
 MAX_RESEARCH = 1024
 MAX_EXPORTS = 128
 MIN_JOB_BUDGET = 512 * 1024
+DISK_BUDGET = 10 * 1024**3
 
 
 OWNER = ".owner.lock"
@@ -206,6 +207,12 @@ class WorkspaceBudget:
         with self.lock:
             _, charged, _ = self._usage()
             return max(0, self.limit - charged)
+
+    def short(self, peak, entries):
+        """How many bytes and entries a reservation lacks. Neither is above zero if it fits."""
+        with self.lock:
+            _, charged, count = self._usage()
+            return charged + peak - self.limit, count + entries - self.max_entries
 
     def reserve(self, path, peak, *, entries=1, kind=None, maximum=None):
         path = Path(path)

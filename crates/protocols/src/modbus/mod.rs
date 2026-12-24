@@ -243,10 +243,10 @@ pub struct ModbusResult {
     pub messages: Vec<ModbusMessage>,
     pub issues: Vec<ProtocolIssue>,
     pub unfinished: Vec<([u8; 32], String, usize)>,
-    /// Some bytes may be part of a message that is not here
-    /// ([`framing::Run::unread`]). The flow is judged like one that lost transport
-    /// bytes.
-    pub unread: bool,
+    /// Some bytes from this stream offset on may be part of a message that is not
+    /// here ([`framing::Run::unread`]). It is the last such place. The flow is
+    /// judged like one that lost transport bytes.
+    pub unread: Option<i64>,
     stats: DecodeStats,
 }
 /// Work done by one [`decode`] call.
@@ -258,6 +258,25 @@ pub struct DecodeStats {
 impl ModbusResult {
     pub fn stats(&self) -> DecodeStats {
         self.stats
+    }
+
+    /// The caller left out what the connection carried before `stream` begins
+    /// (`resumes`) or after it ends (`continues`). A message cut off there is not a
+    /// lost one. It says nothing about the messages between.
+    pub fn cut_by_caller(&mut self, stream: &StreamResult, resumes: bool, continues: bool) {
+        let (Some(first), Some(last)) = (stream.chunks.first(), stream.chunks.last()) else {
+            return;
+        };
+        if resumes && self.unread == Some(first.offset) {
+            self.unread = None;
+        }
+        if continues {
+            let issues = &self.issues;
+            self.unfinished.retain(|&(_, _, issue)| {
+                let issue = &issues[issue];
+                issue.stream_offset < last.offset || issue.code == framing::LOST
+            });
+        }
     }
 }
 /// Captured portion of a transaction key. Unreadable MBAP framing leaves the
@@ -451,7 +470,8 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 incomplete(&mut out, code, &bytes, at, limits, role)?;
             }
         }
-        out.unread |= run.unread();
+        let unread = run.unread_at().map(|at| chunk.offset + at as i64);
+        out.unread = unread.or(out.unread);
         out.stats.pdu_parses += run.pdu_parses();
     }
     Ok(out)

@@ -5,11 +5,14 @@ from tempfile import TemporaryDirectory
 
 from .. import transactions
 from . import job_key, snapshots, views
-from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, Problem, checked, digest
+from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
 INPUT = ("--max-packets", "16384", "--max-bytes", str(MAX_BYTES))
 LIMITS = (*INPUT, "--document-bytes", str(MAX_DOC))
+RANGES = ("--max-ranges", "16384")
+# Half of what one response of the desktop holds. A poll of one register takes 50 KB.
+PAGE_BYTES = 4 * MIB
 
 
 def replay(call, out, pin):
@@ -17,24 +20,56 @@ def replay(call, out, pin):
     return call("pcap-session", "replay-session", out, "--snapshot", pin, *limits, limit=MAX_REPLAY)
 
 
-def export(call, data, session, pin, out, *, options=()):
+def _locate(data):
+    """The run, its source, and the options which name the pinned index."""
     folder = data["directory"]
-    source = folder / "sources"
     if data["projection"] is None:
-        run = folder / data["runs"]["0"]
-        source = source / "0.pcap"
-        flags = ()
-    else:
-        run = folder / "ledger"
-        flags = (
-            "--chain",
-            folder / "chain.json",
-            "--revision",
-            str(data["entry"]["revision"]),
-            "--cursor-sequence",
-            str(data["projection"]["cursor_sequence"]),
-            *INDEX_FLAGS,
-        )
+        return folder / data["runs"]["0"], folder / "sources/0.pcap", ()
+    flags = (
+        "--chain",
+        folder / "chain.json",
+        "--revision",
+        str(data["entry"]["revision"]),
+        "--cursor-sequence",
+        str(data["projection"]["cursor_sequence"]),
+        *INDEX_FLAGS,
+    )
+    return folder / "ledger", folder / "sources", flags
+
+
+def parts(call, data, sessions, *options):
+    """Divide sessions that are too long for one export. Return a document for each."""
+    run, source, flags = _locate(data)
+    first, *others = sessions
+    return call(
+        "pcap-session",
+        "parts",
+        run,
+        source,
+        first,
+        *(word for session in others for word in ("--session", session)),
+        *RANGES,
+        *LIMITS,
+        *options,
+        *flags,
+        lines=True,
+        # This can read every packet of a capture.
+        seconds=300,
+    )
+
+
+def part_flags(part):
+    return ("--part", f"{part['first']}-{part['last']}") if part else ()
+
+
+def owned(manifest):
+    """The part of the session which an export holds, or None for a whole session."""
+    part = manifest.get("part")
+    return part and dict(first=part["first"], last=part["last"])
+
+
+def export(call, data, session, pin, out, *, options=()):
+    run, source, flags = _locate(data)
     manifest = call(
         "pcap-session",
         "export-session",
@@ -44,8 +79,7 @@ def export(call, data, session, pin, out, *, options=()):
         session,
         "--snapshot",
         pin,
-        "--max-ranges",
-        "16384",
+        *RANGES,
         *LIMITS,
         *options,
         *flags,
@@ -55,12 +89,35 @@ def export(call, data, session, pin, out, *, options=()):
     return manifest
 
 
+def _transactions(bundles, offset):
+    """Name every transaction of a session. Return those from an offset on that fit one page."""
+    if type(offset) is not int or not 0 <= offset <= len(bundles):
+        raise Problem("invalid_request", "offset", "restart_query")
+    end, size = offset, 0
+    while end < len(bundles):
+        size += len(canonical(bundles[end]))
+        if size > PAGE_BYTES and end > offset:
+            break
+        end += 1
+    listed = [
+        dict({k: b[k] for k in ("flow", "transaction", "bundle_sha256")}, packets=_frames(b))
+        for b in bundles
+    ]
+    following = end if end < len(bundles) else None
+    return dict(bundles=bundles[offset:end], transactions=listed, next_offset=following)
+
+
+def _frames(bundle):
+    return [dict(member=p["member"], frame=p["frame"]) for p in bundle["packets"]]
+
+
 def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
     pin = digest(snapshot)
     link = request["link"]
-    if not isinstance(link, dict) or link.keys() != {"input", "session", "snapshot"}:
+    if not isinstance(link, dict) or link.keys() - {"part"} != {"input", "session", "snapshot"}:
         raise Problem("invalid_request", "link", "check_request")
     snapshots.require_snapshot(pin, link["snapshot"], "link")
+    # The envelope checks the part before any of it reaches a command line.
     session = checked(link["session"])
     data = inputs.get(checked(link["input"]))
     if data is None:
@@ -69,11 +126,14 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
         raise Problem("projection_pending", "session_search", "rebuild")
     body = {k: v for k, v in request.items() if k not in ("snapshot", "link")}
     check = operation == "evidence"
+    paged = operation == "open" and "offset" in body
+    offset = body.pop("offset") if paged else None
     # A #21 row was built with the replay key as its bundle pin. Recreate
     # that pin only after validating both the investigation and selection.
     bundle_pin = pin
+    key = job_key.envelope(snapshot, data, session, part=link.get("part"))["key"]
     if check and "analysis_key" in body:
-        bundle_pin = job_key.envelope(snapshot, data, session)["key"]
+        bundle_pin = key
         snapshots.require_snapshot(bundle_pin, body.pop("analysis_key"), "analysis_key")
     omitted, _, raw = transactions.request(body, check=check)
     if omitted or "job" in body:
@@ -81,7 +141,9 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
     with TemporaryDirectory(dir=scratch) as tmp:
         out = Path(tmp) / "session"
         out.mkdir()
-        manifest = export(call, data, session, bundle_pin, out)
+        manifest = export(
+            call, data, session, bundle_pin, out, options=part_flags(link.get("part"))
+        )
         if operation == "replay":
             result = replay(call, out, pin)
         else:
@@ -118,6 +180,8 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
                 *flags,
                 limit=MAX_REPLAY,
             )
+        if paged:
+            result.update(_transactions(result["bundles"], offset))
         return dict(
             result,
             snapshot=pin,

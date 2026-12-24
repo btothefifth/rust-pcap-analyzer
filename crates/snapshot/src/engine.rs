@@ -540,7 +540,7 @@ fn analyze_capture(
                 Some(s) if !s.chunks.is_empty() => s,
                 _ => continue,
             };
-            let (protocol, data) = if selection.ambiguous() {
+            let (protocol, mut data) = if selection.ambiguous() {
                 (
                     "ambiguous",
                     ApplicationData::Failed(Error::new(
@@ -565,6 +565,10 @@ fn analyze_capture(
             } else {
                 continue;
             };
+            if let (ApplicationData::Modbus(result), Some(frames)) = (&mut data, frames) {
+                let (resumes, continues) = replay::cut_by_caller(frames, flow);
+                result.cut_by_caller(stream, resumes, continues);
+            }
             applications.push(ApplicationAnalysis {
                 flow: flow.id,
                 direction,

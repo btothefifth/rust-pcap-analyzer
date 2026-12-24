@@ -10,7 +10,8 @@ const REASON_WORDS = {
   device_name_ambiguous: 'Several devices have this name or address. Give one of them its own name.',
   context_changed: 'The evidence changed after your preview. Preview it again.',
   context_bytes: 'The evidence is too large for one answer. Choose an earlier time.',
-  time_ms: 'The question took too long. Choose an earlier time.'
+  time_ms: 'The question took too long. Choose an earlier time.',
+  capture_quality_unavailable: 'The capture is too large to check for lost packets, so none are reported here.'
 };
 
 function excludedNotes(excluded) {

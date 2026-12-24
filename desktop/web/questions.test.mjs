@@ -48,13 +48,14 @@ test('an answer shows each write with its label beside it, and what is left out'
 
 test('writes that are counted but not listed are described', async () => {
   const data = structuredClone(sample);
-  data.reasons.push('earlier_writes_not_listed');
+  data.reasons.push('earlier_writes_not_listed', 'capture_quality_unavailable');
   data.coverage.counts.matched = data.evidence.length + 7;
   data.excluded = {units: {}, functions: {90: 2}, reply_without_request: 3, request_time_unknown: 0, outside_label_validity: 4};
   const ui = asking(() => data);
   await ui.press('Show writes');
   for (const note of [/7 earlier writes are counted but not listed/, /might have changed data: function 90 \(2\)/,
-    /whose request was not captured: 3/, /did not have this name: 4/]) assert.match(ui.text(), note);
+    /whose request was not captured: 3/, /did not have this name: 4/,
+    /too large to check for lost packets/]) assert.match(ui.text(), note);
   assert.doesNotMatch(ui.text(), /one unit|unknown time/);
 });
 

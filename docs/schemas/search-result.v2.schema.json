@@ -52,7 +52,8 @@
       "type": "boolean"
     },
     "sessions": {
-      "type": "array",
+      "description": "Null if the request declined the records of single sessions.",
+      "type": ["array", "null"],
       "items": {
         "type": "object",
         "required": [
@@ -97,6 +98,7 @@
       "type": "object",
       "required": [
         "candidates",
+        "parts",
         "evaluated",
         "matched",
         "pending",
@@ -108,6 +110,11 @@
       ],
       "properties": {
         "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parts": {
+          "description": "The candidates that are parts of long sessions.",
           "type": "integer",
           "minimum": 0
         },
@@ -240,8 +247,16 @@
             "pattern": "^[a-f0-9]{64}$"
           },
           "view_sha256": {
-            "type": "string",
+            "description": "Null if the capture exceeds a limit of the view. Then `limit` names it.",
+            "type": [
+              "string",
+              "null"
+            ],
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "limit": {
+            "type": "string",
+            "minLength": 1
           },
           "rows": {
             "type": "array",

@@ -473,6 +473,7 @@ fn check_metadata(t: &Trailer) -> Result<Vec<usize>> {
 }
 
 /// A sealed range index, opened and checked.
+#[derive(Debug)]
 pub struct RangeIndex {
     file: File,
     format: Option<Format>,

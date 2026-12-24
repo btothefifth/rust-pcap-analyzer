@@ -51,7 +51,8 @@
       "type": "boolean"
     },
     "sessions": {
-      "type": "array",
+      "description": "Null if the request declined the records of single sessions.",
+      "type": ["array", "null"],
       "items": {
         "type": "object",
         "required": [
@@ -96,6 +97,7 @@
       "type": "object",
       "required": [
         "candidates",
+        "parts",
         "evaluated",
         "matched",
         "pending",
@@ -107,6 +109,11 @@
       ],
       "properties": {
         "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "parts": {
+          "description": "The candidates that are parts of long sessions.",
           "type": "integer",
           "minimum": 0
         },

@@ -46,6 +46,8 @@ Open **Investigator → Find register activity**. All fields are optional.
   requests, bit reads, mask writes and other functions.
 - **Device** takes a [name](../product/TOPOLOGY.md#name-a-device) or an IP
   address. It matches the Modbus server.
+- **TCP port** limits the search to connections with this port at either end. Give
+  it if a device speaks Modbus on another port than 502.
 - **Address** counts from 0. For requests it matches any request whose range
   includes the address. **Value** is the raw register value. Both also accept
   hexadecimal, such as `0x1f4`.
@@ -54,17 +56,19 @@ Open **Investigator → Find register activity**. All fields are optional.
   messages share a transaction ID, and **Reply unknown** that packets are missing.
 - **Matched by order** marks a reply from a client that sends every request with
   one transaction ID. It is the first reply after its request, and nothing in
-  the connection contradicts that order. The [pairing rules](../streaming/CONTRACT.md#transactions)
+  the connection, or in this part of a long one, contradicts that order. The [pairing rules](../streaming/CONTRACT.md#transactions)
   say what this cannot rule out.
 - **From** and **Until** are UTC times, written as the date and time in the empty
   fields show. The end is not included.
 
 Rows are in time order, 25 per page. **Show evidence** opens the one transaction
-with its packets and checks. Above the rows, the page says how many sessions it
+with its packets and checks. A long connection is decoded in parts, and the page
+counts those. Above the rows, the page says how many sessions or parts it
 searched and what is missing: sessions not decoded, too large or damaged, lost
 packets, absent capture files, or messages that a filter could not test. Choose
 **Decode and search again** to decode waiting sessions. A long run stops at its
-limit and keeps what it has done, so choose it again to continue. **Search as
+limit and keeps what it has done, so choose it again to continue. A large capture
+can hold hours of decoding, so name a device and a time first. **Search as
 sent** shows the request for use with the commands above.
 
 ## Candidates and coverage
@@ -95,18 +99,24 @@ service. Provide a snapshot and optionally these inputs.
   older projections with different analysis keys are stale and failures
   carry a reason. Both modes report a decode that failed earlier as
   `unavailable`, and `complete` tries it again. Counts cover the query before paging. Missing predicate
-  values are counted separately from undecoded regions. A rotated file that
+  values are counted separately from undecoded regions. `counts.parts` says how
+  many candidates are parts of long sessions. A rotated file that
   its chain declares and the workspace lacks appears in `missing_members`
   and keeps every answer over that chain incomplete.
+- `include_sessions` set to false leaves out the coverage records (`sessions` is then
+  null). The counts and reasons stay. A search of thousands of sessions needs it, because
+  a result holds at most 16 MiB, and 8 MiB through the desktop.
 - `limits` defaults to 512 candidates, 4096 output rows, 64 replay jobs,
   134217728 replay bytes and 60000 milliseconds. Its keys are `candidates`,
   `rows`, `replay_jobs`, `replay_bytes` and `time_ms`. A spent allowance
-  yields incomplete coverage and identifies the exhausted dimension.
-  Replay bytes cover newly committed manifests and their files. Time is
+  yields incomplete coverage and identifies the exhausted dimension. If more
+  rows match than `rows` allows, the first ones in the requested order are kept.
+  `replay_bytes` bounds the replay results that one search keeps. Beyond it the
+  search removes the first ones it made. Their rows stay in the index, and
+  opening a row makes its result again. Time is
   checked between candidates and by the replay worker at its checkpoints.
-  A session too large for one replay is `unavailable` with the reason
-  `replay_limit`. The other sessions are still searched. That point is near
-  2,500 single-register transactions in one connection.
+  A session or part too large for one replay is `unavailable` with the reason
+  `replay_limit`. The others are still searched.
 - `page_size` defaults to 100 and is capped at 200. Pass `next_cursor` back
   as `cursor` with the same query. A changed snapshot, projection manifest or
   session coverage requires a restart.
@@ -118,6 +128,32 @@ service. Provide a snapshot and optionally these inputs.
 The cursor binds the available sessions, including changes after eviction.
 Pass the cursor through unchanged.
 
+## Long connections
+
+One replay holds about 2,500 polls of one register. A longer connection is divided
+into [parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls of one
+register, or 50 polls of 125 registers. Each part is one candidate with its own coverage
+record, which names its first and last packet in `part`. A search with `time_ns`
+decodes only the parts that can overlap that time.
+
+- Decoding takes about one second for 100 to 170 polls of 10 registers. See the
+  [measurements](../STATUS.md#large-captures-in-the-investigator).
+- Candidates that look like Modbus come first: port 502 at either end, or a first
+  message that reads as Modbus. A long connection without either is most often a
+  file transfer. It stays `unavailable` with the reason `no_modbus_sign` unless
+  `selector` names its `port` or its session ID.
+- Every message is reported once, but a part cannot see all of the connection. So
+  these things can differ from decoding it whole:
+  - A reply that comes long after its request, with the end of a part between them, is
+    listed without a match, and its request as unanswered. At least 32 packets after
+    the end are taken into account.
+  - Pairs in all parts but the first say that the start of the connection was not
+    seen (`candidate_unverified_boundary`).
+  - Matching by order rests on the messages of one part. A contradiction in another
+    part does not show there.
+  - A message sent again more than 32 packets later can be listed a second time,
+    without a match.
+
 ## Storage and rebuilding
 
 The local SQLite file `investigation/search.v1` is disposable. Each view
@@ -126,9 +162,11 @@ commits the coverage, wire rows, exchanges, interpretations and manifest
 together.
 Cancellation rolls that transaction back. Complete replay artifacts can
 survive and are verified before reuse. The database has a 256 MiB limit.
-It retains up to eight projections and reclaims other views when half
-the space is in use. A full database can return `retry` after clearing
-other views. Rebuilding uses the original replay results.
+It retains up to eight views and 16,384 results in each. The space holds
+about 100,000 polls of 10 registers. A full
+database first gives up other views, then its oldest entries. If the current
+search needs all that is left, it stops with `projection_bytes` in `exhausted`.
+Rebuilding uses the original replay results, or makes them again.
 With the workspace closed, deleting the projection leaves the receipts,
 cases and results intact. Rerun the same selection to rebuild from those
 inputs. A cursor remains valid when the rebuilt manifest and coverage match.

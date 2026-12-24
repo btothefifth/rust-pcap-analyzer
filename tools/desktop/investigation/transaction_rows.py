@@ -3,7 +3,8 @@
 `rows` hold one item for each register or coil whose value a message carries.
 `exchanges` hold one entry for every Modbus request, with or without its
 response, and for every response without a request. Reads of packed bits, mask
-writes, rejected and unanswered requests appear only there.
+writes, rejected and unanswered requests appear only there. `gaps` hold the time
+of bytes that belong to no message.
 """
 
 from collections import defaultdict
@@ -40,6 +41,8 @@ _WRITES = {
     22: ("address_zero_based", None),
     23: ("write_start_zero_based", "write_quantity"),
 }
+# A part shows at least this many packets on either side of its own.
+MARGIN = 32
 _UNANSWERED = {
     "response_not_observed": "unanswered",
     "captured_function_explicitly_suppresses_response": "no_response_expected",
@@ -74,6 +77,26 @@ def _origin(span):
     return span["member"], span["frame"]
 
 
+def _positions(export, packets):
+    """Count packets from the start of the session, also in an export of a part."""
+    part = export.get("part") or dict(first="1", first_frame="1")
+    start = int(part["first"]) - int(part["first_frame"]) + 1
+    return {_origin(p["id"]): (i, p) for i, p in enumerate(packets, start)}
+
+
+def flow_scopes(result):
+    """The scope of each flow. The engine renumbers the sections of connections that follow a
+    missing file, so the section comes from the capture."""
+    sections = {_origin(p["origin"]): p["logical_section"] for p in result["export"]["packets"]}
+    return {
+        flow["id"]: dict(
+            {"tunnel_path": []},
+            **flow["scope"] | dict(section=sections[_origin(flow["packets"][0])]),
+        )
+        for flow in result["replay"]["analysis"]["flows"]
+    }
+
+
 def _messages(bundle, candidate, analysis, packets):
     # #13 emits one MBAP header per ADU, in the candidate's message order.
     # Keep repeated requests separate even when their transaction IDs match.
@@ -86,7 +109,9 @@ def _messages(bundle, candidate, analysis, packets):
             groups[role].append(defaultdict(list))
         groups[role][-1][field["name"]].append(field)
     for role, fields in groups.items():
-        for values, event in zip(fields, candidate[role + "s"], strict=True):
+        # A part leaves some messages to the parts next to it.
+        reported = bundle.get("reported", {}).get(role + "s")
+        for i, (values, event) in enumerate(zip(fields, candidate[role + "s"], strict=True)):
             app = analysis["applications"][int(event["application"])]
             msg = app["data"]["messages"][int(event["message"])]
             _require(app["flow"] == str(bundle["flow"]) and app["protocol"] == "modbus")
@@ -104,6 +129,7 @@ def _messages(bundle, candidate, analysis, packets):
                 server=packet["destination" if role == "request" else "source"],
                 client=packet["source" if role == "request" else "destination"],
                 reference=values["transaction_id"][0]["reference"],
+                reported=reported is None or str(i) in reported,
             )
 
 
@@ -198,13 +224,23 @@ def _span(fields, names, function):
     return dict(start=_first(fields, start), quantity=_first(fields, quantity) if quantity else 1)
 
 
-def _exchanges(bundle, messages, matched, base):
-    """One entry per request with its response. Other responses stand alone."""
+def _exchanges(bundle, messages, matched, base, end):
+    """One entry per request with its response. Other responses stand alone. `end` is the
+    last packet of the part, if this is one."""
     pair = bundle["pairing"]
     for msg in messages:
         asking = msg["role"] == "request"
         if matched and not asking:
-            continue
+            asked = matched["request"]
+            # The next part reports a request captured soon after its response, and shows both.
+            if (
+                asked["reported"]
+                or end is not None
+                and end < asked["first"] <= msg["first"] + MARGIN
+            ):
+                continue
+            # An earlier part reports the request, but could not see this response.
+            msg, asking = asked, True
         request = msg if asking else None
         response = matched.get("response") if asking else msg
         fields = msg["fields"]
@@ -316,14 +352,33 @@ def _items(bundle, messages, matched, candidate, packets, base):
             )
 
 
+def _region(bundle, region, refs, packets, began):
+    """Bytes that no message accounts for, and the times of the packets around them."""
+    times = [
+        packets[_origin(refs[ref])][1]["metadata"]["timestamp"]["unix_ns"]
+        for ref in refs[region["reference"]]["inputs"]
+        if "frame" in refs[ref]
+    ]
+    offsets = {bundle["observations"][i]["offset"] for i in region["ranges"]}
+    if region["reason"] == "missing_capture_bytes" and "0" in offsets:
+        # No packet bounds this gap on the left. It can start with the connection.
+        times.append(began)
+    start = end = None
+    if times and None not in times:
+        start, end = (str(edge(map(int, times))) for edge in (min, max))
+    return dict(reason=region["reason"], start_ns=start, end_ns=end)
+
+
 def _build(result, entry, services_only):
     analysis = result["replay"]["analysis"]
     candidates = defaultdict(list)
     for candidate in analysis["transaction_candidates"]:
         if candidate["protocol"] in ("modbus", "dnp3"):
             candidates[candidate["flow"]].append(candidate)
-    packets = {_origin(p["id"]): (i, p) for i, p in enumerate(analysis["packets"], 1)}
-    scopes = {flow["id"]: dict({"tunnel_path": []}, **flow["scope"]) for flow in analysis["flows"]}
+    packets = _positions(result["export"], analysis["packets"])
+    part = result["export"].get("part")
+    end = part and int(part["last"])
+    scopes = flow_scopes(result)
     base = dict(
         capture_point=entry["capture_point"],
         epoch=entry["epoch"],
@@ -339,6 +394,9 @@ def _build(result, entry, services_only):
         for app in analysis["applications"]
         if app["protocol"] == "ambiguous"
     }
+    clocks = [p["metadata"]["timestamp"]["unix_ns"] for p in analysis["packets"]]
+    began = min((int(t) for t in clocks if t is not None), default=None)
+    gaps = {}
     remaining = MAX_REPLAY
 
     def charge(item, artifact):
@@ -351,8 +409,10 @@ def _build(result, entry, services_only):
         if bundle["protocol"] != "modbus":
             continue
         _require(bundle["snapshot_sha256"] == base["analysis_key"])
+        references = {r["sha256"]: r for r in bundle["references"]}
         for item in bundle["undecoded"]:
             regions[item["reference"]] = item["reason"]
+            gaps[item["reference"]] = _region(bundle, item, references, packets, began)
         if not bundle["fields"]:
             continue
         flow = str(bundle["flow"])
@@ -365,8 +425,9 @@ def _build(result, entry, services_only):
         if bundle["pairing"]["status"] == "paired":
             matched = {msg["role"]: msg for msg in messages}
             _require(len(messages) == len(matched) == 2)
+        messages = [m for m in messages if m["reported"]]
         scoped = dict(base, scope=scopes[flow])
-        for exchange in _exchanges(bundle, messages, matched, scoped):
+        for exchange in _exchanges(bundle, messages, matched, scoped, end):
             server, unit = exchange["server"], exchange["unit_id"]
             units[digest(server), unit] = dict(server=server, unit_id=unit)
             charge(exchange, "exchanges")
@@ -393,6 +454,7 @@ def _build(result, entry, services_only):
         exchanges=sorted(exchanges, key=order),
         maps=maps,
         undecoded=list(regions.values()),
+        gaps=list(gaps.values()),
     )
 
 

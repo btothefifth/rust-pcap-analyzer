@@ -66,6 +66,7 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         and manifest["snapshot_sha256"] == pin
         and link["snapshot"] == claim["query"]["snapshot"] == snapshot_id
         and manifest["sessions"] == [link["session"]]
+        and drilldown.owned(manifest) == link.get("part")
         and digest(link) == claim["result_sha256"]
         and digest(claim["query"]) == claim["query_sha256"],
         "manifest.json",

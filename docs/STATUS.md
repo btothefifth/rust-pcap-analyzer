@@ -149,8 +149,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   of Zeek's two captures with lost segments. Neither tool was run.
   [Baselines](product/BASELINES.md) compare two times at one capture point for
   new clients, new functions, write bursts and values out of range, across
-  separate files or a rotation. They name uncovered time and connections that
-  were not read, such as those of more than about 2,000 small reads.
+  separate files or a rotation. They name uncovered time and connections, or
+  parts of long connections, that were not read.
   [Sensor comparison](product/SENSORS.md) matches packets, segments, Modbus
   messages and sessions of up to eight capture points. It names the sensor
   without a match and what limits that answer. Measured on synthetic captures up
@@ -440,20 +440,49 @@ publication. At a hypothetical 1 Gbit/s peak with twofold headroom the
 planning estimate is nine cores. Each chain advances serially, so this
 arithmetic assumes independent chains and needs a parallel measurement.
 
+## Large captures in the Investigator
+
+One import takes 1 GiB of captures and 65,536 connections. These runs drove the
+desktop server over HTTP with release binaries on the host above. The captures are
+synthetic: Modbus connections that poll 10 registers, and other TCP traffic for
+60% of the bytes. They measure one machine and no real traffic.
+
+| Capture | Import | First quality view and topology | One device, decoded for the first time |
+|---|---:|---|---|
+| 128 MiB, 703,000 packets | 2.0 s | 8.6 s together | 10,702 polls in 32 parts, about 65 s |
+| 512 MiB, 2.8 million packets, 152 devices | 7.6 s | 30.2 s together | 21,404 polls in 63 parts, about 160 s |
+| 1,000 MiB, 5.5 million packets, 10,679 connections, one file | 15 s | topology 1.3 s, quality refused | 16 of 123 parts each minute |
+| The same in 8 rotated files | 51 s | topology 1.8 s, quality refused | 19 to 20 of 123 parts each minute |
+
+- A device that is already decoded is searched in 1.3 to 2.3 s. Opening one of its
+  transactions in the 1,000 MiB capture took 4 s.
+- Decoding is the slow step, at 170 polls per second in the small capture and 90 to 115
+  in the large one. Decoding every poll of the 1,000 MiB capture would take hours. One
+  device and a period of time does not.
+- One search considers at most 4,096 connections or parts. The 1,000 MiB capture has
+  15,557. A search without a device stops there after 17 s and says so.
+- The server used up to 662 MB of memory.
+- The quality view, the timeline and an evidence export with `quality` take at most
+  4,096 connections.
+
 ## Not done
 
-- Replaying one Modbus connection holds about 2,500 single-register
-  transactions. Evidence costs roughly 26 KB per transaction and 2.7 KB per
-  extra register, and one result is limited to 64 MiB. A larger connection is
-  reported as `replay_limit` and contributes no rows. Building evidence only
-  for the transactions a query selects would remove the limit.
-- The Investigator imports at most 16 MiB of captures and 64 files per
-  rotation. `pcap-index`, `pcap-search` and the packet inspector take far
-  larger files, but transaction search, timelines, baselines and cases work
-  only inside the Investigator.
+- Decoding a long connection in [parts](search/TRANSACTIONS.md#long-connections)
+  runs one part at a time. More than half of that time goes to copying out the packets
+  and building the evidence, which could run in parallel.
+- One replay holds about 2,500 single-register polls. Transaction search, questions
+  and baselines divide a longer connection into parts. The process timeline, the
+  replay half of the quality view, the Modbus check of the topology and evidence
+  exports do not. They report `replay_limit` or leave its transactions out.
+- A response that comes after everything its part shows stays unmatched, and its request
+  counts as unanswered. The next part can show the same request with its response.
+- Live recordings, shared workspaces and one exported part or session still take
+  16 MiB each in the Investigator.
 - A Modbus client that sends every request with one transaction identifier is
   paired by order only on a connection without lost bytes. One lost segment
-  leaves all its transactions in that decode unpaired (`identifier_reuse`).
+  leaves all its transactions in that decode unpaired (`identifier_reuse`). If they are
+  more than about 130, one [part](search/TRANSACTIONS.md#long-connections) or connection
+  cannot be decoded at all. A search then reports it as `unavailable` with `replay_limit`.
 - DNP3 has 16 application sequence numbers, so a connection with more than 16
   exchanges between two stations repeats them. Exchanges that share a number
   stay `identifier_reuse`. Pairing by order covers Modbus only.
@@ -487,6 +516,20 @@ arithmetic assumes independent chains and needs a parallel measurement.
   SYN that would displace assigned frames. Operator workloads remain open.
 - BGP output describes what a source recorded. It does not establish router
   state, route installation or reachability. See [LIMITATIONS](LIMITATIONS.md).
+
+## Needs the owner
+
+These parts of the original specifications need data, machines or a decision that
+this repository does not have. The code they concern is in place and was tested on
+synthetic or public data only.
+
+| Subject | What is missing |
+|---|---|
+| [Going live](#local-sealed-file-indexing-and-session-replay) | Feed rate, rotation size, the accepted delay until traffic is searchable, and one run through the real writer. |
+| [Arkime](product/ARKIME.md) in use | Which dashboard queries must give the same answer, the accepted cost, and a run on the real feed. |
+| [Zeek](product/ZEEK.md) in use | Which logs, packages and detections are used today. |
+| [Baselines](product/BASELINES.md) | Approved representative data, to see how many alerts a person would have to review. |
+| [Deployment](product/DEPLOYMENT.md) | Windows, macOS and a cloud endpoint to test on. |
 
 ## Local session replay measurements
 

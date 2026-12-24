@@ -1,0 +1,368 @@
+"""A connection that is too long for one replay is decoded in parts with the same results."""
+
+import random
+import struct
+import unittest
+from collections import Counter
+from unittest.mock import patch
+
+from scripts.fixture_builder import modbus_adu
+from tools.desktop.investigation import drilldown, parts, semantic_search
+from tools.desktop.investigation.common import Problem, canonical, read
+from tools.schemas import Validator
+from tools.tests import ROOT
+from tools.tests.captures import SECOND, START, Plant, Site
+
+# What a part cannot change. Its analysis has its own key, bundles and references.
+SAME = """session member frame first_frame ordinal operation space address starting_address value
+    transaction_id source_function client server unit_id outcome exception_code read write scope
+    pairing_status request_time_ns response_time_ns request_clock response_clock""".split()
+
+
+def small(packets=40):
+    """Divide every connection with more packets than this."""
+    size = ("--part-packets", str(packets), "--part-payload-bytes", "100000")
+    return patch.multiple(
+        parts, SIZE=size, fits=lambda row: sum(map(int, row["packets"].values())) <= packets
+    )
+
+
+def content(result):
+    return [canonical({k: row[k] for k in SAME if k in row}) for row in result["rows"]]
+
+
+def plant(polls=60, port=502):
+    """Every second one poll, of one client."""
+    built = Plant().connect("a", service=port)
+    for n in range(polls):
+        built.at(1 + n).read("a", 100, 1000 + n)
+    return built.close("a")
+
+
+def mixed(seed):
+    """Reads and writes, some rejected, some unanswered, some with a repeated identifier."""
+    rng = random.Random(seed)
+    built = Plant().connect("a").connect("b")
+    for n in range(rng.randrange(60, 120)):
+        built.at(1 + n)
+        name = rng.choice("aab")
+        tid = rng.choice((None, None, None, 7))
+        words = [rng.randrange(65536) for _ in range(rng.randrange(1, 5))]
+        kind = rng.randrange(6)
+        if kind < 2:
+            built.read(name, rng.randrange(200), *words, tid=tid, unit=rng.randrange(1, 3))
+        elif kind == 2:
+            built.write(name, rng.randrange(200), *words, tid=tid)
+        elif kind == 3:
+            built.exchange(name, "0300640001", "8302", tid=tid)
+        elif kind == 4:
+            built.exchange(name, "0600640001", None, tid=tid)
+        else:
+            built.exchange(name, "0f0013000a02cd01", "0f0013000a", tid=tid)
+    return built.close("a").close("b")
+
+
+def overlapping(seed):
+    """A client that does not wait and repeats its identifiers. Some answers come long
+    after their request, and some twice."""
+    rng = random.Random(seed)
+    built = Plant().connect("a")
+    owed = []
+    for n in range(150):
+        built.at(1 + n)
+        tid = n % rng.choice((16, 40))
+        built.send("a", 0, modbus_adu(struct.pack(">BHH", 3, n, 1), tid))
+        reply = modbus_adu(struct.pack(">BBH", 3, 2, 1000 + n), tid)
+        owed.append((n + rng.choice((0, 0, 0, 1, 2, 30)), reply))
+        if rng.randrange(20) == 0:
+            owed.append((n, reply))
+        for due in sorted(item for item in owed if item[0] <= n):
+            built.send("a", 1, due[1])
+            owed.remove(due)
+    return built.close("a")
+
+
+def pages(site, **options):
+    found = site.search(page_size=200, **options)
+    rows = found["rows"]
+    while found["next_cursor"]:
+        found = site.search(page_size=200, cursor=found["next_cursor"], **options)
+        rows += found["rows"]
+    return rows
+
+
+class Parts(unittest.TestCase):
+    def test_every_message_appears_once_whatever_the_parts_make_of_it(self):
+        for seed in range(4):
+            captures = {("x.pcap", "local"): overlapping(seed)}
+            whole, split = Site(self, captures), Site(self, captures)
+            for size in (33, 47, 64):
+                with self.subTest(seed=seed, size=size), small(size):
+                    items, found = (
+                        Counter((row["frame"], row["value"]) for row in rows)
+                        for rows in map(pages, (whole, split))
+                    )
+                    self.assertEqual(found, items)
+                    # An answer that came too late for the part with its request is in
+                    # the next one, once.
+                    rows = pages(split, relation="exchanges")
+                    answers = Counter(row["response_time_ns"] for row in rows)
+                    del answers[None]
+                    self.assertEqual(set(answers.values()), {1})
+                    asked = {row["request_time_ns"] for row in rows} - {None}
+                    self.assertEqual(len(asked), 150)
+
+    def test_answers_captured_before_their_requests_are_paired_once(self):
+        # A tap that merges both directions can swap a request with its quick answer.
+        built = Plant().connect("a")
+        for n in range(120):
+            asked = modbus_adu(struct.pack(">BHH", 3, 100 + n, 1), n)
+            built.at(1 + n).send("a", 0, asked, lost=True)
+            built.send("a", 1, modbus_adu(struct.pack(">BBH", 3, 2, n), n))
+            built.send("a", 0, asked, repeat=True)
+        captures = {("x.pcap", "local"): built.close("a")}
+        whole, split = Site(self, captures), Site(self, captures)
+        for size in (33, 47, 64):
+            for relation in ("items", "exchanges"):
+                with self.subTest(size=size, relation=relation), small(size):
+                    rows = pages(split, relation=relation)
+                    self.assertEqual({row["outcome"] for row in rows}, {"answered"})
+                    expected = pages(whole, relation=relation)
+                    self.assertEqual(content(dict(rows=rows)), content(dict(rows=expected)))
+
+    def test_parts_give_the_same_rows_as_the_whole_connection(self):
+        for seed in range(6):
+            captures = {("x.pcap", "local"): mixed(seed)}
+            whole = Site(self, captures)
+            split = Site(self, captures)
+            for relation in ("items", "exchanges"):
+                with self.subTest(seed=seed, relation=relation):
+                    expected = whole.search(relation=relation, page_size=200)
+                    with small(20 + 7 * seed):
+                        found = split.search(relation=relation, page_size=200)
+                    self.assertTrue(expected["rows"])
+                    self.assertEqual(content(found), content(expected))
+                    self.assertEqual(found["coverage"], expected["coverage"])
+                    self.assertGreater(len(found["sessions"]), len(expected["sessions"]))
+                    self.assertEqual(
+                        len({row["id"] for row in found["rows"]}), len(expected["rows"])
+                    )
+
+    def test_a_search_of_a_short_time_decodes_only_its_parts(self):
+        site = Site(self, {("x.pcap", "local"): plant()})
+        window = [str(START + 20 * SECOND), str(START + 22 * SECOND)]
+        where = dict(request_time_ns_ge=window[0], request_time_ns_lt=window[1])
+        with small():
+            everything = site.search("available")
+            found = site.search(selector=dict(time_ns=window), where=where)
+            self.assertEqual([row["value"] for row in found["rows"]], [1019, 1020])
+            self.assertEqual(found["coverage"], "complete")
+            self.assertLess(found["counts"]["candidates"], everything["counts"]["candidates"])
+            # A second search continues with the parts that are still missing.
+            rest = site.search("available")
+        self.assertEqual(rest["counts"]["evaluated"], found["counts"]["evaluated"])
+        self.assertEqual(rest["counts"]["candidates"], everything["counts"]["candidates"])
+
+    def test_the_evidence_of_a_part_opens_and_becomes_a_case(self):
+        site = Site(self, {("x.pcap", "local"): plant()})
+        with small():
+            row = site.search(where=dict(value=1055))["rows"][0]
+        opened = site.call(
+            "open-job",
+            dict(snapshot=site.pin, key=row["analysis_key"], bundle_sha256=row["bundle_sha256"]),
+        )
+        link = opened["link"]
+        self.assertEqual(link["session"], row["session"])
+        self.assertGreater(int(link["part"]["first"]), 1)
+        self.assertTrue(int(link["part"]["first"]) <= int(row["first_frame"]))
+        self.assertTrue(int(row["first_frame"]) <= int(link["part"]["last"]))
+        checked = site.call(
+            "evidence",
+            dict(
+                snapshot=site.pin,
+                link=link,
+                analysis_key=row["analysis_key"],
+                bundle_sha256=row["bundle_sha256"],
+                references=[row["value_reference"]],
+            ),
+        )
+        self.assertEqual(checked["link"], link)
+        shown = site.call("open", dict(snapshot=site.pin, link=link))
+        bundle = next(
+            b
+            for b in shown["bundles"]
+            if any(f["value"] == 1055 for f in b["fields"] if f["name"] == "register_u16")
+        )
+        case = site.call(
+            "case-export",
+            dict(
+                snapshot=site.pin,
+                include_raw_bytes=True,
+                selections=[
+                    dict(
+                        link=link,
+                        bundle_sha256=bundle["bundle_sha256"],
+                        analysis_key=row["analysis_key"],
+                    )
+                ],
+            ),
+        )
+        proof = site.call(
+            "case-verify", dict(pin=case["pin"], manifest_sha256=case["manifest_sha256"])
+        )
+        self.assertEqual(proof["findings"][0]["reproduction"], "reproduced")
+
+    def test_old_results_make_room_and_can_be_opened_again(self):
+        site = Site(self, {("x.pcap", "local"): plant()})
+        results = site.workspace.repo.path / "results"
+        with small():
+            site.search(limits=dict(replay_jobs=1))
+            (first,) = results.iterdir()
+            size = sum(p.stat().st_size for p in first.rglob("*") if p.is_file())
+            found = site.search(page_size=200, limits=dict(replay_bytes=2 * size))
+            self.assertEqual((found["coverage"], found["exhausted"]), ("complete", []))
+            self.assertEqual([row["value"] for row in found["rows"]], list(range(1000, 1060)))
+            kept = {path.name for path in results.iterdir()}
+            self.assertLess(len(kept), found["counts"]["candidates"])
+            gone = next(row for row in found["rows"] if row["analysis_key"] not in kept)
+            # Nothing is decoded again to search, only to open the evidence.
+            self.assertEqual(site.search("available", page_size=200)["rows"], found["rows"])
+            opened = site.call("open-job", dict(snapshot=site.pin, key=gone["analysis_key"]))
+            self.assertEqual(opened["state"], "complete")
+            self.assertIn(gone["bundle_sha256"], [b["bundle_sha256"] for b in opened["bundles"]])
+            # Nor after a refresh, which starts a new snapshot over the same captures.
+            newer = site.call("refresh", dict(register_map=None))["snapshot"]
+            again = site.search("available", snapshot=newer, page_size=200)
+        self.assertEqual(content(again), content(found))
+        # The jobs of evicted results are not left waiting for the next start.
+        states = {
+            site.call("job-status", dict(key=row["analysis_key"]))["state"]
+            for row in found["sessions"]
+        }
+        self.assertEqual(states, {"complete"})
+
+    def test_long_connections_are_divided_together(self):
+        built = plant()
+        for name in "bc":
+            built.at(200).connect(name)
+            for n in range(60):
+                built.at(201 + n).read(name, 100, 2000 + n)
+        site = Site(self, {("x.pcap", "local"): built})
+        divide = drilldown.parts
+        calls = []
+
+        def recorded(call, data, sessions, *options):
+            calls.append(len(sessions))
+            if len(sessions) in broken:
+                raise Problem("source_quarantined", "pcap-session", "restore_dependency")
+            return divide(call, data, sessions, *options)
+
+        with small(), patch.object(drilldown, "parts", recorded):
+            # A failure of all together says nothing about each one.
+            broken = {3}
+            found = site.search(page_size=200)
+            self.assertEqual((found["coverage"], calls), ("complete", [3, 1, 1, 1]))
+            # Every division is known now.
+            self.assertEqual(site.search(page_size=200)["rows"], found["rows"])
+            self.assertEqual(len(calls), 4)
+            for broken, expected in ((set(), [3]), ({1, 3}, [3, 1, 1, 1])):
+                calls.clear()
+                site.workspace.parts.known.clear()
+                again = site.search("available", page_size=200)
+                self.assertEqual(calls, expected)
+                self.assertEqual(again["rows"], [] if broken else found["rows"])
+            self.assertEqual({s["reason"] for s in again["sessions"]}, {"source_quarantined"})
+
+    def test_a_long_transfer_is_only_divided_when_the_search_names_it(self):
+        built = Plant().connect("bulk", service=443)
+        for n in range(60):
+            built.at(1 + n).send("bulk", 1, b"\xee" * 200)
+        site = Site(self, {("x.pcap", "local"): built.close("bulk")})
+        with small():
+            found = site.search()
+            self.assertEqual([s["reason"] for s in found["sessions"]], ["no_modbus_sign"])
+            self.assertEqual(
+                (found["coverage"], found["reasons"]), ("incomplete", ["no_modbus_sign"])
+            )
+            for selector in (dict(port=443), dict(sessions=[found["sessions"][0]["session"]])):
+                named = site.search(selector=selector)
+                self.assertGreater(named["counts"]["evaluated"], 1)
+
+    def test_results_with_parts_match_their_schemas(self):
+        site = Site(self, {("x.pcap", "local"): plant()})
+        with small():
+            found = site.search(include_quality=False)
+        result = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
+        self.assertEqual(result.errors(found), [])
+        self.assertEqual(found["counts"]["parts"], len(found["sessions"]))
+        coverage = Validator(read(ROOT / "docs/schemas/search-coverage.v1.schema.json"))
+        job = Validator(read(ROOT / "docs/schemas/replay-job.v1.schema.json"))
+        expected = 1
+        for record in found["sessions"]:
+            self.assertEqual(coverage.errors(record), [])
+            self.assertEqual(int(record["part"]["first"]), expected)
+            expected = int(record["part"]["last"]) + 1
+            envelope = site.workspace.replays.jobs.envelope(record["analysis_key"], site.pin)
+            self.assertEqual(job.errors(envelope), [])
+            self.assertEqual(envelope["inputs"]["part"], record["part"])
+        evidence = Validator(read(ROOT / "docs/schemas/transaction-evidence.v1.schema.json"))
+        manifest = Validator(read(ROOT / "docs/schemas/session-export-manifest.v1.schema.json"))
+        for path in (site.workspace.repo.path / "results").iterdir():
+            self.assertEqual(manifest.errors(read(path / "export/manifest.json")), [])
+            bundles = read(path / "bundles.json")
+            self.assertTrue(bundles)
+            for bundle in bundles:
+                self.assertEqual(evidence.errors(bundle), [])
+                self.assertEqual(
+                    bundle["reported"].keys(), {"requests", "responses", "unclassified"}
+                )
+
+    def test_a_part_takes_one_session_alone(self):
+        site = Site(self, {("x.pcap", "local"): plant(5)})
+        session = site.search()["sessions"][0]["session"]
+        (name,) = site.workspace.repo.load()["inputs"]
+        link = dict(snapshot=site.pin, session=session, input=name)
+        whole = dict(first="1", last="9")
+        for part, flags in (
+            (whole, dict(with_predecessors=True)),
+            (whole, dict(include_ambiguous=True)),
+            (dict(first="2", last="1"), {}),
+            (dict(first="0", last="1"), {}),
+            (dict(first=1, last=9), {}),
+            (dict(first="1"), {}),
+            ("1-9", {}),
+        ):
+            with self.subTest(part=part, flags=flags), self.assertRaises(Problem):
+                site.call("run-job", dict(snapshot=site.pin, link=dict(link, part=part), **flags))
+        state = site.call("run-job", dict(snapshot=site.pin, link=dict(link, part=whole)))
+        self.assertEqual(state["state"], "complete")
+
+
+class Fits(unittest.TestCase):
+    def test_the_estimate_covers_what_a_replay_writes(self):
+        """A connection just below the limit still replays, whatever its registers."""
+        for count in (1, 10, 125):
+            built = Plant().connect("a")
+            for n in range(60):
+                built.at(1 + n).read("a", 100, *[(n * 77 + k) % 65536 for k in range(count)])
+            site = Site(self, {("x.pcap", "local"): built.close("a")})
+            found = site.search(page_size=1)
+            path = site.workspace.repo.path / "results" / found["sessions"][0]["analysis_key"]
+            _, inputs = site.workspace.repo.open_snapshot(site.workspace.repo.load(), site.pin)
+            (data,) = inputs.values()
+            (row,) = semantic_search.sessions(data).values()
+            packets, payload = (
+                sum(map(int, row[k].values())) for k in ("packets", "payload_bytes")
+            )
+            with self.subTest(registers=count):
+                self.assertLess(
+                    (path / "bundles.json").stat().st_size, parts._BUNDLE * payload + 65536
+                )
+                self.assertLess(
+                    (path / "replay.json").stat().st_size,
+                    parts._REPLAY * payload + parts._PACKET * packets + 65536,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,9 +9,9 @@ from tools.evidence.common import unsigned
 
 from .common import (
     HEX,
-    MAX_BYTES,
     MAX_DOC,
     MAX_MEMBERS,
+    MAX_SOURCE,
     Problem,
     canonical,
     check_cancel,
@@ -179,8 +179,9 @@ def _bytes(data, run, name, expected=None):
     relative = run + "/" + name
     path = confined(data["directory"], relative)
     with path.open("rb") as stream:
-        raw = stream.read(MAX_DOC + 1)
-    require(len(raw) <= MAX_DOC)
+        # The index of a capture of empty packets is larger than the capture.
+        raw = stream.read(2 * MAX_SOURCE + 1)
+    require(len(raw) <= 2 * MAX_SOURCE)
     sha = hashlib.sha256(raw).hexdigest()
     require(sha == data["dependencies"][relative] and (expected is None or expected == sha))
     return raw, sha
@@ -409,7 +410,7 @@ def _build(data, scan, rows):
         source = {key: unsigned(src[key]) for key in ("bytes", "packets", "records")}
         require(
             source["bytes"] == obj["bytes"]
-            and totals["source_bytes"] + source["bytes"] <= MAX_BYTES
+            and totals["source_bytes"] + source["bytes"] <= MAX_SOURCE
         )
         source["sha256"] = src["sha256"]
         frames = {key: unsigned(receipt["frames"][key]) for key in ("assigned", "unassigned")}
@@ -455,7 +456,7 @@ def _build(data, scan, rows):
 def build(
     data,
     *,
-    source_bytes=MAX_BYTES,
+    source_bytes=MAX_SOURCE,
     bin_ns=1_000_000_000,
     max_bins=4096,
     max_scopes=4096,

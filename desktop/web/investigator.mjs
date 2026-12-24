@@ -91,6 +91,9 @@ function verifyWorkspaceLink(link, snapshot, input, session) {
       !workspaceDigest(input) || !workspaceDigest(session)) throw Error('snapshot_mismatch');
 }
 
+// The errors of a whole session with more packets or evidence than one view holds.
+const TOO_LONG = /^(limit_exceeded|document_bytes|document_structure|native_timeout)\b/;
+
 // During a request, the job, render, snapshot or selected session can change.
 // Refuse stale errors as well as stale successes, including reference checks.
 let workspaceTail = Promise.resolve();
@@ -184,7 +187,8 @@ export async function investigator(main, binding) {
     clearSelection();
   }
 
-  async function openSession(row, pageGuard) {
+  // A session can hold more transactions than one response. `starts` has the first of each page so far.
+  async function openSession(row, pageGuard, starts = []) {
     pageGuard();
     clearSelection();
     const request = subject;
@@ -195,13 +199,15 @@ export async function investigator(main, binding) {
     const link = row.link;
     selected.textContent = 'Opening session…';
     try {
-      const data = await workspaceRequest(binding, 'open', {snapshot, link}, guard);
+      const page = starts.length ? {offset: starts.at(-1)} : {};
+      const data = await workspaceRequest(binding, 'open', {snapshot, link, ...page}, guard);
       guard();
       verifyWorkspaceLink(data.link, snapshot, row.input, row.identity);
       if (data.verification !== 'record_verified') throw Error('Unexpected verification scope');
       if (data.bundles.some(b => b.snapshot_sha256 !== snapshot)) throw Error('snapshot_mismatch');
       selected.replaceChildren(panel('Session evidence', data.verification),
-        el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity}),
+        el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity,
+          ...link.part && {'Packets of this session': `${link.part.first} to ${link.part.last}`}}),
           el('small', {}, 'Selected source records checked. No whole-object audit asserted.')));
       if (data.boundaries?.length) selected.append(el('details', {class: 'ws-section', open: true},
         el('summary', {}, 'Reconstruction boundaries'), jsonPreview(data.boundaries)));
@@ -209,11 +215,22 @@ export async function investigator(main, binding) {
         selected.append(el('p', {class: 'empty'}, 'No supported transaction evidence for this session.'));
         return;
       }
+      const first = starts.at(-1) ?? 0;
+      if (first || data.next_offset) {
+        selected.append(el('div', {class: 'ws-actions'},
+          el('span', {}, `Transactions ${first + 1} to ${first + data.bundles.length} of ${data.transactions.length}`),
+          first ? button('Earlier transactions', () => openSession(row, pageGuard, starts.slice(0, -1))) : null,
+          data.next_offset ? button('Later transactions', () =>
+            openSession(row, pageGuard, [...starts, data.next_offset])) : null));
+      }
       showTransactions(data, link, guard);
     } catch (error) {
       guard();
       clearSelection();
       selected.append(workspaceFailure(error));
+      if (TOO_LONG.test(error.message)) selected.append(el('p', {class: 'empty'},
+        'This session is too long to show at once. Look for its registers under Find register activity, ' +
+        'then open a result to see that part of the session.'));
     }
   }
 
@@ -252,7 +269,7 @@ export async function investigator(main, binding) {
       if (data.key !== analysis_key || bundle?.bundle_sha256 !== bundle_sha256 ||
           bundle.snapshot_sha256 !== analysis_key) throw Error('snapshot_mismatch');
       selected.replaceChildren(panel('Transaction evidence', data.verification),
-        el('div', {class: 'ws-actions'}, button('Open the whole session', () =>
+        el('div', {class: 'ws-actions'}, button(data.link.part ? 'Open this part of the session' : 'Open the whole session', () =>
           openSession({identity: session, input: data.link.input, link: data.link}, current))));
       showTransactions(data, data.link, guard, {analysis_key});
     } catch (error) {

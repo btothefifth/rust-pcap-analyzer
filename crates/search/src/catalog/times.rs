@@ -3,7 +3,7 @@
 use super::*;
 use document::MemberTimes;
 use pcap_evidence_core::{hex, sealed};
-use pcap_evidence_export::retrieval::{Plan, Usage};
+use pcap_evidence_export::retrieval::{each_packet, frame_numbers};
 use pcap_evidence_index::{
     build::{RANGE_INDEX, SESSIONS, SESSION_FRAMES},
     chain::cursor::Status,
@@ -12,7 +12,7 @@ use pcap_evidence_index::{
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read},
 };
 
 fn seal(entry: Entry, bytes: &[u8]) -> Digest {
@@ -54,8 +54,11 @@ impl Catalog<'_> {
             ..Default::default()
         };
         let mut input = BufReader::new(File::open(dir.join(SESSIONS))?);
-        let mut frames = BufReader::new(File::open(dir.join(SESSION_FRAMES))?);
-        let mut owners = BTreeMap::new();
+        let mut frames = File::open(dir.join(SESSION_FRAMES))?;
+        let mut index = None;
+        // One bit for each frame. A frame has one owner.
+        let mut seen = Vec::new();
+        let mut times = BTreeMap::<Digest, (i128, i128)>::new();
         let mut line = String::new();
         let mut left = l.max_projection_bytes;
         loop {
@@ -77,38 +80,40 @@ impl Catalog<'_> {
             }
             let id: Digest =
                 hex::decode_array(&row.string("identity")?).ok_or_else(|| bad("member_frames"))?;
-            frames.seek(SeekFrom::Start(
-                number(&row, "frames.offset")?
-                    .checked_mul(8)
-                    .ok_or_else(|| bad("member_frames"))?,
-            ))?;
-            for _ in 0..number(&row, "frames.count")? {
-                if owners.len() >= caps.max_packets {
-                    return Err(Error::limit("member_timestamps"));
+            let offset = number(&row, "frames.offset")?;
+            let count = number(&row, "frames.count")?;
+            let index = match &mut index {
+                Some(index) => index,
+                none => {
+                    let path = dir.join(RANGE_INDEX);
+                    none.insert(RangeIndex::open(&path, caps.max_metadata_records)?)
                 }
-                let mut buf = [0; 8];
-                frames.read_exact(&mut buf)?;
-                if owners.insert(u64::from_le_bytes(buf), id).is_some() {
-                    return Err(bad("member_frames"));
-                }
-            }
-        }
-        let mut times = BTreeMap::<Digest, (i128, i128)>::new();
-        if !owners.is_empty() {
-            let mut index = RangeIndex::open(&dir.join(RANGE_INDEX), caps.max_metadata_records)?;
-            let plan = Plan::build(
-                &self.objects,
-                entry.member,
-                &mut index,
-                owners.keys().copied(),
-                &caps,
-                &mut Usage::default(),
-            )?;
-            for packet in plan.fetch(&self.objects)? {
+            };
+            seen.resize((index.packets() / 64 + 1) as usize, 0u64);
+            let next = |position: u64, most: usize| {
+                let first = offset
+                    .checked_add(position)
+                    .ok_or_else(|| bad("member_frames"))?;
+                let wanted = (count - position).min(most as u64) as usize;
+                frame_numbers(&mut frames, first, wanted)
+            };
+            let mut shared = false;
+            let mut span: Option<(i128, i128)> = None;
+            each_packet(&self.objects, entry.member, index, &caps, next, |packet| {
+                let frame = packet.entry.frame;
+                let (word, bit) = (&mut seen[(frame / 64) as usize], 1 << (frame % 64));
+                shared |= *word & bit != 0;
+                *word |= bit;
                 if let Some(t) = packet.time.and_then(|t| t.unix_nanos().ok()) {
-                    let a = times.entry(owners[&packet.entry.frame]).or_insert((t, t));
-                    *a = (a.0.min(t), a.1.max(t));
+                    let (first, last) = span.unwrap_or((t, t));
+                    span = Some((first.min(t), last.max(t)));
                 }
+            })?;
+            if shared {
+                return Err(bad("member_frames"));
+            }
+            if let Some(span) = span {
+                times.insert(id, span);
             }
         }
         let mut bytes = Vec::new();

@@ -8,6 +8,7 @@ from . import (
     archive,
     case_writer,
     casefile,
+    job_key,
     predicate,
     quality,
     semantic_search,
@@ -171,7 +172,13 @@ def _rows(workspace, snapshot, inputs, query, limits):
             add("session", key, s, link=token)
             if s["transport"] != "tcp" or not kinds.intersection({"transaction", "coverage"}):
                 continue
-            job, manifest, projection, _ = projected(workspace, snapshot, data, session)
+            try:
+                job, manifest, projection, _ = projected(workspace, snapshot, data, session)
+            except Problem as error:
+                if error.code != "pinned_executable_mismatch":
+                    raise
+                # Its result made room for others, and only the older programs can repeat it.
+                job, projection = job_key.envelope(snapshot, data, session), None
             transactions = projection["rows"] if projection else []
             coverage = predicate.coverage(
                 job,

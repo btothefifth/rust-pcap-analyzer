@@ -104,6 +104,8 @@ pub struct Context {
     pub competing_analyzers: bool,
     /// A packet of the flow has no exact capture time.
     pub untimed: bool,
+    /// The capture holds bytes of the flow only after a packet that acknowledged them.
+    pub acknowledged_early: bool,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.

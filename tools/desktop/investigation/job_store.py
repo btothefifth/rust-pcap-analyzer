@@ -9,7 +9,18 @@ from pathlib import Path
 from ..resources import publish_state
 from ..storage import census
 from . import retention
-from .common import Problem, canonical, checked, digest, document_limit, read, seal, sync
+from .common import (
+    HEX,
+    Problem,
+    canonical,
+    checked,
+    digest,
+    document_limit,
+    read,
+    read_sealed,
+    seal,
+    sync,
+)
 
 SCHEMA = "pcap-evidence.analysis-manifest.v1"
 MANIFEST = "analysis-manifest.json"
@@ -81,7 +92,7 @@ def _manifest(directory, key, details, *, sealed):
     _coverage(boundaries)
     if not sealed:
         export = read(directory / EXPORT)
-        replay = read(directory / "replay.json")
+        replay = read_sealed(directory / "replay.json")
         _require(export["boundaries"] == boundaries == replay["applied_boundaries"])
         _require(replay["manifest_sha256"] == sha)
     return dict(
@@ -214,3 +225,44 @@ class Store:
         sync(self.results)
         shutil.rmtree(trash)
         return dict(outcome="evicted", holders=[])
+
+    def _oldest(self, directory):
+        """The entries without a holder, oldest first."""
+        found = sorted((path.stat().st_mtime_ns, path.name) for path in directory.iterdir())
+        kept = retention.decisions(self.root, [("replay_result", key) for _, key in found])
+        for _, key in found:
+            if not kept["replay_result", key]["holders"]:
+                yield key
+
+    def _repeatable(self, key, executables):
+        """Whether the installed programs are those that made this result."""
+        for path in self.directory(key).glob("*.json"):
+            if HEX.fullmatch(path.stem):
+                return read(path)["inputs"]["executables"].items() <= executables.items()
+        return False
+
+    def reclaim(self, size, entries, executables, keep=()):
+        """Free bytes and files. Take the oldest results that can be made again, then the
+        records of results that are gone. Without its record a result has to be made anew.
+        Take nothing if all of them would not free the bytes, and nothing from `keep`."""
+        old = []
+        for key in self._oldest(self.results):
+            if size <= 0 and entries <= 0:
+                break
+            if key not in keep and self._repeatable(key, executables):
+                tree = census(self.results / key)
+                old.append(key)
+                size -= tree.bytes
+                entries -= tree.entries + 1
+        if size > 0:
+            return
+        for key in old:
+            self.evict(key)
+        if entries <= 0:
+            return
+        for key in self._oldest(self.jobs):
+            if key not in keep and not (self.results / key).exists():
+                entries -= census(self.directory(key)).entries + 1
+                shutil.rmtree(self.directory(key))
+                if entries <= 0:
+                    return

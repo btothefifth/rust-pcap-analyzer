@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.search-coverage.v1",
-  "title": "Transaction search coverage for one candidate session, v1",
+  "title": "Transaction search coverage for one candidate session or part of one, v1",
   "$comment": "The coverage identity is session, epoch, revision and analysis_key. Each distinct undecoded region contributes one reason, including repeated reasons. Matched and unknown_predicate count wire items before pagination.",
   "type": "object",
   "additionalProperties": false,
@@ -15,6 +15,7 @@
     "epoch": {"$ref": "#/$defs/hash"},
     "revision": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
     "analysis_key": {"$ref": "#/$defs/hash"},
+    "part": {"$ref": "#/$defs/part"},
     "receipts": {
       "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true,
       "items": {"$ref": "#/$defs/pin"}
@@ -37,7 +38,7 @@
   "allOf": [
     {
       "if": {"properties": {"status": {"const": "unavailable"}}},
-      "then": {"properties": {"reason": {"enum": ["source_quarantined", "member_missing", "replay_failed", "replay_limit", "budget_exhausted"]}}},
+      "then": {"properties": {"reason": {"enum": ["source_quarantined", "member_missing", "replay_failed", "replay_limit", "no_modbus_sign", "budget_exhausted"]}}},
       "else": {"properties": {"reason": {"const": null}}}
     },
     {
@@ -55,6 +56,15 @@
   "$defs": {
     "count": {"type": "integer", "minimum": 0},
     "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first","last"],
+      "properties": {
+        "first": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+        "last": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}
+      }
+    },
     "pin": {
       "type": "object",
       "additionalProperties": false,

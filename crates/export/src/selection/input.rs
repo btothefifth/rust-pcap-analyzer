@@ -4,11 +4,17 @@ use super::*;
 use pcap_evidence_core::{publish, sha256};
 use pcap_evidence_index::{
     build::{FORMAT_REVISION, RANGE_INDEX, RECEIPT},
-    chain::{cursor::Status, Committed, BINDING, CHECKPOINT},
+    chain::{
+        cursor::Status,
+        declaration::{Declaration, Member as Declared},
+        Committed, Pinned, BINDING, CHECKPOINT,
+    },
     config::IndexEncoder,
-    range::RangeIndex,
 };
 use std::io::Read;
+
+/// How many verified indexes of a chain stay open for their first use.
+const MAX_OPEN: usize = 64;
 
 fn digest(path: &Path) -> Result<(u64, [u8; 32])> {
     let mut file = File::open(path)?;
@@ -45,9 +51,13 @@ fn receipt(text: &str) -> Result<Receipt<'_>> {
 }
 
 impl Member {
-    /// Reopen the precise sealed index the committed receipt named. The whole
-    /// source digest alone cannot identify a range index's per-record hashes.
+    /// The precise sealed index the committed receipt named. The whole source
+    /// digest alone cannot identify a range index's per-record hashes. The first
+    /// call can take the open file already verified. Any other verifies it again.
     pub fn range_index(&self, limits: &Limits) -> Result<RangeIndex> {
+        if let Some(index) = self.range.take() {
+            return Ok(index);
+        }
         let path = self.directory.join(RANGE_INDEX);
         let (index, actual) = RangeIndex::open_hashed(&path, limits.max_metadata_records)?;
         if index.object() != &self.object
@@ -97,12 +107,46 @@ impl Input {
             Some(index.source_sha256()),
             artifacts,
         );
+        input.member.range = Some(index).into();
         Ok((input, point))
     }
 
-    pub(super) fn chained(
+    /// Every member of a pinned generation, in order.
+    pub(super) fn chain(
+        view: &Pinned<'_>,
+        declaration: &Declaration,
+        budget: &mut Budget<'_>,
+    ) -> Result<Vec<Self>> {
+        let limits = budget.limits;
+        let mut inputs = Vec::new();
+        let mut base = 0u64;
+        for n in 1..=view.members() {
+            let declared = declaration
+                .members
+                .get(n as usize - 1)
+                .ok_or_else(|| bad("export_member"))?;
+            let input = Self::chained(
+                view.resolve_with_ranges(n, limits.max_metadata_records)?,
+                declared,
+                base,
+                limits,
+            )?;
+            base = base
+                .checked_add(input.count)
+                .ok_or_else(|| bad("export_frame_base"))?;
+            budget.charge(input.pin.encoded_len_bounded(limits.max_document_bytes)?)?;
+            budget.charge(input.member.logical.len() * 12)?;
+            if inputs.len() >= MAX_OPEN {
+                input.member.range.take();
+            }
+            inputs.push(input);
+        }
+        Ok(inputs)
+    }
+
+    fn chained(
         (committed, index): (Committed, Option<RangeIndex>),
-        declared: &pcap_evidence_index::chain::declaration::Member,
+        declared: &Declared,
         base: u64,
         limits: &Limits,
     ) -> Result<Self> {
@@ -145,7 +189,8 @@ impl Input {
                 if binding.raw("context.boundary")? == "\"time_reversal\"" {
                     input.boundary = Some("time_reversal");
                 }
-                Some(index.source_sha256())
+                input.member.range = Some(index).into();
+                Some(input.member.source_sha256)
             }
         };
         if base.checked_add(input.count) != Some(decimal(&binding, "through_frame")?) {
@@ -163,6 +208,7 @@ impl Input {
                 object,
                 source_sha256: [0; 32],
                 range_sha256: [0; 32],
+                range: None.into(),
                 frames: BTreeMap::new(),
                 logical: BTreeMap::new(),
                 fragments: BTreeMap::new(),

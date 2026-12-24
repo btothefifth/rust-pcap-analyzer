@@ -127,6 +127,9 @@ pub struct FlowResult {
     pub uncertain_payload: Option<PacketId>,
     /// Previously assigned segments excluded when a later SYN established the sequence range.
     pub outside_syn_span: Vec<PacketId>,
+    /// The capture holds bytes only after a packet that acknowledged them. So its order is
+    /// not the one in which the packets were sent, like after a clock that ran backwards.
+    pub acknowledged_early: bool,
 }
 impl FlowResult {
     /// True when any direction has a gap, a conflict, a reconstruction error or an
@@ -182,6 +185,33 @@ enum Owner {
 
 fn within_syn_span(sequence: u32, first: u32, max_span: i64) -> bool {
     sequence_delta(sequence, first).is_ok_and(|delta| (0..=max_span).contains(&delta))
+}
+
+/// Whether a segment holds bytes that no segment before it does, but which an earlier
+/// one of the other side acknowledged.
+fn acknowledged_early(inputs: &[Input]) -> bool {
+    let later = |a: u32, b: u32| if a.wrapping_sub(b) as i32 > 0 { a } else { b };
+    let mut ends = [None; 2];
+    let mut acknowledged = [None; 2];
+    for input in inputs {
+        let (direction, segment) = (input.direction, &input.segment);
+        let start = segment.data_sequence();
+        let end = start.wrapping_add(segment.payload.len() as u32);
+        let new = ends[direction].map_or(start, |seen| later(start, seen));
+        let known = acknowledged[direction].map_or(new, |to| later(to, new));
+        if later(end, new) != new && known != new {
+            return true;
+        }
+        if start != end {
+            ends[direction] = Some(ends[direction].map_or(end, |seen| later(end, seen)));
+        }
+        if segment.ack() {
+            let to = segment.acknowledgement;
+            let other = &mut acknowledged[1 - direction];
+            *other = Some(other.map_or(to, |seen| later(to, seen)));
+        }
+    }
+    false
 }
 
 /// How far `sequence` lies past `origin`, or zero when it lies before it.
@@ -855,6 +885,7 @@ impl TcpTracker {
             let mut reconstruction_errors = Vec::new();
             let mut invalid = [false, false];
             let mut packets = Vec::new();
+            let acknowledged_early = acknowledged_early(&flow.inputs);
             for input in flow.inputs {
                 packets.extend(input.packets);
                 if !input.segment.payload.is_empty() {
@@ -929,6 +960,7 @@ impl TcpTracker {
                 reconstruction_errors,
                 anomalies: flow.state.anomalies,
                 uncertain_payload: flow.uncertain_payload,
+                acknowledged_early,
             });
         }
         Ok(output)

@@ -87,18 +87,19 @@ def link(workspace, pin, key, data, row, *, target="session", identifier=None, m
     return dict(body, id=digest(body))
 
 
-def projected(workspace, snapshot, data, session):
+def projected(workspace, snapshot, data, session, manifest=None):
+    """The rows of a connection that was decoded whole. `manifest` is the digest of its result
+    as a link names it, in case the workspace no longer has a record of it."""
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     job = job_key.envelope(snapshot, data, session)
     service = replay.Replay(workspace, read_only=True)
-    try:
-        manifest, result = service.read_verified(job)
-    except Problem as error:
-        if error.code == "cache_entry_missing":
-            return job, None, None, None
-        raise
-    return job, digest(manifest), transaction_rows.build(result, data), result["bundles"]
+    manifest = service.jobs.expected(job["key"]) or manifest
+    if manifest is None:
+        return job, None, None, None
+    # It may have made room for others since.
+    result = service.reopen(job, manifest)
+    return job, manifest, transaction_rows.build(result, data), result["bundles"]
 
 
 @contextmanager
@@ -142,8 +143,8 @@ def resolve(workspace, snapshot, inputs, request):
     if target == "session":
         with exported(workspace, snapshot, data, session) as (export, out):
             return dict(base, export=export, manifest_sha256=file_hash(out / "manifest.json"))
-    job, actual, projection, bundles = projected(workspace, snapshot, data, session)
-    if actual is None or actual != manifest:
+    job, actual, projection, bundles = projected(workspace, snapshot, data, session, manifest)
+    if actual != manifest:
         raise Problem("analysis_manifest_mismatch", "evidence_link", "restore_dependency")
     if target == "transaction":
         found = [r for r in projection["rows"] if r["id"] == uid]

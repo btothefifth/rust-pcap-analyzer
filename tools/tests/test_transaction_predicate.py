@@ -279,6 +279,7 @@ class Coverage(unittest.TestCase):
             dict(
                 counts=dict(
                     candidates=5,
+                    parts=0,
                     evaluated=2,
                     matched=1,
                     pending=3,
@@ -321,7 +322,7 @@ class Coverage(unittest.TestCase):
         )
         self.assertEqual(result["counts"]["matched"], 4)
         self.assertEqual(result["counts"]["unknown_predicate"], 2)
-        self.assertEqual(result["counts"]["candidates"], 3)
+        self.assertEqual((result["counts"]["candidates"], result["counts"]["parts"]), (3, 0))
         self.assertEqual(result["counts"]["evaluated_with_undecoded_regions"], 1)
         with self.assertRaisesRegex(Problem, "invalid_projection"):
             predicate.summary([first, first])

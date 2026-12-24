@@ -47,7 +47,9 @@ command refuses a selection that cannot supply its complete dependencies.
 Use an explicit snapshot. Each request runs or reuses verified default
 jobs for up to 64 TCP sessions, selected by optional `selector.input`.
 Replay admission allows 60 seconds and 128 MiB of combined result files
-and manifests. A failed replay stops the request. Other selectors narrow
+and manifests. A failed replay stops the request, and so does a session too long
+for one replay. Look for its registers with a
+[search](../search/TRANSACTIONS.md#long-connections) instead. Other selectors narrow
 observations after replay. They include scope, server, unit ID, space,
 address and a half-open `time_ns` range of decimal strings. Use
 `filters.functions` and `filters.kinds` to refine the visible rows.

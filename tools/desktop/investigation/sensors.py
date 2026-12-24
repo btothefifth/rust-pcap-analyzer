@@ -265,7 +265,12 @@ def _cited(result, page, link, group, bundle):
         any(
             member["session"] == link["session"]
             and member["capture_point"] in points
-            and (not messages or (member["flow"], member["transaction"]) == exchange)
+            # A part numbers its flows and transactions for itself.
+            and (
+                not messages
+                or "part" not in link
+                and (member["flow"], member["transaction"]) == exchange
+            )
             for row in page["groups"]
             if row["id"] == checked(group)
             for member in row["members"]

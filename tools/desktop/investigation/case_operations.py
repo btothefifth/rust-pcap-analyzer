@@ -216,12 +216,13 @@ def operate(workspace, op, request, current=None):
             if "analysis_key" in item:
                 key = checked(item.pop("analysis_key"))
                 engine = replay.Replay(workspace)
-                job = engine.jobs.envelope(key, request["snapshot"])
+                job = engine.envelope(dict(key=key, snapshot=request["snapshot"]))
                 _, data = engine.selection(job)
                 link = item["link"]
                 if (
                     data != current[1].get(link["input"])
                     or job["inputs"]["session"] != link["session"]
+                    or job["inputs"].get("part") != link.get("part")
                     or job["inputs"]["with_predecessors"]
                     or job["inputs"]["include_ambiguous"]
                 ):

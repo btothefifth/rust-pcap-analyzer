@@ -78,6 +78,12 @@ local capture, record, frame, packet range and bytes. A derivation binds
 the ordered inputs, parameters, producer, profile and output digest.
 The selection digest also binds the snapshot and omission mode.
 
+An export of one [part of a session](../export/CONTRACT.md#parts-of-a-long-session)
+shows some packets of its neighbors. Its bundles have the member `reported`, which
+lists the requests, responses and unclassified messages of the candidate that belong
+to this part, as positions counted from 0. Counting only those over all parts gives
+every message once.
+
 ## What each check establishes
 
 The request can name `references` by digest, supply typed `claims`, or

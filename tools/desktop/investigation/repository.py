@@ -3,18 +3,22 @@
 import hashlib
 import os
 import shutil
+from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
-from ..storage import StorageDenied, census
+from ..storage import census
 from . import snapshots
 from .common import (
     MAX_BYTES,
     MAX_DATASETS,
     MAX_DOC,
     MAX_MEMBERS,
+    MAX_SOURCE,
+    MIB,
     Problem,
     check_cancel,
     checked,
@@ -48,6 +52,16 @@ class Repository:
         self.path = Path(root) / "investigation"
         self.pointer = self.path / "current"
         self.before_publish = lambda: None
+        self._opened = None
+
+    @contextmanager
+    def held(self):
+        """Check the files of a snapshot once in one operation, however often it is opened."""
+        previous, self._opened = self._opened, {}
+        try:
+            yield
+        finally:
+            self._opened = previous
 
     def prepare(self):
         for name in ("manifests", "datasets", "snapshots", "work"):
@@ -100,6 +114,14 @@ class Repository:
             raise Problem("snapshot_discarded", key, "choose_snapshot", revision=revision)
         if key not in manifest["snapshots"]:
             raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
+        if self._opened is None:
+            return self._open(manifest, key)
+        if key not in self._opened:
+            self._opened[key] = self._open(manifest, key)
+        snapshot, datasets = self._opened[key]
+        return snapshot, datasets.copy()
+
+    def _open(self, manifest, key):
         snapshot = self.record("snapshots", key)
         datasets = {}
         missing = []
@@ -176,15 +198,15 @@ def file_hash(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inspect_file(path, flag, destination=None):
+def inspect_file(path, flag, destination=None, *, maximum=MAX_SOURCE):
     sha = hashlib.sha256()
     length = 0
     with path.open("rb") as src:
         while chunk := src.read(65536):
             check_cancel(flag)
             length += len(chunk)
-            if length > MAX_BYTES:
-                raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)
+            if length > maximum:
+                raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
             sha.update(chunk)
             if destination:
                 destination.write(chunk)
@@ -213,7 +235,20 @@ def _live_receipt(directory, flag):
         raise Problem("invalid_live_recording", "recording", "check_recording") from exc
 
 
-def collect(root, request, flag):
+def size(root, request, maximum):
+    """The size of the files to import. `collect` checks everything else about them."""
+    path = confined(root, request.get("path"))
+    files = [path / "capture.pcapng" if path.is_dir() else path]
+    if path.suffix.lower() == ".json" and path.is_file():
+        members = read(path, 1 << 20)["members"]
+        files = [path.parent / f"{n}.pcap" for n in range(1, len(members) + 1)]
+    total = sum(p.stat().st_size for p in files if p.is_file())
+    if total > maximum:
+        raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
+    return total
+
+
+def collect(root, request, flag, maximum=MAX_SOURCE):
     name = request.get("path")
     path = confined(root, name)
     recording = path.is_dir()
@@ -262,13 +297,13 @@ def collect(root, request, flag):
                     "chain_member_missing", "member", "supply_member", member=n, chain=key
                 )
             if receipt is None:
-                length, sha = inspect_file(src, flag)
+                length, sha = inspect_file(src, flag, maximum=maximum)
             else:
                 # Staging hashes the bytes as it copies them and compares both fields.
                 length, sha = int(receipt["source_bytes"]), receipt["source_sha256"]
             total += length
-            if total > MAX_BYTES:
-                raise Problem("import_bytes", "source", "reduce_input", limit=MAX_BYTES)
+            if total > maximum:
+                raise Problem("import_bytes", "source", "reduce_input", limit=maximum)
             files[n] = src
         objects.append(
             dict(
@@ -282,8 +317,9 @@ def collect(root, request, flag):
     return key, declaration, objects, files, receipt
 
 
-def ingest(repo, manifest, root, request, native):
-    key, decl, objects, files, receipt = collect(root, request, native.flag)
+def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
+    key, decl, objects, files, receipt = collect(root, request, native.flag, maximum)
+    total = sum(row["bytes"] for row in objects)
     previous = None
     for other, version in manifest["inputs"].items():
         data = repo.dataset(version)
@@ -336,7 +372,7 @@ def ingest(repo, manifest, root, request, native):
                     raise Problem("source_mismatch", "stored_source", "restore_dependency")
             if receipt is not None and "live" not in previous:
                 # Upgrade a file-only import by sealing a new descriptor for the same bytes.
-                data = {k: v for k, v in previous.items() if k != "directory"}
+                data = {k: v for k, v in previous.items() if k not in ("directory", "indexes")}
                 return _publish(repo, manifest, key, data, receipt, native.flag)
             return dict(input=key, changed=False, revision=manifest["revision"])
         if len(previous["objects"]) > len(objects):
@@ -360,10 +396,14 @@ def ingest(repo, manifest, root, request, native):
                 os.fsync(out.fileno())
         sync(sources)
         if previous:
-            ledger = previous["directory"] / "ledger"
-            if census(ledger).bytes > 2 * MAX_BYTES:
-                raise StorageDenied("prior ledger exceeds the staging allowance")
-            shutil.copytree(ledger, directory / "ledger")
+
+            def copy(source, target):
+                native.check_space()
+                shutil.copyfile(source, target)
+
+            shutil.copytree(
+                previous["directory"] / "ledger", directory / "ledger", copy_function=copy
+            )
             for folder, _, names in os.walk(directory / "ledger", topdown=False):
                 for filename in names:
                     check_cancel(native.flag)
@@ -371,7 +411,9 @@ def ingest(repo, manifest, root, request, native):
                         os.fsync(f.fileno())
                 sync(folder)
         native.check_space()
-        data = index(native, directory, decl, objects, previous, request.get("capture_point"))
+        # Even a slow disk reads 2 MiB a second.
+        call = partial(native, seconds=30 + total // (2 * MIB))
+        data = index(call, directory, decl, objects, previous, request.get("capture_point"))
         # Include the cursor and its history pages as well as each active index.
         # Search projections are disposable and checked separately at query time.
         deps = {

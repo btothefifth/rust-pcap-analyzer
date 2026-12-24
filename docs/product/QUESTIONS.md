@@ -120,7 +120,9 @@ share a transaction ID, the reply is reported as unknown or uncertain.
 
 `partial` is true whenever a session was not decoded, bytes are missing, a
 declared capture file is absent, a condition could not be tested or a limit
-stopped the work. The example answer is partial for two of these reasons. Two
+stopped the work. `capture_quality_unavailable` means that the capture is too large
+for the [quality view](QUALITY.md#inputs-limits-and-evidence), so losses outside the
+decoded sessions are not reported. The example answer is partial for two of these reasons. Two
 sessions have missing or conflicting bytes, and three writes have no known time.
 An answer with no writes means that none were found in the sessions it read.
 

@@ -103,7 +103,7 @@ lists all others.
 - One log may have 64 MiB and 50,000 rows. A larger one is refused.
 - Each session with Modbus is replayed once and kept in the workspace. A
   thousand transactions take about 6 seconds and 50 MB. Raise `--disk-bytes`
-  above its default of 1 GiB for long captures.
+  above its default of 10 GiB for long captures.
 - One connection can hold about 2,500 transactions. A longer one gives
   `limit_exceeded`.
 - A message our own capture lost gives `missing_capture_bytes`. The other

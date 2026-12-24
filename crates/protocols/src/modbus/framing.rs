@@ -76,7 +76,8 @@ pub struct Run<'a> {
     /// No ADU is recognized from `at` on, so the rest of the run is not searched
     /// again each time a chain of headers breaks.
     barren: bool,
-    unread: bool,
+    /// Where the last search began that left bytes unread.
+    unread: Option<usize>,
     parses: usize,
 }
 impl<'a> Run<'a> {
@@ -90,13 +91,17 @@ impl<'a> Run<'a> {
             at: 0,
             aligned: verified,
             barren: false,
-            unread: false,
+            unread: None,
             parses: 0,
         }
     }
     /// Whether the pieces so far leave bytes that may be part of another message:
     /// bytes that were skipped, or a run whose first bytes only look like a header.
     pub fn unread(&self) -> bool {
+        self.unread.is_some()
+    }
+    /// The last place in the run after which [`Run::unread`] became true.
+    pub(crate) fn unread_at(&self) -> Option<usize> {
         self.unread
     }
     /// How many times the PDU grammar ran to recognize an ADU.
@@ -186,7 +191,9 @@ impl<'a> Run<'a> {
         self.aligned = found.is_some();
         // Without a fitting grammar, a header where the run starts can also be data
         // of a message whose own header came before the run.
-        self.unread |= found != Some(self.at) || !self.fits_at(self.at);
+        if found != Some(self.at) || !self.fits_at(self.at) {
+            self.unread = Some(self.at);
+        }
         match found.or_else(|| (self.at..end).find(|at| self.begins(*at))) {
             Some(at) if at > self.at => self.piece(at, Piece::Skipped),
             Some(_) if self.aligned => self.next(),
