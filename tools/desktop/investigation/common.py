@@ -8,6 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
 BINARIES = (
@@ -20,6 +21,9 @@ BINARIES = (
     "pcap-stream",
 )
 MIB = 1 << 20
+# The captures of one import.
+MAX_SOURCE = 1024 * MIB
+# The records taken from them for one export or replay, and one document.
 MAX_BYTES = 16 * MIB
 MAX_DOC = 16 * MIB
 # A replay repeats every packet and wire field of a session as JSON: about
@@ -29,6 +33,9 @@ _LIMITS = {"replay.json": MAX_REPLAY, "bundles.json": MAX_REPLAY}
 # One complete replay result, and the peak while a job builds it.
 MAX_RESULT = 2 * MAX_REPLAY
 RESULT_PEAK = MAX_RESULT + MAX_BYTES
+# The connections of one import, and the lines which describe them.
+MAX_SESSIONS = 65536
+MAX_LINES = 128 * MIB
 MAX_MEMBERS = 64
 MAX_DATASETS = 64
 HEX = re.compile("[a-f0-9]{64}")
@@ -78,15 +85,17 @@ def document_limit(name):
     return _LIMITS.get(name.rpartition("/")[2], MAX_DOC)
 
 
-def parse(raw, limit=MAX_DOC):
+def _budget(limit):
     """The byte limit also bounds the parsed structure. Records average 25 bytes a value."""
-    return decode_json(
-        raw,
-        limit,
+    return dict(
         max_nodes=max(200_000, limit // 16),
         max_items=max(10_000, limit // 16),
         max_text=max(65_536, limit),
     )
+
+
+def parse(raw, limit=MAX_DOC):
+    return decode_json(raw, limit, **_budget(limit))
 
 
 def read(path, limit=None):
@@ -98,6 +107,11 @@ def read(path, limit=None):
     if len(data) > limit:
         raise Problem("document_bytes", path.name, "reduce_input")
     return parse(data, limit)
+
+
+def read_sealed(path):
+    """Read a document whose bytes a manifest pins. `seal` checked its structure."""
+    return json.loads(path.read_bytes())
 
 
 def sync(directory):
@@ -116,9 +130,13 @@ def seal(path, doc):
         raise Problem("document_bytes", path.name, "reduce_input", limit=limit)
     # Never publish a document a later invocation cannot read.
     try:
-        parse(raw, limit)
-    except ValueError as exc:
-        raise Problem("document_structure", path.name, "reduce_input") from exc
+        comparison._tree(doc, **_budget(limit))
+    except ValueError:
+        # Tuples and number keys become lists and strings.
+        try:
+            parse(raw, limit)
+        except ValueError as exc:
+            raise Problem("document_structure", path.name, "reduce_input") from exc
     try:
         with path.open("xb") as stream:
             stream.write(raw)
@@ -145,9 +163,9 @@ class Native:
             role: Path(bin_dir) / (role + (".exe" if os.name == "nt" else "")) for role in BINARIES
         }
 
-    def __call__(self, binary, *args, limit=MAX_DOC):
+    def __call__(self, binary, *args, limit=MAX_DOC, seconds=30, lines=False):
         check_cancel(self.flag)
-        end = time.monotonic() + 30
+        end = time.monotonic() + seconds
         with subprocess.Popen(
             [self.paths[binary], *args],
             stdin=subprocess.DEVNULL,
@@ -184,4 +202,4 @@ class Native:
                 raise Problem("native_failure", binary, "check_installation") from None
         if len(out) > limit:
             raise Problem("document_bytes", binary, "reduce_input", limit=limit)
-        return json.loads(out)
+        return [json.loads(line) for line in out.splitlines()] if lines else json.loads(out)

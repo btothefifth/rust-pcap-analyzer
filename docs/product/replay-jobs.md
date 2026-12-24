@@ -12,7 +12,9 @@ The [replay envelope](../schemas/replay-job.v1.schema.json) records the
 snapshot and the fail-only byte and time limits. These three values are
 outside the result key. The key covers the session and revision, committed
 receipts and gap records, the declaration header and cursor where applicable,
-the export and analysis options, the profile, each engine role's executable
+the packets of the part if the job covers only a
+[part of a long session](../search/TRANSACTIONS.md#long-connections), the export
+and analysis options, the profile, each engine role's executable
 digest, and the maps. The key uses the binary encoding in
 `tools/desktop/investigation/job_key.py`. Reopening by key and snapshot
 checks that an envelope for that snapshot was submitted. The service uses
@@ -105,6 +107,16 @@ even when a newer executable has the same name. If a required executable is
 unavailable, the result carries both issues and returns no damaged bytes.
 These checks assume a locally owned workspace. Replacing both cached data
 and the trusted workspace state is outside their integrity guarantee.
+
+Results are large: about 50 KB for one poll of one register. When an operation
+needs room, the workspace removes the oldest results that the installed programs
+can make again. If it holds too many files, it also removes the records of results
+that are already gone. It keeps every result that a case or a snapshot pin holds,
+and removes nothing if that would not free enough bytes. `open-job` makes a removed
+result again and refuses it with `reproduction_mismatch` if it differs from the
+first one. Links and evidence exports do the same. The rows of a transaction search stay
+in its index. The quality view and the topology read only the results that are there, so
+they show a connection as `not_replayed` or `undecided` until its result is made again.
 
 Eviction checks retention for the whole `replay_result` key. A case or
 snapshot pin records `retained_pinned_by_case` and prevents eviction.

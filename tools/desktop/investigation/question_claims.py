@@ -7,7 +7,7 @@ prose never appear as a checked statement.
 
 from datetime import datetime, timedelta
 
-from . import job_key, transaction_rows
+from . import transaction_rows
 from .common import HEX, Problem, canonical
 
 # The Modbus application protocol names these codes.
@@ -133,8 +133,8 @@ def _item(pin, exchange, projection, bundle):
     )
 
 
-def evidence(workspace, snapshot, inputs, pin, rows, room, checkpoint):
-    """Reopen the committed replays of `rows`, latest first, and keep what fits in `room` bytes."""
+def evidence(workspace, inputs, pin, rows, jobs, room, checkpoint):
+    """Reopen the replays of `rows`, latest first, and keep what fits in `room` bytes."""
     sessions = {}
     for row in rows:
         sessions.setdefault(row["analysis_key"], []).append(row)
@@ -147,7 +147,7 @@ def evidence(workspace, snapshot, inputs, pin, rows, room, checkpoint):
             for d in inputs.values()
             if all(d["entry"][k] == first[k] for k in ("epoch", "capture_point", "revision"))
         ]
-        result = workspace.replays.read_result(job_key.envelope(snapshot, data, first["session"]))
+        result = workspace.replays.reopen(jobs[first["analysis_key"]])
         projection = transaction_rows.build(result, data)
         bundles = {b["bundle_sha256"]: b for b in result["bundles"]}
         for row in selected:

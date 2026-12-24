@@ -148,6 +148,14 @@ function qualityOverview(data) {
       'Diagnostics overlap. Unknown extent has no measured length.'));
 }
 
+// This view and the timeline check every packet header, and stop at a very large capture.
+export function qualityFailure(error) {
+  return [el('p', {class: 'ws-error', role: 'alert'}, error.message),
+    /^quality_limit\b/.test(error.message) ? el('p', {class: 'quality-note'},
+      'This capture has too many connections or packets for this view. ' +
+      'Import a capture that covers a shorter time. You can still search this one.') : null].filter(Boolean);
+}
+
 export function qualityPanel({current, request, openSession}) {
   const root = el('div', {id: 'ws-quality'});
   let adopted = 0;
@@ -237,7 +245,7 @@ export function qualityPanel({current, request, openSession}) {
       } catch (error) {
         guard();
         progress.textContent = '';
-        output.replaceChildren(el('p', {class: 'ws-error', role: 'alert'}, error.message));
+        output.replaceChildren(...qualityFailure(error));
       }
     }
 

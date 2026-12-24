@@ -87,6 +87,9 @@ class Endpoint:
                 raise Problem("invalid_request", "limits", "check_request")
             output = min(bound, limits.get("output_bytes", bound))
             request = dict(request, limits=dict(limits, output_bytes=output))
+        if operation == "open":
+            # A session can hold more than one response may.
+            request = {"offset": 0} | request
         if operation == "case-export":
             # The browser may pin one baseline or sensor citation, never arbitrary paths.
             items = request.get("selections")
@@ -108,11 +111,13 @@ class Endpoint:
             if self.manager.closing:
                 raise Problem("workspace_closing", "workspace", "reopen_workspace")
             if self.service is None:
+                budget = self.manager.disk_budget
                 self.service = Workspace(
                     self.manager.workspace,
                     self.manager.capture_root,
                     self.bin_dir,
-                    max_bytes=min(self.manager.disk_budget, 1 << 30),
+                    # A quarter of a large budget stays free for the packet inspector.
+                    max_bytes=max(min(budget, 1 << 30), budget * 3 // 4),
                     budget=self.manager.budget,
                     session_provider=self.manager.session_provider,
                     shared=self.manager.shared,

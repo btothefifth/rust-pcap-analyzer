@@ -2,6 +2,34 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The [Investigator](docs/product/INVESTIGATOR.md) imports 1 GiB of captures and
+  65,536 connections at a time, instead of 16 MiB. The packets are read once for
+  the quality view, the topology and the timeline together.
+- Transaction search, questions and baselines decode a long Modbus connection in
+  [parts](docs/search/TRANSACTIONS.md#long-connections), and only the parts that can
+  overlap the requested time. A connection of more than about 2,500 polls used to
+  contribute nothing. `pcap-session parts` and `export-session --part` do the same on
+  the command line.
+- The workspace may use 10 GiB by default instead of 1 GiB. When it runs out of
+  room it removes old [replay results](docs/product/replay-jobs.md#checking-and-retaining-a-finding)
+  that no case or snapshot pin holds, and makes them again when they are opened.
+- Sessions of more than about 110 polls open in the desktop, in pages. Before, they
+  failed with `invalid_request`.
+- A search or question that asks for the oldest or latest rows now keeps those when
+  more match than it can hold. Before, it could keep others.
+- Searches accept a TCP port and `include_sessions`, which leaves out the coverage
+  record of every connection. The register search form has a port field.
+- After a missing file in a rotation, searches with a `scope`, answers and the process
+  timeline find the transactions of the later files. Before, they left them out and did
+  not say so.
+- A Modbus response captured before the only request with its identifiers is no longer
+  [paired](docs/streaming/CONTRACT.md) with it when the capture began after the connection.
+  If a packet acknowledges bytes that the capture holds later, the two are paired by their
+  identifiers, and messages that share an identifier are not paired by order.
+- A capture with more than 4,096 connections has no quality view. Searches, answers
+  and the topology say so and go on without it.
+- Create a new Investigator workspace and import the captures again. A workspace
+  made before these changes can no longer decode its connections.
 - Transaction evidence now covers each transaction's own stream ranges and
   nearby losses. Its size grows with the number of transactions, no longer
   with their square, so a connection of about 2,500 polls can be replayed

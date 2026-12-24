@@ -97,6 +97,11 @@ class Jobs:
             raise Problem("job_envelope_invalid", key, "inspect_workspace")
         return job
 
+    def recipe(self, key):
+        """Return the envelope of the last run, whatever snapshot it came from."""
+        with self.lock:
+            return self._read(key, self.state(key)["envelope_sha256"])
+
     def envelope(self, key, snapshot):
         """Return a submitted envelope for this key and originating snapshot."""
         checked(snapshot)
@@ -122,17 +127,29 @@ class Jobs:
         if self.store.read_only:
             raise Problem("read_only", "replay", "use_workspace_owner")
 
-    def submit(self, job):
+    def remember(self, job):
+        """Bind the request to its snapshot, so that its result can be reopened later."""
         self._require_writer()
         self.validate(job)
-        key, sha = checked(job["key"]), digest(job)
+        key = checked(job["key"])
         with self.lock:
             directory = self.store.directory(key)
             if not directory.exists():
                 directory.mkdir()
                 sync(directory.parent)
-            seal(directory / (sha + ".json"), job)
+            seal(directory / (digest(job) + ".json"), job)
             self.event("envelope")
+        return directory
+
+    def expected(self, key):
+        """The digest a result had when it was made. It outlives the result."""
+        path = self.store.directory(key) / "analysis-sha256"
+        return read(path, 1024)["sha256"] if path.is_file() else None
+
+    def submit(self, job):
+        key, sha = checked(job["key"]), digest(job)
+        with self.lock:
+            directory = self.remember(job)
             if (directory / "state.json").exists():
                 current = self.state(key)
                 if key in self.pending or current["state"] in (

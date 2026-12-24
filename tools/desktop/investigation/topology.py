@@ -171,12 +171,16 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
     for key, data in inputs.items():
         if traversal:
             traversal.check()
-        graph.quality[key] = quality.build(workspace, snapshot, data, on_replay=cache_projection)
+        try:
+            view = quality.build(workspace, snapshot, data, on_replay=cache_projection)
+        except Problem as error:
+            view = quality.unavailable(workspace, snapshot, data, error, cache_projection)
+        graph.quality[key] = view
     metadata = dict(
         annotation_revision=snapshot["analysis"]["annotation_revision"],
         annotation_sha256=digest(annotations) if annotations else None,
         projection=topology_graph.identity(),
-        quality={k: digest(v) for k, v in graph.quality.items()},
+        quality={k: None if "limit" in v else digest(v) for k, v in graph.quality.items()},
     )
     # Quality includes every verified replay manifest, even if that replay
     # yields no transaction. Never bypass source or producer checks on a hit.
@@ -184,6 +188,7 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
         [
             graph.pin,
             metadata,
+            [digest(v) for v in graph.quality.values()],
             query.filters,
             {k: data["dependencies"] for k, data in inputs.items()},
         ]

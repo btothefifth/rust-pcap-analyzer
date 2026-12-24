@@ -171,15 +171,14 @@ analyst's note. The run and the earlier revision do not change. A later
 
 - Only Modbus/TCP on port 502 has a known client and server. Connections on other
   ports that look like Modbus are listed in `not_evaluated`.
-- One connection must fit in one replay. A connection of 2,000 reads of one register did,
-  and one of 3,000 did not. With 125 registers per read, 60 reads did and 130 did not. A
-  larger one gives `replay_limit` and uncovers the time it spans. A client that polls
-  every second over one connection gets there within an hour.
+- A long connection is decoded in [parts](../search/TRANSACTIONS.md#long-connections), and
+  only those within the two windows. A part that was not decoded uncovers its own time. An
+  alert links to the part that holds the transaction.
 - A connection that lost bytes keeps its pairs, with the pairing reason
   `candidate_unverified_boundary`. A response whose request was lost has no
   address, so its value is not compared.
-- One run reads at most 128 MiB of new replay results, about 2,600 reads
-  of one register. The rest is listed as `replay_budget`. Run it again to continue.
+- One run decodes for at most two minutes. The rest is listed as `replay_budget`. Run it
+  again to continue, or decode the connections with a search first.
 - A final segment that the capture lost, and that nothing after it reveals, is not detected.
 - Files at one point are compared by time. A wrong capture clock is not detected.
 - `limits` can lower the defaults: 1,024 `feature_keys`, 131,072 `bins` over all keys,

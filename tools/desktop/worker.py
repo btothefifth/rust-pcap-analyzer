@@ -16,7 +16,7 @@ from tools.evidence.index import INSPECTION_DOMAIN, INSPECTION_SCHEMA, ChainRead
 
 from . import compact, providers, quick
 from .resources import ResourceGuard, WorkerStopped, publish_state
-from .storage import MIN_JOB_BUDGET
+from .storage import DISK_BUDGET, MIN_JOB_BUDGET
 from .store import initialize
 
 BATCH_EVENTS = 64
@@ -178,7 +178,7 @@ def run(
     mode,
     engine=None,
     profile="ics-full",
-    disk_budget=10 * 1024**3,
+    disk_budget=DISK_BUDGET,
     timeout_seconds=86400,
     layout="legacy",
 ):
@@ -514,7 +514,7 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=["container", "rust"], default="rust")
     parser.add_argument("--engine", type=Path)
     parser.add_argument("--profile", default="ics-full")
-    parser.add_argument("--disk-budget", type=int, default=10 * 1024**3)
+    parser.add_argument("--disk-budget", type=int, default=DISK_BUDGET)
     parser.add_argument("--timeout-seconds", type=float, default=86400)
     args = parser.parse_args()
     raise SystemExit(

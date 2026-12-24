@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.desktop.investigation import semantic_search as search
-from tools.desktop.investigation.common import Problem, digest, read
+from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site
@@ -42,6 +42,11 @@ class SemanticSearch(unittest.TestCase):
             "search-transactions", dict({"snapshot": self.pin, "mode": mode}, **request)
         )
 
+    def forget(self, key):
+        """A result can be evicted and the projection file deleted at any time."""
+        self.call("evict-job", dict(key=key))
+        self.store.unlink()
+
     def test_scoped_writes_unknown_read_and_byte_witnesses(self):
         r = self.query("complete", where=self.where)
         self.assertEqual(r["coverage"], "incomplete")
@@ -70,18 +75,17 @@ class SemanticSearch(unittest.TestCase):
             len(self.oracle["sessions"]),
         )
 
-    def test_cursor_tracks_evicted_sessions_even_with_identical_counts(self):
+    def test_cursor_tracks_forgotten_sessions_even_with_identical_counts(self):
         options = dict(selector=self.selector)
         full = self.query("complete", **options)
         a, b = [r["analysis_key"] for r in full["sessions"] if r["matched"] == 2]
         for include in (True, False):
-            self.call("evict-job", dict(snapshot=self.pin, key=a))
+            self.forget(a)
             first = self.query(page_size=4, include_quality=include, **options)
             self.query("complete", **options)
-            self.call("evict-job", dict(snapshot=self.pin, key=b))
+            self.forget(b)
             other = self.query(include_quality=include, **options)
             self.assertEqual(first["counts"], other["counts"])
-            self.assertEqual(first["manifest"], other["manifest"])
             with self.assertRaisesRegex(Problem, "cursor_projection_changed"):
                 self.query(cursor=first["next_cursor"], include_quality=include, **options)
             self.query("complete", **options)
@@ -142,6 +146,11 @@ class SemanticSearch(unittest.TestCase):
             self.assertEqual(
                 self.query(selector=self.selector, limits={field: limit - 1})["exhausted"], [field]
             )
+        for order in ("session", "time", "latest"):
+            everything = self.query(selector=self.selector, order=order)["rows"]
+            for limit in range(1, len(everything)):
+                some = self.query(selector=self.selector, order=order, limits=dict(rows=limit))
+                self.assertEqual(some["rows"], everything[:limit])
         for elapsed, expected in [(1_000_000, "complete"), (1_000_001, "incomplete")]:
             ticks = iter([0])
             with patch.object(
@@ -151,6 +160,40 @@ class SemanticSearch(unittest.TestCase):
             ):
                 result = self.query(selector=self.selector, limits={"time_ms": 1})
                 self.assertEqual(result["coverage"], expected)
+
+    def test_a_newer_snapshot_reuses_results_without_new_files(self):
+        found = self.query("complete", selector=self.selector)
+        chosen = dict(selector=dict(sessions=[s["session"] for s in found["sessions"]]))
+        full = self.query("complete", **chosen)
+        jobs = self.ws.repo.path / "replay-jobs"
+        files = sorted(jobs.rglob("*"))
+        newer = self.add("modbus_fc23_split.pcap")
+        for index in ("kept", "lost"):
+            again = self.query("complete", snapshot=newer, **chosen)
+            self.assertEqual(again["rows"], full["rows"], index)
+            self.assertEqual(sorted(jobs.rglob("*")), files, index)
+            self.store.unlink()
+        key = full["rows"][0]["analysis_key"]
+        # The result opens under each snapshot that holds its capture.
+        for pin in (newer, self.pin):
+            opened = self.call("open-job", dict(snapshot=pin, key=key))
+            self.assertEqual((opened["state"], opened["snapshot"]), ("complete", pin))
+        other = self.query("complete", snapshot=newer)["rows"]
+        added = {row["analysis_key"] for row in other} - {
+            row["analysis_key"] for row in self.query("complete")["rows"]
+        }
+        self.assertTrue(added)
+        with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
+            self.call("open-job", dict(snapshot=self.pin, key=added.pop()))
+
+    def test_a_full_index_takes_no_result_that_is_there_already(self):
+        full = self.query("complete", selector=self.selector)
+        self.store.unlink()
+        for mode in ("available", "complete"):
+            with patch.object(search.transaction_store._Batch, "full", return_value=True):
+                result = self.query(mode, selector=self.selector)
+            self.assertEqual((result["exhausted"], result["rows"]), (["projection_bytes"], []))
+        self.assertEqual(self.query(selector=self.selector)["rows"], full["rows"])
 
     def test_builder_and_profile_are_pinned(self):
         selection = dict(selector=self.selector)
@@ -171,7 +214,6 @@ class SemanticSearch(unittest.TestCase):
         rows = search.sessions(data)
         for row in rows.values():
             row["packets_without_timestamp"] = "1"
-            row["application_probe"] = "undecided"
         with patch.object(search, "sessions", return_value=rows):
             result = self.query(selector={"time_ns": ["1", "2"]})
         self.assertEqual(result["counts"]["pending"], 14)
@@ -184,7 +226,7 @@ class SemanticSearch(unittest.TestCase):
         key = hit["analysis_key"]
         path = self.ws.repo.path / "results" / key
         limit = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
-        self.call("evict-job", dict(key=key))
+        self.forget(key)
         selector = dict(sessions=[hit["session"]])
         below = self.query("complete", selector=selector, limits=dict(replay_bytes=limit - 1))
         self.assertEqual(below["exhausted"], ["replay_bytes"])
@@ -264,6 +306,20 @@ class SemanticSearch(unittest.TestCase):
         empty = dict(snapshot=pin, mode="complete", selector=dict(port=1))
         result = ws.call("search-transactions", empty)
         self.assertEqual((result["sessions"], result["coverage"]), ([], "incomplete"))
+        # Connections after the missing file keep the scope they have in the capture.
+        everything = dict(snapshot=pin, mode="complete", relation="exchanges")
+        rows = ws.call("search-transactions", everything)["rows"]
+        (data,) = ws.repo.open_snapshot(ws.repo.load(), pin)[1].values()
+        (scope,) = {
+            canonical(row["scope"]): row["scope"] for row in search.sessions(data).values()
+        }.values()
+        self.assertEqual((len(rows), {row["epoch"] for row in rows}), (2, {data["entry"]["epoch"]}))
+        named = ws.call("search-transactions", dict(everything, where=dict(scope=scope)))
+        self.assertEqual(named["rows"], rows)
+        chart = ws.call("timeline", dict(snapshot=pin, selector=dict(scope=scope)))
+        self.assertEqual(
+            {row["session"] for row in chart["rows"]}, {row["session"] for row in rows}
+        )
 
     def test_a_busy_connection_is_searched_whole_or_reported_as_too_large(self):
         plant = Plant().connect("poll")
@@ -304,4 +360,15 @@ class SemanticSearch(unittest.TestCase):
         ]:
             self.assertEqual(validator.errors(result), [])
         self.assertEqual(search.predicate.summary(result["sessions"])["counts"], result["counts"])
+        small = dict(page_size=1, include_quality=False)
+        full = self.query(**small)
+        size = sum(len(canonical(record)) for record in full["sessions"])
+        with patch.object(search, "MAX_DOC", size - 1):
+            with self.assertRaises(Problem) as error:
+                self.query(**small)
+            short = self.query(**small, include_sessions=False)
+        error = error.exception
+        self.assertEqual((error.code, error.artifact), ("view_limit", "coverage"))
+        self.assertEqual(short, dict(full, sessions=None))
+        self.assertEqual(validator.errors(short), [])
         self.assertEqual(result["rows"][0]["analysis_key"], result["sessions"][0]["analysis_key"])

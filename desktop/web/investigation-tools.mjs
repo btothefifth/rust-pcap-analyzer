@@ -144,11 +144,11 @@ function sensorTime(member) {
 
 // A case needs one exchange of the cited session. Packets name theirs through the bundle.
 async function sensorBundle(send, snapshot, link, member) {
-  const {bundles} = await send('open', {snapshot, link});
+  const opened = await send('open', {snapshot, link});
   const frames = member.packets.map(packet => packet.member + ':' + packet.frame);
   const found = member.flow === undefined
-    ? bundles.find(item => item.packets.some(packet => frames.includes(packet.member + ':' + packet.frame)))
-    : bundles.find(item => item.flow === member.flow && item.transaction === member.transaction);
+    ? opened.transactions.find(item => item.packets.some(packet => frames.includes(packet.member + ':' + packet.frame)))
+    : opened.transactions.find(item => item.flow === member.flow && item.transaction === member.transaction);
   if (!found) throw Error('No Modbus exchange in this session holds the packet, so a case cannot cite it.');
   return found.bundle_sha256;
 }
@@ -508,7 +508,7 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
     const witness = row.evidence[0];
     const {link} = witness;
     const opened = await send('open', {snapshot, link});
-    const matches = opened.bundles.filter(item =>
+    const matches = opened.transactions.filter(item =>
       Number(item.flow) === witness.flow && Number(item.transaction) === witness.transaction);
     if (matches.length !== 1) throw Error('Cannot identify a unique transaction.');
     const selection = {baseline: {run, alert: row.alert}, link, bundle_sha256: matches[0].bundle_sha256};

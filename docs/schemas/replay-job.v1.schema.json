@@ -43,8 +43,13 @@
         "maps": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"$ref": "#/$defs/map"}},
         "with_predecessors": {"type": "boolean"},
         "include_ambiguous": {"type": "boolean"},
-        "payload_bytes_omitted": {"type": "boolean"}
+        "payload_bytes_omitted": {"type": "boolean"},
+        "part": {"$ref": "#/$defs/part", "description": "The packets of the session, counted from 1, when it is not replayed whole."}
       },
+      "allOf": [{
+        "if": {"required": ["part"]},
+        "then": {"properties": {"with_predecessors": {"const": false}, "include_ambiguous": {"const": false}}}
+      }],
       "if": {"properties": {"header_sha256": {"type": "null"}}},
       "then": {
         "properties": {
@@ -67,6 +72,12 @@
     "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "limit": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
     "ordinal": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first", "last"],
+      "properties": {"first": {"$ref": "#/$defs/ordinal"}, "last": {"$ref": "#/$defs/ordinal"}}
+    },
     "pin": {
       "type": "object",
       "additionalProperties": false,

@@ -1,6 +1,7 @@
 // Timeline: packet counts in exact capture-time buckets, drawn as an SVG bar chart.
 import {count, timestamp} from './model.mjs';
 import {jobApi} from './api.mjs';
+import {qualityFailure} from './quality.mjs';
 import {StaleResponse} from './state.mjs';
 import {transactionPages, witnessIndex} from './witnesses.mjs';
 import {button, el, facts, panel, safe} from './ui.mjs';
@@ -394,7 +395,7 @@ export function timelinePanel({request, current, openSession}) {
       } catch (error) {
         guard();
         progress.textContent = '';
-        output.replaceChildren(el('p', {class: 'ws-error', role: 'alert'}, error.message));
+        output.replaceChildren(...qualityFailure(error));
       }
     }
     root.append(el('details', {class: 'ws-section'},

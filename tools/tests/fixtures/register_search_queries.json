@@ -51,6 +51,11 @@
       "transactions": [1, 2, 3, 6, 7, 7, 7]
     },
     {
+      "form": {"port": "502", "unit": "1"},
+      "sent": {"relation": "items", "selector": {"port": 502}, "where": {"and": [{"unit_id": 1}]}},
+      "transactions": [1, 2, 3, 6, 7, 7, 7]
+    },
+    {
       "form": {"device": "PUMP", "activity": "write", "address": "100", "compare": "gt", "value": "0x10"},
       "sent": {
         "relation": "items",

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.product_fixtures import packet, pcap
+from tools.desktop import workspace
 from tools.desktop.investigation import repository
 from tools.desktop.investigation.common import Problem, canonical
 from tools.desktop.storage import census
@@ -121,11 +122,11 @@ class Investigation(unittest.TestCase):
         before = call("status", {})
         old = repository.inspect_file
 
-        def interrupt(path, flag, destination=None):
+        def interrupt(path, flag, destination=None, **options):
             if destination:
                 self.fails("workspace_busy", "refresh", {})
                 self.assertTrue(call("cancel", {})["requested"])
-            return old(path, flag, destination)
+            return old(path, flag, destination, **options)
 
         def cancel_index(*args):
             call("cancel", {})
@@ -155,9 +156,9 @@ class Investigation(unittest.TestCase):
         limit = census(self.ws).bytes + IMPORT_PEAK
         self.fails("workspace_disk_budget", "import", self.path, self.restart(max_bytes=limit - 1))
         size = sum((self.files / f"{n}.pcap").stat().st_size for n in (1, 2))
-        with patch.object(repository, "MAX_BYTES", size - 1):
+        with patch.object(workspace, "MAX_SOURCE", size - 1):
             self.fails("import_bytes", "import", self.path)
-        with patch.object(repository, "MAX_BYTES", size):
+        with patch.object(workspace, "MAX_SOURCE", size):
             self.assertTrue(self.restart(max_bytes=limit).call("import", self.path)["changed"])
 
     def test_missing_prefix_reopened_and_repaired(self):

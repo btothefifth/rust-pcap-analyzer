@@ -2,17 +2,30 @@
 
 import argparse
 import errno
+import re
 import sys
 import threading
 from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
 
-from .investigation import case_operations, drilldown, replay, repository, snapshots, views
+from .investigation import (
+    case_operations,
+    drilldown,
+    job_store,
+    parts,
+    quality,
+    replay,
+    repository,
+    snapshots,
+    views,
+)
 from .investigation.common import (
     MAX_BYTES,
     MAX_DOC,
+    MAX_LINES,
     MAX_RESULT,
+    MAX_SOURCE,
     MIB,
     RESULT_PEAK,
     Native,
@@ -25,6 +38,7 @@ from .investigation.common import (
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
 from .storage import (
+    DISK_BUDGET,
     StorageDenied,
     WorkspaceBudget,
     WorkspaceBusy,
@@ -34,9 +48,13 @@ from .storage import (
 )
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
+# At least. A large import takes three times its captures: its copy, the index and sorting.
 IMPORT_PEAK = 8 * MAX_BYTES
+# What the lines of the most connections add: in the index, its copy and sorting.
+SESSIONS_PEAK = 8 * MAX_LINES
 EXPORT_PEAK = 4 * MAX_DOC
 REQUEST_LIMIT = 8 * MIB
+_DIGEST = re.compile(rb'"([0-9a-f]{64})"')
 
 
 def _denied():
@@ -52,7 +70,7 @@ class Workspace:
         capture_root,
         bin_dir,
         *,
-        max_bytes=1 << 30,
+        max_bytes=DISK_BUDGET,
         budget=None,
         session_provider="sqlite",
         shared=None,
@@ -71,6 +89,8 @@ class Workspace:
         self.budget = budget or WorkspaceBudget(root, max_bytes)
         self.limit = max_bytes
         self.native = Native(bin_dir, threading.Event())
+        self.parts = parts.Plans(self.native)
+        self.quality = quality.Passes()
         self.repo.before_publish = lambda: self.native.check_space()
         self.control = threading.Lock()
         self.active = False
@@ -78,10 +98,24 @@ class Workspace:
         self.replays = None
         self.session_index = None
         self.pending = None
+        self.named = frozenset()
+
+    def _make_room(self, peak, entries):
+        """Drop old replay results rather than refuse the operation."""
+        if not (self.repo.path / "results").is_dir():
+            return
+        size, entries = self.budget.short(peak, entries)
+        # The investigation may have only a share of the budget.
+        size = max(size, census(self.repo.path).bytes + peak - self.limit)
+        if max(size, entries) > 0:
+            job_store.Store(self.repo.path).reclaim(
+                size, entries, snapshots.executable_hashes(self.native.paths), self.named
+            )
 
     @contextmanager
-    def reserve(self, peak):
-        claim = self.budget.reserve(self.repo.path, peak, entries=2048)
+    def reserve(self, peak, entries=2048):
+        self._make_room(peak, entries)
+        claim = self.budget.reserve(self.repo.path, peak, entries=entries)
 
         def check_space():
             check_cancel(self.native.flag)
@@ -165,7 +199,8 @@ class Workspace:
 
     def _execute(self, operation, request):
         try:
-            return self._run(operation, request)
+            with self.repo.held():
+                return self._run(operation, request)
         except Problem:
             raise
         except StorageDenied as exc:
@@ -185,6 +220,8 @@ class Workspace:
             raise Problem("path_outside_root", "workspace", "inspect_workspace")
         # Reject links and nonregular dependencies before reading any workspace file.
         census(self.budget.root)
+        # The results which the request names stay while others make room.
+        self.named = frozenset(sha.decode() for sha in _DIGEST.findall(canonical(request)))
         manifest = repo.load()
         if op == "init" and not repo.pointer.exists():
             with self.reserve(65536):
@@ -204,9 +241,25 @@ class Workspace:
         if op == "import":
             if request.keys() - {"path", "capture_point", "gaps"}:
                 raise Problem("invalid_request", "import", "check_request")
-            with self.reserve(IMPORT_PEAK):
-                repo.prepare()
-                return repository.ingest(repo, manifest, self.capture_root, request, self.native)
+            # Shared storage holds a capture as one small object.
+            maximum = MAX_SOURCE if self.shared is None else MAX_BYTES
+            size = repository.size(self.capture_root, request, maximum)
+            peak = max(IMPORT_PEAK, 3 * size)
+
+            def ingest(peak):
+                with self.reserve(peak):
+                    repo.prepare()
+                    return repository.ingest(
+                        repo, repo.load(), self.capture_root, request, self.native, maximum
+                    )
+
+            try:
+                return ingest(peak)
+            except Problem as error:
+                if error.code != "workspace_disk_budget":
+                    raise
+            # A connection of one packet takes 100 times the space of the packet.
+            return ingest(peak + min(100 * size, SESSIONS_PEAK))
         if op == "refresh":
             with self.reserve(2 * MAX_DOC):
                 repo.prepare()
@@ -232,10 +285,12 @@ class Workspace:
             from .investigation import baseline, semantic_search
 
             # A run replays connections like a search does, then publishes its report.
-            peak = case_operations.PEAK
+            peak, entries = case_operations.PEAK, 2048
             if op == "baseline-run":
-                peak = semantic_search.peak({}) + MAX_DOC
-            with self.reserve(peak):
+                jobs = semantic_search.MAXIMUM["replay_jobs"]
+                peak, entries = semantic_search.peak(dict(limits=dict(replay_jobs=jobs)))
+                peak += MAX_DOC
+            with self.reserve(peak, entries):
                 repo.prepare()
                 return baseline.operate(self, op, request)
         if op in (
@@ -248,7 +303,11 @@ class Workspace:
         ):
             from .investigation import interop
 
-            with self.reserve(6 * MAX_BYTES):
+            peak = 6 * MAX_BYTES
+            if op in ("resolve-evidence-link", "evidence-export"):
+                # Results that made room for others are made again, one at a time.
+                peak += RESULT_PEAK
+            with self.reserve(peak):
                 repo.prepare()
                 return interop.operate(self, op, request)
         if op in ("question", "question-preview"):
@@ -283,8 +342,6 @@ class Workspace:
                 repo.prepare()
                 return topology.operate(self, op, request)
         if op in ("quality", "quality-diff"):
-            from .investigation import quality
-
             with self.reserve(4 * MAX_BYTES):
                 repo.prepare()
                 return (
@@ -295,7 +352,7 @@ class Workspace:
         if op == "search-transactions":
             from .investigation import semantic_search
 
-            with self.reserve(semantic_search.peak(request)):
+            with self.reserve(*semantic_search.peak(request)):
                 repo.prepare()
                 return semantic_search.search(self, request)
         if op in replay.OPERATIONS:
@@ -375,7 +432,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("workspace", "capture-root", "bin-dir"):
         parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--disk-bytes", type=int, default=1 << 30)
+    parser.add_argument("--disk-bytes", type=int, default=DISK_BUDGET)
     parser.add_argument("operation")
     parser.add_argument(
         "request", nargs="?", default="{}", help="JSON, @FILE to read a file, or - for stdin"

@@ -126,7 +126,9 @@ blank to keep the current map, or enter a path under the capture directory.
 Saved files are relative to the workspace. Results are paged for display.
 A snapshot refresh clears the tools. **Cancel task** applies to the active
 request and may arrive after publication. The loopback server limits bodies
-to 8 MiB. It sets an output limit of 8 MiB for baseline runs and evidence
+to 8 MiB. **Open session** shows a busy session in pages: `open` returns the
+transactions from `offset` on that fit about 4 MiB, names every transaction of
+the session and gives the `next_offset`. The server sets an output limit of 8 MiB for baseline runs and evidence
 exports. The baseline limit is part of the run identity. Use the same limits when comparing a CLI run.
 
 ## Check the loopback workflow in Chrome
@@ -177,11 +179,20 @@ path to replace the map or `{"register_map":null}` to clear it. Use
 changed executable prevents reopening under the old identity. Restore the
 dependency, or refresh to work under the new executable identity.
 
-The local profile allows 64 inputs, 64 members and 16 MiB of source per
-import, with at most 100 results per page. It reserves 128 MiB for import,
-64 MiB for session extraction and 32 MiB for refresh. Extending a rotation
-copies its prior ledger, limited to 32 MiB. The investigation directory has
-a default 1 GiB budget within the desktop's shared allowance. Disk admission
+The local profile allows 64 inputs, 64 members, 1 GiB of source and 65,536
+connections per import, with at most 100 results per page. In a rotation a
+connection counts once for each file that contains it. An import above that fails
+with `import_sessions`. An import reserves
+three times the size of its captures, and at least 128 MiB. If its connections need
+more, it starts again with up to 1 GiB on top. It keeps a copy of the
+captures and their index, and frees the rest. Session extraction reserves 64 MiB
+and refresh 32 MiB. The command line allows the whole workspace 10 GiB
+by default (`--disk-bytes`). The desktop allows it 10 GiB as well
+(`--disk-budget`), of which the investigation directory may use three quarters.
+If an operation finds too little room, the workspace first removes old
+[replay results](replay-jobs.md#checking-and-retaining-a-finding), which can be
+made again. Live recordings and shared workspaces still take 16 MiB per import.
+Disk admission
 counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.

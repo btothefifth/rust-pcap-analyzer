@@ -133,6 +133,7 @@
       ],
       "csv_omitted": [
         "gaps",
+        "part",
         "receipts",
         "undecoded"
       ]

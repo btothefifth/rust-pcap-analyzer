@@ -34,9 +34,11 @@ from tools.research.contract import (
 
 from . import event_archive, frames, providers, quick, store, transactions
 from .investigation.common import Problem
+from .investigation.common import canonical as workspace_json
 from .investigation.http import HTTP_BYTES, Endpoint
 from .investigation.http import PREFIX as WORKSPACE_PREFIX
 from .storage import (
+    DISK_BUDGET,
     MAX_EXPORTS,
     MAX_JOBS,
     MAX_RESEARCH,
@@ -145,7 +147,7 @@ class Manager:
         workspace,
         engine=None,
         tshark=None,
-        disk_budget=10 * 1024**3,
+        disk_budget=DISK_BUDGET,
         *,
         bundle_engine=None,
         register_map=None,
@@ -772,9 +774,11 @@ class Handler(BaseHTTPRequestHandler):
         pass  # No capture paths/tokens in HTTP access logs.
 
     def output(self, value, code=200, ctype="application/json"):
-        raw = canonical(value) if ctype == "application/json" else value
+        workspace = self.path.startswith(WORKSPACE_PREFIX)
+        encode = workspace_json if workspace else canonical
+        raw = encode(value) if ctype == "application/json" else value
         if len(raw) > HTTP_BYTES and ctype != "application/zip":
-            if self.path.startswith(WORKSPACE_PREFIX):
+            if workspace:
                 raise Problem("response_too_large", "response", "narrow_selection")
             raise ValueError("response byte budget")
         self.send_response(code)
@@ -1048,7 +1052,7 @@ def main():
     p.add_argument("--capture-point", help="observation point for --register-map (default local)")
     p.add_argument("--tshark", type=Path)
     p.add_argument("--port", type=int, default=0)
-    p.add_argument("--disk-budget", type=int, default=10 * 1024**3)
+    p.add_argument("--disk-budget", type=int, default=DISK_BUDGET)
     p.add_argument("--profile", type=Path)
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:

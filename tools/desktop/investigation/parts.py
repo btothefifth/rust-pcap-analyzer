@@ -1,0 +1,89 @@
+"""Divide connections that are too long for one replay."""
+
+from collections import OrderedDict
+from dataclasses import dataclass
+
+from . import drilldown
+from .common import MAX_REPLAY, digest
+
+PORT = 502
+# The most JSON a replay writes for one packet and for one byte of TCP payload,
+# measured on Modbus polls of 1 to 125 registers.
+_PACKET, _REPLAY, _BUNDLE = 1300, 970, 1150
+_PACKETS = 16384  # drilldown.INPUT
+WHOLE = MAX_REPLAY // _BUNDLE  # payload bytes of the longest session replayed whole
+# About a quarter of what one replay may write, so that it stays quick to decode and open.
+PAYLOAD = 14000
+SIZE = ("--part-packets", "4096", "--part-payload-bytes", str(PAYLOAD))
+_PLANS = 4096
+_BATCH = 256  # The longest command line of Windows holds about 400.
+
+
+@dataclass(frozen=True)
+class Part:
+    first: str
+    last: str
+    first_ns: int | None
+    last_ns: int | None
+    untimed: bool
+
+    def inputs(self):
+        return dict(first=self.first, last=self.last)
+
+    def overlaps(self, window):
+        if window is None or self.untimed or self.first_ns is None:
+            return True
+        return self.first_ns < window[1] and window[0] <= self.last_ns
+
+
+def fits(row):
+    """Whether one replay can hold this whole session."""
+    packets, payload = (sum(map(int, row[k].values())) for k in ("packets", "payload_bytes"))
+    size = max(_BUNDLE * payload, _REPLAY * payload + _PACKET * packets)
+    return packets <= _PACKETS and size <= MAX_REPLAY
+
+
+def modbus(row):
+    """Whether the port or the first bytes of a session suggest Modbus."""
+    ends = (row["initiator"]["port"], row["responder"]["port"])
+    return PORT in ends or "modbus" in row["application_probe"]["candidates"]
+
+
+def _time(value):
+    return None if value is None else int(value)
+
+
+def _parts(report):
+    return [
+        Part(
+            row["first"],
+            row["last"],
+            _time(row["first_timestamp_ns"]),
+            _time(row["last_timestamp_ns"]),
+            row["packets_without_timestamp"] != "0",
+        )
+        for row in report["parts"]
+    ]
+
+
+class Plans:
+    """The division of a session never changes, but finding it reads all its packets."""
+
+    def __init__(self, native):
+        self.native = native
+        self.known = OrderedDict()
+
+    def plan(self, data, sessions):
+        """The parts of each session. Several at once share one check of the packet index."""
+        keys = {session: digest([data["entry"], session]) for session in sessions}
+        missing = [session for session, key in keys.items() if key not in self.known]
+        for i in range(0, len(missing), _BATCH):
+            batch = missing[i : i + _BATCH]
+            for report in drilldown.parts(self.native, data, batch, *SIZE):
+                self.known[keys[report["session"]]] = _parts(report)
+        for key in keys.values():
+            self.known.move_to_end(key)
+        found = [self.known[keys[session]] for session in sessions]
+        while len(self.known) > _PLANS:
+            self.known.popitem(last=False)
+        return found

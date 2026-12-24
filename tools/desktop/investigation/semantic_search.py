@@ -1,11 +1,21 @@
 """Search committed register items under one investigation snapshot."""
 
 import time
-from contextlib import nullcontext
+from collections import defaultdict, deque
 from ipaddress import ip_address
 from types import SimpleNamespace
+from typing import NamedTuple
 
-from . import job_key, job_store, predicate, replay, transaction_rows, transaction_store, views
+from . import (
+    job_key,
+    job_store,
+    parts,
+    predicate,
+    replay,
+    transaction_rows,
+    transaction_store,
+    views,
+)
 from .common import (
     MAX_DOC,
     MAX_RESULT,
@@ -32,6 +42,25 @@ _LIMITED = (
     "job_byte_budget",
 )
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
+
+
+class Candidate(NamedTuple):
+    session: str
+    input: str
+    time_unknown: bool
+    row: dict
+
+
+class Unit(NamedTuple):
+    """One replay of a search: a whole session or a part of a long one."""
+
+    job: dict
+    input: str
+    data: dict
+    time_unknown: bool
+    part: parts.Part | None = None
+    # Set for a session that is not replayed at all.
+    reason: str | None = None
 
 
 def sessions(data):
@@ -109,17 +138,68 @@ def candidates(inputs, selector):
                 or row["last_timestamp_ns"] is None
             )
             if (untimed if unknown else timed).matches(row):
-                result.append((session, key, unknown))
+                result.append(Candidate(session, key, unknown, row))
                 if len(result) > views.MAX_ROWS:
                     raise Problem("view_limit", "candidates", "reduce_input")
-    return sorted(result)
+    return sorted(result, key=lambda c: c[:3])
+
+
+def _prepare(workspace, data, sessions):
+    """Divide the long sessions of one input together, which is far quicker."""
+    try:
+        workspace.parts.plan(data, sessions)
+    except Problem as error:
+        # Each session then reports its own failure.
+        if error.code == "import_cancelled":
+            raise
+
+
+def _units(workspace, snapshot, inputs, selected, selector, budget):
+    """The replays that cover the candidates, those which look like Modbus first.
+
+    A long session without any sign of Modbus is most often a file transfer. It is
+    divided only if the request names it or its port."""
+    window = views.Filters(selector).window
+    named = "sessions" in selector or "port" in selector
+    selected = sorted(selected, key=lambda c: not parts.modbus(c.row))
+    ahead = defaultdict(list)
+    for c in selected:
+        if not parts.fits(c.row) and (named or parts.modbus(c.row)):
+            ahead[c.input].append(c.session)
+    for c in selected:
+        data = inputs[c.input]
+        whole = Unit(job_key.envelope(snapshot, data, c.session), c.input, data, c.time_unknown)
+        if parts.fits(c.row):
+            yield whole
+        elif not (named or parts.modbus(c.row)):
+            yield whole._replace(reason="no_modbus_sign")
+        elif not budget.within_time():
+            yield whole
+        else:
+            try:
+                _prepare(workspace, data, ahead.pop(c.input, ()))
+                (plan,) = workspace.parts.plan(data, [c.session])
+            except Problem as error:
+                if error.code == "import_cancelled":
+                    raise
+                yield whole._replace(reason=_reason(error.code))
+                continue
+            for part in plan:
+                if part.overlaps(window):
+                    job = job_key.envelope(snapshot, data, c.session, part=part.inputs())
+                    yield Unit(job, c.input, data, part.untimed, part)
 
 
 def peak(request):
-    """Room for the results a complete search may retain and the one it is building."""
+    """The bytes and files a search may add: the results it keeps, the one it is building and
+    a record of each replay. Results that are already there add none."""
     limits = request.get("limits")
-    n = limits.get("replay_bytes") if isinstance(limits, dict) else None
-    return RESULT_PEAK + (n if type(n) is int and n >= 0 else DEFAULTS["replay_bytes"])
+    limits = limits if isinstance(limits, dict) else {}
+    size, jobs = (
+        n if type(n := limits.get(name)) is int and 0 <= n <= MAXIMUM[name] else DEFAULTS[name]
+        for name in ("replay_bytes", "replay_jobs")
+    )
+    return RESULT_PEAK + size, 2048 + 12 * jobs
 
 
 class Budget:
@@ -163,30 +243,55 @@ def _refused(service, key):
     return _reason(error)
 
 
-def project(service, tx, job, data, budget, complete):
+class Retained:
+    """Results of one search stay for opening, up to a size. Older ones can be made again.
+    Quality views read the results of whole sessions, so the parts go first."""
+
+    def __init__(self, service, limit):
+        self.service = service
+        self.left = limit
+        self.parts, self.whole = deque(), deque()
+
+    def add(self, job, size):
+        self.left -= size
+        while self.left < 0 and (self.parts or self.whole):
+            key, freed = (self.parts or self.whole).popleft()
+            self.service.jobs.evict(key)
+            self.left += freed
+        (self.parts if "part" in job["inputs"] else self.whole).append((job["key"], size))
+
+
+def _cached(service, tx, job, data):
+    """The projection of a result, unless a later result could differ from that one."""
+    found = tx.get(job, data)
+    if found is None or service.jobs.expected(job["key"]) != found[1]:
+        return None
+    return found[0]
+
+
+def project(service, tx, job, data, budget, complete, retained):
     key = job["key"]
-    cached = tx.get(key)
+    cached = _cached(service, tx, job, data)
     current = (service.jobs.results / key).is_dir()
     if current:
-        # Verify a committed hit and bind its envelope to this snapshot before
-        # exposing a direct open-job link, including after an unrelated import.
+        # Verify a committed hit before exposing a direct open-job link.
         try:
             service.jobs.load(job)
         except Problem as exc:
             if exc.code != "cache_entry_corrupt":
                 raise
             current = False
-        else:
-            service.jobs.submit(job)
-            if cached is not None:
-                return "projected", cached, None
+    if cached is not None:
+        return "projected", cached, None
+    if not current and not complete:
+        refused = _refused(service, key)
+        if refused:
+            return "unavailable", None, refused
+        return ("stale" if tx.stale(data, job) else "pending"), None, None
+    if tx.full():
+        budget.exhausted.add("projection_bytes")
+        return "pending", None, None
     if not current:
-        if not complete:
-            refused = _refused(service, key)
-            if refused:
-                return "unavailable", None, refused
-            stale = tx.stale(data, job["inputs"]["session"], key)
-            return ("stale" if stale else "pending"), None, None
         if not budget.charge("replay_jobs"):
             return "pending", None, None
         if not budget.left["replay_bytes"]:
@@ -205,15 +310,13 @@ def project(service, tx, job, data, budget, complete):
                 budget.exhausted.add("replay_bytes")
                 return "pending", None, None
             return "unavailable", None, _reason(reason)
-        manifest = service.jobs.load(job)
-        size = job_store.manifest_size(manifest)
-        if not budget.charge("replay_bytes", size):
-            return "pending", None, None
-    projection = transaction_rows.build(service.read_result(job), data)
+        retained.add(job, job_store.manifest_size(result["manifest"]))
+    manifest, result = service.read_verified(job)
+    projection = transaction_rows.build(result, data)
     coverage = predicate.coverage(
         job, "projected", epoch=data["entry"]["epoch"], undecoded=projection["undecoded"]
     )
-    tx.put(job, data, projection, coverage)
+    tx.put(job, data, projection, coverage, digest(manifest))
     return "projected", projection, None
 
 
@@ -244,8 +347,13 @@ _ORDERS = {
 }
 
 
-def _page(hits, limit, pin, manifest, query, cursor, order):
+def _first(hits, keep, order):
+    """Sort, and keep no more than the limit. These are then the first rows of all."""
     hits.sort(key=lambda item: order(item[0]))
+    del hits[keep:]
+
+
+def _page(hits, limit, pin, manifest, query, cursor):
     start = 0
     if cursor is not None:
         _need(isinstance(cursor, dict), "cursor")
@@ -271,8 +379,12 @@ def _page(hits, limit, pin, manifest, query, cursor, order):
     )
 
 
-def _committed(workspace, data, job, manifests):
-    """Rebuild from verified default results without opening SQLite or submitting a job."""
+def _committed(workspace, tx, data, job, manifests):
+    """Read or rebuild a projection without writing one or submitting a job."""
+    cached = _cached(workspace.replays, tx, job, data) if tx else None
+    if cached is not None:
+        manifests.append((job["key"], workspace.replays.jobs.expected(job["key"])))
+        return "projected", cached, None
     try:
         manifest, result = workspace.replays.read_verified(job)
     except Problem as error:
@@ -287,7 +399,8 @@ def _committed(workspace, data, job, manifests):
 
 
 def search(workspace, request, *, read_only=False, observe=None):
-    """`observe` sees every evaluated projection, so a caller can account for what `where` drops."""
+    """`observe` sees every replay of the search with its projection, if it has one. So a caller
+    can account for what `where` drops and for what was not decoded."""
     _need(
         not request.keys()
         - {
@@ -299,6 +412,7 @@ def search(workspace, request, *, read_only=False, observe=None):
             "page_size",
             "cursor",
             "include_quality",
+            "include_sessions",
             "relation",
             "order",
         },
@@ -317,6 +431,8 @@ def search(workspace, request, *, read_only=False, observe=None):
     _need(relation in ("items", "exchanges"), "relation")
     order = request.get("order", "session")
     _need(order in ("session", "time", "latest"), "order")
+    listed = request.get("include_sessions", True)
+    _need(type(listed) is bool, "include_sessions")
     match = predicate.compile_query(where, relation)
     query = digest(
         dict(
@@ -336,40 +452,43 @@ def search(workspace, request, *, read_only=False, observe=None):
     gaps = missing_members(inputs, selector)
     if read_only:
         workspace = SimpleNamespace(
-            repo=repo, native=workspace.native, replays=replay.Replay(workspace, read_only=True)
+            repo=repo,
+            native=workspace.native,
+            parts=workspace.parts,
+            quality=workspace.quality,
+            replays=replay.Replay(workspace, read_only=True),
         )
     elif workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
     manifests = []
-    batch = (
-        nullcontext()
-        if read_only
-        else transaction_store.Store(repo.path, snapshot, OPTIONS).batch()
-    )
+    store = transaction_store.Store(repo.path, snapshot, OPTIONS)
+    retained = Retained(workspace.replays, budget.left["replay_bytes"])
     details = []
     detail_bytes = 0
-    hits = []
-    with batch as tx:
-        for session, key, unknown_time in selected:
+    hits, keep = [], budget.left["rows"]
+    with store.reader() if read_only else store.batch() as tx:
+        for unit in _units(workspace, snapshot, inputs, selected, selector, budget):
             check_cancel(workspace.native.flag)
-            data = inputs[key]
-            job = job_key.envelope(snapshot, data, session)
+            job, data = unit.job, unit.data
             status, projection, reason = "pending", None, None
             if budget.charge("candidates") and budget.within_time():
-                if read_only:
-                    status, projection, reason = _committed(workspace, data, job, manifests)
+                if unit.reason:
+                    status, reason = "unavailable", unit.reason
+                elif read_only:
+                    status, projection, reason = _committed(workspace, tx, data, job, manifests)
                 else:
                     status, projection, reason = project(
-                        workspace.replays, tx, job, data, budget, mode == "complete"
+                        workspace.replays, tx, job, data, budget, mode == "complete", retained
                     )
-            if observe and projection is not None:
-                observe(projection)
+            if observe:
+                observe(unit, status, reason, projection)
             found, unknown = (
                 _match(projection, match, relation) if projection is not None else ([], 0)
             )
-            for hit in found:
-                if budget.charge("rows"):
-                    hits.append(hit)
+            budget.charge("rows", len(found))
+            hits += found
+            if len(hits) > 2 * keep:
+                _first(hits, keep, _ORDERS[order])
             details.append(
                 predicate.coverage(
                     job,
@@ -377,14 +496,15 @@ def search(workspace, request, *, read_only=False, observe=None):
                     epoch=data["entry"]["epoch"],
                     reason=reason,
                     undecoded=projection["undecoded"] if projection else (),
-                    time_unknown=unknown_time,
+                    time_unknown=unit.time_unknown,
                     matched=len(found),
                     unknown_predicate=unknown,
                 )
             )
             detail_bytes += len(canonical(details[-1]))
-            if detail_bytes > MAX_DOC:
-                raise Problem("view_limit", "coverage", "reduce_input")
+            if listed and detail_bytes > MAX_DOC:
+                raise Problem("view_limit", "coverage", "narrow_selection")
+        _first(hits, keep, _ORDERS[order])
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
@@ -403,11 +523,11 @@ def search(workspace, request, *, read_only=False, observe=None):
             mode=mode,
             relation=relation,
             narrowed_by_port_rule="port" in selector,
-            sessions=details,
+            sessions=details if listed else None,
             exhausted=exhausted,
             missing_members=gaps,
             **predicate.summary(details, exhausted=bool(exhausted), gaps=bool(gaps)),
-            **_page(hits, limit, pin, page_manifest, query, request.get("cursor"), _ORDERS[order]),
+            **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality
 

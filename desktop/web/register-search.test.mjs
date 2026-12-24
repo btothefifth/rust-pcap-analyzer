@@ -39,7 +39,7 @@ test('the form sends the searches that the workspace test runs on a capture', as
     const {relation, selector, where, ...rest} = args;
     assert.deepEqual({relation, selector, where}, sent, JSON.stringify(values));
     assert.deepEqual(rest, {snapshot: pin, mode: 'available', order: 'time', page_size: 25,
-      include_quality: false, limits: {candidates: 4096, rows: 16384}});
+      include_quality: false, include_sessions: false, limits: {candidates: 4096, rows: 16384}});
   }
 });
 
@@ -80,12 +80,29 @@ test('an incomplete search names what is missing and decodes the rest on request
   await ui.press('Search');
   for (const note of [/Nothing matched in the decoded sessions/, /3 of 9 sessions not decoded yet/, /too large to decode/,
     /Capture file 7 of input ffffffff is missing/, /1 session with lost or undecoded packets/,
-    /4 messages could not be compared/, /reached its limit on time ms/]) assert.match(ui.text(), note);
+    /4 messages could not be compared/, /reached its limit on time\. Choose a device/]) assert.match(ui.text(), note);
   assert.doesNotMatch(ui.text(), /searched in full/);
   await ui.press('Decode and search again');
   const modes = ui.sent.filter(([op]) => op === 'search-transactions').map(([, args]) => [args.mode, args.selector]);
   assert.deepEqual(modes, ['available', 'complete', 'available'].map(mode => [mode, {address: '192.0.2.2'}]));
   assert.match(ui.text(), /2 sessions left to decode.*Write 2500/);
+});
+
+test('a long session is counted in parts, and a full index asks for a smaller search', async () => {
+  const counts = {candidates: 40, parts: 32, evaluated: 8, pending: 30, unavailable: 2};
+  const ui = form(args => result([], args.mode === 'complete' ? {counts, exhausted: ['projection_bytes']}
+    : {counts, reasons: ['pending', 'no_modbus_sign'], exhausted: ['candidates', 'replay_bytes', 'rows']}));
+  ui.fill('ws-register-port', '1502');
+  await ui.press('Search');
+  for (const note of [/30 of 40 session parts not decoded yet/, /reached its limit on sessions, decoded data\./,
+    /more matches than a search can list\. Choose a device/,
+    /2 session parts left out, some are long and show no sign of Modbus.*enter its TCP port/]) assert.match(ui.text(), note);
+  await ui.press('Decode and search again');
+  assert.match(ui.text(), /30 session parts left to decode\. The search index is full\. Choose a device/);
+  assert.deepEqual(ui.sent.map(([, args]) => args.selector), Array(3).fill({port: 1502}));
+  const whole = form(() => result([], {counts: {parts: 1}}));
+  await whole.press('Search');
+  assert.match(whole.text(), /2 session parts searched in full/);
 });
 
 test('a failed decode can be tried again and a lost capture file cannot', async () => {
@@ -118,6 +135,7 @@ test('an input the search cannot use is explained and sends nothing', async () =
   for (const [values, expected] of [
     [{device: 'Boiler'}, /No device is named Boiler/],
     [{unit: '256'}, /Unit ID must be a whole number from 0 to 255/],
+    [{port: '65536'}, /TCP port must be a whole number from 0 to 65535/],
     [{address: '-1'}, /Address must be a whole number from 0 to 65535/],
     [{from: 'yesterday'}, /YYYY-MM-DD/],
     [{from: '2024-01-31', until: '2024-01-31'}, /end time must be after the start time/],

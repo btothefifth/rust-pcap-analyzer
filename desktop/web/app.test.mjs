@@ -863,9 +863,10 @@ test('workspace checks use the selected link and never a job or another snapshot
 
 test('a search row opens only its own transaction, checked under its replay key', async () => {
   const analysis_key = '4'.repeat(64);
-  for (const wrong of [null, 'key', 'replay', 'bundle', 'session']) {
+  for (const wrong of [null, 'part', 'key', 'replay', 'bundle', 'session']) {
     const data = workspaceSample('modbus');
     const {snapshot, link} = data;
+    if (wrong === 'part') link.part = {first: '40001', last: '60000'};
     const [bundle] = data.bundles;
     bundle.snapshot_sha256 = wrong === 'replay' ? snapshot : analysis_key;
     const [reading] = mappedBundle(false).interpretations;
@@ -888,20 +889,60 @@ test('a search row opens only its own transaction, checked under its replay key'
           bundles: [wrong === 'bundle' ? {...bundle, bundle_sha256: snapshot} : bundle]};
       }
       if (op === 'evidence') return {snapshot, results: []};
+      if (op === 'open') return {...data, bundles: [{...bundle, snapshot_sha256: snapshot}]};
     });
     await ui.action('Search');
     await ui.action('Show evidence');
     assert.deepEqual(ui.calls.at(-1), ['open-job', {snapshot, key: analysis_key, bundle_sha256: bundle.bundle_sha256}]);
-    if (wrong) {
+    if (wrong && !link.part) {
       assert.match(ui.roots.get('main').textContent, /snapshot_mismatch/);
       continue;
     }
     assert.match(ui.roots.get('main').textContent, /pump_speed.*4660 rpm/);
     await ui.click(ui.button('inspector', 'Check references'));
     assert.equal(ui.calls.at(-1)[1].analysis_key, analysis_key);
-    await ui.action('Open the whole session');
+    await ui.action(link.part ? 'Open this part of the session' : 'Open the whole session');
     assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
+    assert.equal(/Packets of this session40001 to 60000/.test(ui.roots.get('main').textContent), !!link.part);
   }
+});
+
+test('a session too long to show points to the search', async () => {
+  const data = workspaceSample('modbus');
+  let reply = () => { throw Error('limit_exceeded'); };
+  const ui = await workspaceUI(data, op => op === 'open' ? reply() : undefined);
+  const main = () => ui.roots.get('main').textContent;
+  await ui.action('Open session');
+  assert.match(main(), /limit_exceeded.*too long to show at once.*Find register activity/);
+  reply = () => { throw Error('workspace_busy'); };
+  await ui.action('Open session');
+  assert.doesNotMatch(main(), /too long to show/);
+});
+
+test('a busy session is shown in pages of transactions', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot, link, bundles: [bundle]} = data;
+  const pages = {0: [2, 2], 2: [1, 3], 3: [1, null]};
+  const ui = await workspaceUI(data, (op, {offset = 0}) => {
+    if (op !== 'open') return;
+    const [shown, next_offset] = pages[offset];
+    return {...data, bundles: Array(shown).fill(bundle), transactions: Array(4).fill({}), next_offset};
+  });
+  const main = () => ui.roots.get('main').textContent;
+  const has = name => walk(ui.roots.get('main')).some(n => n.tag === 'button' && n.textContent === name);
+  await ui.action('Open session');
+  assert.match(main(), /Transactions 1 to 2 of 4/);
+  assert.equal(has('Earlier transactions'), false);
+  await ui.action('Later transactions');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link, offset: 2}]);
+  assert.match(main(), /Transactions 3 to 3 of 4/);
+  await ui.action('Later transactions');
+  assert.match(main(), /Transactions 4 to 4 of 4/);
+  assert.equal(has('Later transactions'), false);
+  await ui.action('Earlier transactions');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link, offset: 2}]);
+  await ui.action('Earlier transactions');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
 });
 
 test('naming a device moves the page to the snapshot that holds the name', async () => {
@@ -1080,6 +1121,12 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   assert.doesNotMatch(ui.quality(), /chain_gap/);
   await ui.action('Show quality');
   assert.deepEqual(ui.calls.at(-1), ['quality', {...args, bin_ns: 1000000, active_flows: 1}]);
+});
+
+test('a capture too large for the quality view can still be searched', async () => {
+  const ui = await qualityUI(workspaceSample('modbus'), () => { throw Error('quality_limit'); });
+  await ui.action('Show quality');
+  assert.match(ui.quality(), /quality_limit.*too many connections or packets.*still search this one/);
 });
 
 test('live member counters distinguish zero, unknown and large decimal values', async () => {

@@ -14,10 +14,12 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.product_fixtures import packet, pcap
+from tools.desktop.investigation import drilldown
 from tools.desktop.investigation import http as routes
 from tools.desktop.investigation.common import Problem
 from tools.desktop.server import Manager, Server
 from tools.research.contract import canonical
+from tools.tests.captures import Plant
 from tools.tests.native import require_binary
 
 
@@ -101,11 +103,21 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.manager.workspace,
                 self.captures,
                 self.engine.parent,
-                max_bytes=1 << 30,
+                max_bytes=(30 << 30) // 4,
                 budget=self.manager.budget,
                 session_provider="sqlite",
                 shared=None,
             )
+        # A small budget has nothing to share.
+        small = Manager(self.captures, self.root / "small", engine=self.engine, disk_budget=1 << 30)
+        self.addCleanup(small.close)
+        with (
+            patch.object(self.server, "manager", small),
+            patch.object(routes, "Workspace") as service,
+        ):
+            service.return_value.call.return_value = {}
+            self.ok("status")
+            self.assertEqual(service.call_args.kwargs["max_bytes"], 1 << 30)
 
     def test_token_host_origin_and_json_guards_precede_dispatch_without_logging_inputs(self):
         private = "private-capture-marker"
@@ -162,6 +174,39 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.refused(route, error="invalid_operation")
             call.assert_not_called()
 
+    def test_a_session_is_read_in_pages(self):
+        plant = Plant().connect("a")
+        for n in range(9):
+            plant.at(1 + n).read("a", 100, 1000 + n)
+        (self.captures / "polls.pcap").write_bytes(plant.pcap())
+        self.ok("import", dict(path="polls.pcap", capture_point="tap"))
+        pin = self.ok("refresh")["snapshot"]
+        (row,) = self.ok("query", dict(snapshot=pin))["sessions"]
+        request = dict(snapshot=pin, link=row["link"])
+        whole = self.manager.investigation.service.call("open", request)
+        self.assertEqual(len(whole["bundles"]), 9)
+        self.assertNotIn("next_offset", whole)
+        everything = self.ok("open", request)
+        self.assertEqual(everything["bundles"], whole["bundles"])
+        self.assertIsNone(everything["next_offset"])
+        size = 4 * max(len(canonical(bundle)) for bundle in whole["bundles"])
+        for limit, lengths in ((size, [4, 4, 1]), (1, [1] * 9)):
+            with patch.object(drilldown, "PAGE_BYTES", limit):
+                found, offset, seen = [], 0, []
+                while offset is not None:
+                    page = self.ok("open", dict(request, offset=offset))
+                    self.assertEqual(
+                        [item["bundle_sha256"] for item in page["transactions"]],
+                        [bundle["bundle_sha256"] for bundle in whole["bundles"]],
+                    )
+                    seen.append(len(page["bundles"]))
+                    found += page["bundles"]
+                    offset = page["next_offset"]
+            self.assertEqual((found, seen), (whole["bundles"], lengths))
+        for bad in (-1, 10, "0", True, None):
+            self.refused("open", dict(request, offset=bad), error="invalid_request")
+        self.refused("replay", dict(request, offset=0), error="invalid_request")
+
     def test_request_and_response_byte_limits_are_inclusive(self):
         limit = 8 << 20
         # Whitespace exercises the HTTP byte limit without hitting a JSON string limit.
@@ -181,6 +226,9 @@ class WorkspaceHttpTests(unittest.TestCase):
             self.assertEqual(len(canonical(self.ok("status"))), limit)
             rows[-1] += "x"
             self.refused("status", error="response_too_large")
+            # Evidence has many small values. Only its bytes count.
+            call.return_value = {"rows": [[1] * 1000] * 500}
+            self.assertEqual(self.ok("status"), call.return_value)
 
     def test_requests_share_the_twelve_slot_gate_with_legacy_routes(self):
         with patch.object(routes, "Workspace") as service, ExitStack() as slots:

@@ -4,8 +4,8 @@ import math
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import job_key, quality_frames, semantic_search, transaction_rows
-from .common import MAX_BYTES, canonical, confined
+from . import quality_frames, semantic_search
+from .common import MAX_SOURCE, canonical, confined
 from .quality_headers import Pass
 
 # Replays name the client and the server of a conversation by this port alone.
@@ -56,7 +56,7 @@ def _lose(point, reason, start, end, row, **options):
 def _captures(data, name, sessions, point):
     """One entry per file, or per run of rotated files without a missing one."""
     interfaces = sorted({row["scope"]["interface"] for row in sessions.values()})
-    scan = Pass(MAX_BYTES)
+    scan = Pass(MAX_SOURCE)
     current = None
     for obj in data["objects"]:
         key = obj["object"]["key"]
@@ -131,9 +131,9 @@ def _selected(sessions, window):
     return readable, unknown_role
 
 
-def _evidence(row, pin, name, written=(), value=None):
+def _evidence(row, link, written=(), value=None):
     return dict(
-        link=dict(snapshot=pin, input=name, session=row["session"]),
+        link=link,
         id=row["id"],
         analysis_key=row["analysis_key"],
         flow=row["flow"],
@@ -183,14 +183,14 @@ def _message(row):
     return row["flow"], row["transaction"], canonical(row["message"])
 
 
-def _requests(projection, pin, name, point):
+def _requests(projection, link, point):
     written = defaultdict(list)
     for row in projection["rows"]:
         if row["operation"] == "write":
             written[_message(row)].append(row["value"])
     for row in projection["exchanges"]:
         if row["role"] == "request":
-            evidence = _evidence(row, pin, name, written[_message(row)])
+            evidence = _evidence(row, link, written[_message(row)])
             point.requests.append(
                 _observation(row, "request_time_ns", evidence, write=row["write"] is not None)
             )
@@ -200,7 +200,7 @@ def _requests(projection, pin, name, point):
             point.skipped.append(("request_not_observed", at))
 
 
-def _readings(projection, pin, name, session, point):
+def _readings(projection, link, session, point):
     """Reported values under a register map. An unusable reading keeps its reason."""
     maps = {m["row_id"]: m for m in projection["maps"]}
     later_words = {ref for m in maps.values() for ref in m["field_references"][1:]}
@@ -227,7 +227,7 @@ def _readings(projection, pin, name, session, point):
             _observation(
                 row,
                 "response_time_ns",
-                _evidence(row, pin, name, value=value),
+                _evidence(row, link, value=value),
                 space=row["space"],
                 address=row["address"],
                 model=model,
@@ -237,98 +237,111 @@ def _readings(projection, pin, name, session, point):
         )
 
 
-def _unreadable(result, session, point):
+def _unreadable(projection, session, point):
     """Bytes of a Modbus connection that no message accounts for."""
-    clocks = {
-        (p["id"]["member"], p["id"]["frame"]): p["metadata"]["timestamp"]["unix_ns"]
-        for p in result["replay"]["analysis"]["packets"]
-    }
-    for bundle in result["bundles"]:
-        refs = {r["sha256"]: r for r in bundle["references"]}
-        for region in bundle["undecoded"]:
-            times = [
-                clocks[refs[ref]["member"], refs[ref]["frame"]]
-                for ref in refs[region["reference"]]["inputs"]
-                if "frame" in refs[ref]
-            ]
-            offsets = {bundle["observations"][i]["offset"] for i in region["ranges"]}
-            if region["reason"] == "missing_capture_bytes" and "0" in offsets:
-                # No packet bounds this gap on the left. It can start with the connection.
-                times.append(session["first_timestamp_ns"])
-            known = [int(t) for t in times if t is not None]
-            start = end = None
-            if times and len(known) == len(times):
-                start, end = min(known), max(known)
-            _lose(point, region["reason"], start, end, session)
+    for gap in projection["gaps"]:
+        start, end = (_nanoseconds(gap, k) for k in ("start_ns", "end_ns"))
+        _lose(point, gap["reason"], start, end, session)
 
 
-def _skip(point, name, key, row, reason):
-    first, last = (_nanoseconds(row, f"{k}_timestamp_ns") for k in ("first", "last"))
-    if int(row["packets_without_timestamp"]):
-        first = last = None
-    _lose(point, reason, first, last, row)
-    point.not_evaluated.append(
-        dict(
-            input=name,
-            session=key,
-            initiator=row["initiator"],
-            responder=row["responder"],
-            first_ns=row["first_timestamp_ns"],
-            last_ns=row["last_timestamp_ns"],
-            reason=reason,
-        )
-    )
+class _Skipped:
+    """Connections or parts of them that were not evaluated. Neighbors with one reason join."""
+
+    def __init__(self, point):
+        self.point = point
+        self.rows = {}
+
+    def add(self, name, row, reason, part=None):
+        first, last = (_nanoseconds(row, f"{k}_timestamp_ns") for k in ("first", "last"))
+        untimed = bool(int(row["packets_without_timestamp"]))
+        if part:
+            first, last, untimed = part.first_ns, part.last_ns, part.untimed
+        key = name, row["identity"], reason
+        spans = self.rows.setdefault(key, (row, []))[1]
+        number = int(part.first) if part else 1
+        if part and spans and spans[-1]["next"] == number:
+            span = spans[-1]
+            times = [t for t in (span["first"], span["last"], first, last) if t is not None]
+            span["first"], span["last"] = min(times, default=None), max(times, default=None)
+            span["untimed"] |= untimed
+        else:
+            span = dict(first=first, last=last, untimed=untimed)
+            spans.append(span)
+        span["next"] = int(part.last) + 1 if part else None
+
+    def publish(self):
+        for (name, session, reason), (row, spans) in self.rows.items():
+            for span in spans:
+                known = (None, None) if span["untimed"] else (span["first"], span["last"])
+                _lose(self.point, reason, *known, row)
+                self.point.not_evaluated.append(
+                    dict(
+                        input=name,
+                        session=session,
+                        initiator=row["initiator"],
+                        responder=row["responder"],
+                        first_ns=None if span["first"] is None else str(span["first"]),
+                        last_ns=None if span["last"] is None else str(span["last"]),
+                        reason=reason,
+                    )
+                )
 
 
 def collect(workspace, pin, snapshot, inputs, window, budget):
-    """Replay every Modbus connection of the window once and keep what the rules compare."""
+    """Decode every Modbus connection of the window once and keep what the rules compare."""
     point = Point()
-    jobs = {}
+    skipped = _Skipped(point)
+    chosen = {}
     for name, data in sorted(inputs.items()):
         budget.check()
         sessions = semantic_search.sessions(data)
         _captures(data, name, sessions, point)
         readable, unknown_role = _selected(sessions, window)
-        for key, row in unknown_role.items():
-            _skip(point, name, key, row, "message_role_unknown")
-        for key, row in readable.items():
-            job = job_key.envelope(snapshot, data, key)
-            jobs[job["key"]] = job, data, name, row
-    if not jobs:
-        return point
-    # Half of the time is left for reading the results. A later run finds them ready.
-    maximum = semantic_search.MAXIMUM
-    limits = dict(
-        maximum,
-        replay_bytes=semantic_search.DEFAULTS["replay_bytes"],
-        time_ms=min(maximum["time_ms"], budget.remaining_ms() // 2),
-    )
-    found = semantic_search.search(
-        workspace,
-        dict(
-            snapshot=pin,
-            mode="complete",
-            relation="exchanges",
-            selector=dict(sessions=sorted(row["identity"] for _, _, _, row in jobs.values())),
-            limits=limits,
-            page_size=1,
-            include_quality=False,
-        ),
-    )
-    for record in found["sessions"]:
+        for row in unknown_role.values():
+            skipped.add(name, row, "message_role_unknown")
+        chosen.update({(name, key): row for key, row in readable.items()})
+
+    def observe(unit, status, reason, projection):
         budget.check()
-        if record["analysis_key"] not in jobs:
-            continue
-        job, data, name, row = jobs[record["analysis_key"]]
-        if record["status"] != "projected":
-            _skip(point, name, row["identity"], row, record["reason"] or "replay_budget")
-            continue
-        _, result = workspace.replays.read_verified(job)
-        projection = transaction_rows.build(result, data)
-        _requests(projection, pin, name, point)
-        _readings(projection, pin, name, row, point)
-        _unreadable(result, row, point)
+        row = chosen.get((unit.input, unit.job["inputs"]["session"]))
+        if row is None:
+            return
+        if projection is None:
+            skipped.add(unit.input, row, reason or "replay_budget", unit.part)
+            return
+        link = dict(snapshot=pin, input=unit.input, session=row["identity"])
+        if unit.part:
+            link["part"] = unit.part.inputs()
+        _requests(projection, link, point)
+        _readings(projection, link, row, point)
+        _unreadable(projection, row, point)
         for reason in ("message_role_unknown", "protocol_ambiguous"):
             if reason in projection["undecoded"]:
-                _skip(point, name, row["identity"], row, reason)
+                skipped.add(unit.input, row, reason, unit.part)
+
+    if chosen:
+        # A later run finds what this one decoded, and continues.
+        maximum = semantic_search.MAXIMUM
+        limits = dict(
+            maximum,
+            replay_bytes=semantic_search.DEFAULTS["replay_bytes"],
+            time_ms=min(maximum["time_ms"], budget.remaining_ms() // 2),
+        )
+        semantic_search.search(
+            workspace,
+            dict(
+                snapshot=pin,
+                mode="complete",
+                relation="exchanges",
+                selector=dict(
+                    sessions=sorted({key for _, key in chosen}), time_ns=list(map(str, window))
+                ),
+                limits=limits,
+                page_size=1,
+                include_quality=False,
+                include_sessions=False,
+            ),
+            observe=observe,
+        )
+    skipped.publish()
     return point

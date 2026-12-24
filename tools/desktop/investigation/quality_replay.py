@@ -336,6 +336,20 @@ class _Rows:
             )
 
 
+def results(workspace, snapshot, data, sessions):
+    """The job of each session with its verified manifest and result, if it was replayed."""
+    service = workspace.replays
+    for session in sessions:
+        check_cancel(workspace.native.flag)
+        job = job_key.envelope(snapshot, data, session)
+        path = workspace.repo.path / "results" / job["key"]
+        if not path.exists() and not path.is_symlink():
+            yield session, job, None, None
+        else:
+            service = service or replay.Replay(workspace)
+            yield session, job, *service.read_verified(job)
+
+
 def build(workspace, snapshot, data, frames, *, active_flows=None, streams=None, on_replay=None):
     """Build the replay half; streams may hold precomputed internal run_stream outputs."""
     if active_flows is not None:
@@ -344,18 +358,13 @@ def build(workspace, snapshot, data, frames, *, active_flows=None, streams=None,
     streams = streams or {}
     rows = _Rows(frames)
     manifests, supplements = [], []
-    service = workspace.replays
-    for session, scope in sorted(frames["sessions"].items()):
-        check_cancel(workspace.native.flag)
-        rows.session, rows.scope, rows.key = session, scope, None
-        job = job_key.envelope(snapshot, data, session)
-        path = workspace.repo.path / "results" / job["key"]
-        if not path.exists() and not path.is_symlink():
+    scopes = frames["sessions"]
+    for session, job, manifest, result in results(workspace, snapshot, data, sorted(scopes)):
+        rows.session, rows.scope, rows.key = session, scopes[session], None
+        if manifest is None:
             for metric in _METRICS:
                 rows.emit(metric, "not_replayed", quantity="extent_unknown", count="unknown")
             continue
-        service = service or replay.Replay(workspace)
-        manifest, result = service.read_verified(job)
         if on_replay:
             on_replay(result, data)
         rows.key = job["key"]

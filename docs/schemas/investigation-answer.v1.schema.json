@@ -28,7 +28,7 @@
     "claims": {"type": "array", "maxItems": 201, "items": {"$ref": "#/$defs/claim"}},
     "omitted": {"type": "array", "maxItems": 0},
     "evidence": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/evidence"}},
-    "quality": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["input", "view_sha256", "rows", "total"], "properties": {"input": {"$ref": "#/$defs/hash"}, "view_sha256": {"$ref": "#/$defs/hash"}, "rows": {"type": "integer", "minimum": 0}, "total": {"type": "integer", "minimum": 0}}}}
+    "quality": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["input", "view_sha256", "rows", "total"], "properties": {"input": {"$ref": "#/$defs/hash"}, "view_sha256": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]}, "limit": {"type": "string", "minLength": 1}, "rows": {"type": "integer", "minimum": 0}, "total": {"type": "integer", "minimum": 0}}}}
   },
   "$defs": {
     "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -40,7 +40,7 @@
       "additionalProperties": false,
       "required": ["counts", "coverage", "reasons", "exhausted", "missing_members"],
       "properties": {
-        "counts": {"type": "object", "required": ["candidates", "evaluated", "matched", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
+        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
         "coverage": {"enum": ["complete", "incomplete"]},
         "reasons": {"$ref": "#/$defs/reasons"},
         "exhausted": {"$ref": "#/$defs/reasons"},

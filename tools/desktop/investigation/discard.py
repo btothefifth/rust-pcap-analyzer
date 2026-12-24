@@ -8,8 +8,8 @@ import re
 import shutil
 
 from ..storage import census
-from . import job_store, retention
-from .common import HEX, Problem, checked, read, sync
+from . import job_key, job_store, retention
+from .common import HEX, Problem, checked, digest, read, sync
 
 OPERATIONS = {"snapshots", "discard-snapshots"}
 # Saved findings that open their snapshot again.
@@ -80,13 +80,25 @@ def listing(repo, state):
     )
 
 
+def _source(job):
+    """What a replay key holds besides the choice of a session."""
+    chosen = {"session", "part", *job_key.FLAGS}
+    return digest({k: v for k, v in job["inputs"].items() if k not in chosen})
+
+
 def _evict(repo, state):
     """Drop replay results that only discarded snapshots could open."""
     store = job_store.Store(repo.path)
+    kept = {
+        _source(job_key.envelope(repo.record("snapshots", pin), repo.dataset(version), "0" * 64))
+        for pin, inputs in state["snapshots"].items()
+        for version in inputs.values()
+    }
     evicted = 0
     for directory in sorted(store.jobs.iterdir()):
-        jobs = [read(p) for p in directory.glob("*.json") if HEX.fullmatch(p.stem)]
-        if jobs and not any(job["snapshot"] in state["snapshots"] for job in jobs):
+        # The envelopes of one key differ only in their snapshot and limits.
+        path = next((p for p in directory.glob("*.json") if HEX.fullmatch(p.stem)), None)
+        if path is not None and _source(read(path)) not in kept:
             evicted += store.evict(directory.name)["outcome"] == "evicted"
     return evicted
 

@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import archive, casefile, closure, drilldown, records, snapshots, views
+from . import archive, casefile, closure, drilldown, job_key, records, snapshots, views
 from .casefile import checksum
 from .common import MAX_REPLAY, Problem, canonical, checked, confined, digest
 
@@ -57,7 +57,18 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         raise Problem("projection_pending", "session_search", "rebuild")
     out = folder / "export"
     out.mkdir()
-    manifest = drilldown.export(workspace.native, data, checked(link["session"]), pin, out)
+    # The envelope checks the part before any of it reaches a command line.
+    part = job_key.envelope(snapshot, data, link["session"], part=link.get("part"))["inputs"].get(
+        "part"
+    )
+    manifest = drilldown.export(
+        workspace.native,
+        data,
+        checked(link["session"]),
+        pin,
+        out,
+        options=drilldown.part_flags(part),
+    )
     files = {"manifest.json": _file(out / "manifest.json")}
     if data["projection"] is None:
         committed = [
@@ -211,8 +222,9 @@ def _finding(workspace, snapshot, data, choice, request, folder):
     )
     query = choice.get("query", dict(snapshot=pin, input=link["input"]))
     snapshots.require_snapshot(pin, query["snapshot"], "query")
+    session = {k: v for k, v in link.items() if k != "part"}
     if not any(
-        row["link"] == link
+        row["link"] == session
         for row in views.query(workspace.native, snapshot, {link["input"]: data}, query)["sessions"]
     ):
         raise Problem("case_selection", "query", "repeat_query")
@@ -282,7 +294,10 @@ def create(workspace, snapshot, inputs, request):
         link = item["link"]
         snapshots.require_snapshot(pin, link["snapshot"], "link")
         snapshots.require_snapshot(pin, item.get("query", link)["snapshot"], "query")
-        if link.keys() != {"snapshot", "session", "input"} or checked(link["input"]) not in inputs:
+        if (
+            link.keys() - {"part"} != {"snapshot", "session", "input"}
+            or checked(link["input"]) not in inputs
+        ):
             raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     notes = casefile.note_bytes(request.get("note", ""))
     files = {"snapshot.json": canonical(snapshot), "note.txt": notes}

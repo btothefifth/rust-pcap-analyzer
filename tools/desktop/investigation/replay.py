@@ -1,11 +1,22 @@
 """Replay only inputs fixed by an existing workspace snapshot and verified job envelope."""
 
 import shutil
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import case_writer, derivations, diff, drilldown, job_key, jobs, records, snapshots
-from .common import MAX_RESULT, Problem, checked, confined, digest, read, seal, sync
+from . import (
+    case_writer,
+    derivations,
+    diff,
+    drilldown,
+    job_key,
+    job_store,
+    jobs,
+    records,
+    snapshots,
+)
+from .common import MAX_RESULT, Problem, checked, confined, digest, read, read_sealed, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {
@@ -69,7 +80,7 @@ def model(repo, snapshot):
 
 
 def _options(inputs):
-    flags = []
+    flags = [*drilldown.part_flags(inputs.get("part"))]
     if inputs["with_predecessors"]:
         flags.append("--with-predecessors")
     if inputs["include_ambiguous"]:
@@ -81,12 +92,12 @@ def _request(snapshot, datasets, request):
     link = request["link"]
     snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
     data = datasets.get(checked(link["input"]))
-    if not data or link.keys() != {"snapshot", "session", "input"}:
+    if not data or link.keys() - {"part"} != {"snapshot", "session", "input"}:
         raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     options = {k: v for k, v in request.items() if k not in ("link", "snapshot")}
     if options.keys() - set(job_key.FLAGS) - {"limits"}:
         raise Problem("invalid_request", "options", "check_request")
-    job = job_key.envelope(snapshot, data, link["session"], **options)
+    job = job_key.envelope(snapshot, data, link["session"], part=link.get("part"), **options)
     limits = job["limits"]
     if limits["max_bytes"] > MAX_RESULT or limits["timeout_ms"] > 120000:
         raise Problem("invalid_request", "limits", "reduce_input")
@@ -111,6 +122,7 @@ class Replay:
                 snapshot,
                 data,
                 options["session"],
+                part=options.get("part"),
                 limits=job["limits"],
                 **{flag: options[flag] for flag in job_key.FLAGS},
             )
@@ -175,8 +187,33 @@ class Replay:
 
     def read_verified(self, job):
         manifest = self.jobs.load(job)
+        return manifest, self._contents(job, self.jobs.results / job["key"])
+
+    def reopen(self, job, manifest=None):
+        """Read a result. Make it again in a scratch directory if it is gone by now. Without
+        a record of it, `manifest` is the digest that it had."""
+        manifest = self.jobs.expected(job["key"]) or manifest
+        try:
+            return self.read_result(job)
+        except Problem as problem:
+            if problem.code not in ("cache_entry_missing", "job_missing"):
+                raise
+        deadline = time.monotonic_ns() + job["limits"]["timeout_ms"] * 1_000_000
+
+        def checkpoint(_=None):
+            if time.monotonic_ns() > deadline:
+                raise Problem("job_time_budget", job["key"], "raise_budget")
+
+        with TemporaryDirectory(dir=self.repo.path) as tmp:
+            stage = Path(tmp) / "result"
+            stage.mkdir()
+            made = job_store.finish(stage, job, self._worker(job, stage, checkpoint))
+            if digest(made) != manifest:
+                raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
+            return self._contents(job, stage)
+
+    def _contents(self, job, path):
         snapshot, data = self.selection(job)
-        path = self.jobs.results / job["key"]
         export = read(path / "export/manifest.json")
         origins = records.collect(data, export)
         indexes = {}
@@ -186,7 +223,7 @@ class Replay:
             run = data["directory"] / data["runs"][str(n)]
             receipts[n] = read(run / ("member.json" if n else "receipt.json"))
             if row["source_sha256"]:
-                indexes[n] = (run / "range-index.bin").read_bytes()
+                indexes[n] = records.index(data, n)
         verification = records.verify(
             export,
             origins,
@@ -196,7 +233,7 @@ class Replay:
             mode="self_contained",
             session=(path / "export/session.pcapng").read_bytes(),
         )
-        bundles = read(path / "bundles.json")
+        bundles = read_sealed(path / "bundles.json")
         point = data["entry"]["capture_point"]
         mapped = model(self.repo, snapshot)
         sha = file_hash(mapped) if mapped else None
@@ -209,12 +246,12 @@ class Replay:
                 map_sha256=sha,
                 register_map=declared,
             )
-        return manifest, dict(
+        return dict(
             snapshot=job["snapshot"],
             key=job["key"],
             inputs=job["inputs"],
             export=export,
-            replay=read(path / "replay.json"),
+            replay=read_sealed(path / "replay.json"),
             bundles=bundles,
             records=verification["records"],
             digests="digests_consistent",
@@ -228,15 +265,28 @@ class Replay:
         _, chosen = self.selection(job)
         _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
         (name,) = [k for k, data in inputs.items() if data["entry"] == chosen["entry"]]
+        link = dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"])
+        if "part" in job["inputs"]:
+            link["part"] = job["inputs"]["part"]
         return dict(
             {k: result[k] for k in ("state", "snapshot", "key")},
-            link=dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"]),
+            link=link,
             verification=result["export"]["verification"],
             bundles=bundles,
         )
 
     def envelope(self, request):
-        return self.jobs.envelope(checked(request["key"]), checked(request["snapshot"]))
+        """The recipe of a result under a snapshot. A search of a newer snapshot reuses the
+        results of an older one without another record."""
+        key, pin = checked(request["key"]), checked(request["snapshot"])
+        try:
+            return self.jobs.envelope(key, pin)
+        except Problem as problem:
+            if problem.code != "snapshot_mismatch":
+                raise
+        job = dict(self.jobs.recipe(key), snapshot=pin)
+        self.selection(job)
+        return job
 
     def operate(self, op, request):
         if op == "job-status":

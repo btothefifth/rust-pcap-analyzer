@@ -12,25 +12,54 @@ import json
 from pathlib import Path
 
 from . import snapshots
-from .common import MAX_BYTES, MAX_DOC, Problem, checked, seal
+from .common import MAX_LINES, MAX_SESSIONS, MAX_SOURCE, MIB, Problem, checked, seal
 
 INDEX_FLAGS = (
     "--source-bytes",
-    str(MAX_BYTES),
+    str(MAX_SOURCE),
+    # The import watches the space it reserved, which is less.
     "--work-bytes",
-    str(MAX_BYTES),
+    str(4 * MAX_SOURCE),
     "--max-sessions",
-    "4096",
+    str(MAX_SESSIONS),
     "--sort-memory",
-    str(512 << 10),
+    str(16 * MIB),
 )
-SEARCH_FLAGS = (*INDEX_FLAGS, "--projection-bytes", str(MAX_DOC), "--documents", "16384")
+SEARCH_FLAGS = (
+    *INDEX_FLAGS,
+    "--projection-bytes",
+    str(MAX_LINES),
+    "--documents",
+    str(MAX_SESSIONS),
+)
 
 
 def _mismatch(member):
     return Problem(
         "source_mismatch", "member", "replace_member", field="object_version", member=member
     )
+
+
+def _too_many():
+    return Problem("import_sessions", "source", "reduce_input", limit=MAX_SESSIONS)
+
+
+def _counted(call):
+    """Name the limit on connections. A rotation has a document for each connection and file."""
+
+    def run(*args):
+        try:
+            return call(*args)
+        except Problem as error:
+            if error.details.get("field") in (
+                "index_sessions",
+                "projection_documents",
+                "projection_bytes",
+            ):
+                raise _too_many() from error
+            raise
+
+    return run
 
 
 def _receipt(path: Path):
@@ -77,6 +106,9 @@ def _single(call, directory, objects, point):
         or receipt["capture_point"]["declared"] != point
     ):
         raise _mismatch(0)
+    if int(receipt["sessions"]["records"]) > MAX_SESSIONS:
+        # Nothing that reads the sessions could open this capture.
+        raise _too_many()
     return dict(
         entry=snapshots.lone_entry(receipt, receipt_hash),
         objects=objects,
@@ -154,6 +186,7 @@ def index(
     capture_point: str | None,
 ) -> dict:
     """Return receipt-backed snapshot inputs and generation-relative run locators."""
+    call = _counted(call)
     if declaration is None:
         return _single(call, directory, objects, capture_point)
 

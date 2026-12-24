@@ -161,7 +161,10 @@ snapshot, the input, the session and the digest of the session record.
 Opening one with `resolve-evidence-link` exports the packets again and checks
 every record against its source. A changed link, or a link of another
 workspace or snapshot, is refused. A link to a transaction or a value also
-needs the replay that made it. Run the replay again if it was evicted.
+needs the replay that made it. If that result is gone, the workspace makes it again
+and compares it with the first one. If only older programs can do that, the link is
+refused with `pinned_executable_mismatch`, and an export lists the connection as
+`pending` without its transactions.
 
 A link proves where local evidence is. It does not prove who wrote the
 external record.
@@ -171,6 +174,9 @@ their links. It contains nothing from an external record. Filter it by `input`,
 `sessions` and `kinds`. Transactions appear for sessions that were already
 replayed, and the coverage rows show which were not. Run a complete
 [transaction search](../search/TRANSACTIONS.md) first when you need all of them.
+A connection that search decodes in [parts](../search/TRANSACTIONS.md#long-connections)
+was not replayed whole. The export leaves its transactions out, and its coverage row
+says `pending`. Name `kinds` without `quality` for a capture of more than 4,096 connections.
 Optional `cases` are digests of [case packages](../cases/PACKAGES.md) of the
 same snapshot. The export names them and does not contain them.
 

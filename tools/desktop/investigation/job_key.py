@@ -57,9 +57,19 @@ def _text(value):
     return struct.pack("<I", len(raw)) + raw
 
 
+def _part(inputs):
+    part = inputs["part"]
+    _shape(part, ("first", "last"))
+    _need(not inputs["with_predecessors"] and not inputs["include_ambiguous"])
+    first, last = _number(part["first"]), _number(part["last"])
+    _need(int(part["first"]) <= int(part["last"]))
+    return first + last
+
+
 def encode(inputs):
-    """core::codec order, including the version domain. Hashes are raw 32-byte arrays."""
-    _shape(inputs, _FIELDS)
+    """core::codec order, including the version domain. Hashes are raw 32-byte arrays.
+    A whole session has no member `part`."""
+    _shape(inputs, _FIELDS | (inputs.keys() & {"part"} if isinstance(inputs, dict) else set()))
     raw = bytearray(DOMAIN)
     raw += _hash(inputs["session"]) + _number(inputs["revision"])
     header = inputs["header_sha256"]
@@ -105,6 +115,8 @@ def encode(inputs):
     for flag in FLAGS:
         _need(type(inputs[flag]) is bool)
         raw.append(inputs[flag])
+    if "part" in inputs:
+        raw += _part(inputs)
     return bytes(raw)
 
 
@@ -167,6 +179,7 @@ def envelope(
     with_predecessors=False,
     include_ambiguous=False,
     payload_bytes_omitted=False,
+    part=None,
     limits=None,
 ):
     """Build a detached request from the dataset returned by Repository.open_snapshot."""
@@ -187,6 +200,8 @@ def envelope(
             include_ambiguous=include_ambiguous,
             payload_bytes_omitted=payload_bytes_omitted,
         )
+        if part is not None:
+            inputs["part"] = dict(part)
     except (KeyError, TypeError, AttributeError) as exc:
         raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot") from exc
     if limits is None:

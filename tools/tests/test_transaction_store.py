@@ -1,12 +1,15 @@
 """The profile A search index is disposable, snapshot-bound and all-or-nothing."""
 
+import hashlib
 import json
 import os
+import random
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+import zlib
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
@@ -57,8 +60,8 @@ def snapshot(*datasets, profile="base", version="1", engine="first", builder="v1
     return snapshots.build([d["entry"] for d in datasets], analysis, derived=dict(transaction=spec))
 
 
-def items(view, data, session="first", *, empty=False, options=OPTIONS):
-    job = job_key.envelope(view, data, digest(session), **options)
+def items(view, data, session="first", *, empty=False, part=None, options=OPTIONS):
+    job = job_key.envelope(view, data, digest(session), part=part, **options)
     entry = data["entry"]
     rows = []
     maps = []
@@ -100,18 +103,42 @@ def items(view, data, session="first", *, empty=False, options=OPTIONS):
             )
     undecoded = ["missing_capture_bytes"] if empty else []
     coverage = predicate.coverage(job, "projected", epoch=entry["epoch"], undecoded=undecoded)
-    return job, data, dict(rows=rows, exchanges=exchanges, maps=maps, undecoded=undecoded), coverage
+    gaps = [dict(reason=reason, start_ns=None, end_ns=None) for reason in undecoded]
+    projection = dict(rows=rows, exchanges=exchanges, maps=maps, gaps=gaps, undecoded=undecoded)
+    return job, data, projection, coverage, digest([job["key"], "result"])
+
+
+def held(tx, session):
+    """The projection a batch has for the job of `items`, checked against its result."""
+    found = tx.get(session[0], session[1])
+    if found is None:
+        return None
+    projection, result = found
+    assert result == session[4]
+    return projection
 
 
 def example(root, reverse=False):
     one, two = dataset(), dataset("two")
     view = snapshot(one, two)
     store = Store(root, view, OPTIONS)
-    sessions = [items(view, one), items(view, one, "other", empty=True), items(view, two)]
+    part = dict(first="1", last="4096")
+    sessions = [
+        items(view, one),
+        items(view, one, "other", empty=True),
+        items(view, one, "long", part=part),
+        items(view, two),
+    ]
     with store.batch() as tx:
         for session in reversed(sessions) if reverse else sessions:
             tx.put(*session)
         return tx.manifest()
+
+
+def large(session):
+    """More than SQLite keeps in memory, so it writes to the file before the commit."""
+    session[2]["rows"][0]["extra"] = random.Random(1).randbytes(4 << 20).hex()
+    return session
 
 
 def crash(root, stage):
@@ -126,9 +153,14 @@ def crash(root, stage):
 
     with store.batch() as tx:
         tx.db.set_trace_callback(stop)
-        tx.put(*items(view, data, "second"))
+        tx.put(*large(items(view, data, "second")))
     if stage == "published":
         os._exit(43)
+
+
+def killed(root, stage):
+    command = [sys.executable, "-B", "-m", "tools.tests.test_transaction_store", str(root), stage]
+    return subprocess.run(command, capture_output=True, timeout=10, check=False)
 
 
 class TransactionStore(unittest.TestCase):
@@ -147,30 +179,28 @@ class TransactionStore(unittest.TestCase):
         self.store.path.unlink()
         self.assertEqual(digest(example(self.root, reverse=True)), digest(manifest))
         self.assertEqual(len(manifest["inputs"]), 2)
-        self.assertEqual(sum(len(i["results"]) for i in manifest["inputs"]), 3)
+        self.assertEqual(sum(len(i["results"]) for i in manifest["inputs"]), 4)
 
     def test_rows_maps_and_coverage_commit_together_and_are_query_neutral(self):
         with self.store.batch() as tx:
             empty = tx.manifest()
-            self.assertIsNone(tx.get(self.first[0]["key"]))
+            self.assertIsNone(held(tx, self.first))
             self.first[3].update(matched=1, unknown_predicate=1, time_unknown=True)
             tx.put(*self.first)
             staged = tx.manifest()
             self.assertNotEqual(digest(empty), digest(staged))
         with self.store.batch() as tx:
-            self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
+            self.assertEqual(held(tx, self.first), self.first[2])
             tx.put(*items(self.view, self.data))
             self.assertEqual(tx.manifest(), staged)
-            self.assertEqual(
-                tx.db.execute("SELECT value FROM wire ORDER BY position").fetchall(),
-                [(2600,), (2601,)],
+            # What one query counted is not part of the stored projection.
+            document = json.loads(
+                zlib.decompress(tx.db.execute("SELECT document FROM projections").fetchone()[0])
             )
-            self.assertEqual(tx.db.execute("SELECT count(*) FROM interpretations").fetchone(), (2,))
-            raw = tx.db.execute("SELECT document FROM coverage").fetchone()[0]
-            self.assertEqual(json.loads(raw), items(self.view, self.data)[3])
+            self.assertEqual(document["coverage"], items(self.view, self.data)[3])
             missing = items(self.view, self.data, "gap", empty=True)
             tx.put(*missing)
-            self.assertEqual(tx.get(missing[0]["key"]), missing[2])
+            self.assertEqual(held(tx, missing), missing[2])
             self.assertNotEqual(tx.manifest(), staged)
 
     def test_cancellation_rolls_back_every_staged_session(self):
@@ -179,8 +209,8 @@ class TransactionStore(unittest.TestCase):
             tx.put(*self.second)
             raise Problem("cancelled", "query", "retry")
         with self.store.batch() as tx:
-            self.assertIsNone(tx.get(self.first[0]["key"]))
-            self.assertIsNone(tx.get(self.second[0]["key"]))
+            self.assertIsNone(held(tx, self.first))
+            self.assertIsNone(held(tx, self.second))
             self.assertEqual(tx.manifest()["inputs"][0]["results"], [])
 
     def test_caught_bad_session_cannot_leave_partial_rows(self):
@@ -190,8 +220,8 @@ class TransactionStore(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "invalid_projection"):
                 tx.put(*self.second)
         with self.store.batch() as tx:
-            self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
-            self.assertIsNone(tx.get(self.second[0]["key"]))
+            self.assertEqual(held(tx, self.first), self.first[2])
+            self.assertIsNone(held(tx, self.second))
 
     def test_incompatible_snapshots_are_stale_without_overwriting_history(self):
         with self.store.batch() as tx:
@@ -209,17 +239,17 @@ class TransactionStore(unittest.TestCase):
                 view = snapshot(data, **changes)
                 new = items(view, data)
                 with Store(self.root, view, OPTIONS).batch() as tx:
-                    self.assertIsNone(tx.get(self.first[0]["key"]))
-                    self.assertTrue(tx.stale(data, digest("first"), new[0]["key"]))
+                    self.assertIsNone(held(tx, new))
+                    self.assertTrue(tx.stale(data, new[0]))
                     tx.put(*new)
-                    self.assertFalse(tx.stale(data, digest("first"), new[0]["key"]))
+                    self.assertFalse(tx.stale(data, new[0]))
         with self.store.batch() as tx:
             self.assertEqual(tx.manifest(), old)
-            self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
+            self.assertEqual(held(tx, self.first), self.first[2])
         other = dataset("different epoch")
         view = snapshot(other)
         with Store(self.root, view, OPTIONS).batch() as tx:
-            self.assertFalse(tx.stale(other, digest("first"), items(view, other)[0]["key"]))
+            self.assertFalse(tx.stale(other, items(view, other)[0]))
 
     def test_superseded_views_are_reclaimed_and_can_be_rebuilt(self):
         with patch.object(transaction_store, "MAX_VIEWS", 2):
@@ -229,17 +259,118 @@ class TransactionStore(unittest.TestCase):
                 with store.batch() as tx:
                     tx.put(*items(view, self.data))
             with closing(sqlite3.connect(store.path)) as db:
-                for table in ("manifests", "coverage", "wire", "exchanges", "interpretations"):
-                    self.assertEqual(
-                        db.execute(f"SELECT count(DISTINCT view_id) FROM {table}").fetchone()[0], 2
-                    )
+                for table in ("manifests", "coverage", "projections"):
+                    self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 2)
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             view = snapshot(self.data, profile="0")
             original = items(view, self.data)
             with Store(self.root, view, OPTIONS).batch() as tx:
-                self.assertIsNone(tx.get(original[0]["key"]))
+                self.assertIsNone(held(tx, original))
                 tx.put(*original)
-                self.assertEqual(tx.get(original[0]["key"]), original[2])
+                self.assertEqual(held(tx, original), original[2])
+
+    def test_views_that_only_reuse_projections_are_superseded_too(self):
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            for n in range(4):
+                with Store(self.root, snapshot(self.data, dataset(str(n))), OPTIONS).batch() as tx:
+                    self.assertEqual(held(tx, self.first), self.first[2])
+        with closing(sqlite3.connect(self.store.path)) as db:
+            for table, count in (("manifests", 2), ("coverage", 2), ("projections", 1)):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], count)
+
+    def test_a_new_view_takes_over_what_a_half_full_index_holds(self):
+        noise = random.Random(1)
+        for session in (self.first, self.second):
+            session[2]["rows"][0]["extra"] = noise.randbytes(60 << 10).hex()
+        with patch.object(transaction_store, "MAX_BYTES", 256 << 10):
+            with self.store.batch() as tx:
+                tx.put(*self.first)
+                tx.put(*self.second)
+            view = snapshot(self.data, dataset("two"))
+            with Store(self.root, view, OPTIONS).batch() as tx:
+                tx.put(*items(view, self.data, "third"))
+                self.assertEqual(held(tx, self.first), self.first[2])
+                self.assertEqual(held(tx, self.second), self.second[2])
+
+    def test_views_over_the_same_captures_share_a_projection(self):
+        """Another input or register map leaves the replay key of a session as it was."""
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+        view = snapshot(self.data, dataset("two"))
+        store = Store(self.root, view, OPTIONS)
+        self.assertEqual(items(view, self.data)[0]["key"], self.first[0]["key"])
+        with store.reader() as tx:
+            self.assertEqual(held(tx, self.first), self.first[2])
+        with store.batch() as tx:
+            self.assertEqual(tx.manifest()["inputs"][0]["results"], [])
+            self.assertEqual(held(tx, self.first), self.first[2])
+        with store.batch() as tx:
+            self.assertEqual(
+                [r["key"] for i in tx.manifest()["inputs"] for r in i["results"]],
+                [self.first[0]["key"]],
+            )
+        with closing(sqlite3.connect(store.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM projections").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT count(*) FROM coverage").fetchone(), (2,))
+
+    def test_a_reader_writes_nothing(self):
+        with self.store.reader() as tx:
+            self.assertIsNone(tx)
+        self.assertFalse(self.store.path.exists())
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+        before = self.store.path.read_bytes()
+        with self.store.reader() as tx:
+            self.assertEqual(held(tx, self.first), self.first[2])
+            self.assertIsNone(held(tx, self.second))
+        self.assertEqual(self.store.path.read_bytes(), before)
+
+    def test_a_stopped_first_search_leaves_no_projections(self):
+        with self.assertRaisesRegex(Problem, "cancelled"), self.store.batch() as tx:
+            tx.put(*self.first)
+            raise Problem("cancelled", "query", "retry")
+        self.assertTrue(self.store.path.exists())
+        with self.store.reader() as tx:
+            self.assertIsNone(tx)
+        self.store.path.unlink()
+        self.assertEqual(killed(self.root, "COMMIT").returncode, 43)
+        self.assertTrue(self.store.path.stat().st_size)
+        with self.store.reader() as tx:
+            self.assertIsNone(tx)
+
+    def test_a_result_with_other_bytes_does_not_replace_a_projection(self):
+        with self.store.batch() as tx:
+            tx.put(*self.first)
+            with self.assertRaisesRegex(Problem, "invalid_projection"):
+                tx.put(*self.first[:4], digest("another result"))
+            self.assertEqual(held(tx, self.first), self.first[2])
+
+    def test_the_parts_of_a_session_are_separate(self):
+        parts = [dict(first="1", last="9"), dict(first="10", last="18")]
+        one, two = (items(self.view, self.data, part=part) for part in parts)
+        with self.store.batch() as tx:
+            tx.put(*one)
+            self.assertIsNone(held(tx, two))
+            self.assertFalse(tx.stale(self.data, two[0]))
+            tx.put(*two)
+            self.assertEqual(held(tx, one), one[2])
+            results = tx.manifest()["inputs"][0]["results"]
+            self.assertEqual(sorted((r["part"] for r in results), key=str), sorted(parts, key=str))
+
+    def test_only_the_difference_between_neighbors_is_stored(self):
+        rows = [
+            dict(a=1, b=[1], c=None),
+            dict(a=1, b=[1], c=None),
+            dict(a=True, b=[1, 2]),
+            dict(b=[1, 2], c=False),
+            {},
+            dict(c=0),
+        ]
+        packed = json.loads(canonical(list(transaction_store._shorten(rows))))
+        self.assertEqual(packed[1], [{}])
+        self.assertEqual(canonical(list(transaction_store._restore(packed))), canonical(rows))
 
     def test_reading_an_empty_view_does_not_evict_an_index_at_capacity(self):
         with patch.object(transaction_store, "MAX_VIEWS", 1):
@@ -247,9 +378,9 @@ class TransactionStore(unittest.TestCase):
                 tx.put(*self.first)
             view = snapshot(self.data, profile="other")
             with Store(self.root, view, OPTIONS).batch() as tx:
-                self.assertIsNone(tx.get(items(view, self.data)[0]["key"]))
+                self.assertIsNone(held(tx, items(view, self.data)))
             with self.store.batch() as tx:
-                self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
+                self.assertEqual(held(tx, self.first), self.first[2])
 
     def test_full_index_reclaims_superseded_views_and_preserves_the_current_one(self):
         with self.store.batch() as tx:
@@ -257,7 +388,7 @@ class TransactionStore(unittest.TestCase):
         other = snapshot(self.data, profile="other")
         with Store(self.root, other, OPTIONS).batch() as tx:
             tx.put(*items(other, self.data))
-        self.second[2]["rows"][0]["extra"] = "x" * (256 << 10)
+        self.second[2]["rows"][0]["extra"] = random.Random(1).randbytes(170 << 10).hex()
         with patch.object(transaction_store, "MAX_BYTES", 192 << 10):
             for action in ("retry", "reduce_input"):
                 with self.assertRaises(Problem) as failure, self.store.batch() as tx:
@@ -265,8 +396,58 @@ class TransactionStore(unittest.TestCase):
                 self.assertEqual(failure.exception.code, "view_limit")
                 self.assertEqual(failure.exception.action, action)
                 with self.store.batch() as tx:
-                    self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
-                    self.assertIsNone(tx.get(self.second[0]["key"]))
+                    self.assertEqual(held(tx, self.first), self.first[2])
+                    self.assertIsNone(held(tx, self.second))
+
+    def test_a_full_index_gives_up_its_oldest_entries_but_never_those_in_use(self):
+        noise = random.Random(1)
+        sessions = [items(self.view, self.data, str(n)) for n in range(5)]
+        for session in sessions:
+            session[2]["rows"][0]["extra"] = noise.randbytes(40 << 10).hex()
+        with (
+            patch.object(transaction_store, "MAX_BYTES", 320 << 10),
+            patch.object(transaction_store, "ROOM", 64 << 10),
+        ):
+            for session in sessions:
+                with self.store.batch() as tx:
+                    self.assertFalse(tx.full())
+                    tx.put(*session)
+            with self.store.batch() as tx:
+                self.assertEqual(held(tx, sessions[0]), sessions[0][2])
+                with patch.object(transaction_store, "ROOM", 140 << 10):
+                    self.assertFalse(tx.full())
+                gone = [n for n, session in enumerate(sessions) if held(tx, session) is None]
+                self.assertIn(gone, ([1], [1, 2]))
+                self.assertEqual(len(tx.manifest()["inputs"][0]["results"]), 5 - len(gone))
+                # This search uses every entry that is left, so it has to stop here.
+                with patch.object(transaction_store, "ROOM", 319 << 10):
+                    self.assertTrue(tx.full())
+                self.assertEqual(sum(held(tx, s) is None for s in sessions), len(gone))
+
+    def test_a_view_with_the_most_entries_gives_up_its_oldest(self):
+        sessions = [items(self.view, self.data, str(n)) for n in range(5)]
+        with patch.object(transaction_store, "MAX_RESULTS", 3):
+            for session in sessions:
+                with self.store.batch() as tx:
+                    self.assertFalse(tx.full())
+                    tx.put(*session)
+            with self.store.batch() as tx:
+                self.assertEqual([held(tx, s) is None for s in sessions], [True] * 2 + [False] * 3)
+                self.assertTrue(tx.full())
+
+    def test_results_of_other_views_do_not_overfill_a_view(self):
+        sessions = [items(self.view, self.data, str(n)) for n in range(3)]
+        for session in sessions:
+            with self.store.batch() as tx:
+                tx.put(*session)
+        other = Store(self.root, dict(self.view, note="other"), OPTIONS)
+        with patch.object(transaction_store, "MAX_RESULTS", 2):
+            for expected in ([0], [0, 1], [1, 2]):
+                with other.batch() as tx:
+                    self.assertIsNotNone(held(tx, sessions[expected[-1]]))
+                    (entry,) = tx.manifest()["inputs"]
+                    keys = {result["key"] for result in entry["results"]}
+                    self.assertEqual(keys, {sessions[n][0]["key"] for n in expected})
 
     def test_wrong_job_or_coverage_does_not_bind_to_the_view(self):
         options = dict(OPTIONS, include_ambiguous=True)
@@ -281,13 +462,15 @@ class TransactionStore(unittest.TestCase):
 
     def test_tampering_is_not_a_cache_miss(self):
         for mutation in (
-            "UPDATE wire SET value=value+1",
-            "UPDATE wire SET document=x'7b7d'",
-            "DELETE FROM wire WHERE position=1",
-            "DELETE FROM interpretations",
-            "DELETE FROM exchanges",
-            "UPDATE exchanges SET outcome='rejected'",
-            "UPDATE coverage SET document=x'7b7d'",
+            "UPDATE projections SET document=x'7b7d'",
+            "UPDATE projections SET document=substr(document,1,length(document)-1)",
+            "UPDATE projections SET projection_sha256=analysis_key",
+            "UPDATE projections SET session=analysis_key",
+            "UPDATE projections SET chain_id=analysis_key",
+            "UPDATE projections SET part='{}'",
+            "UPDATE projections SET result_sha256='x'",
+            "UPDATE coverage SET entry='x'",
+            "DELETE FROM projections",
             "DELETE FROM coverage",
             "DELETE FROM manifests",
         ):
@@ -300,22 +483,27 @@ class TransactionStore(unittest.TestCase):
                     self.assertRaisesRegex(Problem, "invalid_projection"),
                     self.store.batch() as tx,
                 ):
-                    tx.get(self.first[0]["key"])
+                    held(tx, self.first)
                 self.store.path.unlink()
 
-    def test_content_digest_refuses_coherently_edited_wire_and_document(self):
+    def test_content_digest_refuses_an_edited_document_and_a_changed_digest(self):
         with self.store.batch() as tx:
             tx.put(*self.first)
-        altered = dict(self.first[2]["rows"][0], value=11)
+        raw = canonical(dict(rows=[], exchanges=[], maps=[], gaps=[], coverage=self.first[3]))
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("UPDATE projections SET document=?", (zlib.compress(raw),))
+        with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.batch() as tx:
+            held(tx, self.first)
+        # The manifest of the view names the digest, so it can't be changed with the document.
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute(
-                "UPDATE wire SET document=?,value=11 WHERE position=0", (canonical(altered),)
+                "UPDATE projections SET projection_sha256=?", (hashlib.sha256(raw).hexdigest(),)
             )
-        with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.batch() as tx:
-            tx.get(self.first[0]["key"])
+        with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.batch():
+            self.fail("opened a view whose projection changed")
 
     def test_session_budget_no_partial_manifest(self):
-        with patch.object(transaction_store, "MAX_SESSIONS", 1):
+        with patch.object(transaction_store, "MAX_RESULTS", 1):
             with self.assertRaisesRegex(Problem, "view_limit"), self.store.batch() as tx:
                 tx.put(*self.first)
                 self.assertEqual(len(tx.manifest()["inputs"][0]["results"]), 1)
@@ -324,33 +512,27 @@ class TransactionStore(unittest.TestCase):
             self.assertEqual(tx.manifest()["inputs"][0]["results"], [])
 
     def test_abrupt_exit_at_each_publication_step(self):
+        large(self.second)
         with self.store.batch() as tx:
             tx.put(*self.first)
         for stage in (
-            "INSERT INTO wire",
-            "INSERT INTO interpretations",
+            "INSERT INTO projections",
+            "INSERT INTO coverage",
             "INSERT OR REPLACE INTO manifests",
             "COMMIT",
             "published",
         ):
             with self.subTest(stage=stage):
-                done = subprocess.run(
-                    [
-                        sys.executable,
-                        "-B",
-                        "-m",
-                        "tools.tests.test_transaction_store",
-                        str(self.root),
-                        stage,
-                    ],
-                    capture_output=True,
-                    timeout=10,
-                    check=False,
-                )
+                done = killed(self.root, stage)
                 self.assertEqual(done.returncode, 43, done.stderr)
-                with self.store.batch() as tx:
-                    self.assertEqual(tx.get(self.first[0]["key"]), self.first[2])
-                    result = tx.get(self.second[0]["key"])
+                journal = self.store.path.with_name("search.v1-journal")
+                self.assertEqual(
+                    journal.exists(), stage not in ("INSERT INTO projections", "published")
+                )
+                for opened in (self.store.reader, self.store.batch):
+                    with opened() as tx:
+                        self.assertEqual(held(tx, self.first), self.first[2])
+                        result = held(tx, self.second)
                     self.assertEqual(result, self.second[2] if stage == "published" else None)
 
 

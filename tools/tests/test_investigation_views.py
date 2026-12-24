@@ -203,7 +203,7 @@ class Views(unittest.TestCase):
             + b"\n"
         )
         path.write_bytes(source)
-        with patch.object(views, "MAX_DOC", len(source)), patch.object(views, "MAX_ROWS", 1):
+        with patch.object(views, "MAX_LINES", len(source)), patch.object(views, "MAX_ROWS", 1):
             result = self.query(input=CHAIN, unassigned=True)
             self.assertEqual(
                 [(r["input"], r["member"], r["frame"]) for r in result["rows"]], [(CHAIN, 2, "9")]

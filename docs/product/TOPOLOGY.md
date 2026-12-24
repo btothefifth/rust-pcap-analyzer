@@ -112,7 +112,9 @@ neither boundary qualifies. Session overlap does not establish continuous
 activity. Path order stays ambiguous. These are undirected associations,
 with no assertion of a route or temporal sequence. `coverage` summarizes
 gaps, unknown extents and replay omissions per input, even outside the
-filter. Consult `quality` for precise intervals. Verification covers the
+filter. If the [quality view](QUALITY.md#inputs-limits-and-evidence) of an input
+exceeds its limits, its digest in `quality` is null. Then only missing files and
+replays are known for that input, and lost packets are not. Consult `quality` for precise intervals. Verification covers the
 pinned ledgers and available replay manifests. Use `evidence` for a
 separate source-record and reproduction check.
 

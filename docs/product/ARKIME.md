@@ -122,7 +122,7 @@ with a reason. The rest of the report is not affected.
   packet comparison and gives `limit_exceeded`.
 - Modbus fields need a replay of each session that has them. A thousand
   transactions take about 6 seconds and 50 MB. Raise `--disk-bytes` above its
-  default of 1 GiB for long captures.
+  default of 10 GiB for long captures.
 
 ## Checked against Arkime's own tests
 

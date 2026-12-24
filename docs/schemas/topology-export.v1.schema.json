@@ -66,7 +66,11 @@
     "quality": {
       "type": "object",
       "additionalProperties": {
-        "type": "string",
+        "description": "The digest of the quality view, or null if the capture exceeds its limits.",
+        "type": [
+          "string",
+          "null"
+        ],
         "pattern": "^[0-9a-f]{64}$"
       }
     },

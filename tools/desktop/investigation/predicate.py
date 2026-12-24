@@ -68,6 +68,7 @@ _UNAVAILABLE = {
     "member_missing",
     "replay_failed",
     "replay_limit",
+    "no_modbus_sign",
     "budget_exhausted",
 }
 _RANGE = "query_literal_out_of_range"
@@ -347,7 +348,10 @@ def coverage(
     ):
         raise Problem("invalid_projection", "coverage", "rebuild")
     inputs = job["inputs"]
+    # A long session is searched in parts, each with its own record.
+    part = {"part": inputs["part"]} if "part" in inputs else {}
     return dict(
+        part,
         schema=SCHEMA,
         session=inputs["session"],
         epoch=epoch,
@@ -366,9 +370,10 @@ def coverage(
 
 
 def summary(records, *, exhausted=False, gaps=False):
-    """Count sessions once. Matched and unknown predicate counts refer to wire items."""
+    """Count each session or part once. Matched and unknown predicate counts refer to wire items."""
     counts = dict(
         candidates=0,
+        parts=0,
         evaluated=0,
         matched=0,
         pending=0,
@@ -388,6 +393,7 @@ def summary(records, *, exhausted=False, gaps=False):
             raise Problem("invalid_projection", "duplicate_coverage", "rebuild")
         seen.add(identity)
         counts["candidates"] += 1
+        counts["parts"] += "part" in record
         counts["time_unknown"] += record["time_unknown"]
         status = record["status"]
         if status == "projected":

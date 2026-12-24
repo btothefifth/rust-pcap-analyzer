@@ -91,7 +91,9 @@ packet headers. On a cut it can read additional link, IP and TCP header
 bytes. The report states records visited and bytes read by this pass.
 Separate workspace dependency checks and replay reads are outside this
 counter. For a verified recording, the workspace also hashes the complete
-private source (up to 16 MiB) before returning the readings. It binds the
+private source (up to 16 MiB) before returning the readings. The workspace
+keeps the last packet header passes in memory, up to 8 million packets, and uses
+one again after checking the SHA-256 of every source. It binds the
 summary to the snapshot and the receipt component key. The replay
 component names the manifests it verified. Running a
 new job changes that component while keeping the receipt component stable.
@@ -105,10 +107,17 @@ one-second bins. If it reaches the bin or document limit, it tries one-minute
 bins, then one-hour bins. Check `receipt.bin_ns` for the width used. Set
 `bin_ns` or `limits.bins` to disable retries.
 
-The optional `limits` object defaults to 16 MiB for `source_bytes` across
+The optional `limits` object defaults to 1 GiB for `source_bytes` across
 all attempts and 4,096 each for `bins`, `scopes` and `links`. The view,
 page and revision comparison each have a 16 MiB limit. A refusal names
 the field that reached its limit.
+
+Each connection counts as a scope. A capture with more than 4,096 connections is
+refused with `quality_limit` before its packets are read, and so are the
+[process timeline](PROCESS_TIMELINE.md), a quality citation in a case and an
+[evidence export](INTEROP.md#links-and-exports) that includes `quality`. Register search, questions and the
+[topology](TOPOLOGY.md) go on without the view. A search result and an answer then
+have an entry with `view_sha256` null and the limit in `limit`.
 
 Counts cover the entire row. Dense time and disposition rows preview the
 first four links. To verify `links_sha256`, hash the canonical JSON of

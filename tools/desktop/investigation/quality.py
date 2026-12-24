@@ -1,14 +1,16 @@
 """Build a reconciled visibility view from immutable receipts and verified replays."""
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 
 from . import quality_frames, quality_headers, quality_replay
-from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, checked, confined, digest
+from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
 
 SCHEMA = "pcap-evidence.quality-view.v1"
 LINKS = 4096
+SCOPES = 4096
+_KEPT = 1 << 23  # packets
 
 
 def identity():
@@ -29,6 +31,79 @@ def _require(ok, field):
         raise Problem("invalid_request", field, "check_request")
 
 
+class Passes:
+    """The last header passes. One reads every packet, and nearly every view needs it again."""
+
+    def __init__(self):
+        self.kept = OrderedDict()
+
+    def frames(self, data, flag, **options):
+        # A view adds to its members and rows, so it gets copies of them.
+        key = digest([data["entry"], data["objects"], data["dependencies"], options])
+        packets, frames, error = self.kept.pop(key, (0, None, None))
+        if (frames is None and error is None) or not self._unchanged(data, flag):
+            try:
+                frames = quality_frames.build(data, flag=flag, **options)
+            except Problem as exc:
+                if exc.code != "quality_limit":
+                    raise
+                error = exc
+            else:
+                packets = frames["totals"]["packets"]
+        self.kept[key] = packets, frames, error
+        while len(self.kept) > 1 and sum(row[0] for row in self.kept.values()) > _KEPT:
+            self.kept.popitem(last=False)
+        if error:
+            raise Problem(error.code, error.artifact, error.action, **error.details)
+        return dict(
+            frames,
+            members=[dict(member) for member in frames["members"]],
+            rows=[dict(row) for row in frames["rows"]],
+        )
+
+    @staticmethod
+    def _unchanged(data, flag):
+        """Whether the sources still hold what was read. Opening the snapshot checks the rest."""
+        for item in data["objects"]:
+            if item["status"] == "committed":
+                path = confined(data["directory"], f"sources/{item['member']}.pcap")
+                if inspect_file(path, flag) != (item["bytes"], item["sha256"]):
+                    return False
+        return True
+
+
+def unavailable(workspace, snapshot, data, error, on_replay):
+    """Stands for a view that exceeds a limit. Only missing files and replays are known."""
+    if error.code != "quality_limit":
+        raise error
+    from . import semantic_search
+
+    manifests, sessions = [], semantic_search.sessions(data)
+    for _, job, manifest, result in quality_replay.results(workspace, snapshot, data, sessions):
+        if manifest is not None:
+            on_replay(result, data)
+            manifests.append(dict(analysis_key=job["key"], manifest_sha256=digest(manifest)))
+    rows = [
+        quality_frames.row(
+            "member",
+            "boundary",
+            "chain_gap",
+            [dict(member=item["member"])],
+            member=item["member"],
+            quantity="extent_unknown",
+        )
+        for item in data["objects"]
+        if item["status"] == "gap"
+    ]
+    return dict(
+        entry=data["entry"],
+        limit=error.artifact,
+        bin_ns=1,
+        replay=dict(manifests=manifests, not_replayed=len(sessions) - len(manifests)),
+        rows=rows,
+    )
+
+
 def build(
     workspace,
     snapshot,
@@ -47,7 +122,7 @@ def build(
         "limits",
     )
     for key, n in limits.items():
-        _require(type(n) is int and 0 <= n <= (MAX_BYTES if key == "source_bytes" else 65536), key)
+        _require(type(n) is int and 0 <= n <= (MAX_SOURCE if key == "source_bytes" else 65536), key)
     automatic = bin_ns is None and "bins" not in limits
     bin_ns = 1_000_000_000 if bin_ns is None else bin_ns
     _require(type(bin_ns) is int and 0 < bin_ns < 1 << 63, "bin_ns")
@@ -55,16 +130,23 @@ def build(
     if snapshot["projections"]["derived"].get("quality") != spec:
         raise Problem("projection_mismatch", "quality", "refresh")
     check_cancel(workspace.native.flag)
-    frames = quality_frames.build(
-        data,
-        source_bytes=limits.get("source_bytes", MAX_BYTES),
+    passed = dict(
+        source_bytes=limits.get("source_bytes", MAX_SOURCE),
         bin_ns=bin_ns,
         max_bins=limits.get("bins", 4096),
-        max_scopes=limits.get("scopes", 4096),
-        page=page,
+        max_scopes=limits.get("scopes", SCOPES),
         automatic=automatic,
-        flag=workspace.native.flag,
     )
+    from . import semantic_search
+
+    # Each connection is a scope. Do not read all packets only to find too many.
+    if len(semantic_search.sessions(data)) > passed["max_scopes"]:
+        quality_headers.limit("scopes", passed["max_scopes"])
+    flag = workspace.native.flag
+    if page is None:
+        frames = workspace.quality.frames(data, flag, **passed)
+    else:
+        frames = quality_frames.build(data, page=page, flag=flag, **passed)
     bin_ns = frames["bin_ns"]
     check_cancel(workspace.native.flag)
     basis = dict(entry=data["entry"], projection=spec, bin_ns=bin_ns)
@@ -284,7 +366,13 @@ def context(workspace, snapshot, inputs, rows, selector):
         }
         if "scope" in selector and selector.get("input", name) == name:
             scopes.add(digest(selector["scope"]))
-        view = build(workspace, snapshot, data)
+        try:
+            view = build(workspace, snapshot, data)
+        except Problem as error:
+            if error.code != "quality_limit":
+                raise
+            result.append(dict(input=name, view_sha256=None, limit=error.artifact, rows=[]))
+            continue
         relevant = [
             r
             for r in view["rows"]
@@ -305,9 +393,9 @@ def citation(workspace, snapshot, data, session, selection):
     chosen = selection["rows"]
     _require(isinstance(chosen, list) and 1 <= len(chosen) <= 200, "quality")
     requested = {checked(k) for k in chosen}
-    from .semantic_search import sessions
+    from . import semantic_search
 
-    scope = sessions(data)[session]["scope"]
+    scope = semantic_search.sessions(data)[session]["scope"]
     rows = [
         r
         for r in view["rows"]
