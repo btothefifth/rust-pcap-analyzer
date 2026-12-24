@@ -469,6 +469,7 @@ impl OwnershipPolicy for EpochOwnership<'_> {
             midstream: g.midstream,
             open: !g.closed(),
             quiet: g.high == [0, 0],
+            start: [None; 2],
         }
     }
 

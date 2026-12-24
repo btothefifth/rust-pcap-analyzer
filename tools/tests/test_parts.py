@@ -82,6 +82,19 @@ def overlapping(seed):
     return built.close("a")
 
 
+def shifted(polls, side, by, tid=None):
+    """One poll after the other. The capture holds each packet of this side after `by` more
+    packets of the connection."""
+    built = Plant().connect("a")
+    for n in range(polls):
+        built.at(1 + n).read("a", n, 1000 + n, tid=tid)
+    packets = built.records
+    sides = [0, 1, 0] + [0, 1] * polls
+    order = sorted(range(len(packets)), key=lambda i: i + (by + 0.5) * (sides[i] == side))
+    built.records = [(time, *packets[i][1:]) for (time, *_), i in zip(packets, order, strict=True)]
+    return built
+
+
 def pages(site, **options):
     found = site.search(page_size=200, **options)
     rows = found["rows"]
@@ -129,6 +142,107 @@ class Parts(unittest.TestCase):
                     self.assertEqual({row["outcome"] for row in rows}, {"answered"})
                     expected = pages(whole, relation=relation)
                     self.assertEqual(content(dict(rows=rows)), content(dict(rows=expected)))
+
+    def test_answers_captured_before_their_requests_stay_with_them_at_an_edge(self):
+        # The identifiers come round again, so an earlier request has the same one.
+        for ids, swapped, size in ((16, 15, 30), (20, 40, 40)):
+            built = Plant().connect("a")
+            for n in range(60):
+                built.at(1 + n).read("a", n, 1000 + n, tid=n % ids)
+                if n == swapped:
+                    built.records[-2:] = [
+                        (time, *record[1:])
+                        for (time, *_), record in zip(
+                            built.records[-2:], reversed(built.records[-2:]), strict=True
+                        )
+                    ]
+            captures = {("x.pcap", "local"): built}
+            whole, split = Site(self, captures), Site(self, captures)
+            with self.subTest(ids=ids), small(size):
+                rows = pages(split, relation="exchanges")
+                expected = pages(whole, relation="exchanges")
+                self.assertEqual(content(dict(rows=rows)), content(dict(rows=expected)))
+                self.assertEqual({row["outcome"] for row in rows}, {"answered"})
+
+    def test_an_answer_belongs_to_the_request_that_it_acknowledges(self):
+        # Every request is captured before the answer to the previous one.
+        site = Site(self, {("x.pcap", "local"): shifted(80, side=1, by=1, tid=0)})
+        for packets in (1000, 40, 33):
+            with self.subTest(packets=packets), small(packets):
+                values = {(row["address"], row["value"]) for row in pages(site)}
+                self.assertEqual(values, {(n, 1000 + n) for n in range(80)})
+
+    def test_a_client_that_is_recorded_late_keeps_every_answer(self):
+        # Merged from two taps. A part holds 32 packets around its own, and more than that
+        # can lie between an answer and its request.
+        for by in (21, 41, 61):
+            site = Site(self, {("x.pcap", "local"): shifted(150, side=0, by=by)})
+            for packets in (40, 100):
+                with self.subTest(by=by, packets=packets), small(packets):
+                    values = Counter((row["address"], row["value"]) for row in pages(site))
+                    self.assertEqual(values, {(n, 1000 + n): 1 for n in range(150)})
+
+    def test_a_request_captured_after_a_later_one_keeps_its_answer(self):
+        built = Plant().connect("a")
+        for n in range(60):
+            built.at(1 + n).read("a", n, 1000 + n)
+        late = len(built.records) - 20
+        times = [time for time, *_ in built.records[late : late + 4]]
+        built.records[late : late + 4] = [
+            (time, *built.records[late + i][1:])
+            for time, i in zip(times, (1, 2, 0, 3), strict=True)
+        ]
+        with small():
+            found = Site(self, {("x.pcap", "local"): built}).search(
+                relation="exchanges", page_size=200
+            )
+        self.assertEqual([row["outcome"] for row in found["rows"]], ["answered"] * 60)
+        self.assertEqual(found["coverage"], "complete")
+
+    def test_a_part_knows_that_answers_are_missing_beside_it(self):
+        # The tap loses the server's side for many polls. No part shows both ends of that.
+        built = Plant().connect("a")
+        for n in range(200):
+            lost = (1,) if 40 <= n < 160 else ()
+            built.at(1 + n).read("a", n, 1000 + n, lost=lost)
+        captures = {("x.pcap", "local"): built.close("a")}
+        whole, split = Site(self, captures), Site(self, captures)
+        expected = whole.search(relation="exchanges", page_size=200)
+        with small():
+            found = split.search(relation="exchanges", page_size=200)
+        for result in (expected, found):
+            self.assertEqual(result["coverage"], "incomplete")
+            self.assertEqual(
+                Counter((row["outcome"], row["pairing_status"]) for row in result["rows"]),
+                {("answered", "paired"): 80, ("unresolved", "unpaired"): 120},
+            )
+
+    def test_every_part_is_read_as_the_protocol_of_its_connection(self):
+        # Identifiers from 0x680A on look like the start of an IEC 104 frame.
+        built = Plant().connect("a")
+        for n in range(150):
+            built.at(1 + n).read("a", n, 1000 + n, tid=26600 + n)
+        captures = {("x.pcap", "local"): built.close("a")}
+        for size in (20, 60):
+            with self.subTest(size=size), small(size):
+                found = Site(self, captures).search(page_size=200)
+                self.assertEqual((found["coverage"], len(found["rows"])), ("complete", 150))
+
+    def test_a_part_that_begins_within_a_message_does_not_look_empty(self):
+        # Both ends send every message in two segments on a port without a known protocol.
+        built = Plant().connect("a", service=5020)
+        for n in range(150):
+            built.at(1 + n)
+            asked = modbus_adu(struct.pack(">BHH", 3, n + 1, 1), n + 1)
+            reply = modbus_adu(struct.pack(">BBH", 3, 2, 1000 + n), n)
+            for side, raw in ((0, asked[:7]), (1, reply[:7]), (0, asked[7:]), (1, reply[7:])):
+                built.send("a", side, raw)
+        captures = {("x.pcap", "local"): built}
+        when = [str(START + n * SECOND) for n in (70, 90)]
+        for size in (60, 61):
+            with self.subTest(size=size), small(size):
+                found = Site(self, captures).search(selector=dict(port=5020, time_ns=when))
+                self.assertEqual(found["coverage"], "incomplete")
 
     def test_parts_give_the_same_rows_as_the_whole_connection(self):
         for seed in range(6):

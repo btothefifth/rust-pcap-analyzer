@@ -315,7 +315,7 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         _requests(projection, link, point)
         _readings(projection, link, row, point)
         _unreadable(projection, row, point)
-        for reason in ("message_role_unknown", "protocol_ambiguous"):
+        for reason in ("message_role_unknown", "protocol_ambiguous", "ambiguous_excluded"):
             if reason in projection["undecoded"]:
                 skipped.add(unit.input, row, reason, unit.part)
 

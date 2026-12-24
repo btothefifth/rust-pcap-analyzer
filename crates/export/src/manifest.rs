@@ -9,6 +9,7 @@ use crate::{
     Digest, Limits,
 };
 use pcap_evidence_core::{hex, json::Json as J, publish::Staged, sha256, Result};
+use pcap_evidence_index::receipt::Receipt;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -136,6 +137,19 @@ fn boundary(b: &Boundary, scopes: &BTreeMap<&str, String>) -> Result<J> {
     ]))
 }
 
+/// The protocols that the first bytes of the session look like. A part does not hold
+/// those bytes, and its own can look like another protocol.
+fn protocols(selection: &Selection) -> Result<BTreeSet<String>> {
+    let mut found = BTreeSet::new();
+    for row in selection.members.iter().flat_map(|m| m.scopes.values()) {
+        let row = Receipt::parse(row)?;
+        for i in 0..row.array_len("application_probe.candidates")? {
+            found.insert(row.string(&format!("application_probe.candidates.{i}"))?);
+        }
+    }
+    Ok(found)
+}
+
 /// Stage all verified packet bytes first. The manifest is the commit marker.
 /// The directory must already exist and neither output name may exist.
 pub fn export_session(
@@ -244,7 +258,7 @@ pub fn export_session(
     ];
     if let Some(owned) = owned {
         let through = |at| packets.partition_point(|p| (p.member, p.entry.frame) <= at);
-        let previous = owned.previous.map_or(0, through);
+        let [previous, next] = [owned.previous, owned.next].map(|at| at.map_or(0, through));
         fields.push((
             "part",
             J::object([
@@ -254,6 +268,11 @@ pub fn export_session(
                 ("first_frame", J::int(through(owned.first))),
                 ("last_frame", J::int(through(owned.last))),
                 ("previous_last_frame", J::int(previous)),
+                ("next_first_frame", J::int(next)),
+                (
+                    "protocols",
+                    J::array(protocols(selection)?.iter().map(|p| p.as_str().into())),
+                ),
             ]),
         ));
     }

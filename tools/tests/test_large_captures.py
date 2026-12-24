@@ -152,6 +152,15 @@ class Room(unittest.TestCase):
         self.assertEqual(self.kept(), [])
         self.assertEqual(self.kept(self.jobs), self.keys[1:])
 
+    def test_a_job_that_waits_keeps_its_record(self):
+        links = self.site.call("query", dict(snapshot=self.site.pin))["sessions"]
+        request = dict(snapshot=self.site.pin, link=links[0]["link"], with_predecessors=True)
+        waiting = self.site.call("submit-job", request)
+        self.assertEqual(waiting["state"], "queued")
+        self.make_room(entries=1 << 40)
+        self.assertEqual([path.name for path in self.jobs.iterdir()], [waiting["key"]])
+        self.assertEqual(self.site.call("run-job", request)["state"], "complete")
+
     def test_what_a_case_holds_or_no_program_can_repeat_stays(self):
         row = self.site.call("query", dict(snapshot=self.site.pin))["sessions"][0]
         opened = self.site.call("open", dict(snapshot=self.site.pin, link=row["link"]))
@@ -247,6 +256,22 @@ class Room(unittest.TestCase):
         other = dict(other, id=digest({k: v for k, v in other.items() if k != "id"}))
         error = code(self, self.site.call, "resolve-evidence-link", dict(request, link=other))
         self.assertEqual(error["error"], "reproduction_mismatch")
+
+    def test_an_export_says_how_many_connections_it_has_no_rows_for(self):
+        def export(fmt, **more):
+            request = dict(snapshot=self.site.pin, format=fmt, kinds=["transaction"], **more)
+            made = self.site.call("evidence-export", request)
+            read = self.site.call("read-evidence-export", dict(sha256=made["sha256"], format=fmt))
+            self.assertEqual(made["decoding"], read["decoding"])
+            return read["row_count"], read["decoding"]
+
+        fields = dict(fields=["address", "value"])
+        everything = dict(complete=4, incomplete=0, pending=0, pending_modbus=0)
+        self.assertEqual(export("ndjson"), (20, everything))
+        self.make_room(entries=1 << 40)
+        nothing = dict(complete=0, incomplete=0, pending=4, pending_modbus=4)
+        self.assertEqual(export("ndjson"), (0, nothing))
+        self.assertEqual(export("csv", **fields), (0, nothing))
 
     def test_an_export_goes_on_without_a_result_that_only_older_programs_can_repeat(self):
         self.site.call("evict-job", dict(key=self.keys[0]))

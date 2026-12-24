@@ -93,8 +93,9 @@ pub(crate) struct Owned {
     pub session_packets: u64,
     pub first: At,
     pub last: At,
-    /// The last packet that the previous part shows.
+    /// The last packet that the previous part shows, and the first that the next shows.
     pub previous: Option<At>,
+    pub next: Option<At>,
 }
 
 impl Selection {
@@ -126,6 +127,10 @@ impl Selection {
             previous: match start {
                 0 => None,
                 _ => Some(at(edges::shown_to(&seen, start) - 1)?),
+            },
+            next: match window.part.last < window.passed {
+                true => Some(at(edges::shown_from(&seen, end))?),
+                false => None,
             },
         };
         let ends = [at(shown.start)?, at(shown.end - 1)?];

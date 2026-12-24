@@ -408,14 +408,20 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
             false,
             "matched_by_order_unverified_boundary",
         ),
-        // A clock that ran backwards leaves only the order open, and so does a response
-        // that acknowledges a request captured after it.
+        // A clock that ran backwards leaves only the order open. A response that
+        // acknowledges a request captured after it shows the order.
         (false, true, Some(5), false, UNIQUE),
         (true, true, Some(5), false, "identifier_reuse"),
         (false, true, None, true, UNIQUE),
         (false, false, None, true, "candidate_unverified_boundary"),
-        (true, true, None, true, "identifier_reuse"),
-        (true, false, None, true, "identifier_reuse"),
+        (true, true, None, true, "matched_by_order"),
+        (
+            true,
+            false,
+            None,
+            true,
+            "matched_by_order_unverified_boundary",
+        ),
     ] {
         let bytes = modbus_polls(reused, handshake, back, swapped);
         let name =

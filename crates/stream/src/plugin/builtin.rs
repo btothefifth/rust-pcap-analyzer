@@ -260,8 +260,8 @@ fn modbus_close_window(
                 // Transport loss qualifies a pair instead of preventing it. A
                 // clock that ran backwards only leaves the message order open.
                 ambiguous: unit.context.competing_analyzers || unit.context.untimed,
-                order_uncertain: unit.context.ambiguous_beyond_loss
-                    || unit.context.acknowledged_early,
+                order_uncertain: unit.context.ambiguous_beyond_loss,
+                acknowledged: unit.message.acknowledged(&unit.context.acknowledgements),
                 transport_loss: unit.context.transport_loss
                     || unread.contains(&flow_key(&unit.context)),
                 boundary_verified: unit.context.boundary_verified,
@@ -1117,6 +1117,7 @@ fn iec104_close_window(
                 direction: usize::from(unit.context.direction),
                 ambiguous: unit.context.ambiguous,
                 order_uncertain: unit.context.ambiguous_beyond_loss,
+                acknowledged: None,
                 transport_loss: unit.context.transport_loss,
                 boundary_verified: unit.context.boundary_verified,
             },

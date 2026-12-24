@@ -535,6 +535,30 @@ mod tests {
         assert_eq!(Iec104Probe.probe(&udp), ProbeResult::NoMatch);
     }
 
+    /// Later frames only decide where the first one is a Modbus frame too.
+    #[test]
+    fn probe_reads_on_only_where_modbus_also_matches() {
+        let matches = |prefix: &[u8]| {
+            let input = ProbeInput {
+                transport: ProbeTransport::Tcp,
+                source_port: 50000,
+                destination_port: 2404,
+                prefix,
+            };
+            matches!(Iec104Probe.probe(&input), ProbeResult::Match { .. })
+        };
+        let startdt = [0x68, 4, 7, 0, 0, 0];
+        let type_zero = [0x68, 14, 0, 0, 0, 0, 0, 1, 6, 0, 1, 0, 1, 0, 0, 1];
+        assert!(matches(&[&startdt[..], &type_zero].concat()));
+        assert!(!matches(&type_zero));
+        // Modbus reads with the transaction identifiers 0x680A, 0x680B and 0x680C.
+        let reads = [10, 11, 12].map(|id| [0x68, id, 0, 0, 0, 6, 1, 3, 1, 0, 0, 1]);
+        assert!(matches(&reads[0]));
+        assert!(!matches(&reads.concat()));
+        assert!(matches(&[&reads[0][..], &startdt].concat()));
+        assert!(matches(&[&reads[0][..], &startdt[..3]].concat()));
+    }
+
     #[test]
     fn single_command_masks_bit_zero_and_flags_reserved_bit_one() {
         // C_SC_NA_1 (type 45), 1 object, COT=6 (activation), CA=1, IOA=100, SCO=0x03 (SCS=1, reserved bit 1 set)
@@ -618,6 +642,7 @@ mod tests {
             direction: d,
             ambiguous: false,
             order_uncertain: false,
+            acknowledged: None,
             transport_loss: false,
             boundary_verified: true,
         };
@@ -746,6 +771,7 @@ mod tests {
             direction: d,
             ambiguous: false,
             order_uncertain: false,
+            acknowledged: None,
             transport_loss: false,
             boundary_verified: true,
         };
@@ -844,6 +870,7 @@ mod tests {
                     direction: *direction,
                     ambiguous: false,
                     order_uncertain: false,
+                    acknowledged: None,
                     transport_loss: false,
                     boundary_verified: true,
                 },

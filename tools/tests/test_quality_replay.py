@@ -253,9 +253,17 @@ class QualityReplayTests(unittest.TestCase):
         self.assertNotIn("length", tracker)
         self.assertEqual(_ids(tracker), [(0, "1")])
 
-    def test_fabricated_prefix_is_refused(self):
-        gap = dict(start="0", end="12", reason="missing_capture_bytes")
-        stream = dict(gaps=[gap], chunks=[], conflicts=[], anchored_by_syn=False)
-        sink = quality_replay._Rows(dict(rows=[], frame_times={}))
-        with self.assertRaisesRegex(Problem, "quality_replay_mismatch"):
-            sink.stream("0", 1, stream, {})
+    def test_a_gap_over_captured_bytes_is_refused(self):
+        spans = [dict(member=0, frame="4")]
+        chunk = dict(offset="4", evidence=dict(byte_length="4", spans=spans))
+        for start, end, fits in ((0, 4, True), (8, 12, True), (0, 5, False), (7, 12, False)):
+            gap = dict(start=str(start), end=str(end), reason="missing_capture_bytes")
+            stream = dict(gaps=[gap], chunks=[chunk], conflicts=[], anchored_by_syn=False)
+            sink = quality_replay._Rows(dict(rows=[], frame_times={}))
+            with self.subTest(gap=(start, end)), patch.object(sink, "emit") as emit:
+                if fits:
+                    sink.stream("0", 1, stream, {})
+                    self.assertEqual(emit.call_args.kwargs["length"], 4)
+                    continue
+                with self.assertRaisesRegex(Problem, "quality_replay_mismatch"):
+                    sink.stream("0", 1, stream, {})

@@ -111,15 +111,17 @@ and the trusted workspace state is outside their integrity guarantee.
 Results are large: about 50 KB for one poll of one register. When an operation
 needs room, the workspace removes the oldest results that the installed programs
 can make again. If it holds too many files, it also removes the records of results
-that are already gone. It keeps every result that a case or a snapshot pin holds,
-and removes nothing if that would not free enough bytes. `open-job` makes a removed
+that are already gone, but not of jobs that are queued or interrupted. It keeps every
+result that a case holds, and removes nothing if that would not free enough bytes.
+A snapshot pin keeps the captures and indexes of the snapshot, from which the results
+can be made again. It does not keep the results themselves. `open-job` makes a removed
 result again and refuses it with `reproduction_mismatch` if it differs from the
 first one. Links and evidence exports do the same. The rows of a transaction search stay
 in its index. The quality view and the topology read only the results that are there, so
 they show a connection as `not_replayed` or `undecided` until its result is made again.
 
-Eviction checks retention for the whole `replay_result` key. A case or
-snapshot pin records `retained_pinned_by_case` and prevents eviction.
+Eviction checks retention for the whole `replay_result` key. A case that holds
+the result records `retained_pinned_by_case` and prevents eviction.
 After the last holder's explicit `released_by_policy` action, eviction
 can remove the result directory. It preserves the envelopes, expected
 digest, receipts, range indexes and original object versions.

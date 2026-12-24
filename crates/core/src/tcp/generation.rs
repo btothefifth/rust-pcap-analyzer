@@ -8,6 +8,7 @@ use crate::provenance::PacketId;
 use crate::wire::{Endpoint, Scope, TcpSegment};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 // The names in `FlowResult::anomalies`.
 const REVERSED: &str = "capture_clock_reversal";
@@ -127,10 +128,26 @@ pub struct FlowResult {
     pub uncertain_payload: Option<PacketId>,
     /// Previously assigned segments excluded when a later SYN established the sequence range.
     pub outside_syn_span: Vec<PacketId>,
-    /// The capture holds bytes only after a packet that acknowledged them. So its order is
-    /// not the one in which the packets were sent, like after a clock that ran backwards.
-    pub acknowledged_early: bool,
+    /// What the sender of each packet with payload had got by then, in frame order. It
+    /// tells what the packet can answer, whatever the order of the capture says.
+    pub acknowledgements: Arc<[Acknowledgement]>,
 }
+
+/// How far a packet acknowledged the stream of the other direction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Acknowledgement {
+    pub frame: u64,
+    /// The offset in that stream up to which its sender had all bytes.
+    pub to: i64,
+}
+impl Acknowledgement {
+    /// How far the packet in `frame` acknowledged, if `list` holds it.
+    pub fn find(list: &[Self], frame: u64) -> Option<i64> {
+        let found = list.binary_search_by_key(&frame, |a| a.frame);
+        found.ok().map(|index| list[index].to)
+    }
+}
+
 impl FlowResult {
     /// True when any direction has a gap, a conflict, a reconstruction error or an
     /// unattributed payload.
@@ -187,31 +204,99 @@ fn within_syn_span(sequence: u32, first: u32, max_span: i64) -> bool {
     sequence_delta(sequence, first).is_ok_and(|delta| (0..=max_span).contains(&delta))
 }
 
-/// Whether a segment holds bytes that no segment before it does, but which an earlier
-/// one of the other side acknowledged.
-fn acknowledged_early(inputs: &[Input]) -> bool {
-    let later = |a: u32, b: u32| if a.wrapping_sub(b) as i32 > 0 { a } else { b };
-    let mut ends = [None; 2];
-    let mut acknowledged = [None; 2];
-    for input in inputs {
-        let (direction, segment) = (input.direction, &input.segment);
-        let start = segment.data_sequence();
-        let end = start.wrapping_add(segment.payload.len() as u32);
-        let new = ends[direction].map_or(start, |seen| later(start, seen));
-        let known = acknowledged[direction].map_or(new, |to| later(to, new));
-        if later(end, new) != new && known != new {
-            return true;
+/// The capture can hold two packets of a flow in another order than they were sent in,
+/// but only packets this close to each other.
+const SKEW: usize = 32;
+/// Acknowledgments never go back, so a number with this many others on its wrong side
+/// is not one that the connection sent. A few can be captured out of order.
+const CONTRADICTED: usize = 3;
+
+/// The last of `numbers` in the order of `before`, among those marked as candidates. One
+/// that comes after `CONTRADICTED` of the numbers read earlier does not count.
+fn furthest(
+    numbers: impl Iterator<Item = (bool, u32)>,
+    before: impl Fn(u32, u32) -> bool,
+) -> Option<u32> {
+    let mut least = Vec::with_capacity(CONTRADICTED + 1);
+    let mut best = None;
+    for (candidate, n) in numbers {
+        let contradicted = least.len() == CONTRADICTED && least.iter().all(|&low| before(low, n));
+        if candidate && !contradicted && best.is_none_or(|high| before(high, n)) {
+            best = Some(n);
         }
-        if start != end {
-            ends[direction] = Some(ends[direction].map_or(end, |seen| later(end, seen)));
-        }
-        if segment.ack() {
-            let to = segment.acknowledgement;
-            let other = &mut acknowledged[1 - direction];
-            *other = Some(other.map_or(to, |seen| later(to, seen)));
-        }
+        let at = least.partition_point(|&low| before(low, n));
+        least.insert(at, n);
+        least.truncate(CONTRADICTED);
     }
-    false
+    best
+}
+
+/// Whether the reset in `inputs[at]` goes on where its sender had come to, so that the
+/// sender closed this connection with it. A reset can also answer a segment of an
+/// earlier connection.
+fn own_reset(inputs: &[Input], at: usize) -> bool {
+    let reset = &inputs[at];
+    let near = &inputs[at.saturating_sub(SKEW)..inputs.len().min(at + SKEW)];
+    near.iter().any(|input| {
+        let segment = &input.segment;
+        let sent = segment.payload.len() as u32 + u32::from(segment.fin());
+        input.direction == reset.direction
+            && !segment.rst()
+            && segment.data_sequence().wrapping_add(sent) == reset.segment.sequence
+    })
+}
+
+/// The part of a stream that the capture should hold: the sequence numbers from where to
+/// where the segments of `direction`, the receiver, acknowledged it while the flow was
+/// captured. The sender may have sent what the first packets acknowledge before that. A
+/// flow whose caller left out packets before (`resumes`) or after it (`continues`) can
+/// have more of the stream there. A number further than `max_span` from where the sender
+/// was first seen is not one of this stream.
+fn received(
+    inputs: &[Input],
+    direction: usize,
+    [resumes, continues]: [bool; 2],
+    max_span: i64,
+) -> Option<(u32, u32)> {
+    let before = |a: u32, b: u32| (a.wrapping_sub(b) as i32) < 0;
+    let empty = |input: &Input| input.direction == direction || input.segment.payload.is_empty();
+    let sender = inputs.iter().find(|input| input.direction != direction);
+    let sender = sender.map(|input| input.segment.sequence);
+    let near =
+        |n: u32| sender.is_none_or(|s| sequence_delta(n, s).is_ok_and(|far| far.abs() <= max_span));
+    let numbers = || {
+        let own = inputs.iter().enumerate().filter(|(i, input)| {
+            let segment = &input.segment;
+            let told = input.direction == direction && segment.ack();
+            told && near(segment.acknowledgement) && (!segment.rst() || own_reset(inputs, *i))
+        });
+        own.map(|(i, input)| (i, input.segment.acknowledgement))
+    };
+    let highest = |end: usize| furthest(numbers().rev().map(|(i, n)| (i < end, n)), before);
+    let from = if !resumes && inputs.iter().all(empty) {
+        furthest(numbers().map(|(_, n)| (true, n)), |a, b| before(b, a))
+    } else {
+        highest(SKEW)
+    }?;
+    let end = inputs
+        .len()
+        .saturating_sub(if continues { SKEW } else { 0 });
+    let to = highest(end)?;
+    Some((if before(from, to) { from } else { to }, to))
+}
+
+/// How far the segments with payload acknowledged the other direction: the frames of
+/// each, its direction and the sequence number.
+fn acknowledgements(inputs: &[Input]) -> Vec<(u64, usize, u32)> {
+    let segments = inputs.iter().filter(|input| {
+        input.segment.ack() && !input.segment.rst() && !input.segment.payload.is_empty()
+    });
+    let each = |input: &Input| {
+        let (direction, to) = (input.direction, input.segment.acknowledgement);
+        let frames: Vec<_> = input.packets.iter().map(|packet| packet.frame).collect();
+        frames.into_iter().map(move |frame| (frame, direction, to))
+    };
+    segments.flat_map(each).collect()
 }
 
 /// How far `sequence` lies past `origin`, or zero when it lies before it.
@@ -282,7 +367,7 @@ impl GenerationState {
     pub fn closed(&self) -> bool {
         self.closed_at.is_some()
     }
-    /// The generation began without an observed opening SYN.
+    /// No opening SYN was observed.
     pub fn midstream(&self) -> bool {
         self.midstream
     }
@@ -353,6 +438,12 @@ impl GenerationState {
                 if let Some(f) = self.frontier[direction].as_mut() {
                     f.advanced = forward(f.sequence, segment.data_sequence());
                 }
+            }
+            if segment.ack() {
+                // It says where the other stream starts, also if that SYN comes later.
+                self.anchors[1 - direction].get_or_insert(segment.acknowledgement);
+            } else {
+                self.midstream = false;
             }
         } else {
             self.anchors[direction].get_or_insert(segment.data_sequence());
@@ -538,6 +629,16 @@ impl GenerationState {
                 rules.max_stream_span,
                 rules.window,
             )
+    }
+
+    /// Whether a segment of `direction` lies after the end of either stream. Its sender
+    /// has nothing left to send after a FIN, and nobody can acknowledge more than that.
+    fn ended_before(&self, direction: usize, segment: &TcpSegment) -> bool {
+        let after = |side: usize, n: u32| {
+            self.fin_next[side].is_some_and(|end| sequence_delta(n, end).is_ok_and(|far| far > 0))
+        };
+        after(direction, segment.sequence)
+            || (segment.ack() && after(1 - direction, segment.acknowledgement))
     }
 
     fn is_final_ack(&self, direction: usize, segment: &TcpSegment) -> bool {
@@ -834,15 +935,20 @@ impl TcpTracker {
         }))
     }
     pub fn finish(self, policy: OverlapPolicy) -> Result<Vec<FlowResult>> {
-        self.finish_observing(policy, |_, _, _, _| Ok(()))
+        self.finish_observing(policy, |_, _| [false; 2], |_, _, _, _| Ok(()))
     }
 
     /// Visit each retained payload in its final generation, before stream
     /// assembly selects witnesses or rejects an overlap. Coordinates are
     /// (flow ID, direction, sequence of first data byte, captured bytes).
+    ///
+    /// `cut` says of a flow, by its first and last packet, whether the caller left out
+    /// packets of the connection before and after it. Bytes that those can hold are not
+    /// missing.
     pub fn finish_observing(
         mut self,
         policy: OverlapPolicy,
+        cut: impl Fn(&PacketId, &PacketId) -> [bool; 2],
         mut observe: impl FnMut(usize, usize, u32, &crate::provenance::EvidenceBytes) -> Result<()>,
     ) -> Result<Vec<FlowResult>> {
         let max_span = self.limits.max_stream_span as i64;
@@ -884,10 +990,23 @@ impl TcpTracker {
             let mut b = StreamAssembler::new(flow.state.syn[1], self.limits.clone())?;
             let mut reconstruction_errors = Vec::new();
             let mut invalid = [false, false];
-            let mut packets = Vec::new();
-            let acknowledged_early = acknowledged_early(&flow.inputs);
+            let mut packets: Vec<_> = flow
+                .inputs
+                .iter()
+                .flat_map(|i| &i.packets)
+                .copied()
+                .collect();
+            packets.sort_unstable();
+            packets.dedup();
+            let closed = flow.state.closed_at.is_some();
+            let [resumes, continues] = packets
+                .first()
+                .zip(packets.last())
+                .map_or([false; 2], |(first, last)| cut(first, last));
+            let edges = [resumes, continues && !closed];
+            let received = [1, 0].map(|other| received(&flow.inputs, other, edges, max_span));
+            let told = acknowledgements(&flow.inputs);
             for input in flow.inputs {
-                packets.extend(input.packets);
                 if !input.segment.payload.is_empty() {
                     observe(
                         flow.id,
@@ -917,6 +1036,11 @@ impl TcpTracker {
                     reconstruction_errors.push(e);
                 }
             }
+            for (stream, range) in [&mut a, &mut b].into_iter().zip(received) {
+                if let Some((from, to)) = range {
+                    stream.acknowledged(from, to);
+                }
+            }
             let first = if invalid[0] {
                 None
             } else {
@@ -939,18 +1063,26 @@ impl TcpTracker {
                     }
                 }
             };
-            packets.sort_unstable();
-            packets.dedup();
             flow.outside_syn_span.sort_unstable();
             flow.outside_syn_span.dedup();
             flow.state.anomalies.sort();
             flow.state.anomalies.dedup();
+            let base = [&first, &second].map(|s| s.as_ref().and_then(|s| s.base_sequence));
+            let mut acknowledgements: Vec<_> = told
+                .into_iter()
+                .filter_map(|(frame, direction, to)| {
+                    let to = sequence_delta(to, base[1 - direction]?).ok()?;
+                    Some(Acknowledgement { frame, to })
+                })
+                .collect();
+            acknowledgements.sort_unstable_by_key(|a| a.frame);
+            acknowledgements.dedup_by_key(|a| a.frame);
             output.push(FlowResult {
                 id: flow.id,
                 generation: flow.generation,
                 key: flow.key,
                 syn: flow.state.syn,
-                closed: flow.state.closed_at.is_some(),
+                closed,
                 midstream: flow.state.midstream,
                 first_ns: flow.state.first_ns,
                 last_ns: flow.state.last_ns,
@@ -960,7 +1092,7 @@ impl TcpTracker {
                 reconstruction_errors,
                 anomalies: flow.state.anomalies,
                 uncertain_payload: flow.uncertain_payload,
-                acknowledged_early,
+                acknowledgements: acknowledgements.into(),
             });
         }
         Ok(output)
@@ -1077,6 +1209,7 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
             midstream: f.midstream,
             open: f.closed_at.is_none() && f.active_at(self.when, self.rules.idle_ns),
             quiet: f.first_payload_at.is_none(),
+            start: f.anchors,
         }
     }
 
@@ -1105,7 +1238,9 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
             placements.push(());
             return Ok(Class::Open);
         }
-        if !f.plausible(direction, segment, rules) {
+        let reused = f.closed_at.is_some() && generation + 1 < self.generations;
+        if !f.plausible(direction, segment, rules) || (reused && f.ended_before(direction, segment))
+        {
             return Ok(Class::Excluded);
         }
         if c.syn() && f.syn[direction].is_some_and(|isn| isn != c.sequence) {

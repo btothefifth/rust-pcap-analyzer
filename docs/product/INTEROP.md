@@ -172,7 +172,10 @@ external record.
 `evidence-export` writes session, transaction, coverage and quality rows with
 their links. It contains nothing from an external record. Filter it by `input`,
 `sessions` and `kinds`. Transactions appear for sessions that were already
-replayed, and the coverage rows show which were not. Run a complete
+replayed. The header counts the TCP connections under `decoding`: `complete`,
+`incomplete` (bytes were lost or not understood) and `pending`, which have no
+transactions here. `pending_modbus` counts those of them that look like Modbus by
+their port or first bytes. The coverage rows show which they are. Run a complete
 [transaction search](../search/TRANSACTIONS.md) first when you need all of them.
 A connection that search decodes in [parts](../search/TRANSACTIONS.md#long-connections)
 was not replayed whole. The export leaves its transactions out, and its coverage row

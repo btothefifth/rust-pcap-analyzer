@@ -30,6 +30,7 @@ use pcap_evidence_core::{
 use pcap_evidence_protocols::ProbeTransport;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub struct Summary {
@@ -99,6 +100,8 @@ struct Active {
     messages: Vec<MessageRecord>,
     retained: Vec<Retained>,
     remaining: usize,
+    /// An earlier window may hold packets of the same connection.
+    resumes: bool,
 }
 impl Active {
     fn payload(&self) -> usize {
@@ -203,6 +206,8 @@ struct Windows<'a> {
     order: BTreeSet<(u64, Key)>,
     retained: usize,
     next_window: u64,
+    /// A window was closed while its connections went on.
+    cut: bool,
     windows: u64,
     peak_active_keys: usize,
     peak_retained_tcp_payload: usize,
@@ -400,7 +405,7 @@ impl<'a> Emitter<'a> {
                 ambiguous_beyond_loss: !flow.anomalies.is_empty(),
                 competing_analyzers: false,
                 untimed: flow.has_untimed_packet(),
-                acknowledged_early: flow.acknowledged_early,
+                acknowledgements: Arc::clone(&flow.acknowledgements),
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -633,6 +638,7 @@ impl<'a> Windows<'a> {
             order: BTreeSet::new(),
             retained: 0,
             next_window: 0,
+            cut: false,
             windows: 0,
             peak_active_keys: 0,
             peak_retained_tcp_payload: 0,
@@ -670,6 +676,7 @@ impl<'a> Windows<'a> {
             messages: Vec::new(),
             retained: Vec::new(),
             remaining: self.c.max_plugin_events,
+            resumes: self.cut,
         };
         if let Some(id) = udp_id {
             em.start_flow(&active, id, "udp_analysis_window")?;
@@ -734,8 +741,19 @@ impl<'a> Windows<'a> {
         Ok(())
     }
     fn flush(&mut self, em: &mut Emitter<'_>, mut a: Active, reason: &'static str) -> Result<()> {
+        // After the other reasons nothing follows, or not for a long time.
+        let continues = matches!(
+            reason,
+            "reconstruction_window_budget" | "tracker_admission_boundary" | "active_state_budget"
+        );
+        self.cut |= continues;
+        let cut = [a.resumes, continues];
         let flows = match a.tracker.take() {
-            Some(tracker) => tracker.finish(self.c.base.overlap_policy)?,
+            Some(tracker) => tracker.finish_observing(
+                self.c.base.overlap_policy,
+                |_, _| cut,
+                |_, _, _, _| Ok(()),
+            )?,
             None => Vec::new(),
         };
         em.close(a, flows, reason)
@@ -1100,7 +1118,7 @@ impl<'a> Windows<'a> {
                         ambiguous_beyond_loss: false,
                         competing_analyzers: false,
                         untimed: false,
-                        acknowledged_early: false,
+                        acknowledgements: Arc::default(),
                         boundary_verified: true,
                         transport_loss: false,
                     };

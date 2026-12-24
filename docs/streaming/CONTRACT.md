@@ -226,6 +226,13 @@ rendered `transaction:unit:function` text.
   One message never aborts a capture.
 - DNP3 and Modbus pair on a flow with transport loss (a gap, a rejected overlap, uncertain
   payload ownership or a reconstruction error), including the messages before the loss.
+  Bytes that the other side acknowledged and the capture does not hold are a gap too, also
+  at the end of a stream or without any captured byte. Four things limit that. Bytes that
+  the first 32 packets of a flow acknowledge may have been sent before the capture began, so
+  they are not called lost when the start was not seen. The number in a reset counts only if
+  the reset goes on where its sender had come to. An acknowledgment number that three
+  later, lower ones contradict is ignored. Where a window or an export ends within a
+  connection, its last 32 packets prove no gap, because what they acknowledge can follow.
   Such a pair has no verified boundary (`candidate_unverified_boundary`), because the lost
   bytes may hold another message with its identifiers. An unmatched request or response on
   such a flow is `incomplete` with `response_may_lie_in_transport_loss` or
@@ -233,22 +240,26 @@ rendered `transaction:unit:function` text.
   a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
   both engines, or more than one selected analyzer in the stream engine. A capture clock that
   ran backwards does so too, except for Modbus, whose unique identifiers pair without an order.
-- Modbus messages which share a unit, transaction identifier and function are paired by their
-  order in the capture (`matched_by_order`), because some clients send every request with one
-  identifier. An exchange counts when every earlier request with the same identifiers has its
-  response, and the next such message is the response to this one. Requests which overlap
-  stay `identifier_reuse`, and so does everything after a request that never gets a response.
-  No message of the group is paired by order if the flow lost bytes or its packet times reverse
-  or are missing, or if the group has a response too many or one that does not fit its request.
-  The same holds if the capture has bytes of the flow only after a packet that acknowledged
-  them. A capture that merges both directions can swap a request with its response like that.
+- A response acknowledges the bytes of its request. So one whose packets do not acknowledge
+  a request cannot answer it, and one that does can, even if a capture that merges both
+  directions holds the request later. A request and a response that are kept apart by this are
+  listed with the reasons that apply to a message without its partner. This and the next
+  three points cover Modbus only.
+- Modbus messages which share a unit, transaction identifier and function are paired by
+  order (`matched_by_order`), because some clients send every request with one identifier.
+  Requests are ordered by their place in the stream, and a response follows the last request
+  that it acknowledges. An exchange counts when every earlier request with the same
+  identifiers has its response, and the next such message is the response to this one.
+  Requests which overlap stay `identifier_reuse`, and so does everything after a request that
+  never gets a response. No message of the group is paired by order if the flow lost bytes or
+  its packet times reverse or are missing, or if the group has a response too many or one that
+  does not fit its request.
 - Without the start of the connection the reason is `matched_by_order_unverified_boundary`. A
-  device that was already one answer behind when the capture began looks the same, and each
-  value would then belong to the request before.
-- A response captured before the only request with its identifiers is not its answer when the
-  start of the connection was not seen. The two are listed as `request_not_observed` and
-  `response_not_observed`. If an early acknowledgement shows that the capture swapped packets
-  of the flow, they pair by their identifiers. This also covers Modbus only.
+  device that acknowledges each request and still answers one behind looks the same, and
+  each value would then belong to the request before.
+- Where a response has no acknowledgment number and was captured before the only request with
+  its identifiers, it is not its answer if the start of the connection was not seen or the
+  flow lost bytes.
 - IEC 104 and the message records of other plugins do not pair on such a flow. The
   transaction reason is `transport_discontinuity`.
 - Both engines frame a contiguous run of Modbus bytes with one walker,
@@ -271,6 +282,10 @@ rendered `transaction:unit:function` text.
   Modbus, those chunks are read as Modbus too, and their detection event names it in
   `selected_from_connection`. A connection without any matching chunk needs
   `--allow-port-hints`. Without it the stream engine makes no Modbus statement about it.
+- Some Modbus requests also look like an IEC 104 message, those with a transaction
+  identifier from 0x680A to 0x68FD. Four messages in a row usually settle it. Where they do
+  not, the configured port decides, in the stream engine only with `--allow-port-hints`.
+  Without that its transactions are `ambiguous_stream_context`.
 - Modbus issues have the same names in both engines: `modbus_start_boundary_unverified`,
   `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`, `modbus_bytes_skipped`,
   `modbus_framing_lost`, `truncated_modbus_mbap` (fewer than seven bytes) and

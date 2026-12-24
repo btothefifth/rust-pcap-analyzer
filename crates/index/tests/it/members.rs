@@ -145,7 +145,7 @@ fn an_ambiguous_packet_names_every_candidate_and_belongs_to_none() {
     let root = scratch!("members-ambiguous");
     let (c, s) = ((A, 40_000), (B, 80));
     let mut frames = connection(c, s, 1_000, 3);
-    frames.extend(connection(c, s, 900_000, 2));
+    frames.extend(connection(c, s, 1_001, 2));
     let indexed = run(&root, "n", &pcap(&frames), &config("v1")).unwrap();
     let ambiguous: Vec<_> = indexed
         .unassigned
@@ -192,8 +192,8 @@ fn an_ambiguous_fragment_before_a_candidates_birth_is_found_from_it() {
     let (c, s) = ((A, 40_000), (B, 80));
     let mut frames = connection(c, s, 1_000, 3);
     let mut segment = Tcp::new(c.1, s.1);
-    segment.sequence = 900_001;
-    segment.acknowledgment = 910_001;
+    segment.sequence = 1_002;
+    segment.acknowledgment = 11_002;
     segment.flags = PSH_ACK;
     let bytes = segment.segment_ipv4(c.0, s.0, &[0x5a; 40]);
     let (head, tail) = bytes.split_at(16);
@@ -204,7 +204,7 @@ fn an_ambiguous_fragment_before_a_candidates_birth_is_found_from_it() {
     );
     frames.push(head);
     let head_frame = frames.len() as u64;
-    let reuse = connection(c, s, 900_000, 0);
+    let reuse = connection(c, s, 1_001, 0);
     frames.extend(reuse[..3].iter().cloned());
     frames.push(tail);
     let tail_frame = frames.len() as u64;

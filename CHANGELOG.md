@@ -56,10 +56,30 @@
 - After a missing file in a rotation, searches with a `scope`, answers and the process
   timeline find the transactions of the later files. Before, they left them out and did
   not say so.
-- A Modbus response captured before the only request with its identifiers is no longer
-  [paired](docs/streaming/CONTRACT.md) with it when the capture began after the connection.
-  If a packet acknowledges bytes that the capture holds later, the two are paired by their
-  identifiers, and messages that share an identifier are not paired by order.
+- A Modbus response is only [paired](docs/streaming/CONTRACT.md#transactions) with a request
+  that it acknowledges. A client that keeps several requests open under one identifier used
+  to get values of the wrong registers in a part of a long connection, or none at all. A
+  capture that swapped a request with its response gives the pair.
+- Bytes that the other side acknowledged and the capture does not hold are now a gap. A
+  request whose response was lost at the end of a stream, or whose whole reply side was not
+  captured, used to be listed as unanswered.
+- A capture that holds the SYN of a connection after the SYN-ACK, for example one merged from
+  two taps, no longer splits the connection. All its other packets used to belong to neither
+  half, and a search called an empty answer `complete`.
+- If a client uses its port again, packets after the end of the old connection now belong to
+  the new one. Packets that could still belong to both make a search `incomplete` with
+  [`ambiguous_excluded`](docs/search/TRANSACTION_PREDICATES.md). It used to leave them out and
+  not say so.
+- A Modbus connection that also looks like IEC 104 is decoded if the messages that follow or
+  its port show what it is. `pcap-stream` looks at the port only with `--allow-port-hints`. A
+  [part](docs/export/CONTRACT.md#parts-of-a-long-session) is decoded as what the start of its
+  connection looks like. Such connections used to give no transactions, or some of their
+  parts did.
+- An [evidence export](docs/product/INTEROP.md) counts the connections that were not
+  decoded or lack bytes, and the desktop shows both. Its header has the new member
+  `decoding`, and the manifest of a part has `protocols` and `next_first_frame`. Files
+  written before are refused, so export them again.
+- Replay jobs that wait in the queue keep their request when space is freed.
 - A capture with more than 4,096 connections has no quality view. Searches, answers
   and the topology say so and go on without it.
 - Create a new Investigator workspace and import the captures again. A workspace

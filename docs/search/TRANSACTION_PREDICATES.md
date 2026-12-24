@@ -87,7 +87,9 @@ epoch, revision, analysis key and input receipts. `matched` and
 `unknown_predicate` count items. The other counts refer to sessions.
 A projected session can have no rows and still have undecoded regions.
 One is `protocol_ambiguous`: the content looks like Modbus on a port that is
-not set for it, and the other port is set for DNP3 or IEC 104.
+not set for it, and the other port is set for DNP3 or IEC 104. Another one is
+`ambiguous_excluded`: a client used its port again, and by their numbers some packets
+could belong to the old connection or to the new one. They are decoded in neither.
 Repeated reasons count separately for distinct regions. The summary lists
 each reason once. Pending, unavailable or stale candidates, undecoded
 regions and exhausted budgets make coverage incomplete. Unknown times and

@@ -515,7 +515,12 @@ fn analyze_capture(
             "nonterminal packet disposition remains at EOF",
         ));
     }
-    policy.finish_observing(&mut ledger, observe)?;
+    let cut = |first: &PacketId, last: &PacketId| {
+        frames.map_or([false; 2], |frames| {
+            replay::cut_by_caller(frames, first, last)
+        })
+    };
+    policy.finish_observing(&mut ledger, cut, observe)?;
     let ledger::Ledger {
         mut packets,
         notices,
@@ -534,7 +539,8 @@ fn analyze_capture(
                 error: None,
             };
         })?;
-        let selection = crate::detection::classify(&registry, flow, &config)?;
+        let named = frames.and_then(|frames| replay::protocol(frames, flow));
+        let selection = crate::detection::classify(&registry, flow, &config, named)?;
         for direction in 0..2 {
             let stream = match &flow.streams[direction] {
                 Some(s) if !s.chunks.is_empty() => s,
@@ -566,8 +572,9 @@ fn analyze_capture(
                 continue;
             };
             if let (ApplicationData::Modbus(result), Some(frames)) = (&mut data, frames) {
-                let (resumes, continues) = replay::cut_by_caller(frames, flow);
-                result.cut_by_caller(stream, resumes, continues);
+                if let (Some(first), Some(last)) = (flow.packets.first(), flow.packets.last()) {
+                    result.cut_by_caller(stream, replay::cut_by_caller(frames, first, last));
+                }
             }
             applications.push(ApplicationAnalysis {
                 flow: flow.id,

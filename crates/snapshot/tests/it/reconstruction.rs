@@ -87,6 +87,120 @@ fn no_payload_with_observed_syn_fin_still_reports_missing_bytes() {
     assert_eq!((r.gaps[0].start, r.gaps[0].end), (0, 9));
 }
 #[test]
+fn bytes_the_other_side_acknowledged_are_missing_if_nothing_holds_them() {
+    // The SYN position, what is captured, the acknowledged range, the FIN, the gaps.
+    type Case<'a> = (
+        Option<u32>,
+        &'a [(u32, &'a [u8])],
+        (u32, u32),
+        Option<u32>,
+        &'a [(i64, i64)],
+    );
+    let data: &[(u32, &[u8])] = &[(1001, b"abcd")];
+    let cases: [Case<'_>; 12] = [
+        // Everything acknowledged was captured.
+        (Some(1000), data, (1001, 1005), None, &[]),
+        // The end is missing.
+        (Some(1000), data, (1001, 1010), None, &[(4, 9)]),
+        // One more number is the FIN, which was not captured either.
+        (Some(1000), data, (1001, 1006), None, &[]),
+        (Some(1000), data, (1001, 1006), Some(1005), &[]),
+        // The FIN says where the stream ends.
+        (Some(1000), data, (1001, 1010), Some(1007), &[(4, 6)]),
+        // No byte of this direction was captured, with and without its SYN.
+        (Some(1000), &[], (1001, 1010), None, &[(0, 9)]),
+        (Some(1000), &[], (1001, 1002), None, &[]),
+        (None, &[], (5000, 5012), None, &[(0, 12)]),
+        (None, &[], (5000, 5000), None, &[]),
+        // The capture began within the connection. The other side was behind.
+        (None, data, (991, 1005), None, &[(-10, 0)]),
+        (None, data, (1001, 1005), None, &[]),
+        // A number that is too far away belongs to something else.
+        (None, data, (1001, 900_000_000), None, &[]),
+    ];
+    for (n, (syn, segments, (from, to), fin, gaps)) in cases.into_iter().enumerate() {
+        let mut s = StreamAssembler::new(syn, Limits::default()).unwrap();
+        for (at, bytes) in segments {
+            s.push(*at, evidence(bytes, 1)).unwrap();
+        }
+        if let Some(fin) = fin {
+            s.end_at(fin).unwrap();
+        }
+        s.acknowledged(from, to);
+        let found = s.finish(OverlapPolicy::RejectConflict).unwrap();
+        let found: Vec<_> = found.gaps.iter().map(|gap| (gap.start, gap.end)).collect();
+        assert_eq!(found, gaps, "case {n}");
+    }
+}
+#[test]
+fn a_capture_of_one_direction_does_not_claim_that_nothing_was_answered() {
+    let poll = |id: u16| pcap_evidence_testkit::modbus::adu(id, 1, &[3, 0, 100, 0, 1]);
+    let run = |acknowledged: [u32; 2]| {
+        let frames = [
+            small_tcp::tcp(false, 100, acknowledged[0], 0x18, &poll(1)),
+            small_tcp::tcp(false, 112, acknowledged[1], 0x18, &poll(2)),
+        ];
+        let config = pcap_evidence::engine::Config {
+            modbus_ports: vec![2000],
+            ..Default::default()
+        };
+        let analysis =
+            pcap_evidence::engine::analyze(&small_tcp::capture(&frames), config).unwrap();
+        let reasons = analysis.transactions.iter().map(|t| t.verdict.reason());
+        reasons.collect::<Vec<_>>()
+    };
+    // The client goes on to acknowledge an answer that the capture does not hold.
+    assert_eq!(run([500, 511]), ["response_may_lie_in_transport_loss"; 2]);
+    assert_eq!(run([500, 500]), ["response_not_observed"; 2]);
+}
+#[test]
+fn a_reset_tells_what_its_sender_had_only_if_it_goes_on_in_its_own_stream() {
+    let gaps = |sequence: u32| {
+        let frames = [
+            small_tcp::tcp(false, 100, 500, 0x18, &[7; 12]),
+            small_tcp::tcp(true, 500, 112, 0x10, &[]),
+            small_tcp::tcp(false, sequence, 511, 0x14, &[]),
+        ];
+        let analysis =
+            pcap_evidence::engine::analyze(&small_tcp::capture(&frames), Default::default())
+                .unwrap();
+        let streams = analysis.flows()[0].streams.iter().flatten();
+        let gaps = streams.flat_map(|s| &s.gaps);
+        gaps.map(|gap| (gap.start, gap.end)).collect::<Vec<_>>()
+    };
+    assert_eq!(gaps(112), [(0, 11)]);
+    assert_eq!(gaps(90), []);
+}
+#[test]
+fn acknowledgements_from_around_the_capture_prove_no_loss() {
+    // The server sends 11 bytes at 520, in a capture that begins within the connection.
+    // Then the client acknowledges these numbers.
+    let gaps = |numbers: &[u32]| {
+        let mut frames = vec![small_tcp::tcp(true, 520, 100, 0x18, &[7; 11])];
+        frames.extend(
+            numbers
+                .iter()
+                .map(|&n| small_tcp::tcp(false, 100, n, 0x10, &[])),
+        );
+        let analysis =
+            pcap_evidence::engine::analyze(&small_tcp::capture(&frames), Default::default())
+                .unwrap();
+        let streams = analysis.flows()[0].streams.iter().flatten();
+        let gaps = streams.flat_map(|s| &s.gaps);
+        gaps.map(|gap| (gap.start, gap.end)).collect::<Vec<_>>()
+    };
+    assert_eq!(gaps(&[520, 531]), []);
+    // The bytes from 500 to 520 were on their way when the capture began.
+    assert_eq!(gaps(&[500, 510, 520, 531]), []);
+    assert_eq!(gaps(&[500]), []);
+    assert_eq!(gaps(&[531, 542]), [(11, 22)]);
+    // Numbers never go back, so three lower ones after it show that one is wrong.
+    assert_eq!(gaps(&[900, 531, 531, 531]), []);
+    assert_eq!(gaps(&[900, 531, 542, 531, 531]), [(11, 22)]);
+    // One that is too far away does not hide the loss.
+    assert_eq!(gaps(&[531, 542, 500_000_000]), [(11, 22)]);
+}
+#[test]
 fn data_after_fin_position_cannot_be_called_a_valid_stream() {
     let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(b"abcdef", 1)).unwrap();

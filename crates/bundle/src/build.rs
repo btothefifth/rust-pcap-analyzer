@@ -191,7 +191,7 @@ fn build(
         let owned = part.map(|part| &part.owned);
         let scopes = scope::assign(&a, &layer, group, &edges, owned)?;
         let reported = part
-            .map(|part| scope::reported(&a, group, part))
+            .map(|part| scope::reported(&a, flow, group, part))
             .transpose()?;
         let whole = scope::digest(&layer.ranges);
         for (ordinal, scope) in scopes.iter().enumerate() {

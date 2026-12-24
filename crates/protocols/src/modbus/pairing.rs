@@ -11,8 +11,27 @@
 //! with the same identifier. Otherwise they are ambiguous before a missing
 //! partner is reported.
 use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
-use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
+use crate::tcp::Acknowledgement;
+use crate::transaction::{
+    Admission, Admitted, Budget, Context, Evidence, Pairing, Place, Side, Single,
+};
 use crate::Result;
+
+impl ModbusMessage {
+    /// The offset in its direction's stream after the frame's last byte.
+    pub fn stream_end(&self) -> Option<i64> {
+        self.stream_offset
+            .checked_add_unsigned(self.raw.len() as u64)
+    }
+    /// How much of the other direction the sender had when it first sent some of this
+    /// message, by the `acknowledgements` of the flow.
+    pub fn acknowledged(&self, acknowledgements: &[Acknowledgement]) -> Option<i64> {
+        let frames = self.raw.spans().iter().map(|span| span.packet.frame);
+        frames
+            .filter_map(|frame| Acknowledgement::find(acknowledgements, frame))
+            .min()
+    }
+}
 
 /// Transaction identity: unit, transaction identifier and function without
 /// the exception bit, in that order.
@@ -112,9 +131,13 @@ impl Pairing for ModbusPairing {
         true
     }
 
-    fn packets(&self, message: &&ModbusMessage) -> Option<(u64, u64)> {
+    fn place(&self, message: &&ModbusMessage) -> Option<Place> {
         let frames = || message.raw.spans().iter().map(|span| span.packet.frame);
-        frames().min().zip(frames().max())
+        Some(Place {
+            first: frames().min()?,
+            last: frames().max()?,
+            end: message.stream_end()?,
+        })
     }
 
     fn competing_prefix(&self, message: &&ModbusMessage) -> Option<([u8; 32], String)> {

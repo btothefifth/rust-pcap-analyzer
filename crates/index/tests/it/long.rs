@@ -141,9 +141,10 @@ fn a_delayed_retransmission_after_reuse_is_never_the_later_sessions() {
 }
 
 /// A tuple reused after a long first generation: a far ISN is a separate
-/// session; an ISN near the first generation's frontier, or in the middle of
-/// its extent (far from both its first byte and its frontier), is ambiguous
-/// between the two, and is never merged into it.
+/// session. So is one near the first generation's frontier, because nothing of that
+/// generation comes after its FIN, and one in the middle of its extent if the numbers
+/// of the server lie after the FIN of the server. If both sides start again within the
+/// old numbers, the packets are ambiguous between the two and never merged into it.
 #[test]
 fn an_advanced_frontier_never_merges_a_reused_tuple() {
     let mut config = config("v1");
@@ -152,8 +153,9 @@ fn an_advanced_frontier_never_merges_a_reused_tuple() {
     let frontier = 1_001 + 100 * 100;
     for (label, isn, ambiguous) in [
         ("far", frontier + 100_000, false),
-        ("near", frontier + 500, true),
-        ("middle", 6_000, true),
+        ("near", frontier + 500, false),
+        ("middle", 6_000, false),
+        ("start", 1_001, true),
     ] {
         let root = scratch!("long-reuse");
         let mut frames = first.clone();

@@ -373,15 +373,21 @@ MUTANTS = [
 ]
 
 
-# A reconstruction cut isolates flows and the midstream start independently
-# splits pairs. To simulate cross-cut pairing, remove both guards while
-# leaving the byte reconstruction epochs intact.
+# A reconstruction cut isolates flows, the midstream start independently splits
+# pairs, and the acknowledgment number of the response does too. To simulate
+# cross-cut pairing, remove all three guards while leaving the byte reconstruction
+# epochs intact.
 COMPANIONS = {
     "contiguous_bytes_decode_without_a_break_but_neither_reconstruct_nor_pair_across_a_link": [
         (
             "crates/snapshot/src/engine/replay.rs",
             "if completed(request) != completed(response) {",
             "if false {",
+        ),
+        (
+            "crates/protocols/src/transaction.rs",
+            "let earlier = response.precedes(request)",
+            "let earlier = false && response.precedes(request)",
         ),
     ],
 }

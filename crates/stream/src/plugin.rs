@@ -18,7 +18,11 @@ use crate::{
 };
 use builtin::{Builtin, Kind};
 use pcap_evidence_core::{
-    json::Json, provenance::EvidenceBytes, tcp::StreamResult, wire::Endpoint, Limits,
+    json::Json,
+    provenance::EvidenceBytes,
+    tcp::{Acknowledgement, StreamResult},
+    wire::Endpoint,
+    Limits,
 };
 use pcap_evidence_protocols::{
     registry::{self, Refusal, Violation},
@@ -26,6 +30,7 @@ use pcap_evidence_protocols::{
 };
 use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 mod builtin;
 mod correlate;
@@ -104,8 +109,8 @@ pub struct Context {
     pub competing_analyzers: bool,
     /// A packet of the flow has no exact capture time.
     pub untimed: bool,
-    /// The capture holds bytes of the flow only after a packet that acknowledged them.
-    pub acknowledged_early: bool,
+    /// [`FlowResult::acknowledgements`](pcap_evidence_core::tcp::FlowResult) of the flow.
+    pub acknowledgements: Arc<[Acknowledgement]>,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.
@@ -664,7 +669,8 @@ impl Registry {
         Ok((observations, selected))
     }
     /// The plugins that read a chunk: those that match, then those of `connection`,
-    /// then the configured ports' where allowed.
+    /// then the configured ports' where allowed. Of several, those on their configured
+    /// port come first.
     fn selection(
         &self,
         ctx: &Context,
@@ -683,13 +689,20 @@ impl Registry {
         selected.extend(&resumed);
         selected.sort_unstable();
         let mut hinted = false;
-        if selected.is_empty() && c.allow_port_hints {
-            for i in 0..self.plugins.entries().len() {
-                let ports = self.ports(i, c);
-                if ports.contains(&ctx.source.port) || ports.contains(&ctx.destination.port) {
-                    selected.push(i);
-                    hinted = true;
-                }
+        if selected.len() != 1 && c.allow_port_hints {
+            let ports: Vec<usize> = (0..self.plugins.entries().len())
+                .filter(|&i| {
+                    let ports = self.ports(i, c);
+                    ports.contains(&ctx.source.port) || ports.contains(&ctx.destination.port)
+                })
+                .collect();
+            if selected.is_empty() {
+                hinted = !ports.is_empty();
+                selected = ports;
+            } else if selected.iter().any(|i| ports.contains(i)) {
+                // Bytes of one protocol can look like a frame of another. A match on its
+                // own port decides, as in the snapshot engine.
+                selected.retain(|i| ports.contains(i));
             }
         }
         let status = if selected.len() > 1 {

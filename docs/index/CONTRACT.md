@@ -243,10 +243,13 @@ opening a declared chain. Neither policy reconstructs a TCP stream.
   `--stream-span` bounds only how far a segment may sit outside the extent:
   one further than that is unassigned as `sequence_outside_known_generations`.
   Only the first SYN of a direction sets its origin; a repeated SYN keeps the
-  distance already covered. A reused tuple whose sequence numbers fall within
+  distance already covered. A SYN captured after the SYN-ACK that answered it
+  belongs to the same session. A reused tuple whose sequence numbers fall within
   an earlier generation's extent, or within the span of it, is ambiguous
   between the generations, as is a late retransmission of the earlier one
-  that arrives after the reuse; neither is merged into a session. Once a
+  that arrives after the reuse; neither is merged into a session. A segment is not
+  ambiguous if its sequence or acknowledgment number lies after the FIN of a closed
+  earlier generation, because nothing of that generation comes later. Once a
   direction has carried 2^32 bytes less twice the span, its extent covers
   every sequence number, and every later segment on the tuple that a new
   generation could also own is ambiguous until the long generation ends.
