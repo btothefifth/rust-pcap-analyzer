@@ -93,7 +93,8 @@ In the desktop, **Investigator** shows each recorder. A view that is open stays 
 the newest files** to go on to the latest snapshot. Searching for sessions and reading the status
 go on during an import. Other work, such as opening a session or a search for
 transactions, waits for the import that is running, at most two minutes. Decoding stops
-at once for any of them.
+at once for any of them. If that has happened three times before anything was decoded, one
+connection, or one part of a long one, is finished first.
 
 ## Decode in advance
 
@@ -107,12 +108,15 @@ changes with every file. The follower therefore takes one snapshot, decodes ever
 then takes the latest one. Files that come meanwhile are imported at once and decoded in the
 next round. An open connection is decoded again from its beginning, or from the beginning of its last
 part or two once it has more than about 2,500 requests.
-`decoded_snapshot` in the status names the last snapshot that is finished: a search of it finds
-everything decoded. **Show the newest decoded files** in the desktop opens it. The latest snapshot
-can be some files ahead. A search of that one decodes the connections that went on since.
+`decoded_snapshot` in the status names the last snapshot that is finished: a search of the
+capture point of this recorder finds everything decoded in it. The snapshot also has what other
+recorders and people imported, which can still need decoding. **Show the newest decoded files**
+in the desktop opens it. The latest snapshot can be some files ahead. A search of that one
+decodes the connections that went on since.
 
-This uses about one processor core for as long as there is something to decode. If the traffic
-has more requests than one core can decode, `decoded_through` falls behind and
+This uses up to four processor cores for as long as there is something to decode. Start the
+desktop or the command with `--decoders N` for [more or fewer](../search/TRANSACTIONS.md#several-at-a-time).
+If the traffic has more requests than they can decode, `decoded_through` falls behind and
 the files are still searchable by session. If several recorders are followed, they take turns.
 
 Some connections cannot be decoded, for example because one is too large for a replay. The status
@@ -209,7 +213,9 @@ its own. To give up old traffic, see
 [free space](INVESTIGATOR.md#free-space-from-old-snapshots). `inputs` in the status
 lists the inputs of a recording, the oldest first. Remove the oldest ones and discard the
 snapshots that still have them. The follower does not import those files again as long as a
-later input is there. A smaller `files_per_input` gives smaller pieces to remove.
+later input is there. Without any it begins with the files in the folder again, and an input that a
+snapshot still has comes back as it was. A smaller `files_per_input` gives smaller pieces to
+remove.
 
 Cases, pins and saved results keep the snapshots that they cite.
 

@@ -179,7 +179,7 @@ def register_map(*holding, server=SERVER, unit=1, identifier="pump", version="1"
 class Site:
     """A workspace over captures, removed when the test ends."""
 
-    def __init__(self, test, captures, *, model=None, max_bytes=512 << 20):
+    def __init__(self, test, captures, *, model=None, max_bytes=512 << 20, decoders=1):
         """`captures` holds a Plant, or raw bytes, by (file name, capture point).
 
         Without any, the test imports and refreshes for itself.
@@ -189,8 +189,13 @@ class Site:
         self.sources = self.root / "captures"
         self.sources.mkdir()
         self.workspace = Workspace(
-            self.root / "workspace", self.sources, binary().parent, max_bytes=max_bytes
+            self.root / "workspace",
+            self.sources,
+            binary().parent,
+            max_bytes=max_bytes,
+            decoders=decoders,
         )
+        test.addCleanup(self.workspace.close)
         self.call = self.workspace.call
         for (name, point), capture in captures.items():
             raw = capture.pcap() if isinstance(capture, Plant) else capture

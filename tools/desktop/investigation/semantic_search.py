@@ -8,11 +8,11 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 from . import (
+    helpers,
     job_key,
     job_store,
     parts,
     predicate,
-    quality_evidence,
     replay,
     transaction_rows,
     transaction_store,
@@ -310,6 +310,7 @@ def _cached(service, tx, job, data):
 
 def project(service, tx, job, data, budget, complete, retained):
     key = job["key"]
+    made = None
     if budget.patient:
         if tx.holds(job, data):
             return "projected", None, None
@@ -341,15 +342,21 @@ def project(service, tx, job, data, budget, complete, retained):
         if not budget.left["replay_bytes"]:
             budget.exhausted.add("replay_bytes")
             return "pending", None, None
+        if budget.patient and not service.jobs.store.directory(key).exists():
+            made = service.ahead.passing(job)
+    if not current and made is None:
+        end = math.inf if budget.patient else budget.deadline / 1e9
+        helped = service.ahead.ready(job, end)
         limits = job["limits"].copy()
         limits["max_bytes"] = min(budget.left["replay_bytes"], limits["max_bytes"])
-        if not budget.patient:
+        if not budget.patient and not helped:
             remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
             limits["timeout_ms"] = min(limits["timeout_ms"], remaining_ms)
         result = service.jobs.run(job, limits=limits)
         if result["state"] != "complete":
             # A search that was stopped says nothing about the session.
             check_cancel(service.workspace.native.flag)
+            service.ahead.forget(job)
             reason = result.get("error")
             if reason == "job_time_budget" and not budget.patient and not budget.within_time():
                 return "pending", None, None
@@ -359,22 +366,38 @@ def project(service, tx, job, data, budget, complete, retained):
             if budget.patient and reason in PASSING:
                 raise Problem(reason, "replay", "retry")
             return "unavailable", None, why(reason)
-        retained.add(job, job_store.manifest_size(result["manifest"]))
-    manifest, result = service.read_verified(job)
-    projection = transaction_rows.build(result, data)
+        manifest = result["manifest"]
+        retained.add(job, job_store.manifest_size(manifest))
+        if rows := service.ahead.rows(job, manifest):
+            made = digest(manifest), rows
+    if made is None:
+        manifest, result = service.read_verified(job)
+        made = digest(manifest), helpers.rows(job, data, result)
+    return "projected", keep(tx, job, data, *made), None
+
+
+def keep(tx, job, data, source, rows):
+    """Put into the store what was read from the result with the digest `source`."""
+    projection, findings = rows
     coverage = predicate.coverage(
         job, "projected", entry=data["entry"], undecoded=projection["undecoded"]
     )
-    tx.put(job, data, projection, coverage, digest(manifest))
-    if "part" not in job["inputs"]:
-        # The quality view covers whole sessions only.
-        try:
-            tx.keep(job, digest(manifest), quality_evidence.observe(result))
-        except Problem as error:
-            if error.code != "quality_replay_mismatch":
-                raise
-            # The view reads the result itself then, and says what is wrong with it.
-    return "projected", projection, None
+    tx.put(job, data, projection, coverage, source)
+    if findings is not None:
+        tx.keep(job, source, findings)
+    return projection
+
+
+def missing(service, tx, unit, budget):
+    """Whether `project` will have to replay this if it may."""
+    key = unit.job["key"]
+    return (
+        not unit.reason
+        and not tx.knows(unit.job)
+        and not (service.jobs.results / key).exists()
+        and "projection_bytes" not in budget.exhausted
+        and given_up(service, key) is None
+    )
 
 
 def _match(projection, match, relation):
@@ -524,12 +547,21 @@ def search(workspace, request, *, read_only=False, observe=None):
     detail_bytes = 0
     summary = predicate.Summary()
     hits, keep = [], budget.left["rows"]
-    with store.reader() if read_only else store.batch() as tx:
-        for unit in _units(workspace, snapshot, inputs, selected, selector, budget):
+    with (
+        store.reader() if read_only else store.batch() as tx,
+        helpers.ahead(
+            workspace,
+            lambda unit: missing(workspace.replays, tx, unit, budget),
+            budget,
+            allowed=mode == "complete",
+        ) as ahead,
+    ):
+        units = _units(workspace, snapshot, inputs, selected, selector, budget)
+        for unit, counted in ahead.over(units):
             check_cancel(workspace.native.flag)
             job, data = unit.job, unit.data
             status, projection, reason = "pending", None, None
-            if budget.charge("candidates") and budget.within_time():
+            if counted and budget.within_time():
                 if unit.reason:
                     status, reason = "unavailable", unit.reason
                 elif read_only:

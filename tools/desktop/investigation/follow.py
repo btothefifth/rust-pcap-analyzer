@@ -5,6 +5,7 @@ nothing to repair here. What the state file adds are notes: since when a file wa
 was refused, how many packets came and what is decoded. If they are lost, a refused file is
 tried once more, the waiting time and the figures start again, and the results are looked up."""
 
+import secrets
 import time
 from typing import NamedTuple
 
@@ -464,8 +465,35 @@ class Follower:
             status="committed" if survey else "gap",
         )
 
+    def _bring_back(self, key, objects):
+        """Use an input again that somebody removed while an older snapshot still has it. New
+        files go on from there, because both have the same store."""
+        if key in self.manifest["inputs"]:
+            return False
+        version = self.repo.latest(self.manifest, key)
+        if version is None:
+            return False
+        data = self.repo.dataset(version)
+        for old, new in zip(data["objects"], objects, strict=False):
+            # A gap in either of them is no contradiction, and neither is the name that was
+            # made up for one.
+            if None not in (old["sha256"], new["sha256"]) and old["sha256"] != new["sha256"]:
+                raise Problem("source_mismatch", "member", "replace_member", member=old["member"])
+        _, seen = rotation.imported(self.repo, self.manifest, key)
+        found = repository.Collected(key, data["declared"], data["objects"], {}, None, seen)
+        self.workspace.admit(
+            repository.Work(0, 0, 0, 1),
+            lambda: repository.add(self.repo, self.repo.load(), found, self.workspace.native),
+        )
+        self.done.append(dict(returned=key))
+        self.look()
+        return True
+
     def _commit(self, header, members, objects, files, names, again=()):
+        """Return whether the input has these files now. Otherwise the next step tries again."""
         key = rotation.key(header)
+        if self._bring_back(key, objects):
+            return False
         _, seen = rotation.imported(self.repo, self.manifest, key)
         found = repository.Collected(
             key,
@@ -491,6 +519,7 @@ class Follower:
             self.state["refused"].pop(name, None)
             self.done.append(dict(imported=name, packets=self.surveys[name]["packets"]))
         self.look()
+        return True
 
     def _figures(self, name):
         survey = self.surveys[name]
@@ -531,9 +560,9 @@ class Follower:
             objects.append(self._row(n, members[-1], survey))
             if survey:
                 files[n], names[n] = self.files.folder / item.name, item.name
-        self._commit(group.header, members, objects, files, names)
-        lost = [item.place for item, _, _ in group.rows if item.lost]
-        self.done += [dict(given_up=place) for place in lost]
+        if self._commit(group.header, members, objects, files, names):
+            lost = [item.place for item, _, _ in group.rows if item.lost]
+            self.done += [dict(given_up=place) for place in lost]
 
     def _fill(self, place):
         """Put a file that came late into its gap. The ledger decides whether it still can."""
@@ -663,7 +692,13 @@ class Follower:
         jobs, files = self._undecoded()
         if jobs:
             record = self._record()
+            if record is None and self.state["decoded"]:
+                # The new results can take the place of these. So they do not count any more,
+                # also if the old maps or programs come back.
+                self.state["decoded"] = None
+                self._save()
             self.state["round"] = dict(
+                id=secrets.token_hex(8),
                 snapshot=self.manifest["current_snapshot"],
                 through=self._through(self.inputs),
                 results=results,
@@ -686,16 +721,18 @@ class Follower:
         while now["jobs"]:
             if self.took["decode"] > DECODE_MS / 1000 or self.took["decode"] and self._awaited():
                 return
-            job = now["jobs"][0]
+            job, before = now["jobs"][0], self.state["decoded"]
+            self.workspace.fruitless += 1
             with self.workspace.decoding(*decoding.peak()):
                 found = decoding.advance(
                     self.workspace,
-                    now["snapshot"],
-                    job,
+                    now,
+                    before and before["id"],
                     self.recorder.ports,
-                    now["failed"],
                     GLANCE_MS,
                 )
+            if found.made or found.finished:
+                self.workspace.fruitless = 0
             self.took["decode"] = time.monotonic() - started
             # The first results of all have made the file for them.
             now |= dict(failed=found.failed, results=self._results())
@@ -708,7 +745,7 @@ class Follower:
             if found.finished:
                 now["jobs"].pop(0)
         self.state["round"] = None
-        kept = ("snapshot", "through", "results", "inputs", "failed")
+        kept = ("id", "snapshot", "through", "results", "inputs", "failed")
         self.state["decoded"] = {name: now[name] for name in kept}
         self.done.append(dict(decoded=now["through"], files=now["files"]))
 

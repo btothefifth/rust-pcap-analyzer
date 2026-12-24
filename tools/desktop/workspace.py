@@ -13,6 +13,7 @@ from .investigation import (
     case_operations,
     drilldown,
     follow,
+    helpers,
     job_store,
     parts,
     quality,
@@ -65,6 +66,8 @@ REQUEST_LIMIT = 8 * MIB
 BESIDE = ("status", "search-sessions", "follow-status")
 # Everything else waits for the step to end: at worst for the import of one large file.
 PATIENCE = 120
+# So often can people stop decoding before it has made anything. Then it finishes something.
+FRUITLESS = 3
 _DIGEST = re.compile(rb'"([0-9a-f]{64})"')
 
 
@@ -86,6 +89,7 @@ class Workspace:
         session_provider="sqlite",
         shared=None,
         question_provider: QuestionProvider | None = None,
+        decoders=1,
     ):
         root = Path(root).resolve()
         private(root)
@@ -100,6 +104,10 @@ class Workspace:
         self.budget = budget or WorkspaceBudget(root, max_bytes)
         self.limit = max_bytes
         self.native = Native(bin_dir, threading.Event())
+        # One decoder is this process itself.
+        self.helpers = helpers.Helpers(root, bin_dir, decoders) if decoders != 1 else None
+        # How many results they may make in advance, by the space that an operation has.
+        self.ahead = 0
         self.parts = parts.Plans(self.native)
         self.quality = quality.Passes()
         self.repo.before_publish = lambda: self.native.check_space()
@@ -113,6 +121,10 @@ class Workspace:
         self.withdrawn = 0
         self.yields = False
         self.interrupted = False
+        # How often in a row decoding stopped for somebody before it had made anything, and
+        # whether it does not stop now.
+        self.fruitless = 0
+        self.resolute = False
         self.beside = None
         self.closing = False
         self.replays = None
@@ -165,6 +177,24 @@ class Workspace:
             self.native.check_space = lambda: None
             claim.release()
 
+    @contextmanager
+    def searching(self, peak, entries, *, rows=True):
+        """Admit an operation that may replay. Without the space for several results at a time
+        it makes one after the other."""
+        ahead = 0
+        if self.helpers is not None and self.repo.path.is_dir():
+            most = self.helpers.ahead
+            self._make_room(peak + most * RESULT_PEAK, entries + most * 16, rows=False)
+            short, crowded = self.budget.short(peak, entries + most * 16)
+            short = max(short, census(self.repo.path).bytes + peak - self.limit)
+            ahead = max(0, min(most, -short // RESULT_PEAK)) if crowded <= 0 else 0
+        with self.reserve(peak + ahead * RESULT_PEAK, entries + ahead * 16, rows=rows):
+            self.ahead = ahead
+            try:
+                yield
+            finally:
+                self.ahead = 0
+
     def recover(self, owner):
         recovery.after(owner, self.repo)
 
@@ -190,7 +220,7 @@ class Workspace:
     def decoding(self, peak, entries):
         """Admit decoding in advance. It never takes the space of the rows that it makes, or of
         the next import, which would drop them all again."""
-        return self.reserve(peak + IMPORT_PEAK, entries + 2048, rows=False)
+        return self.searching(peak + IMPORT_PEAK, entries + 2048, rows=False)
 
     @staticmethod
     def analysis(snapshot, executables):
@@ -217,18 +247,21 @@ class Workspace:
             self.beside.shutdown()
 
     def close(self):
-        """Let go of what the session index holds open."""
+        """Let go of what the session index holds open, and of the helpers."""
+        if self.helpers is not None:
+            self.helpers.close()
         for one in (self, self.beside):
             if one is not None and one.session_index is not None:
                 one.session_index.close()
 
     @contextmanager
     def giving_way(self):
-        """Let any person who asks stop the work in this block, which goes on at the next step."""
+        """Let any person who asks stop the work in this block, which goes on at the next step.
+        If that kept it from getting anywhere for some time, it first finishes something."""
         with self.control:
-            self.yields = True
-            if self.wanted:
-                self._interrupt()
+            self.resolute = True
+            if self.fruitless < FRUITLESS:
+                self._give_way()
         try:
             yield
         except Problem as error:
@@ -237,9 +270,21 @@ class Workspace:
                     raise
         finally:
             with self.control:
-                self.yields = self.interrupted = False
+                self.yields = self.interrupted = self.resolute = False
                 if not self.closing:
                     self.native.flag.clear()
+
+    def give_way(self):
+        """Something is finished, so people come first again."""
+        with self.control:
+            if self.resolute:
+                self._give_way()
+
+    def _give_way(self):
+        self.resolute = False
+        self.yields = True
+        if self.wanted:
+            self._interrupt()
 
     def _interrupt(self):
         self.interrupted = True
@@ -458,12 +503,12 @@ class Workspace:
             from .investigation import baseline, semantic_search
 
             # A run replays connections like a search does, then publishes its report.
-            peak, entries = case_operations.PEAK, 2048
+            peak = case_operations.PEAK
             if op == "baseline-run":
                 jobs = semantic_search.MAXIMUM["replay_jobs"]
                 peak, entries = semantic_search.peak(dict(limits=dict(replay_jobs=jobs)))
                 peak += MAX_DOC
-            with self.reserve(peak, entries):
+            with self.searching(peak, entries) if op == "baseline-run" else self.reserve(peak):
                 repo.prepare()
                 return baseline.operate(self, op, request)
         if op in (
@@ -525,7 +570,7 @@ class Workspace:
         if op == "search-transactions":
             from .investigation import semantic_search
 
-            with self.reserve(*semantic_search.peak(request)):
+            with self.searching(*semantic_search.peak(request)):
                 repo.prepare()
                 return semantic_search.search(self, request)
         if op in replay.OPERATIONS:
@@ -606,6 +651,7 @@ def main():
         "request", nargs="?", default="{}", help="JSON, @FILE to read a file, or - for stdin"
     )
     parser.add_argument("--profile", type=Path)
+    helpers.option(parser)
     options = parser.parse_args()
     try:
         request = parse(_request(options.request), REQUEST_LIMIT)
@@ -618,13 +664,17 @@ def main():
             options.capture_root,
             options.bin_dir,
             max_bytes=options.disk_bytes,
+            decoders=options.decoders,
             **bindings,
         )
         interruptible()
         private_files()
         with ownership(workspace.budget.root) as owner:
             workspace.recover(owner)
-            result = workspace.call(options.operation, request)
+            try:
+                result = workspace.call(options.operation, request)
+            finally:
+                workspace.close()
         sys.stdout.buffer.write(canonical(result) + b"\n")
         # A scheduled check has to notice damage without reading the report.
         return 0 if result.get("intact", True) else 1
