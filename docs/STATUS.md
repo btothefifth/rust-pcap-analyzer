@@ -145,8 +145,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Investigation extensions.** Compare [saved Arkime](product/ARKIME.md)
   and [Zeek](product/ZEEK.md) data and [import observations](product/INTEROP.md).
   Against the expected output of their own test suites, 695 of 730 Arkime
-  sessions and all 16 Zeek connections matched. Messages after lost or
-  malformed bytes still differ from Zeek. Neither tool was run.
+  sessions and all 16 Zeek connections matched. So did every Modbus message
+  of Zeek's two captures with lost segments. Neither tool was run.
   [Baselines](product/BASELINES.md) compare two times at one capture point for
   new clients, new functions, write bursts and values out of range, across
   separate files or a rotation. They name uncovered time and connections that
@@ -451,10 +451,6 @@ arithmetic assumes independent chains and needs a parallel measurement.
   rotation. `pcap-index`, `pcap-search` and the packet inspector take far
   larger files, but transaction search, timelines, baselines and cases work
   only inside the Investigator.
-- One lost TCP segment leaves every Modbus transaction of that connection
-  unpaired (`transport_discontinuity`), including those before the loss. Write
-  values and addresses survive. Read values lose their addresses and mapped
-  readings, and responses cannot be tied to requests.
 - A Modbus client that reuses a transaction identifier within one connection
   gets no pairs for it (`identifier_reuse`), even when each response arrived
   before the next request. A client that always sends the same identifier has

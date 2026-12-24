@@ -108,29 +108,31 @@ fn a_gap_is_reported_beside_the_messages_it_separates_and_no_others() {
         s.poll(id, !(3..6).contains(&id));
     }
     let (_, docs) = s.bundles();
-    // Loss anywhere keeps this flow's messages out of pairing, one bundle each.
-    assert_eq!(docs.len(), 12 + 9);
+    // Loss anywhere qualifies the pairs of this flow. It breaks none of those
+    // whose two sides were captured.
+    assert_eq!(docs.len(), 12);
     let mut near = vec![];
     for doc in &docs {
-        let id = json::where_str(doc.array_at("fields"), "name", "transaction_id")[0];
+        let id =
+            json::where_str(doc.array_at("fields"), "name", "transaction_id")[0].u64_at("value");
+        let answered = !(3..6).contains(&id);
+        assert_eq!(
+            (doc.str_at("pairing.status"), doc.str_at("pairing.reason")),
+            if answered {
+                ("paired", "candidate_unverified_boundary")
+            } else {
+                ("unpaired", "response_may_lie_in_transport_loss")
+            },
+            "{id}"
+        );
         match reasons(doc).as_slice() {
-            [] => assert_eq!(doc.array_at("observations").len(), 1),
-            ["missing_capture_bytes"] => near.push((id.u64_at("value"), id.str_at("role"))),
+            [] => assert_eq!(doc.array_at("observations").len(), 2),
+            ["missing_capture_bytes"] => near.push(id),
             other => panic!("{other:?}"),
         }
     }
     near.sort_unstable();
-    assert_eq!(
-        near,
-        [
-            (2, "response"),
-            (3, "request"),
-            (4, "request"),
-            (5, "request"),
-            (6, "request"),
-            (6, "response"),
-        ]
-    );
+    assert_eq!(near, [2, 3, 4, 5, 6]);
 }
 
 #[test]
@@ -202,6 +204,41 @@ fn bundles_together_cover_every_range_and_packet_of_the_flow() {
                 assert!(d.inputs.iter().all(|id| b.references().contains_key(id)));
             }
         }
+    }
+}
+
+#[test]
+fn unframed_bytes_that_share_a_packet_with_a_message_are_reported_apart() {
+    let read = |id| adu(id, 1, &[3, 0, 7, 0, 1]);
+    let answer = |id| adu(id, 1, &[3, 2, 0, 21]);
+    // A message, a header with a bad protocol identifier and another message.
+    let mut broken = [read(1), read(2), read(3)].concat();
+    broken[14] = 9;
+    // The end of a write that began before the capture, then a message.
+    let midstream = [&[0x55; 20][..], &read(1)].concat();
+    for (syn, bytes, unframed) in [
+        (true, broken, ("12", "24")),
+        (false, midstream, ("0", "20")),
+    ] {
+        let mut s = Stream::new();
+        if !syn {
+            s.cap = PcapNg::new().interface_with_resolution(1, 65535, 9);
+        }
+        s.send(0, &bytes, true);
+        s.send(1, &answer(1), true);
+        let (_, docs) = s.bundles();
+        let mut found = vec![];
+        for doc in &docs {
+            let ranges = doc.array_at("observations");
+            for region in doc.array_at("undecoded") {
+                assert_eq!(region.str_at("reason"), "no_framed_message");
+                for index in region.array_at("ranges") {
+                    let range = &ranges[index.as_u64().unwrap() as usize];
+                    found.push((range.str_at("offset"), range.str_at("length")));
+                }
+            }
+        }
+        assert_eq!(found, [unframed], "syn {syn}");
     }
 }
 

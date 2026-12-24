@@ -179,8 +179,8 @@ listed writes. Lower any of these in `limits`:
 | `output_bytes` | 1,048,576 |
 | `time_ms`, checked between steps | 60,000 |
 
-Only Modbus TCP is covered. One lost packet can leave every reply on that
-connection unknown. A session too large to decode is left out and reported.
+Only Modbus TCP is covered. A reply whose request was lost has no address. A
+session too large to decode is left out and reported.
 Diagnoses of the capture are summarized in `quality` and never take the place of
 a write.
 

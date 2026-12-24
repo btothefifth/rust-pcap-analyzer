@@ -4,6 +4,7 @@ mod cip_io_session;
 mod dnp3_functions;
 mod dnp3_link_framer;
 mod framer_admission;
+mod modbus_framing;
 mod modbus_mbap;
 mod modbus_register_map;
 mod modbus_summary;

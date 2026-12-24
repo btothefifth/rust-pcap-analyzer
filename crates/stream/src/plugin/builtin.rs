@@ -17,12 +17,17 @@ use pcap_evidence_core::{
 use pcap_evidence_protocols::{
     dns, http,
     iec104::{self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Iec104Message},
-    modbus::{self, mbap, pairing::ModbusPairing, ModbusMessage},
+    modbus::{
+        self,
+        framing::{self, Piece},
+        pairing::ModbusPairing,
+        ModbusMessage,
+    },
     smb2, tls,
     transaction::{self, Budget, Competitor, Input, Verdict},
     Framer as WireFramer, Framing, ProbeInput, ProbeResult, ProtocolId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
 pub(super) enum Kind {
@@ -82,6 +87,9 @@ impl ProtocolDetector for Builtin {
     }
 }
 impl AnalyzerPlugin for Builtin {
+    fn resumes(&self) -> bool {
+        matches!(self.0, Kind::Modbus)
+    }
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
         match self.0 {
             Kind::Dnp3
@@ -175,20 +183,15 @@ fn modbus_issue_key(code: &str, bytes: &EvidenceBytes, out: &Output<'_>) -> Opti
         | "truncated_modbus_adu"
         | "modbus_application_bytes"
         | "modbus_protocol_messages" => {}
+        // Judged as transport loss of the flow ([`ModbusSkipped`]).
+        framing::SKIPPED => return None,
         // Informational: the unit is still a message of the window.
         "modbus_start_boundary_unverified"
         | "unsupported_modbus_function_or_role"
         | "invalid_modbus_pdu_shape" => return None,
         _ => return Some(String::new()),
     }
-    let role = if out.ports.contains(&out.context.source.port)
-        && !out.ports.contains(&out.context.destination.port)
-    {
-        modbus::Role::Response
-    } else {
-        modbus::Role::Unknown
-    };
-    Some(modbus::observation_prefix(bytes.data(), role))
+    Some(modbus::observation_prefix(bytes.data(), modbus_role(out)))
 }
 
 /// One Modbus ADU of a window, retained for the transaction correlator.
@@ -221,7 +224,14 @@ fn modbus_close_window(
     let mut flows: BTreeMap<FlowKey, usize> = BTreeMap::new();
     let mut units = Vec::new();
     let mut issues = Vec::new();
+    // Flows with unread bytes, which may hold the missing side of any transaction
+    // in either direction, like lost bytes.
+    let mut unread = BTreeSet::new();
     for item in retained {
+        if let Some(run) = item.state::<ModbusUnread>() {
+            unread.insert(flow_key(&run.context));
+            continue;
+        }
         let event = *item
             .events()
             .first()
@@ -247,16 +257,18 @@ fn modbus_close_window(
             context: transaction::Context {
                 flow: flows[&flow_key(&unit.context)],
                 direction: usize::from(unit.context.direction),
-                ambiguous: unit.context.ambiguous,
-                transport_loss: unit.context.transport_loss,
+                // Transport loss qualifies a pair instead of preventing it.
+                ambiguous: unit.context.ambiguous_beyond_loss,
+                transport_loss: unit.context.transport_loss
+                    || unread.contains(&flow_key(&unit.context)),
                 boundary_verified: unit.context.boundary_verified,
             },
             message: &unit.message,
             reference: *event,
         })
         .collect();
-    // An issue without capture-bound bytes marks a gap, where transport loss
-    // already keeps every message of the flow out of pairing.
+    // An issue without capture-bound bytes marks a gap, which transport loss
+    // already accounts for.
     let competitors: Vec<_> = issues
         .iter()
         .filter_map(|(issue, event)| {
@@ -607,7 +619,8 @@ impl Framer {
         Ok(())
     }
     fn parse(&mut self, out: &mut Output<'_>) -> Result<()> {
-        if matches!(self.kind, Kind::Dnp3) {
+        // These need the whole run, which `finish` has.
+        if matches!(self.kind, Kind::Dnp3 | Kind::Modbus) {
             return Ok(());
         }
         if matches!(self.kind, Kind::Http) {
@@ -638,11 +651,6 @@ impl Framer {
                         | Framing::Unit { length } => (prefix, length - prefix),
                     }
                 }
-                Kind::Modbus => match mbap::frame(b) {
-                    Framing::NeedMore { .. } if b.len() < mbap::HEADER_LEN => break,
-                    Framing::Invalid(_) => return Err(malformed("modbus", "invalid MBAP framing")),
-                    Framing::NeedMore { minimum_total: n } | Framing::Unit { length: n } => (0, n),
-                },
                 Kind::Iec104 => match ApduFramer.frame(b) {
                     Framing::NeedMore { .. } => break,
                     Framing::Invalid(_) => {
@@ -698,19 +706,6 @@ impl Framer {
             let range = Some((at, at + raw.len() as i64));
             match (self.kind, tls_header) {
                 (Kind::Dns, _) => emit_dns(&raw, range, out)?,
-                (Kind::Modbus, _) => {
-                    if raw.len() > out.native().max_application_bytes {
-                        out.issue("modbus", "modbus_application_bytes", &raw)?;
-                    } else if out.deferring() {
-                        out.defer(Deferred {
-                            raw,
-                            offset: at,
-                            boundary: self.boundary,
-                        })?;
-                    } else {
-                        emit_modbus(&raw, at, self.boundary, out, &self.limits)?;
-                    }
-                }
                 (Kind::Iec104, _) => {
                     if raw.len() > out.native().max_application_bytes {
                         out.issue("iec104", "iec104_application_bytes", &raw)?;
@@ -785,7 +780,7 @@ impl StreamAnalyzer for Framer {
         self.next = input.offset.checked_add(extent);
         if new_run && matches!(self.kind, Kind::Modbus) {
             // Alignment belongs to the contiguous run. A later gap still
-            // prevents pairing throughout the flow via Context::transport_loss.
+            // qualifies every pair of the flow via Context::transport_loss.
             self.boundary = input.start_anchored;
             if !self.boundary {
                 out.issue("modbus", "modbus_start_boundary_unverified", input.bytes)?;
@@ -813,22 +808,8 @@ impl StreamAnalyzer for Framer {
             decode_dnp(&self.buffer, self.offset, self.boundary, out, &self.limits)?;
             self.buffer = EvidenceBytes::default();
         } else if matches!(self.kind, Kind::Modbus) && !self.buffer.is_empty() {
-            // The snapshot decoder's names; the stream also records that the
-            // run ended at a gap or at the end of its analysis window.
-            // Seven bytes: the MBAP header with its unit identifier, the
-            // snapshot decoder's bound.
-            let code = if self.buffer.len() < 7 {
-                "truncated_modbus_mbap"
-            } else {
-                "truncated_modbus_adu"
-            };
-            out.issue_with(
-                "modbus",
-                code,
-                &self.buffer,
-                vec![("cut_at", "gap_or_window_end".into())],
-            )?;
-            self.buffer = EvidenceBytes::default();
+            let run = std::mem::take(&mut self.buffer);
+            frame_modbus(&run, self.offset, self.boundary, out, &self.limits)?;
         } else if matches!(self.kind, Kind::Iec104) && !self.buffer.is_empty() {
             out.issue_with(
                 "iec104",
@@ -890,6 +871,71 @@ fn decode_dnp(
 ) -> Result<()> {
     dnp_workflow::decode(raw, at, boundary, out, l)
 }
+/// The role of a direction. It comes from the configured server port only, never
+/// from the PDU shape.
+fn modbus_role(out: &Output<'_>) -> modbus::Role {
+    match (
+        out.ports.contains(&out.context.source.port),
+        out.ports.contains(&out.context.destination.port),
+    ) {
+        (true, false) => modbus::Role::Response,
+        (false, true) => modbus::Role::Request,
+        _ => modbus::Role::Unknown,
+    }
+}
+/// A run of a flow with bytes that may be part of a message it does not show.
+struct ModbusUnread {
+    context: Context,
+}
+/// Frames one contiguous run as the snapshot decoder does, and raises its issues.
+fn frame_modbus(
+    run: &EvidenceBytes,
+    offset: i64,
+    boundary: bool,
+    out: &mut Output<'_>,
+    l: &AnalyzerLimits,
+) -> Result<()> {
+    let extent = i64::try_from(run.len()).map_err(|_| Error::limit("stream_offset"))?;
+    offset
+        .checked_add(extent)
+        .ok_or_else(|| Error::limit("stream_offset"))?;
+    let mut cursor = 0;
+    let mut pieces = framing::Run::new(run.data(), modbus_role(out), boundary);
+    for piece in pieces.by_ref() {
+        let (Piece::Adu(range) | Piece::Skipped(range) | Piece::Cut(range) | Piece::Lost(range)) =
+            &piece;
+        let at = offset + range.start as i64;
+        let raw = run.slice_sequential(range.clone(), &mut cursor)?;
+        match piece {
+            Piece::Adu(_) if raw.len() > out.native().max_application_bytes => {
+                out.issue("modbus", "modbus_application_bytes", &raw)?;
+            }
+            Piece::Adu(_) if out.deferring() => out.defer(Deferred {
+                raw,
+                offset: at,
+                boundary,
+            })?,
+            Piece::Adu(_) => emit_modbus(&raw, at, boundary, out, l)?,
+            Piece::Skipped(_) => {
+                out.issue_event("modbus", framing::SKIPPED, &raw, Vec::new())?;
+            }
+            Piece::Lost(_) => out.issue("modbus", framing::LOST, &raw)?,
+            // The stream also records that the run ended at a gap or at the end
+            // of its analysis window.
+            Piece::Cut(_) => out.issue_with(
+                "modbus",
+                framing::cut_code(raw.len()),
+                &raw,
+                vec![("cut_at", "gap_or_window_end".into())],
+            )?,
+        }
+    }
+    if pieces.unread() {
+        let context = out.context.clone();
+        out.retain(Vec::new(), Box::new(ModbusUnread { context }));
+    }
+    Ok(())
+}
 fn emit_modbus(
     raw: &EvidenceBytes,
     at: i64,
@@ -907,24 +953,11 @@ fn emit_modbus(
     let transaction = protocols::be16(bytes, 0);
     let unit = bytes[6];
     let function = bytes[7];
-    let source_server = out.ports.contains(&out.context.source.port);
-    let destination_server = out.ports.contains(&out.context.destination.port);
-    // A role comes from the configured server port only, never from the PDU shape.
-    let configured = source_server != destination_server;
-    let role = match (configured, source_server) {
-        (false, _) => Role::Unknown,
-        (true, true) => Role::Response,
-        (true, false) => Role::Request,
-    };
-    let valid = match role {
-        Role::Request => request_valid,
-        Role::Response => response_valid,
-        Role::Unknown => request_valid || response_valid,
-    };
-    let decoded_role = match role {
-        Role::Request => modbus::Role::Request,
-        Role::Response => modbus::Role::Response,
-        Role::Unknown => modbus::Role::Unknown,
+    let decoded_role = modbus_role(out);
+    let (role, valid) = match decoded_role {
+        modbus::Role::Request => (Role::Request, request_valid),
+        modbus::Role::Response => (Role::Response, response_valid),
+        modbus::Role::Unknown => (Role::Unknown, request_valid || response_valid),
     };
     let status = if valid {
         EvidenceStatus::Candidate
@@ -942,7 +975,7 @@ fn emit_modbus(
             unit,
             function,
             role,
-            role_from_configuration: configured,
+            role_from_configuration: role != Role::Unknown,
             request_shape_valid: request_valid,
             response_shape_valid: response_valid,
             semantics_supported: supported,

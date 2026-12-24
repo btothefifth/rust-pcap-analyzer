@@ -72,4 +72,4 @@ class Pilot(unittest.TestCase):
         )
         (mapped,) = [m for m in report["interpretations"] if m["row_id"] == points[1]["id"]]
         self.assertEqual((mapped["value"], mapped["unit"]), ("25", "psi"))
-        self.assertIn("transport_discontinuity", {b["reason"] for b in report["bands"]})
+        self.assertIn("missing_capture_bytes", {b["reason"] for b in report["bands"]})

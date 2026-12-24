@@ -362,9 +362,17 @@ class Coverage(Case):
         coil = row("new_function_code", function=5)
         self.assertEqual((self.uncovered(coil), coil["outcome"]), (gap, "partial_scope"))
         self.assertEqual(self.uncovered(row("write_rate")), gap)
-        # Its responses cannot be paired any more, so no bin shows every value.
-        self.assertEqual(row("process_range")["denominator"], 0)
-        self.assertIn("response_not_paired", [skip["reason"] for skip in run["skipped"]])
+        # A value may be missing in those bins, and the answer to the lost request has
+        # no address. The other bins show every value.
+        values = row("process_range")
+        self.assertEqual(
+            self.uncovered(values),
+            [
+                (1, 2, "missing_capture_bytes", "response_not_paired"),
+                (2, 3, "missing_capture_bytes"),
+            ],
+        )
+        self.assertEqual(values["denominator"], 2)
         # Nothing was lost at the other server, nor in the other VLAN.
         for place in (dict(server="192.0.2.3"), dict(vlans=[20])):
             for feature in ("write_rate", "process_range"):
@@ -378,6 +386,14 @@ class Coverage(Case):
         noise = [(1, 2, "no_framed_message")]
         self.assertEqual(self.uncovered(self.row(run, "write_rate")), noise)
         self.assertEqual(self.uncovered(self.row(run, "new_peer", client="192.0.2.1")), [])
+        # So do such bytes in the packet of a message that decodes.
+        plant = polling()
+        plant.at(1.5).connect("noise", client=OTHER)
+        plant.send(
+            "noise", 0, build.modbus_adu(bytes.fromhex("0500640000"), 9, 1) + b"\0\1\0\5noise"
+        )
+        run = self.compare(Site(self, {("noise.pcap", "local"): in_order(plant)}))
+        self.assertEqual(self.uncovered(self.row(run, "write_rate")), noise)
         # A frame cut short before its connection is known may have been anyone's.
         plant = polling()
         plant.at(2.5).connect("cut", client=OTHER)

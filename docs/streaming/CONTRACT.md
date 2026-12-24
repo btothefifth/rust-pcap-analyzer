@@ -224,23 +224,41 @@ rendered `transaction:unit:function` text.
   over 2048 bytes) and a declared frame that cannot end within the plugin buffer
   (`application_frame_exceeds_plugin_bytes`, after which that stream's framing stops).
   One message never aborts a capture.
-- Modbus on a flow with transport loss (a gap, a rejected overlap, uncertain payload or a
-  reconstruction error) never pairs. The transaction reason is `transport_discontinuity`.
-  A message's `boundary_verified` flag describes the start of its contiguous run.
-  Alignment is verified for a run starting at the observed SYN's first payload byte.
-  A later gap leaves that alignment intact and starts a new, unverified run.
-- DNP3 pairs across transport loss, including uncertain payload ownership elsewhere in
-  the flow. Such a pair has no verified boundary (`candidate_unverified_boundary`). An
-  unmatched request or response on such a flow is `incomplete` with
-  `response_may_lie_in_transport_loss` or `request_may_lie_in_transport_loss`, never
-  unanswered or orphaned. Other ambiguity keeps a DNP3 message out of pairing as
-  `ambiguous_stream_context`: a flow anomaly (such as a capture clock reversal) in both
-  engines, or more than one selected analyzer in the stream engine.
-- Modbus issues carry the snapshot decoder's names: `modbus_start_boundary_unverified`,
-  `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`,
-  `truncated_modbus_mbap` (fewer than seven bytes) and `truncated_modbus_adu`. A stream
-  truncation adds `cut_at: "gap_or_window_end"`, because its runs also end at window
-  boundaries.
+- DNP3 and Modbus pair on a flow with transport loss (a gap, a rejected overlap, uncertain
+  payload ownership or a reconstruction error), including the messages before the loss.
+  Such a pair has no verified boundary (`candidate_unverified_boundary`), because the lost
+  bytes may hold another message with its identifiers. An unmatched request or response on
+  such a flow is `incomplete` with `response_may_lie_in_transport_loss` or
+  `request_may_lie_in_transport_loss`, never unanswered or orphaned. Other ambiguity keeps
+  a message out of pairing as `ambiguous_stream_context`: a flow anomaly (such as a capture
+  clock reversal) in both engines, or more than one selected analyzer in the stream engine.
+- IEC 104 and the message records of other plugins do not pair on such a flow. The
+  transaction reason is `transport_discontinuity`.
+- Both engines frame a contiguous run of Modbus bytes with one walker,
+  `pcap_evidence_protocols::modbus::framing`. A message's `boundary_verified` flag describes
+  the start of its run. Alignment is verified for a run starting at the observed SYN's first
+  payload byte. A later gap leaves that alignment intact and starts a new, unverified run.
+- A verified run is framed by its length fields. Its first invalid header ends its framing
+  (`modbus_framing_lost`), and the unread rest competes with every transaction of the flow.
+- An unverified run may start inside an ADU. The walker looks for one at every byte. It
+  accepts a valid header with a supported function whose PDU fits its grammar, when the
+  lengths from there lead through valid headers to another such ADU, to the end of the run
+  or past eight headers. At the first byte of a run the lengths alone are enough, so a
+  malformed or unsupported message there is still reported. A run without any fitting ADU is
+  read from the first chain of three headers. The bytes passed over are reported once per
+  region (`modbus_bytes_skipped`) and count as transport loss of the flow. So does a run
+  whose first bytes only look like a header: a cut ADU, or one that does not fit its
+  function. They may be register data of a message that began before the run.
+- The stream engine selects protocols by content, and a chunk that starts or ends inside an
+  ADU has nothing to match. When another chunk of the connection in the same window matches
+  Modbus, those chunks are read as Modbus too, and their detection event names it in
+  `selected_from_connection`. A connection without any matching chunk needs
+  `--allow-port-hints`. Without it the stream engine makes no Modbus statement about it.
+- Modbus issues have the same names in both engines: `modbus_start_boundary_unverified`,
+  `unsupported_modbus_function_or_role`, `invalid_modbus_pdu_shape`, `modbus_bytes_skipped`,
+  `modbus_framing_lost`, `truncated_modbus_mbap` (fewer than seven bytes) and
+  `truncated_modbus_adu`. A stream truncation adds `cut_at: "gap_or_window_end"`, because its
+  runs also end at window boundaries.
 
 Both engines render the typed verdict through one table,
 `pcap_evidence_protocols::transaction::Verdict::{status, reason}`; the status is

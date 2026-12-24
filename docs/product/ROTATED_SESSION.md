@@ -67,8 +67,9 @@ A false statement can cite the same bytes.
 - A leading missing member leaves a midstream session. The surviving segment
   describes its observed packets. The pinned manifest supplies the preceding
   gap. `View::follows_gap` checks that relationship. Replay reports the
-  unknown extent and an undecoded request suffix. The response still decodes,
-  but the suffix competes for the transaction and no read address is assigned.
+  unknown extent and an undecoded request suffix. The response still decodes.
+  It stays unpaired, because its request may lie in the missing bytes, and no
+  read address is assigned.
   A ledger cut also stops reconstruction and pairing.
 - The [long case](../../fixtures/rotated/long/expected.json) makes 114 and 78
   bytes of progress with a 32-byte sequence window. Logical session replay

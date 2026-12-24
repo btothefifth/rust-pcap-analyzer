@@ -193,7 +193,7 @@ processes, SQLite, source-byte inspection and bundle exports.
 `desktop/web/model.test.mjs` tests exact integer and time handling and
 virtual-range arithmetic. `desktop/web/app.test.mjs` drives the controller with
 small DOM and transport doubles for two-job request races and two-page receipt
-navigation. The optional [investigation test](INVESTIGATOR.md) drives
+navigation. The local gate runs every `desktop/web/*.test.mjs`. The optional [investigation test](INVESTIGATOR.md) drives
 Chrome against the local server. It checks narrow-screen layout, filters,
 device names, register search, the question about writes, keyboard selection, split Modbus fields and both sides of the session pivot.
 Set `PCAP_HEADED=1` for a visible test window. The headed run passed on

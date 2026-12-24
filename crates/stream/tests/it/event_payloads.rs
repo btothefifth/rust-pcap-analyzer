@@ -554,6 +554,7 @@ fn stream_and_detection_payloads_render_as_before() {
         Detection {
             results,
             selected: vec!["modbus", "dnp3"],
+            selected_from_connection: vec!["modbus"],
             configured_port_fallback: true,
         },
         Json::object([
@@ -564,6 +565,7 @@ fn stream_and_detection_payloads_render_as_before() {
             ),
             ("configured_port_fallback", true.into()),
             ("every_match_retained", true.into()),
+            ("selected_from_connection", Json::array(["modbus".into()])),
         ]),
     );
     same(

@@ -34,6 +34,17 @@
   results in pages. It accepts one conversation or time, and the desktop lists,
   reopens and cites results. The basis `transaction` is now `modbus_message`
   and the request has no `limits`. Compare again to replace saved results.
+- Modbus survives a lost segment. Requests and responses of a connection that
+  lost bytes are paired and keep their read addresses, with the reason
+  `candidate_unverified_boundary`. After a gap, and in a capture that starts
+  mid-connection, decoding continues at the next message the bytes support. The
+  bytes passed over are reported as `modbus_bytes_skipped`. Both engines use one
+  framer, and the stream engine reports an invalid header as
+  `modbus_framing_lost` instead of `analyzer_rejected`. It also reads the chunks
+  of a Modbus connection that start or end inside a message, which it used to
+  leave out without qualifying the missing side.
+- Transaction bundles report Modbus bytes that belong to no message even when
+  their packet also carries one. Baselines and searches count them as undecoded.
 - [Baselines](docs/product/BASELINES.md) count every Modbus request, compare
   separate files from one capture point and name the addresses, functions and
   values in each alert. Coverage follows the captured time and the losses that

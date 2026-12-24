@@ -1,6 +1,7 @@
 //! Sweep original packet spans within a finalized TCP generation. At a
 //! change in the witness set, compare the overlapping bytes and split at
-//! every change of agreement. A duplicate is another witness, not a gap.
+//! every change of agreement, and where bytes that belong to no message start
+//! or end. A duplicate is another witness, not a gap.
 use super::*;
 use pcap_evidence_core::{
     provenance::{EvidenceBytes, SourceSpan},
@@ -70,12 +71,14 @@ impl Layer {
         Ok(())
     }
 
+    /// `cuts` holds the offsets to split at besides those the packets give.
     pub(super) fn sweep(
         &mut self,
         book: &mut Book<'_>,
         flow: &FlowResult,
         input: &[Input],
         dir: usize,
+        cuts: &BTreeSet<i64>,
     ) -> Result<()> {
         let Some(stream) = &flow.streams[dir] else {
             return Ok(());
@@ -132,13 +135,13 @@ impl Layer {
                     };
                     let mut agree = matches(start);
                     while start < at {
-                        let end = if active.len() == 1 {
-                            at
+                        let stop = cuts.range(start + 1..at).next().copied().unwrap_or(at);
+                        let change = if active.len() == 1 {
+                            None
                         } else {
-                            (start + 1..at)
-                                .find(|&pos| matches(pos) != agree)
-                                .unwrap_or(at)
+                            (start + 1..stop).find(|&pos| matches(pos) != agree)
                         };
+                        let end = change.unwrap_or(stop);
                         let length = (end - start) as usize;
                         let mut witnesses = vec![];
                         for &i in &active {
@@ -157,7 +160,9 @@ impl Layer {
                             witnesses,
                         })?;
                         start = end;
-                        agree = !agree;
+                        if start < at {
+                            agree = matches(start);
+                        }
                     }
                 }
                 prev = at;

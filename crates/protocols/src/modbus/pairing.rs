@@ -2,11 +2,12 @@
 //!
 //! A message pairs only when its role comes from configuration, its PDU is
 //! supported and complete, its MBAP metadata agrees with its bytes and its
-//! bytes are bound to one capture. Transport loss on the flow keeps every
-//! message out of pairing: MBAP framing has no checksum, so alignment after a
-//! gap is not established. Unpairable observations compete with the groups
-//! whose key they could belong to, and several requests or responses under one
-//! key are ambiguous before a missing partner is reported.
+//! bytes are bound to one capture. Messages pair across transport loss, but no
+//! such pair has a verified boundary: MBAP framing has no checksum, and the lost
+//! bytes may hold another message with the same identifiers. Unpairable
+//! observations compete with the groups whose key they could belong to, and
+//! several requests or responses under one key are ambiguous before a missing
+//! partner is reported.
 use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
 use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
 use crate::Result;
@@ -106,10 +107,6 @@ impl Pairing for ModbusPairing {
     }
 
     fn reuse_is_ambiguous(&self) -> bool {
-        true
-    }
-
-    fn loss_blocks_pairing(&self) -> bool {
         true
     }
 

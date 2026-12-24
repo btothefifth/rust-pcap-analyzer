@@ -47,10 +47,12 @@ The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
 1. Observations cover the stream ranges that hold the candidate's own
    messages, and any lost, conflicting or unframed range nearby that could
    hide part of the exchange. The builder compares bytes at every overlap
-   and splits at changes of agreement. Each alternative retains a packet reference. Gaps contain
+   and splits at changes of agreement, and where Modbus bytes that belong to
+   no message start or end. Each alternative retains a packet reference. Gaps contain
    no invented bytes. Adjacent sequence observations support the gap's
    derivation. Modbus bytes that belong to no message are reported in
-   bundles without a candidate, with the reason `no_framed_message`.
+   bundles without a candidate, with the reason `no_framed_message`, also
+   when their packet carries a message.
    A snapped record attributed to the generation can mark a
    truncated unit. Its reference locates the retained packet, and its
    declared extent describes possible loss.

@@ -121,16 +121,19 @@ function and exception on both sides.
 | Modbus and other traffic on port 502 | 12 | 12 |
 | Register reads, fuzzed | 5 | 5 |
 | Polling, with one connection of about 39,700 messages | 39,971 | 315 |
-| Lost segments | 76 | 66 |
-| Lost segments, larger | 83 | 80 |
+| Lost segments | 76 | 76 |
+| Lost segments, larger | 83 | 83 |
 | Refused functions, fuzzed | 19 | 10 |
 
 - The long connection gives `limit_exceeded`. Every other row of that capture
   matched.
-- After lost or malformed bytes the local decoder can stop, or take bytes in
-  the middle of a message for its start. Zeek continues at the next header that
-  fits. Its later rows are then missing here, and a few local messages are not
-  real. Check a message that follows a loss against its bytes.
+- In the last capture the fuzzer also changed TCP headers. Seven of the nine rows
+  missing here come from segments whose sequence numbers fit no known connection.
+  One message is longer than its captured bytes, and one is overlapped by a later
+  segment with other bytes. Two messages are only here. The packets contain both.
+- After a loss the local decoder continues at the next message its bytes
+  support. A register block of very small numbers can look like one. Such a
+  message has an unverified boundary, as every message after a loss does.
 
 The published logs have their times removed. Where TShark could supply the
 times, the command itself was run on the rows and gave the same result. These

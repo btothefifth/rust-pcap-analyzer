@@ -644,7 +644,10 @@
       "unit": 1,
       "request": "25",
       "response": "26",
-      "expected": "transport_discontinuity"
+      "expected": [
+        200,
+        2312
+      ]
     },
     "gap1": {
       "flow": "gap",
@@ -652,7 +655,10 @@
       "unit": 1,
       "request": "27",
       "response": "28",
-      "expected": "transport_discontinuity"
+      "expected": [
+        200,
+        2513
+      ]
     },
     "gap2": {
       "flow": "gap",
@@ -660,7 +666,10 @@
       "unit": 1,
       "request": "29",
       "response": "30",
-      "expected": "transport_discontinuity"
+      "expected": [
+        200,
+        1976
+      ]
     },
     "gap3": {
       "flow": "gap",
@@ -668,7 +677,10 @@
       "unit": 1,
       "request": "31",
       "response": "32",
-      "expected": "transport_discontinuity"
+      "expected": [
+        200,
+        2302
+      ]
     },
     "after0": {
       "flow": "after",

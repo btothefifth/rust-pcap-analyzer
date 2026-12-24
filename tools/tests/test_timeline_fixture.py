@@ -21,7 +21,7 @@ class TimelineFixtureTests(unittest.TestCase):
             (".pcap", "ca6a9b312a8c610ed596074d8b5dc566bd4553c38ce99a229f2d65f1371ebb7d"),
             (".untimed.pcapng", "2b5934666f29f73144ac977120cb12cb0116a5bb76c22e8a72fdbd49fdbef539"),
             (".map.json", "75c0994113a493d6acd67c99a9828871d9cfa2efcb0361ab310020885fbfb0c3"),
-            (".expected.json", "00ac6d93221a8843503a19827c61e33ed6e3c97354ad550811b695bb58fe7737"),
+            (".expected.json", "4d6a6416618532cfae0e762bbeccf382b39d368fc7b17faaf478f75291e3cf01"),
         ):
             path = NAME + suffix
             self.assertEqual(hashlib.sha256(generated[path]).hexdigest(), sha)

@@ -430,10 +430,14 @@ fn isolated_side(run: &Run, b: &Bundle, role: &str, reason: &str, member: u64) {
         assert_eq!(range.dec_at("offset"), 19);
         assert_eq!(bytes.length, 9);
     } else {
-        // The suffix has no MBAP header. The engine treats it as a possible
-        // competing observation. It establishes neither a pair nor an address.
-        assert_eq!(doc.str_at("pairing.status"), "ambiguous");
-        assert_eq!(doc.str_at("pairing.reason"), "competing_observation");
+        // The suffix has no MBAP header, so its message was never read whole. It
+        // may belong to the missing request, and establishes neither a pair nor
+        // an address.
+        assert_eq!(doc.str_at("pairing.status"), "unpaired");
+        assert_eq!(
+            doc.str_at("pairing.reason"),
+            "request_may_lie_in_transport_loss"
+        );
         assert_eq!(range.dec_at("offset"), 0);
         assert_eq!(bytes.length, 10);
         assert!(b

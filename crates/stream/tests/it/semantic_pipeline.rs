@@ -42,6 +42,52 @@ fn confirmation_capture() -> Vec<u8> {
     let text = include_str!("../../../snapshot/tests/fixtures/dnp3_confirmations_capture.hex");
     hex::decode(text.lines().find(|line| !line.starts_with('#')).unwrap())
 }
+/// The read mappings in `document` that no transport loss qualifies. A pair of a
+/// connection that lost bytes, or may have, keeps its mapping under
+/// `candidate_unverified_boundary`.
+fn unqualified_mappings(document: impl AsRef<[u8]>) -> usize {
+    json::document(document)
+        .find_all("read_mapping")
+        .iter()
+        .filter(|mapping| mapping.member_is("reason", "matching_identifiers_not_causality"))
+        .count()
+}
+/// The read mappings of connections that no lost payload is attributed to. Unlike
+/// [`unqualified_mappings`], it also tells loss from a start that was never
+/// captured, which qualifies a mapping the same way. A connection with a loss may
+/// not have an unqualified one.
+fn lossless_mappings(events: &[Recorded]) -> usize {
+    let lossy: std::collections::BTreeSet<_> = events
+        .iter()
+        .filter(|e| {
+            e.kind() == EventKind::StreamGap
+                || e.data_json()
+                    .encode()
+                    .contains("tcp_generation_payload_uncertain")
+        })
+        .map(|e| e.session)
+        .collect();
+    for e in events.iter().filter(|e| lossy.contains(&e.session)) {
+        assert_eq!(unqualified_mappings(e.data_json().encode()), 0);
+    }
+    events
+        .iter()
+        .filter(|e| e.kind() == EventKind::Transaction && !lossy.contains(&e.session))
+        .filter(|e| e.data_json().encode().contains("read_mapping"))
+        .count()
+}
+/// [`lossless_mappings`] of a snapshot.
+fn lossless_pairs(root: &pcap_evidence::engine::Analysis) -> usize {
+    use pcap_evidence::correlate::Verdict;
+    let lossy = |flow: usize| root.flows()[flow].has_transport_loss();
+    let clean = |t: &pcap_evidence::correlate::Transaction| t.verdict == Verdict::Pair;
+    assert!(!root.transactions.iter().any(|t| clean(t) && lossy(t.flow)));
+    root.transactions
+        .iter()
+        .filter(|t| matches!(t.verdict, Verdict::Pair | Verdict::PairUnverifiedBoundary))
+        .filter(|t| !lossy(t.flow))
+        .count()
+}
 fn run(b: &[u8], c: StreamConfig) -> Collect {
     let registry = Registry::builtins(&c).unwrap();
     let mut out = Collect::default();
@@ -215,7 +261,7 @@ fn streaming_window_cut_remains_explicit_no_cross_cut_semantic_values() {
 }
 
 #[test]
-fn modbus_gap_preserves_only_the_initial_run_alignment_and_blocks_pairing() {
+fn modbus_gap_preserves_only_the_initial_run_alignment_and_qualifies_every_pair() {
     let bytes = capture("modbus_setpoint_timeline.pcap");
     let out = run(&bytes, StreamConfig::default());
     // The pressure connection loses two exchanges after two complete ones.
@@ -227,7 +273,7 @@ fn modbus_gap_preserves_only_the_initial_run_alignment_and_blocks_pairing() {
         .session
         .unwrap();
     let mut alignment = [Vec::new(), Vec::new()];
-    let mut unpaired = 0;
+    let mut mapped = Vec::new();
     for event in out.events.iter().filter(|e| e.session == Some(session)) {
         match event.kind() {
             EventKind::Message => {
@@ -237,14 +283,14 @@ fn modbus_gap_preserves_only_the_initial_run_alignment_and_blocks_pairing() {
                 alignment[usize::from(event.direction.unwrap())].push(verified);
             }
             EventKind::Transaction => {
+                // The pairs before the gap are qualified too: the lost bytes may
+                // hold another message with their identifiers.
+                assert_eq!(event.status, EvidenceStatus::Candidate);
                 let data = json::document(event.data.encode());
-                assert!(
-                    data.member_is("reason", "transport_discontinuity"),
-                    "{}",
-                    event.data.encode()
-                );
-                assert!(data.find_all("read_mapping").is_empty());
-                unpaired += 1;
+                for mapping in data.find_all("read_mapping") {
+                    assert!(mapping.member_is("reason", "candidate_unverified_boundary"));
+                    mapped.push(mapping.u64_at("starting_address_zero_based"));
+                }
             }
             _ => {}
         }
@@ -252,7 +298,7 @@ fn modbus_gap_preserves_only_the_initial_run_alignment_and_blocks_pairing() {
     for direction in alignment {
         assert_eq!(direction, [true, true, false, false]);
     }
-    assert_eq!(unpaired, 8);
+    assert_eq!(mapped.len(), 4);
 }
 
 #[test]
@@ -321,9 +367,7 @@ fn competing_modbus_observations_withhold_only_the_affected_group() {
         );
         assert_eq!(tx.data_json().encode().contains("read_mapping"), paired);
         assert_eq!(
-            pcap_evidence::report::analysis(&root, false)
-                .encode()
-                .contains("read_mapping"),
+            unqualified_mappings(pcap_evidence::report::analysis(&root, false).encode()) > 0,
             paired
         );
     }
@@ -443,7 +487,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     assert_eq!(
         out.events
             .iter()
-            .filter(|e| e.data_json().encode().contains("read_mapping"))
+            .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
             .count(),
         1
     );
@@ -466,13 +510,12 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     snapped.extend(tail);
     let snapshot = pcap_evidence::engine::analyze(&snapped, Default::default()).unwrap();
     assert_eq!(snapshot.flows()[0].uncertain_payload.unwrap().frame, 6);
-    assert!(!pcap_evidence::report::analysis(&snapshot, false)
-        .encode()
-        .contains("read_mapping"));
+    let report = pcap_evidence::report::analysis(&snapshot, false).encode();
+    assert_eq!(unqualified_mappings(report), 0);
     assert!(!run(&snapped, Default::default())
         .events
         .iter()
-        .any(|e| e.data_json().encode().contains("read_mapping")));
+        .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
 }
 
 #[test]
@@ -573,13 +616,7 @@ fn snapped_headers_follow_their_tunnel_and_later_tcp_generation() {
             config.base.modbus_ports = vec![2000];
             if kind == "plain" {
                 let root = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
-                assert_eq!(
-                    pcap_evidence::report::analysis(&root, false)
-                        .encode()
-                        .matches("read_mapping")
-                        .count(),
-                    expected
-                );
+                assert_eq!(lossless_pairs(&root), expected);
             }
             let out = run(&bytes, config);
             assert!(
@@ -588,14 +625,7 @@ fn snapped_headers_follow_their_tunnel_and_later_tcp_generation() {
                     .any(|e| e.kind() == EventKind::Message
                         && e.protocol.as_deref() == Some("modbus"))
             );
-            let count = out
-                .events
-                .iter()
-                .filter(|e| {
-                    e.kind() == EventKind::Transaction
-                        && e.data_json().encode().contains("read_mapping")
-                })
-                .count();
+            let count = lossless_mappings(&out.events);
             assert_eq!(
                 count, expected,
                 "{kind} same_path={same_path} same_sequence={same_sequence} snap={snap}"
@@ -605,7 +635,7 @@ fn snapped_headers_follow_their_tunnel_and_later_tcp_generation() {
 }
 
 #[test]
-fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
+fn dropped_tcp_data_qualifies_only_plausible_modbus_generations() {
     use tiny_capture::{capture, tcp};
     let request = [0, 1, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1];
     let response = [0, 1, 0, 0, 0, 5, 1, 3, 2, 0x12, 0x34];
@@ -719,10 +749,7 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
         }
         let snapshot = pcap_evidence::engine::analyze(&raw, limits.base.clone()).unwrap();
         assert_eq!(
-            pcap_evidence::report::analysis(&snapshot, false)
-                .encode()
-                .matches("read_mapping")
-                .count(),
+            unqualified_mappings(pcap_evidence::report::analysis(&snapshot, false).encode()),
             expected,
             "snapshot {case}"
         );
@@ -739,30 +766,28 @@ fn dropped_tcp_data_only_invalidates_plausible_modbus_generations() {
             assert_eq!(
                 events
                     .iter()
-                    .filter(|e| e.data_json().encode().contains("read_mapping"))
+                    .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
                     .count(),
                 expected,
                 "refused {case}"
             );
         }
         let events = run(&raw, limits).events;
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| e.data_json().encode().contains("read_mapping"))
-                .count(),
-            expected,
-            "stream {case}"
-        );
+        assert_eq!(lossless_mappings(&events), expected, "stream {case}");
     }
 }
 
+/// The addresses of the read mappings that no transport loss qualifies.
 fn mapping_addresses<'a>(rows: impl Iterator<Item = &'a Json>) -> Vec<u64> {
     rows.filter_map(|row| {
         let Json::Object(fields) = row else {
             panic!("expected a transaction")
         };
         let (_, mapping) = fields.iter().find(|(name, _)| *name == "read_mapping")?;
+        if !matches!(field(mapping, "reason"), Json::String(reason) if reason == "matching_identifiers_not_causality")
+        {
+            return None;
+        }
         let Json::Number(address) = field(mapping, "starting_address_zero_based") else {
             panic!("expected a numeric address")
         };
@@ -1078,10 +1103,9 @@ fn successfully_reassembled_tcp_releases_its_provisional_header() {
                 let analysis = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
                 assert!(analysis.flows()[0].uncertain_payload.is_none());
                 assert_eq!(
-                    pcap_evidence::report::analysis(&analysis, false)
-                        .encode()
-                        .matches("read_mapping")
-                        .count(),
+                    unqualified_mappings(
+                        pcap_evidence::report::analysis(&analysis, false).encode()
+                    ),
                     1
                 );
             }
@@ -1089,7 +1113,7 @@ fn successfully_reassembled_tcp_releases_its_provisional_header() {
                 run(&bytes, config.clone())
                     .events
                     .iter()
-                    .filter(|e| e.data_json().encode().contains("read_mapping"))
+                    .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
                     .count(),
                 1
             );
@@ -1122,7 +1146,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             count == 0
         );
     }
@@ -1142,7 +1166,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
             assert_eq!(
                 events
                     .iter()
-                    .filter(|e| e.data_json().encode().contains("read_mapping"))
+                    .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
                     .count(),
                 1
             );
@@ -1156,7 +1180,7 @@ fn window_cut_accounts_for_pending_and_omitted_tcp_headers() {
     let events = run(&raw, config).events;
     assert!(!events
         .iter()
-        .any(|e| e.data_json().encode().contains("read_mapping")));
+        .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
 }
 
 #[test]
@@ -1204,16 +1228,14 @@ fn strict_checksum_adjudication_releases_only_completed_reassembly() {
         }
         let snapshot = pcap_evidence::engine::analyze(&raw, config.base.clone()).unwrap();
         assert_eq!(
-            pcap_evidence::report::analysis(&snapshot, false)
-                .encode()
-                .contains("read_mapping"),
+            unqualified_mappings(pcap_evidence::report::analysis(&snapshot, false).encode()) > 0,
             paired
         );
         let events = run(&raw, config.clone()).events;
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             paired
         );
         if !paired {
@@ -1312,7 +1334,7 @@ fn native_message_budget_admits_earliest_completed_exchange() {
         assert_eq!(frames, (3..3 + limit as u64).collect::<Vec<_>>());
         let mappings: Vec<_> = events
             .iter()
-            .filter(|e| e.data_json().encode().contains("read_mapping"))
+            .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
             .collect();
         assert_eq!(mappings.len(), expected_pairs);
         if limit == 2 && second_id == 2 {
@@ -1348,7 +1370,7 @@ fn ipv6_tunnel_loss_survives_fragment_set_refusal() {
             .iter()
             .filter(|e| e.kind() == EventKind::Transaction)
             .map(|e| e.data_json().encode())
-            .filter(|data| data.contains("read_mapping"))
+            .filter(|data| unqualified_mappings(data) > 0)
             .collect();
         assert_eq!(mappings.len(), 1);
         assert!(json::document(&mappings[0]).any_member("starting_address_zero_based", &17u64));
@@ -1407,7 +1429,7 @@ fn gre_checksum_rejection_resolves_only_completed_fragment_sets() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             paired
         );
     }
@@ -1435,16 +1457,14 @@ fn snapped_opening_syn_uses_the_observed_initial_sequence_number() {
         config.base.modbus_ports = vec![2000];
         let root = pcap_evidence::engine::analyze(&raw, config.base.clone()).unwrap();
         assert_eq!(
-            pcap_evidence::report::analysis(&root, false)
-                .encode()
-                .contains("read_mapping"),
+            unqualified_mappings(pcap_evidence::report::analysis(&root, false).encode()) > 0,
             prior_eligible
         );
         assert_eq!(
             run(&raw, config)
                 .events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             prior_eligible
         );
     }
@@ -1504,7 +1524,7 @@ fn snapped_vxlan_respects_the_outer_ipv6_udp_checksum_policy() {
             assert_eq!(
                 events
                     .iter()
-                    .any(|e| e.data_json().encode().contains("read_mapping")),
+                    .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                 zero && policy == ChecksumPolicy::RequireValid
             );
         }
@@ -1530,16 +1550,14 @@ fn future_syn_bounds_an_earlier_omitted_payload_across_wraparound() {
         config.base.modbus_ports = vec![2000];
         let root = pcap_evidence::engine::analyze(&raw, config.base.clone()).unwrap();
         assert_eq!(
-            pcap_evidence::report::analysis(&root, false)
-                .encode()
-                .contains("read_mapping"),
+            unqualified_mappings(pcap_evidence::report::analysis(&root, false).encode()) > 0,
             paired
         );
         assert_eq!(
             run(&raw, config)
                 .events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             paired
         );
     }
@@ -1593,7 +1611,7 @@ fn udp_tunnel_loss_respects_enclosing_lengths() {
             let observed = run(&bytes, config.clone())
                 .events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping"));
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0);
             assert_eq!(
                 observed,
                 paired,
@@ -1636,17 +1654,169 @@ fn late_predecessor_payload_does_not_belong_to_a_known_successor() {
         config.base.modbus_ports = vec![2000];
         let root = pcap_evidence::engine::analyze(&bytes, config.base.clone()).unwrap();
         let report = pcap_evidence::report::analysis(&root, false).encode();
-        assert_eq!(report.matches("read_mapping").count(), 1);
-        assert!(json::document(&report).any_member("starting_address_zero_based", &17u64));
+        // The late payload affects its own connection only. Whole, it is a second
+        // request with the same identifier. Cut short, it qualifies the pair.
+        let mappings: Vec<_> = json::document(&report)
+            .find_all("read_mapping")
+            .iter()
+            .map(|m| {
+                let clean = m.member_is("reason", "matching_identifiers_not_causality");
+                (m.any_member("starting_address_zero_based", &17u64), clean)
+            })
+            .collect();
+        let expected: &[_] = if snap {
+            &[(false, false), (true, true)]
+        } else {
+            &[(true, true)]
+        };
+        assert_eq!(mappings, expected);
         let mapped: Vec<_> = run(&bytes, config)
             .events
             .into_iter()
-            .filter(|e| e.data_json().encode().contains("read_mapping"))
+            .filter(|e| unqualified_mappings(e.data_json().encode()) > 0)
             .collect();
         assert_eq!(mapped.len(), 1);
         assert!(json::document(mapped[0].data_json().encode())
             .any_member("starting_address_zero_based", &17u64));
     }
+}
+
+/// A chunk that starts or ends inside a message has no header a probe can match.
+/// The rest of its connection says what it carries.
+#[test]
+fn both_engines_read_modbus_chunks_that_do_not_start_at_a_message() {
+    use pcap_evidence_testkit::modbus::adu;
+    use tiny_capture::{capture, tcp};
+    let ask = |id| adu(id, 1, &[3, 0, 9, 0, 2]);
+    let answer = |id| adu(id, 1, &[3, 4, 0x12, 0x34, 0x56, 0x78]);
+    // A write of eight registers. From byte 13 the values read as a header that
+    // announces 100 bytes, and in `whole` as a complete message.
+    let write = |values: [u8; 16]| {
+        let mut pdu = vec![16, 0, 9, 0, 8, 16];
+        pdu.extend(values);
+        adu(7, 1, &pdu)
+    };
+    let plain = write([0x55; 16]);
+    let cut = write([0, 5, 0, 0, 0, 100, 1, 3, 0, 1, 0, 2, 0, 3, 0, 4]);
+    let whole = write([0, 5, 0, 0, 0, 10, 1, 3, 0, 1, 0, 2, 0, 3, 0, 4]);
+    let done = adu(7, 1, &[16, 0, 9, 0, 8]);
+    let open = [tcp(false, 100, 0, 2, &[]), tcp(true, 500, 101, 0x12, &[])];
+    let midstream = |write: &[u8]| {
+        vec![
+            tcp(false, 101, 501, 0x18, &write[13..]),
+            tcp(true, 501, 117, 0x18, &done),
+        ]
+    };
+    let mut gap = open.to_vec();
+    gap.extend([
+        tcp(false, 101, 501, 0x18, &[ask(1), ask(2), ask(3)].concat()),
+        // The first answer and seven bytes of the second are lost.
+        tcp(
+            true,
+            501 + 20,
+            137,
+            0x18,
+            &[&answer(2)[7..], &answer(3)].concat(),
+        ),
+    ]);
+    let mut broken = open.to_vec();
+    broken.extend([
+        tcp(false, 101, 501, 0x18, &[0xff; 12]),
+        tcp(true, 501, 113, 0x18, &answer(1)),
+    ]);
+    let mut unfinished = open.to_vec();
+    unfinished.extend([
+        tcp(false, 101, 501, 0x18, &ask(1)),
+        tcp(true, 501, 113, 0x18, &answer(1)[..5]),
+    ]);
+    const PAIR: &str = "candidate_unverified_boundary";
+    const NO_REQUEST: &str = "request_may_lie_in_transport_loss";
+    const NO_RESPONSE: &str = "response_may_lie_in_transport_loss";
+    for (name, frames, expected) in [
+        ("write", midstream(&plain), &[NO_REQUEST][..]),
+        ("cut header", midstream(&cut), &[NO_REQUEST]),
+        (
+            "false message",
+            midstream(&whole),
+            &[
+                "invalid_or_unsupported_pdu_shape_or_endpoint_role",
+                NO_REQUEST,
+            ],
+        ),
+        ("gap", gap, &[PAIR, NO_RESPONSE, NO_RESPONSE]),
+        ("broken", broken, &["competing_observation"]),
+        ("unfinished", unfinished, &["competing_observation"]),
+    ] {
+        let source = capture(&frames);
+        let mut config = StreamConfig::default();
+        config.base.modbus_ports = vec![2000];
+        let root = pcap_evidence::engine::analyze(&source, config.base.clone()).unwrap();
+        let mut snapshot: Vec<_> = root
+            .transactions
+            .iter()
+            .map(|t| t.verdict.reason())
+            .collect();
+        snapshot.sort_unstable();
+        assert_eq!(snapshot, expected, "{name}");
+        let events = run(&source, config).events;
+        let mut stream: Vec<_> = events
+            .iter()
+            .filter(|e| e.kind() == EventKind::Transaction)
+            .map(|e| {
+                json::document(e.data_json().encode())
+                    .str_at("reason")
+                    .to_owned()
+            })
+            .collect();
+        stream.sort_unstable();
+        assert_eq!(stream, expected, "{name}");
+        let resumed = |e: &Recorded| {
+            e.kind() == EventKind::Detection
+                && e.data_json()
+                    .encode()
+                    .contains(r#""selected_from_connection":["modbus"]"#)
+        };
+        // The probe matches the false message itself.
+        let matches = usize::from(name != "false message");
+        assert_eq!(
+            events.iter().filter(|e| resumed(e)).count(),
+            matches,
+            "{name}"
+        );
+    }
+
+    // An answer in two segments, with the analysis window ending between them.
+    let mut frames = open.to_vec();
+    let (mut seq, mut peer) = (101, 501);
+    for id in 1..=3 {
+        let (q, a) = (ask(id), answer(id));
+        frames.push(tcp(false, seq, peer, 0x18, &q));
+        seq += q.len() as u32;
+        frames.push(tcp(true, peer, seq, 0x18, &a[..9]));
+        frames.push(tcp(true, peer + 9, seq, 0x18, &a[9..]));
+        peer += a.len() as u32;
+    }
+    let mut config = StreamConfig::default();
+    config.base.modbus_ports = vec![2000];
+    config.window_packets = 7;
+    let reasons: Vec<_> = run(&capture(&frames), config)
+        .events
+        .iter()
+        .filter(|e| e.kind() == EventKind::Transaction)
+        .map(|e| {
+            json::document(e.data_json().encode())
+                .str_at("reason")
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            "matching_identifiers_not_causality",
+            "competing_observation",
+            PAIR
+        ]
+    );
 }
 
 #[test]
@@ -1675,16 +1845,14 @@ fn data_on_a_syn_ack_must_match_the_observed_server_isn() {
             c.base.modbus_ports = vec![2000];
             let root = pcap_evidence::engine::analyze(&raw, c.base.clone()).unwrap();
             assert_eq!(
-                pcap_evidence::report::analysis(&root, false)
-                    .encode()
-                    .contains("read_mapping"),
+                unqualified_mappings(pcap_evidence::report::analysis(&root, false).encode()) > 0,
                 isn != 500
             );
             assert_eq!(
                 run(&raw, c)
                     .events
                     .iter()
-                    .any(|e| e.data_json().encode().contains("read_mapping")),
+                    .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                 isn != 500
             );
         }
@@ -1701,16 +1869,14 @@ fn data_on_a_syn_ack_must_match_the_observed_server_isn() {
         c.base.modbus_ports = vec![2000];
         let root = pcap_evidence::engine::analyze(&bytes, c.base.clone()).unwrap();
         assert_eq!(
-            pcap_evidence::report::analysis(&root, false)
-                .encode()
-                .contains("read_mapping"),
+            unqualified_mappings(pcap_evidence::report::analysis(&root, false).encode()) > 0,
             isn != 500
         );
         assert_eq!(
             run(&bytes, c)
                 .events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             isn != 500
         );
     }
@@ -1746,7 +1912,7 @@ fn rejected_reassembly_returns_the_window_slot_before_the_response() {
         assert_eq!(
             events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
             eligible
         );
     }
@@ -1791,7 +1957,7 @@ fn definitive_fragment_rejection_restores_window_activity() {
             assert_eq!(
                 events
                     .iter()
-                    .any(|e| e.data_json().encode().contains("read_mapping")),
+                    .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                 expected_cut.is_none()
             );
             if let Some(reason) = expected_cut {
@@ -1844,7 +2010,7 @@ fn late_server_syn_excludes_predecessor_data_without_losing_the_response() {
             .any(|e| e.data_json().encode().contains(reason)));
         assert!(events
             .iter()
-            .any(|e| e.data_json().encode().contains("read_mapping")));
+            .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
     }
 }
 
@@ -1886,7 +2052,7 @@ fn fin_uses_the_stream_lower_bound_before_and_after_the_syn_ack() {
             let events = run(&source, config).events;
             assert!(events
                 .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")));
+                .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
         }
     }
 }
@@ -1904,25 +2070,16 @@ mod provisional_transport {
         config
     }
 
+    /// Both engines pair the exchange, and `expected` says whether they pair it on
+    /// a connection that no omitted payload is attributed to.
     fn assert_pair(
         source: &[u8],
         config: StreamConfig,
         expected: bool,
     ) -> pcap_evidence::engine::Analysis {
         let root = pcap_evidence::engine::analyze(source, config.base.clone()).unwrap();
-        assert_eq!(
-            pcap_evidence::report::analysis(&root, false)
-                .encode()
-                .contains("read_mapping"),
-            expected
-        );
-        assert_eq!(
-            run(source, config)
-                .events
-                .iter()
-                .any(|e| e.data_json().encode().contains("read_mapping")),
-            expected
-        );
+        assert_eq!(lossless_pairs(&root) > 0, expected);
+        assert_eq!(lossless_mappings(&run(source, config).events) > 0, expected);
         root
     }
 
@@ -2038,7 +2195,7 @@ mod provisional_transport {
                     run(&capture(&frames), c)
                         .events
                         .iter()
-                        .any(|e| e.data_json().encode().contains("read_mapping")),
+                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                     covered && !valid
                 );
             }
@@ -2225,7 +2382,7 @@ mod provisional_transport {
                         assert_eq!(
                             events
                                 .iter()
-                                .any(|e| e.data_json().encode().contains("read_mapping")),
+                                .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                             strict && invalid
                         );
                     }
@@ -2270,7 +2427,7 @@ mod provisional_transport {
                     .iter()
                     .filter(|e| {
                         e.kind() == EventKind::Transaction
-                            && e.data_json().encode().contains("read_mapping")
+                            && unqualified_mappings(e.data_json().encode()) > 0
                     })
                     .map(|e| e.data_json().encode())
                     .collect();
@@ -2356,7 +2513,7 @@ mod provisional_transport {
                 assert_eq!(
                     out.events
                         .iter()
-                        .any(|e| e.data_json().encode().contains("read_mapping")),
+                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                     checks >= 6 && old_sequence < 500
                 );
             }
@@ -2420,7 +2577,7 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data_json().encode().contains("read_mapping")),
+                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                     paired,
                     "completion {time}, window {bytes}, cap {cap}, reverse {reverse}"
                 );
@@ -2474,7 +2631,7 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data_json().encode().contains("read_mapping")),
+                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                     window >= 23,
                     "window {window}, data on SYN {on_syn}"
                 );
@@ -2505,7 +2662,7 @@ mod provisional_transport {
         let events = run(&capture(&frames), c).events;
         assert!(events
             .iter()
-            .any(|e| e.data_json().encode().contains("read_mapping")));
+            .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
         assert!(!events
             .iter()
             .any(|e| e.data_json().encode().contains("active_state_budget")));
@@ -2744,7 +2901,7 @@ mod provisional_transport {
                 assert_eq!(
                     events
                         .iter()
-                        .any(|e| e.data_json().encode().contains("read_mapping")),
+                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
                     eligible
                 );
                 assert_eq!(

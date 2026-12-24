@@ -246,15 +246,21 @@ class TimelineTests(unittest.TestCase):
     def test_series_bins_and_quality_boundary_kinds(self):
         self.assertTrue(all(s["connectors"] == [] for s in self.report["series"]))
         (pressure,) = [s for s in self.report["series"] if s["address"] == 200]
-        self.assertEqual(len(pressure["points"]), 8)
-        self.assertEqual(len(pressure["bins"]), 2)
+        self.assertEqual(len(pressure["points"]), 12)
+        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 2, 2, 4])
         for b in pressure["bins"]:
-            self.assertEqual(b["count"], 4)
-            self.assertEqual([b[k] for k in ("first", "max", "min", "last")], b["rows"])
+            extremes = [b[k] for k in ("first", "max", "min", "last")]
+            self.assertEqual(set(extremes), set(b["rows"]))
+            self.assertEqual((extremes[0], extremes[-1]), (b["rows"][0], b["rows"][-1]))
+        # Two exchanges are missing in the middle of this connection. The other
+        # four were read whole, and say that their pairing is qualified.
         for i in range(4):
-            (r,) = self.rows("gap" + str(i))
-            self.assertEqual(r["pairing_reason"], "transport_discontinuity")
-            self.assertNotIn(r["id"], self.plotted)
+            reported, change = self.rows("gap" + str(i))
+            self.assertEqual(
+                (reported["kind"], change["kind"]), ("value_reported", "change_observed")
+            )
+            self.assertEqual(reported["pairing_reason"], "candidate_unverified_boundary")
+            self.assertIn(reported["id"], self.plotted)
         self.assertEqual({s["unit"] for s in self.report["series"]}, {"psi", "degC", "cycles"})
         self.assertEqual(
             {(s["version"], s["operation"]) for s in self.report["series"] if s["address"] == 100},

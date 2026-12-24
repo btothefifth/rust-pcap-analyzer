@@ -278,7 +278,8 @@ fn bound_modbus_pair<'a>(
                     .generation
                     .as_ref()
                     .is_some_and(|(generation, key)| *generation == f.generation && key == &f.key)
-                && !f.has_transport_loss()
+                // Loss qualifies the verdict. It cannot sit beside a clean one.
+                && (*verdict != Verdict::Pair || !f.has_transport_loss())
         })
     {
         return None;

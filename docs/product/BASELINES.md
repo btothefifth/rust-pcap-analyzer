@@ -175,8 +175,9 @@ analyst's note. The run and the earlier revision do not change. A later
   and one of 3,000 did not. With 125 registers per read, 60 reads did and 130 did not. A
   larger one gives `replay_limit` and uncovers the time it spans. A client that polls
   every second over one connection gets there within an hour.
-- One lost TCP segment leaves every response of that connection unpaired. Its
-  requests still count.
+- A connection that lost bytes keeps its pairs, with the pairing reason
+  `candidate_unverified_boundary`. A response whose request was lost has no
+  address, so its value is not compared.
 - One run reads at most 128 MiB of new replay results, about 2,600 reads
   of one register. The rest is listed as `replay_budget`. Run it again to continue.
 - A final segment that the capture lost, and that nothing after it reveals, is not detected.

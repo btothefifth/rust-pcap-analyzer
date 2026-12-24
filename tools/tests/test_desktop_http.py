@@ -181,7 +181,7 @@ class HttpTests(unittest.TestCase):
         req = dict(snapshot=pin)
         status, report = self.request(path, req)
         self.assertEqual(status, 200, report)
-        self.assertEqual(len(report["rows"]), 56)
+        self.assertEqual(len(report["rows"]), 60)
         self.assertEqual(report, self.manager.investigation.service.call("timeline", req))
         status, page = self.request(path + "-page", dict(req, page_size=1))
         self.assertEqual(status, 200, page)

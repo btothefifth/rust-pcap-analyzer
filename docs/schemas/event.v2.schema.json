@@ -1732,6 +1732,13 @@
             "type": "string"
           }
         },
+        "selected_from_connection": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string"
+          }
+        },
         "configured_port_fallback": {
           "type": "boolean"
         },
