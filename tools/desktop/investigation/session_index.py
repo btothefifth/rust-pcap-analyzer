@@ -28,23 +28,33 @@ INDEX_FIELDS = (
 )
 
 
-def observations(inputs, flag):
+# Room for MAX_ROWS sessions with all indexes, about 2 KB for each.
+PAGES = session_files.MAX_FILE // 4096
+
+
+def observations(inputs, flag, window=None):
+    """The sessions of a snapshot, or only those that were active in a period. One without a
+    time could belong to any period."""
     encode_key = lru_cache(maxsize=4096, typed=True)(encode)
     total = 0
     for key, data in sorted(inputs.items()):
         check_cancel(flag)
         for row in semantic_search.sessions(data).values():
             check_cancel(flag)
+            first, last = row["first_timestamp_ns"], row["last_timestamp_ns"]
+            if window and None not in (first, last):
+                if int(first) >= window[1] or int(last) < window[0]:
+                    continue
             total += 1
             if total > MAX_ROWS:
-                raise Problem("view_limit", "sessions", "reduce_input")
+                raise Problem("view_limit", "sessions", "choose_period", limit=MAX_ROWS)
             yield project(key, row, encode_key)
 
 
 def build(db, rows, *, indexes=True):
     db.execute("PRAGMA temp_store=MEMORY")
     db.execute("PRAGMA page_size=4096")
-    db.execute("PRAGMA max_page_count=8192")
+    db.execute(f"PRAGMA max_page_count={PAGES}")
     cols = ", ".join(f"{k} TEXT" for k in FIELDS)
     db.execute(f"CREATE TABLE sessions ({cols},PRIMARY KEY(input,session))")
     db.executemany(f"INSERT INTO sessions VALUES ({','.join('?' for _ in FIELDS)})", rows)
@@ -249,9 +259,13 @@ def publish(workspace, inputs, pin):
 
 
 class Index:
-    def __init__(self, workspace, snapshot, inputs):
+    def __init__(self, workspace, snapshot, inputs, window=None):
         self.snapshot = snapshot
+        self.window = window
         self.provider = workspace.session_provider
+        if window and self.provider != "sqlite":
+            # The others hold a published view of the whole snapshot.
+            raise Problem("provider_capability", "time_ns", "configure_binding")
         self.root = directory(workspace, snapshot)
         self.workspace = weakref.proxy(workspace)
         flag = workspace.native.flag
@@ -269,7 +283,7 @@ class Index:
                     self.stamp = snapshots.identity(path)
             if self.provider != "sqlite":
                 self.metadata = inventory(self.provider, self.root)
-            rows = sorted(observations(inputs, flag))
+            rows = sorted(observations(inputs, flag, window))
             identity = manifest(self.provider, snapshot, inputs, rows)
             self.coverage = identity["coverage"]
             if self.metadata and self.metadata["identity"] != identity:
@@ -297,7 +311,7 @@ class Index:
             raise
 
     def search(self, plan):
-        if plan.snapshot != self.snapshot:
+        if (plan.snapshot, plan.window) != (self.snapshot, self.window):
             raise Problem("snapshot_mismatch", "sessions", "reopen_under_snapshot")
         if self.metadata and inventory(self.provider, self.root, self.stamp) != self.metadata:
             raise Problem("projection_mismatch", "sessions", "rebuild")
@@ -324,13 +338,13 @@ def search(workspace, inputs, plan):
     try:
         if (
             index is None
-            or index.snapshot != plan.snapshot
+            or (index.snapshot, index.window) != (plan.snapshot, plan.window)
             or index.provider != workspace.session_provider
         ):
             if index is not None:
                 index.close()
                 workspace.session_index = None
-            index = Index(workspace, plan.snapshot, inputs)
+            index = Index(workspace, plan.snapshot, inputs, plan.window)
             workspace.session_index = index
         result = index.search(plan)
         check_cancel(flag)

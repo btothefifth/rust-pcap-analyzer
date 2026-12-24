@@ -11,7 +11,7 @@ from .session_query import FIELDS, MAX_ROWS
 from .session_sql import compile_sql
 
 DUCK_VERSION = "1.5.6"
-MAX_FILE = 32 << 20
+MAX_FILE = 160 << 20
 DUCK_CONFIG = {
     "threads": 2,
     "memory_limit": "256MB",

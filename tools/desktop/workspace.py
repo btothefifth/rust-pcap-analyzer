@@ -567,11 +567,11 @@ class Workspace:
                 ],
             )
         if op == "publish-sessions":
-            from .investigation import session_index
+            from .investigation import session_files, session_index
 
             if set(request) != {"snapshot"}:
                 raise Problem("invalid_request", op, "check_request")
-            with self.reserve(64 * MIB):
+            with self.reserve(session_files.MAX_FILE + 32 * MIB):
                 return session_index.publish(self, inputs, request["snapshot"])
         if op == "search-sessions":
             return session_index.search(self, inputs, plan)

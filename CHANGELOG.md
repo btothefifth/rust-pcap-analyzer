@@ -12,6 +12,9 @@
   [workspace manifest](docs/schemas/workspace-manifest.v1.schema.json) of an earlier build cannot
   be read.
 - `cancel` also reaches a request that still waits for an import.
+- The [session list](docs/search/SESSION_QUERIES.md) can be limited to a period. It then also
+  works in a snapshot with more than 65,536 sessions. Between about 20,000 and that number it
+  used to fail with `session_index_failed`.
 - A workspace may have 262,144 files and directories instead of 65,536.
 - A [rotation](docs/adr/0006-rotation-store.md) that is imported file by file is
   stored once. Every import used to copy all earlier files and their index, so 32

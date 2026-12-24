@@ -1,5 +1,5 @@
 import {button, el} from './ui.mjs';
-import {timestamp} from './model.mjs';
+import {timestamp, utcPeriod} from './model.mjs';
 
 export function sessionFilters() {
   const controls = el('div', {class: 'ws-grid explorer-filters'});
@@ -7,7 +7,7 @@ export function sessionFilters() {
     const id = 'ws-' + key;
     const input = choices
       ? el('select', {id}, choices.map(([value, name]) => el('option', {value}, name)))
-      : el('input', {id, placeholder, autocomplete: 'off', inputmode: key === 'address' ? 'text' : 'numeric'});
+      : el('input', {id, placeholder, autocomplete: 'off', inputmode: ['port', 'minimum'].includes(key) ? 'numeric' : 'text'});
     controls.append(el('label', {}, title, input));
     return input;
   };
@@ -17,6 +17,8 @@ export function sessionFilters() {
     ['', 'All'], ...['tcp', 'udp', 'sctp', 'icmp', 'icmpv6'].map(t => [t, t.toUpperCase()])
   ]);
   const minimum = field('minimum', 'Min. frames', '0');
+  const from = field('from', 'Active from · UTC', '2024-01-31 08:00:00');
+  const until = field('until', 'Active until · UTC, not included', '2024-01-31 09:00:00');
   const order = field('order', 'Order by', null, [
     ['first_ns', 'Newest start'], ['last_ns', 'Latest activity'], ['frame_count', 'Most frames'],
     ['payload_bytes', 'Most payload']
@@ -28,7 +30,7 @@ export function sessionFilters() {
   function toggleSort() { order.disabled = Boolean(group.value); }
   group.addEventListener('change', toggleSort);
   function reset() {
-    for (const input of [address, port, minimum, transport, group]) input.value = '';
+    for (const input of [address, port, minimum, from, until, transport, group]) input.value = '';
     order.value = 'first_ns';
     toggleSort();
   }
@@ -46,7 +48,8 @@ export function sessionFilters() {
     }));
     if (transport.value) where.transport = transport.value;
     if (frames) where.frame_count_ge = BigInt(frames).toString();
-    const query = {where, limit: 25};
+    const {time_ns} = utcPeriod(from.value, until.value);
+    const query = {where, limit: 25, ...time_ns && {time_ns}};
     if (group.value) query.group_by = group.value;
     else query.sort = {field: order.value, direction: 'desc'};
     return query;
@@ -71,12 +74,12 @@ function groupName(key, value) {
   return key === 'transport' ? value.toUpperCase() : String(value);
 }
 
-export function explorerRows(data, open, drill) {
+export function explorerRows(data, open, drill, period) {
   const {coverage, rows, group_by: group} = data;
   const noun = group ? 'group' : 'session';
   const summary = el('div', {class: 'explorer-coverage', role: 'status'},
     el('strong', {}, rows.length, ' ', noun, rows.length === 1 ? ' on page' : 's on page'),
-    el('span', {}, coverage.sessions, ' in snapshot'),
+    el('span', {}, coverage.sessions, period ? ' in this period' : ' in snapshot'),
     el('span', {}, coverage.untimed, ' without start time'));
   if (coverage.gaps.length) {
     summary.append(el('details', {class: 'explorer-gap'},
@@ -90,7 +93,7 @@ export function explorerRows(data, open, drill) {
       const item = button('', () => drill(row.value, name), {class: 'explorer-group'});
       list.append(item);
       item.append(el('code', {}, name),
-        el('meter', {max: coverage.sessions, value: row.sessions, 'aria-label': 'Share of snapshot'}),
+        el('meter', {max: coverage.sessions, value: row.sessions, 'aria-label': 'Share of these sessions'}),
         el('b', {}, row.sessions, row.sessions === 1 ? ' session' : ' sessions'), el('span', {'aria-hidden': 'true'}, '→'));
     }
   } else {

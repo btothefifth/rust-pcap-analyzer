@@ -58,6 +58,10 @@ across rotation. Initiator and responder are recorder roles.
   `_ne`, and for numeric fields `_gt`, `_ge`, `_lt`, `_le`. Use canonical
   decimals without padding. For overlap with a half-open interval use
   `first_ns_lt` with its end and `last_ns_ge` with its start.
+- `time_ns` takes a pair of times, the start and the end, which is not included. Only sessions
+  that were active in between are read at all, and those without a time. Use it for a long
+  recording: a snapshot can have more sessions than one index holds. It works with
+  the default `sqlite` index only.
 - Ordinary comparisons on a missing value are unknown, including under
   negation. Only true results match. Equality with null tests for absence
   and inequality with null tests for presence on nullable fields.
@@ -72,14 +76,15 @@ across rotation. Initiator and responder are recorder roles.
   back as `cursor` with the same request until it is null. Page size may
   change. The digest binds the offset to the snapshot and query and
   provides no authorization.
-- `coverage` reports the entire selection before filtering, including
+- `coverage` reports the entire selection before filtering with `where`, including
   total sessions, sessions missing a first timestamp and declared gaps
   by input and member. Zero matches cannot establish absence during gaps.
 
 The predicate budget is 16 KiB, depth eight from the root and 64 keys
-(empty objects cost one). The local index admits at most 16,384 sessions
-and 8,192 SQLite pages of 4 KiB. This page cap applies to database storage
-only. A workspace process keeps one in-memory read-only index. Switching
+(empty objects cost one). The local index admits at most 65,536 sessions
+and 160 MiB of SQLite pages. This cap applies to database storage
+only. With more sessions the search fails with `view_limit` and asks for a period
+(`choose_period`). A workspace process keeps one in-memory read-only index. Switching
 snapshots replaces it, and a new CLI invocation rebuilds it. A warm lookup
 still verifies the snapshot dependencies and executable versions. Opening
 original packets has additional checks. Only an explicit publication can send session summaries
@@ -115,14 +120,14 @@ operator publishes that pin. No search silently builds a file or selects
 another provider.
 
 The [publisher](../../tools/desktop/investigation/session_index.py) reserves
-64 MiB of workspace headroom. A view has at most 16,384 rows and each
-database or Parquet file has a 32 MiB cap. A private directory holds the
+192 MiB of workspace headroom. A view has at most 65,536 rows and each
+database or Parquet file has a 160 MiB cap. A private directory holds the
 new view and manifest. Before the directory becomes visible the publisher
 reopens the view and compares **every** ordered row with the pinned native
 ledgers. A repeat validates an existing view. The application checks the
 file digest and ordered rows on opening and checks the inventory, manifest,
 native receipts and executables on every request. On Linux the workspace
-keeps one private SQLite or Parquet image, bounded by the 32 MiB file
+keeps one private SQLite or Parquet image, bounded by the 160 MiB file
 limit plus engine overhead. It rehashes the file on changes to device,
 inode, size, modification or change time. Other platforms rehash on
 each read. This assumes exclusive ownership on a local filesystem.
