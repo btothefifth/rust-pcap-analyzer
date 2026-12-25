@@ -23,7 +23,7 @@ use pcap_evidence_core::{
     provenance::PacketId,
     reassembly::ReassemblyEvent,
     sha256,
-    tcp::{Assignment, FlowResult, HeaderDisposition, TcpTracker},
+    tcp::{Assignment, Cut, FlowResult, HeaderDisposition, TcpTracker},
     tunnel::TunnelHop,
     wire::{self, ChecksumPolicy, Scope, Transport},
 };
@@ -379,7 +379,7 @@ impl<'a> Emitter<'a> {
                     EvidenceStatus::Candidate,
                     StreamChunk {
                         base_sequence: stream.base_sequence,
-                        anchored_by_observed_syn: stream.anchored_by_syn,
+                        anchored_by_observed_syn: stream.anchored,
                         payload: self.c.include_payload.then(|| chunk.bytes.data().to_vec()),
                     },
                 );
@@ -408,7 +408,7 @@ impl<'a> Emitter<'a> {
                 untimed: flow.has_untimed_packet(),
                 acknowledgements: Arc::clone(&flow.acknowledgements),
                 missing: missing.clone(),
-                boundary_verified: stream.anchored_by_syn
+                boundary_verified: stream.anchored
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
                     && flow.reconstruction_errors.is_empty(),
@@ -749,7 +749,11 @@ impl<'a> Windows<'a> {
             "reconstruction_window_budget" | "tracker_admission_boundary" | "active_state_budget"
         );
         self.cut |= continues;
-        let cut = [a.resumes, continues];
+        let cut = Cut {
+            resumes: a.resumes,
+            continues,
+            starts: None,
+        };
         let flows = match a.tracker.take() {
             Some(tracker) => tracker.finish_observing(
                 self.c.base.overlap_policy,

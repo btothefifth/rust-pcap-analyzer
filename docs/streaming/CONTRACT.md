@@ -282,8 +282,11 @@ rendered `transaction:unit:function` text.
   function are an exchange if they follow each other as above. If the
   client does not wait, they are `identifier_reuse` when a request may be missing between
   them, because the response can belong to that one.
-- Without the start of the connection, or with missing bytes, the reason is
-  `matched_by_order_unverified_boundary`. A device that acknowledges each request and still
+- A pair is verified if its capture has the start of the connection and every byte that was sent
+  before both messages. A loss with a known place says nothing about the pairs before it. Those
+  after it have the reason `candidate_unverified_boundary`, or
+  `matched_by_order_unverified_boundary` if they were matched by order. So do all pairs without the start
+  of the connection, and all of a flow with a loss that has no known place. A device that acknowledges each request and still
   answers one behind looks the same as long as nothing contradicts it, and each value would then
   belong to the request before. Each [part of a long connection](../search/TRANSACTIONS.md#long-connections)
   and each window is judged by its own messages. A contradiction in another one does not count.
@@ -292,6 +295,8 @@ rendered `transaction:unit:function` text.
   flow lost bytes.
 - IEC 104 and the message records of other plugins do not pair on such a flow. The
   transaction reason is `transport_discontinuity`.
+- A TCP keep-alive repeats the last byte that the other side has already acknowledged, and may have
+  anything in its place. A single byte of this kind that differs is left out. It is no conflict.
 - Both engines frame a contiguous run of Modbus bytes with one walker,
   `pcap_evidence_protocols::modbus::framing`. A message's `boundary_verified` flag describes
   the start of its run. Alignment is verified for a run starting at the observed SYN's first

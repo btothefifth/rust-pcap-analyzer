@@ -16,7 +16,8 @@ from tools.tests.captures import SECOND, START, Plant, Site
 # What a part cannot change. Its analysis has its own key, bundles and references.
 SAME = """session member frame first_frame ordinal operation space address starting_address value
     transaction_id source_function client server unit_id outcome exception_code read write scope
-    pairing_status request_time_ns response_time_ns request_clock response_clock""".split()
+    association framing pairing_status
+    request_time_ns response_time_ns request_clock response_clock""".split()
 
 
 def small(packets=40):
@@ -326,6 +327,38 @@ class Parts(unittest.TestCase):
         )
         self.assertEqual(proof["findings"][0]["reproduction"], "reproduced")
 
+    def test_a_part_is_as_certain_as_the_connection_only_with_the_start_of_the_planner(self):
+        """A replay cannot check what a start says about packets that it does not have. A wrong one
+        would turn a reply to another request into the verified reply."""
+        site = Site(self, {("x.pcap", "local"): plant()})
+        with small():
+            found = site.search()
+            self.assertEqual(found["counts"]["verified_pairs"], 60)
+            row = found["rows"][-1]
+            good = row["part"]
+            self.assertRegex(good["start"], "^[0-9]+,[0-9]+$")
+            (name,) = site.workspace.repo.load()["inputs"]
+            link = dict(snapshot=site.pin, session=row["session"], input=name)
+            first, second = good["start"].split(",")
+            for start in (f"{second},{first}", good["start"] + ",1:1:3", "1,1"):
+                forged = dict(link, part=dict(good, start=start))
+                selection = dict(link=forged, bundle_sha256=row["bundle_sha256"])
+                for call, request in (
+                    ("run-job", dict(link=forged)),
+                    ("open", dict(link=forged)),
+                    ("replay", dict(link=forged)),
+                    ("open-job", dict(key=row["analysis_key"], **forged)),
+                    ("case-export", dict(include_raw_bytes=True, selections=[selection])),
+                ):
+                    with self.subTest(start=start, call=call), self.assertRaises(Problem) as told:
+                        site.call(call, dict(request, snapshot=site.pin))
+                    self.assertEqual(told.exception.code, "snapshot_mismatch")
+            # Without a start the same packets are only as good as before.
+            weak = {k: good[k] for k in ("first", "last")}
+            bundles = site.call("open", dict(snapshot=site.pin, link=dict(link, part=weak)))
+        reasons = {bundle["pairing"]["reason"] for bundle in bundles["bundles"]}
+        self.assertEqual(reasons, {"candidate_unverified_boundary"})
+
     def test_old_results_make_room_and_can_be_opened_again(self):
         site = Site(self, {("x.pcap", "local"): plant()})
         results = site.workspace.repo.path / "results"
@@ -463,6 +496,9 @@ class Parts(unittest.TestCase):
             (dict(first=1, last=9), {}),
             (dict(first="1"), {}),
             ("1-9", {}),
+            (dict(first="2", last="9", start=None), {}),
+            (dict(first="2", last="9", start="01,2"), {}),
+            (dict(first="2", last="9", start="1,2 --format pcap"), {}),
         ):
             with self.subTest(part=part, flags=flags), self.assertRaises(Problem):
                 site.call("run-job", dict(snapshot=site.pin, link=dict(link, part=part), **flags))

@@ -9,7 +9,7 @@ use pcap_evidence_core::pipeline::{
 };
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::sha256;
-use pcap_evidence_core::tcp::{FlowResult, OverlapPolicy};
+use pcap_evidence_core::tcp::{Cut, FlowResult, OverlapPolicy};
 use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint};
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::Dnp3Result;
@@ -19,7 +19,7 @@ use pcap_evidence_protocols::ProtocolId;
 
 mod ledger;
 mod replay;
-pub use replay::ReplayFrame;
+pub use replay::{Replay, ReplayFrame, Start};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -437,7 +437,9 @@ pub fn analyze(input: &[u8], config: Config) -> Result<Analysis> {
 /// receive fresh section numbers in flow and datagram keys, so use the
 /// packet's mapping to report its original logical section.
 pub fn analyze_replay(input: &[u8], config: Config, frames: &[ReplayFrame]) -> Result<Analysis> {
-    analyze_observing(input, config, Some(frames), |_, _, _, _| Ok(()))
+    let start = None;
+    let replay = Replay { frames, start };
+    analyze_observing(input, config, Some(replay), |_, _, _, _| Ok(()))
 }
 
 /// Include original, duplicate and conflicting TCP observations from the
@@ -446,12 +448,12 @@ pub fn analyze_replay(input: &[u8], config: Config, frames: &[ReplayFrame]) -> R
 pub fn analyze_observing(
     input: &[u8],
     config: Config,
-    frames: Option<&[ReplayFrame]>,
+    replay: Option<Replay<'_>>,
     observe: impl FnMut(usize, usize, u32, &pcap_evidence_core::provenance::EvidenceBytes) -> Result<()>,
 ) -> Result<Analysis> {
-    let mut analysis = analyze_capture(input, config, frames, observe)?;
-    if let Some(frames) = frames {
-        replay::finish_pairs(&mut analysis, frames)
+    let mut analysis = analyze_capture(input, config, replay, observe)?;
+    if let Some(replay) = replay {
+        replay::finish_pairs(&mut analysis, replay.frames)
     }
     Ok(analysis)
 }
@@ -459,15 +461,15 @@ pub fn analyze_observing(
 fn analyze_capture(
     input: &[u8],
     config: Config,
-    frames: Option<&[ReplayFrame]>,
+    replay: Option<Replay<'_>>,
     observe: impl FnMut(usize, usize, u32, &pcap_evidence_core::provenance::EvidenceBytes) -> Result<()>,
 ) -> Result<Analysis> {
     config.validate()?;
     if input.len() > config.limits.max_input_bytes {
         return Err(Error::limit("input_bytes"));
     }
-    let mut replay = frames
-        .map(|frames| replay::Scopes::new(frames, config.limits.max_records))
+    let mut scopes = replay
+        .map(|replay| replay::Scopes::new(replay.frames, config.limits.max_records))
         .transpose()?;
     let identity = sha256::digest(input);
     let mut walk = LayerWalk::new(walk_config(&config, identity));
@@ -490,14 +492,14 @@ fn analyze_capture(
             }
             continue;
         };
-        if let Some(scopes) = &mut replay {
+        if let Some(scopes) = &mut scopes {
             let (section, interface) = scopes.next(packet.meta.frame)?;
             walk.packet_in_scope(&packet, section, interface, &mut ledger, &mut policy)?;
         } else {
             walk.packet(&packet, &mut ledger, &mut policy)?;
         }
     }
-    if let Some(scopes) = replay {
+    if let Some(scopes) = scopes {
         scopes.finish()?;
     }
     // The tracker finishes immediately afterwards and ignores rejected prefixes.
@@ -516,9 +518,7 @@ fn analyze_capture(
         ));
     }
     let cut = |first: &PacketId, last: &PacketId| {
-        frames.map_or([false; 2], |frames| {
-            replay::cut_by_caller(frames, first, last)
-        })
+        replay.map_or(Cut::default(), |replay| replay.cut(first, last))
     };
     policy.finish_observing(&mut ledger, cut, observe)?;
     let ledger::Ledger {
@@ -539,7 +539,7 @@ fn analyze_capture(
                 error: None,
             };
         })?;
-        let named = frames.and_then(|frames| replay::protocol(frames, flow));
+        let named = replay.and_then(|replay| replay.protocol(flow));
         let selection = crate::detection::classify(&registry, flow, &config, named)?;
         for direction in 0..2 {
             let stream = match &flow.streams[direction] {
@@ -571,9 +571,13 @@ fn analyze_capture(
             } else {
                 continue;
             };
-            if let (ApplicationData::Modbus(result), Some(frames)) = (&mut data, frames) {
+            if let (ApplicationData::Modbus(result), Some(replay)) = (&mut data, replay) {
                 if let (Some(first), Some(last)) = (flow.packets.first(), flow.packets.last()) {
-                    result.cut_by_caller(stream, replay::cut_by_caller(frames, first, last));
+                    let cut = replay.cut(first, last);
+                    result.cut_by_caller(stream, cut.resumes, cut.continues);
+                    if let Some(start) = replay.start(&cut) {
+                        result.after(start);
+                    }
                 }
             }
             applications.push(ApplicationAnalysis {

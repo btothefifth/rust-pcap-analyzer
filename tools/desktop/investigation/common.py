@@ -54,6 +54,8 @@ MAX_DATASETS = 64
 # What one native program may report as an error, and its address space at most.
 MAX_ERROR = 1 << 16
 MEMORY = 4096 * MIB
+# What the packets before a part of a session say about it. The native planner writes it.
+START = re.compile(r"[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}")
 HEX = re.compile("[a-f0-9]{64}")
 # What a filesystem without hard links answers.
 _NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}

@@ -82,8 +82,8 @@ selection, bin width, job keys, quality inputs and builder to a snapshot.
 
 ## Values that are not verified
 
-A reply [may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is) if part of
-its connection is missing. The timeline shows it under other names:
+A reply [may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is) if something
+before it is missing. The timeline shows it under other names:
 
 | Verified | Not verified |
 | --- | --- |

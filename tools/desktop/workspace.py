@@ -8,6 +8,7 @@ import threading
 import time
 from concurrent.futures import Future
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 
 from .investigation import (
@@ -680,7 +681,14 @@ class Workspace:
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
         with self.reserve(EXPORT_PEAK):
             return drilldown.resolve(
-                self.native, snapshot, inputs, op, request, repo.path, replay.model(repo, snapshot)
+                self.native,
+                snapshot,
+                inputs,
+                op,
+                request,
+                repo.path,
+                replay.model(repo, snapshot),
+                partial(parts.vouch, self),
             )
 
 

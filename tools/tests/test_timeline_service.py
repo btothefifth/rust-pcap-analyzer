@@ -25,7 +25,7 @@ class TimelineWorkspace(unittest.TestCase):
         with patch.object(ws.replays, "read_verified", wraps=ws.replays.read_verified) as verified:
             report = ws.call("timeline", req)
         self.assertEqual(verified.call_count, 2 * len(report["jobs"]))
-        self.assertEqual(len(report["rows"]), 56)
+        self.assertEqual(len(report["rows"]), 58)
         self.assertEqual(len(report["jobs"]), 9)
         for session, edge in report["edges"].items():
             result = ws.call("topology", dict(req, edge=edge))

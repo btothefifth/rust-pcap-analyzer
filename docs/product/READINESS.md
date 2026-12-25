@@ -27,7 +27,7 @@ stop, end the program. Do not let it be the only copy of a capture.
 |---|---|---|
 | 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now, and its fix still needs an independent review. |
 | 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. A long connection is decoded again after each file, the stored results are up to 49 times as large as the captures, and nothing is removed by a rule. |
-| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). Only the first part of a long connection can have verified pairs, and a session of more than 16,384 packets does not open. |
+| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets does not open, and requests are [not fast enough](#measured-with-synthetic-traffic) while dense traffic is decoded. |
 | 3. A real network | The owner's recorder, traffic, targets, comparison and users. | **Blocked.** Needs the owner. |
 | 4. A supported installation | Packages, updates, other systems, security review. | **Blocked** in part. Only Linux from a checkout or a staged folder. |
 | 5. Live capture, alerts, models | A separate decision. | Not started. |
@@ -250,7 +250,7 @@ or an independent product.
 | Recovery after a kill, private files, limits on time, output and memory | yes | yes | | no | An empty marker after a power cut is deleted by hand. The memory limit works on Linux only. |
 | A rotation is stored once and read once | yes | yes | yes | no | [ADR 0006](../adr/0006-rotation-store.md). An import still takes a little longer for every file that is there. `test_rotation_store` |
 | Automatic retention | no | | | | People remove old inputs and snapshots. Pinned cases stay. |
-| The same transactions however a connection is divided, in every view, export and comparison | part | yes | yes | part | The rows are the same. Their certainty is not: only the first part of a long connection can have verified pairs. An export holds about 4,000 register values. The comparison with the log of one public Zeek capture agrees in 39,971 of 39,972 messages. `test_parts`, `test_long_views` |
+| The same transactions however a connection is divided, in every view, export and comparison | yes | yes | yes | part | The rows are the same. A few pairs near an edge are less certain than in the whole, and a few before a loss are more certain. 576,000 random polls with losses, copies and wrong order had no false pair among the verified ones, in the whole or in parts. An export holds about 4,000 register values. The comparison with the log of one public Zeek capture agrees in 39,971 of 39,972 messages. `test_parts`, `test_long_views`, `crates/bundle/tests/it/truth.rs` |
 | Pairs after lost bytes when a client reuses one identifier | yes | yes | yes | no | Only for clients that wait for each response. Such pairs are marked, and a filter hides them. A device that is always one answer behind cannot be told from a normal one. [Rules](../streaming/CONTRACT.md#transactions) |
 | Results that later files do not make worthless | yes | yes | yes | no | [Replay jobs](replay-jobs.md). `test_replay_keys` |
 | Repeated searches that read only what they need | yes | yes | yes | no | A new process reads all packet headers once for the quality view. |
@@ -271,8 +271,7 @@ or an independent product.
 
 Without the owner of a network, in this order:
 
-1. Keep the state of a connection from one file to the next, so that nothing is decoded twice and
-   later parts can have verified pairs. Store decoded values in less space, and remove old ones by a rule.
+1. Keep the state of a connection from one file to the next, so that nothing is decoded twice. Store decoded values in less space, and remove old ones by a rule.
 2. Search for DNP3 and IEC 104, and open sessions of any length.
 3. Repeat the measurements above with the new check, also on a smaller computer and for longer.
 4. Run Arkime, Zeek and TShark on the same captures.

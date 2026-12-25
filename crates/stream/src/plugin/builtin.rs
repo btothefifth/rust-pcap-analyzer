@@ -791,7 +791,7 @@ impl StreamAnalyzer for Framer {
         self.next = input.offset.checked_add(extent);
         if new_run && matches!(self.kind, Kind::Modbus) {
             // Alignment belongs to the contiguous run. A later gap still
-            // qualifies every pair of the flow via Context::transport_loss.
+            // qualifies the pairs after it, via Context::missing.
             self.boundary = input.start_anchored;
             if !self.boundary {
                 out.issue("modbus", "modbus_start_boundary_unverified", input.bytes)?;
@@ -863,7 +863,7 @@ pub(super) fn native_limits(l: &AnalyzerLimits, configured: &Limits) -> Limits {
 pub(super) fn one_stream(raw: &EvidenceBytes, at: i64, boundary: bool) -> StreamResult {
     StreamResult {
         base_sequence: None,
-        anchored_by_syn: boundary,
+        anchored: boundary,
         chunks: vec![StreamChunk {
             offset: at,
             bytes: raw.clone(),

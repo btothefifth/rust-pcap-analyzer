@@ -84,8 +84,8 @@ workspace keeps two facts of every row, and all screens, exports and rules use t
 
 | `association` | Meaning |
 | --- | --- |
-| `verified` | The capture has the start of the connection and all of its packets. The reply answers this request, by its number or by the order of a client that waits for each reply. |
-| `candidate` | It fits this request, but part of the connection is missing. It could answer a request that was not captured. |
+| `verified` | The capture has the start of the connection and everything that was sent before this reply. The reply answers this request, by its number or by the order of a client that waits for each reply. |
+| `candidate` | It fits this request, but something before it is missing. It could answer a request that was not captured. |
 | `ambiguous` | Several requests or replies fit, and none is chosen. |
 | `none` | There is no reply, or a reply without its request. |
 
@@ -96,10 +96,13 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
-- One lost packet makes all replies in its connection candidates, also those before it, since the
-  lost bytes may hold another message with the same number. A connection that was open before
-  the capture began has no verified reply at all. In a long connection only the first
-  [part](#long-connections) can have verified replies, even if nothing was lost.
+- After a lost packet all later replies in the connection are candidates, since the lost bytes may
+  hold another request with the same number. The replies before it stay verified. If it is not known
+  where bytes are missing, or two packets contradict each other, the whole connection has only candidates.
+- A connection that was open before the capture began has no verified reply at all.
+- In a [long connection](#long-connections) the parts are decoded one by one. Each gets from the packets
+  before it where its first message begins and which requests still wait for a reply. So its replies are
+  as sure as if the connection had been decoded whole.
 - Verified says what the capture shows. It does not show that a device applied a write.
 
 ## Candidates and coverage
@@ -181,10 +184,13 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
   - A reply that comes long after its request, with the end of a part between them, is
     listed without a match, and its request as unanswered. At least 32 packets after
     the end are taken into account.
-  - Pairs in all parts but the first say that the start of the connection was not
-    seen (`candidate_unverified_boundary`), so they are
-    [not verified](#how-sure-a-reply-is). Parts do not hand over to each other yet where the
-    messages stand.
+  - A few replies are [not verified](#how-sure-a-reply-is) although they would be in the
+    whole connection: those for which an earlier request with the same number still waits, and those
+    of a part that begins where packets were captured in another order than they were sent.
+    [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
+  - The other way round, a reply can be verified in its part and only a candidate in the whole
+    connection. This is so if the part ends before a loss whose place is not known, or before two
+    packets that contradict each other. Everything before the reply was captured, so it is right.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,

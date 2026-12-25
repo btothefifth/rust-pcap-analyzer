@@ -52,7 +52,7 @@ fn app_at(names: &[&str], direction: usize, first_frame: u64, flow: usize) -> Ap
     }
     let stream = StreamResult {
         base_sequence: Some(1000),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: raw,
@@ -476,7 +476,7 @@ fn truncated_wire_prefixes_decode_to_no_witness_and_no_candidate() {
             let raw = EvidenceBytes::from_packet(&full[..n], id(40), 54);
             let stream = StreamResult {
                 base_sequence: Some(1000),
-                anchored_by_syn: true,
+                anchored: true,
                 chunks: vec![StreamChunk {
                     offset: 0,
                     bytes: raw,
@@ -660,7 +660,7 @@ fn the_same_numeric_flow_from_different_captures_cannot_pair() {
     );
     let stream = StreamResult {
         base_sequence: Some(1000),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: raw,
@@ -897,7 +897,7 @@ fn real_cli_emits_the_additive_section_without_changing_the_capture() {
 fn app_from_capture(name: &str, direction: usize, capture: [u8; 32]) -> ApplicationAnalysis {
     let stream = StreamResult {
         base_sequence: Some(1000),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: EvidenceBytes::from_packet(&wire(name), PacketId { capture, ..id(30) }, 54),
@@ -962,7 +962,7 @@ fn invalid_fragment_with_unknown_capture_scope_is_explicit_and_conservative() {
     }
     let stream = StreamResult {
         base_sequence: Some(1000),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: raw,

@@ -39,7 +39,9 @@ pub struct Conflict {
 #[derive(Clone, Debug)]
 pub struct StreamResult {
     pub base_sequence: Option<u32>,
-    pub anchored_by_syn: bool,
+    /// Offset zero is a known start: the byte after the SYN, or where the caller says that
+    /// the first message after the packets it left out begins.
+    pub anchored: bool,
     pub chunks: Vec<StreamChunk>,
     pub gaps: Vec<StreamGap>,
     pub conflicts: Vec<Conflict>,
@@ -51,7 +53,9 @@ struct Segment {
 }
 pub struct StreamAssembler {
     base: Option<u32>,
-    anchored_by_syn: bool,
+    anchored: bool,
+    /// Bytes before the start belong to messages that the caller left out.
+    trims: bool,
     segments: Vec<Segment>,
     min: i64,
     max: i64,
@@ -82,7 +86,8 @@ impl StreamAssembler {
         limits.validate()?;
         Ok(Self {
             base: syn.map(|n| n.wrapping_add(1)),
-            anchored_by_syn: syn.is_some(),
+            anchored: syn.is_some(),
+            trims: false,
             segments: Vec::new(),
             min: 0,
             max: 0,
@@ -92,7 +97,17 @@ impl StreamAssembler {
             limits,
         })
     }
-    pub fn push(&mut self, sequence: u32, bytes: EvidenceBytes) -> Result<()> {
+    /// The stream from a sequence number on, where the caller knows that a message begins.
+    /// What comes before it is not part of the result.
+    pub fn starting_at(sequence: u32, limits: Limits) -> Result<Self> {
+        Ok(Self {
+            anchored: true,
+            trims: true,
+            base: Some(sequence),
+            ..Self::new(None, limits)?
+        })
+    }
+    pub fn push(&mut self, mut sequence: u32, mut bytes: EvidenceBytes) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -103,6 +118,16 @@ impl StreamAssembler {
                 "provenance",
                 "invalid source-span layout",
             ));
+        }
+        if let Some(start) = self.base.filter(|_| self.trims) {
+            let before = usize::try_from(-sequence_delta(sequence, start)?).unwrap_or(0);
+            if before >= bytes.len() {
+                return Ok(());
+            }
+            if before > 0 {
+                bytes = bytes.slice(before..bytes.len())?;
+                sequence = start;
+            }
         }
         let retained = self
             .retained
@@ -124,7 +149,7 @@ impl StreamAssembler {
         if max - min > self.limits.max_stream_span as i64 {
             return Err(Error::limit("stream_span"));
         }
-        if self.anchored_by_syn && start < 0 {
+        if self.anchored && start < 0 {
             return Err(Error::new(
                 ErrorCode::SequenceAmbiguous,
                 0,
@@ -167,7 +192,7 @@ impl StreamAssembler {
         let (Ok(from), Ok(to)) = (sequence_delta(from, base), sequence_delta(to, base)) else {
             return;
         };
-        let from = if self.anchored_by_syn { 0 } else { from };
+        let from = if self.anchored { 0 } else { from };
         let span = self.max.max(to) - self.min.min(from);
         let nothing = self.base.is_none() && to - from <= 1;
         if from > to || nothing || span > self.limits.max_stream_span as i64 {
@@ -182,7 +207,7 @@ impl StreamAssembler {
         let held = (!self.segments.is_empty()).then_some((self.min, self.max));
         let (from, to) = self.acknowledged.or(held).unwrap_or_default();
         let (first, last) = held.unwrap_or((from, from));
-        let start = match self.anchored_by_syn {
+        let start = match self.anchored {
             true => 0,
             // Bytes from before the first number may have been sent before the capture.
             false if from == to => first,
@@ -199,14 +224,14 @@ impl StreamAssembler {
         let (start, end) = self.extent();
         let mut result = StreamResult {
             base_sequence: self.base,
-            anchored_by_syn: self.anchored_by_syn,
+            anchored: self.anchored,
             chunks: Vec::new(),
             gaps: Vec::new(),
             conflicts: Vec::new(),
             duplicate_observed_bytes: 0,
         };
         if self.segments.is_empty() {
-            let known = self.anchored_by_syn || self.acknowledged.is_some();
+            let known = self.anchored || self.acknowledged.is_some();
             if known && end > start {
                 result.gaps.push(StreamGap {
                     start,

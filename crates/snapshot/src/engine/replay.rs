@@ -1,6 +1,11 @@
 //! Replay admission. The manifest chooses which packets may share state.
 //! Scope separation happens before any fragments or TCP headers are admitted.
-use pcap_evidence_core::{provenance::PacketId, tcp::FlowResult, Error, ErrorCode, Result};
+use pcap_evidence_core::{
+    provenance::PacketId,
+    tcp::{Cut, FlowResult},
+    Error, ErrorCode, Result,
+};
+pub use pcap_evidence_protocols::modbus::continuity::Start;
 use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,29 +30,42 @@ pub struct ReplayFrame {
     pub protocol: Option<ProtocolId>,
 }
 
-/// The protocol that the caller names for this flow.
-pub(super) fn protocol(frames: &[ReplayFrame], flow: &FlowResult) -> Option<ProtocolId> {
-    let first = flow.packets.first()?;
-    frames.get(first.frame as usize - 1)?.protocol
+/// The packets of a replay, one scope for each.
+#[derive(Clone, Copy, Debug)]
+pub struct Replay<'a> {
+    pub frames: &'a [ReplayFrame],
+    /// What the caller knows from the packets it left out before the first one.
+    pub start: Option<&'a Start>,
 }
 
-/// Whether the caller cut a flow, given by its first and last packet, at its start and
-/// at its end. A cut inside the
-/// replay starts a new epoch, and the flows on either side of it lost something there.
-pub(super) fn cut_by_caller(
-    frames: &[ReplayFrame],
-    first: &PacketId,
-    last: &PacketId,
-) -> [bool; 2] {
-    let epoch = |f: &ReplayFrame| (f.section, f.interface, f.epoch);
-    let holds = |end: &ReplayFrame, packet: &PacketId| {
-        let frame = frames.get(packet.frame as usize - 1);
-        frame.map(epoch) == Some(epoch(end))
-    };
-    [
-        frames.first().is_some_and(|f| f.resumes && holds(f, first)),
-        frames.last().is_some_and(|f| f.continues && holds(f, last)),
-    ]
+impl<'a> Replay<'a> {
+    /// The protocol that the caller names for this flow.
+    pub(super) fn protocol(&self, flow: &FlowResult) -> Option<ProtocolId> {
+        let first = flow.packets.first()?;
+        self.frames.get(first.frame as usize - 1)?.protocol
+    }
+
+    /// What the caller left out of a flow, given by its first and last packet. A cut inside
+    /// the replay starts a new epoch, and the flows on either side of it lost something there.
+    pub(super) fn cut(&self, first: &PacketId, last: &PacketId) -> Cut {
+        let frames = self.frames;
+        let epoch = |f: &ReplayFrame| (f.section, f.interface, f.epoch);
+        let holds = |end: &ReplayFrame, packet: &PacketId| {
+            let frame = frames.get(packet.frame as usize - 1);
+            frame.map(epoch) == Some(epoch(end))
+        };
+        let resumes = frames.first().is_some_and(|f| f.resumes && holds(f, first));
+        Cut {
+            resumes,
+            continues: frames.last().is_some_and(|f| f.continues && holds(f, last)),
+            starts: self.start.filter(|_| resumes).map(|start| start.sequences),
+        }
+    }
+
+    /// The start of a flow with this cut, if the caller knows it.
+    pub(super) fn start(&self, cut: &Cut) -> Option<&'a Start> {
+        self.start.filter(|_| cut.starts.is_some())
+    }
 }
 
 pub(super) struct Scopes<'a> {

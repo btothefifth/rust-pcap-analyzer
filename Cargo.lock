@@ -45,6 +45,7 @@ dependencies = [
  "pcap-evidence",
  "pcap-evidence-core",
  "pcap-evidence-index",
+ "pcap-evidence-protocols",
  "pcap-evidence-testkit",
 ]
 

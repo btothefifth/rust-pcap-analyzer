@@ -6,7 +6,7 @@ use pcap_evidence_core::pipeline::{
     Arrival, Contexts, Decoder, Diagnostic, LayerWalk, Layered, LinkFrame, NeverEvict, OnError,
     Overflow, Packet, PacketObserver, PacketStart, TcpOutcome, Transports, WalkConfig,
 };
-use pcap_evidence_core::tcp::{Assignment, FlowResult, OverlapPolicy};
+use pcap_evidence_core::tcp::{Assignment, Cut, FlowResult, OverlapPolicy};
 use pcap_evidence_core::{Limits, Result};
 use pcap_evidence_index::TcpPolicy;
 use pcap_evidence_testkit::capture::Pcap;
@@ -79,7 +79,7 @@ fn tracker_with_limits(capture: &[u8], idle_ns: i128, limits: Limits) -> (Vec<Ve
         }
     }
     policy
-        .finish_observing(&mut owners, |_, _| [false; 2], |_, _, _, _| Ok(()))
+        .finish_observing(&mut owners, |_, _| Cut::default(), |_, _, _, _| Ok(()))
         .unwrap();
     owners.unassigned.sort_unstable();
     let mut flows: Vec<Vec<u64>> = owners.flows.into_values().collect();

@@ -246,7 +246,7 @@ pub(super) struct Chunk {
     pub length: usize,
     pub sha256: Sha,
     pub base_sequence: Option<u32>,
-    pub anchored_by_syn: bool,
+    pub anchored: bool,
     pub spans: Vec<Span>,
 }
 

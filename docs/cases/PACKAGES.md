@@ -114,6 +114,11 @@ These are four different statements. A case can pass the first and not the other
 | It can be decoded again offline | The case has every packet and index for that. Nobody needs to have done it. |
 | Who made it | Nothing in the file shows this. Anybody can make a case whose checks all pass. |
 
+A case of a later [part](../search/TRANSACTIONS.md#long-connections) of a long connection does not have
+the packets before it. Its link says under `start` what they showed: where the first messages begin and
+which requests still waited. The certainty of its pairs rests on that, and only somebody with the capture
+files can check it.
+
 If the packets are there, a check also compares each value with the bytes at the position that the
 case gives. That does not show that these bytes mean this value, or that a reply belongs to a
 request. Decoding again does.

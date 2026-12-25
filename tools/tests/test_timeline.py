@@ -248,17 +248,23 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(all(s["connectors"] == [] for s in self.report["series"]))
         pressures = {s["operation"]: s for s in self.report["series"] if s["address"] == 200}
         self.assertEqual(
-            {k: len(s["points"]) for k, s in pressures.items()}, dict(read=8, candidate_read=4)
+            {k: len(s["points"]) for k, s in pressures.items()}, dict(read=10, candidate_read=2)
         )
         pressure = pressures["read"]
-        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 4])
+        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 2, 4])
         for b in pressure["bins"]:
             extremes = [b[k] for k in ("first", "max", "min", "last")]
             self.assertEqual(set(extremes), set(b["rows"]))
             self.assertEqual((extremes[0], extremes[-1]), (b["rows"][0], b["rows"][-1]))
-        # Two exchanges are missing in the middle of this connection. The other
-        # four were read whole, but their replies could belong to a missing request.
-        for i in range(4):
+        # Two exchanges are missing in the middle of this connection. The replies after
+        # them could belong to a missing request.
+        for i in range(2):
+            reported, change = self.rows("gap" + str(i))
+            self.assertEqual(
+                (reported["kind"], change["kind"]), ("value_reported", "change_observed")
+            )
+            self.assertIn(reported["id"], pressure["points"])
+        for i in range(2, 4):
             (possible,) = self.rows("gap" + str(i))
             self.assertEqual(
                 (possible["kind"], possible["reason"]), ("value_candidate", "reply_not_verified")
@@ -290,7 +296,7 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(
                 (r["association"], rows[r["previous"]]["kind"]), ("candidate", "value_candidate")
             )
-        self.assertEqual(len(extra), 3)
+        self.assertEqual(len(extra), 1)
         for r in self.report["rows"]:
             self.assertEqual(rows[r["id"]], r)
             if r["kind"] == "change_observed":

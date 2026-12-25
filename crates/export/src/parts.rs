@@ -3,14 +3,30 @@
 use crate::{
     bad,
     edges::{self, Seen, LOOK, MARGIN},
-    retrieval::each_packet,
+    retrieval::{each_packet, Packet},
     selection::Sessions,
     source::Store,
     Limits,
 };
-use pcap_evidence_core::{json::Json as J, Result};
+use pcap_evidence::engine::{Config, Start};
+use pcap_evidence_core::{
+    json::Json as J,
+    tcp::FlowKey,
+    wire::{decode_transport, ChecksumPolicy, Datagram, TcpSegment, Transport},
+    Result,
+};
+use pcap_evidence_protocols::{
+    modbus::{
+        continuity::{self, Continuity},
+        pairing::Key,
+    },
+    ProtocolId,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 const SCHEMA: &str = "pcap-evidence.session-parts.v1";
+/// The most requests without a response that a start names.
+const MOST_OPEN: usize = 256;
 
 /// The most one part owns. Every part has at least one packet, however large.
 #[derive(Clone, Copy, Debug)]
@@ -29,10 +45,107 @@ impl Default for Size {
     }
 }
 
+/// What one packet changed.
+struct Step {
+    /// The start that the packets before it give.
+    before: std::result::Result<[u32; 2], &'static str>,
+    moved: Vec<(Key, bool)>,
+    broken: Option<&'static str>,
+}
+
+/// Reads the Modbus messages of a session to find a [`Start`] for each part.
+#[derive(Default)]
+struct Reader {
+    /// Since the first packet, which says who the server is.
+    continuity: Option<Continuity>,
+    steps: Vec<Step>,
+}
+
+/// The direction of a packet, and which one is that of the server, with its segment.
+fn segment(datagram: Option<&Datagram>) -> Option<(usize, Option<usize>, TcpSegment)> {
+    let datagram = datagram.filter(|d| d.fragment.is_none())?;
+    let Ok(Transport::Tcp(segment)) = decode_transport(datagram, ChecksumPolicy::Observe) else {
+        return None;
+    };
+    let scope = datagram.scope.clone();
+    let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
+    let config = Config::default();
+    let ports = config.ports(ProtocolId::Modbus);
+    let server = match [key.a.port, key.b.port].map(|port| ports.contains(&port)) {
+        [true, false] => Some(0),
+        [false, true] => Some(1),
+        _ => None,
+    };
+    Some((direction, server, segment))
+}
+
+impl Reader {
+    fn push(&mut self, datagram: Option<&Datagram>) {
+        let read = segment(datagram);
+        let server = read.as_ref().and_then(|(_, server, _)| *server);
+        let continuity = self
+            .continuity
+            .get_or_insert_with(|| Continuity::new(server));
+        let before = continuity.sequences();
+        match read {
+            Some((direction, _, s)) => continuity.push(direction, &s.header(), s.payload.data()),
+            None => continuity.stop("packet_not_readable"),
+        }
+        self.steps.push(Step {
+            before,
+            moved: continuity.moved().to_vec(),
+            broken: continuity.broken(),
+        });
+    }
+
+    /// What the packets before place `from` say about those from it up to `to`.
+    fn start(&self, from: usize, to: usize) -> std::result::Result<Start, &'static str> {
+        let (Some(continuity), Some(shown @ [first, .., last])) =
+            (&self.continuity, self.steps.get(from..to))
+        else {
+            return Err("start_not_captured");
+        };
+        let sequences = first.before?;
+        let mut keys: BTreeSet<_> = moves(shown).map(|(key, _)| key).collect();
+        match last.broken {
+            None => {}
+            // The replay sees a loss itself, and what it can still read before it.
+            Some(reason) if continuity::is_loss(reason) => keys.extend(continuity.waiting()),
+            Some(reason) => return Err(reason),
+        }
+        // Those that wait now, without the ones that came since and with the ones answered.
+        let mut open: BTreeMap<_, _> = keys
+            .iter()
+            .map(|key| (*key, continuity.open(key)))
+            .collect();
+        for (key, asked) in moves(&self.steps[from..]) {
+            if let Some(open) = open.get_mut(&key) {
+                *open = if asked {
+                    open.wrapping_sub(1)
+                } else {
+                    open.wrapping_add(1)
+                };
+            }
+        }
+        open.retain(|_, open| *open > 0);
+        if open.len() > MOST_OPEN {
+            return Err("too_many_open_requests");
+        }
+        let open = open.into_keys().collect();
+        Ok(Start { sequences, open })
+    }
+}
+
+fn moves(steps: &[Step]) -> impl Iterator<Item = (Key, bool)> + '_ {
+    steps.iter().flat_map(|step| step.moved.iter().copied())
+}
+
 /// Divides packets as they come. It holds those of one part and its surroundings.
 struct Divider {
     size: Size,
     packets: Vec<Seen>,
+    /// One step for each of `packets`.
+    reader: Reader,
     /// The packets of the session before `packets`.
     gone: usize,
     // Places in `packets`: the part that is open, what it shows, and how far it is full.
@@ -48,6 +161,7 @@ impl Divider {
         Self {
             size,
             packets: Vec::new(),
+            reader: Reader::default(),
             gone: 0,
             start: 0,
             shown: 0,
@@ -55,6 +169,13 @@ impl Divider {
             payload: 0,
             parts: Vec::new(),
         }
+    }
+
+    fn push(&mut self, packet: &Packet) {
+        let datagram = edges::datagram(packet);
+        self.packets.push(Seen::new(packet, datagram.as_ref()));
+        self.reader.push(datagram.as_ref());
+        self.close(false);
     }
 
     /// The first packet that the open part has no room for.
@@ -73,9 +194,18 @@ impl Divider {
 
     fn row(&mut self, end: usize) {
         // The end of an exchange can lie in the margin, so its times count as well.
-        let shown = &self.packets[self.shown..edges::shown_to(&self.packets, end)];
+        let shown = self.shown..edges::shown_to(&self.packets, end);
+        // The first one shows the start of the session itself.
+        let start =
+            (self.gone + shown.start > 0).then(|| self.reader.start(shown.start, shown.end));
+        let shown = &self.packets[shown];
         let times = || shown.iter().filter_map(|p| p.time);
         let owned = &self.packets[self.start..end];
+        let (start, unverified) = match start {
+            None => (J::Null, J::Null),
+            Some(Ok(start)) => (start.to_string().into(), J::Null),
+            Some(Err(reason)) => (J::Null, reason.into()),
+        };
         self.parts.push(J::object([
             ("first", J::int(self.gone + self.start + 1)),
             ("last", J::int(self.gone + end)),
@@ -89,6 +219,8 @@ impl Divider {
                 "packets_without_timestamp",
                 J::int(shown.iter().filter(|p| p.time.is_none()).count()),
             ),
+            ("start", start),
+            ("start_unverified", unverified),
         ]));
     }
 
@@ -103,6 +235,7 @@ impl Divider {
             let shown = edges::shown_from(&self.packets, end);
             let spent = end.saturating_sub(LOOK);
             self.packets.drain(..spent);
+            self.reader.steps.drain(..spent);
             self.gone += spent;
             (self.start, self.shown) = (end - spent, shown - spent);
             (self.full, self.payload) = (self.start, 0);
@@ -144,8 +277,7 @@ pub fn session_parts(
         for (session, divider) in dividers.iter_mut().enumerate() {
             let frames = |position, count| part.frames(session, position, count);
             each_packet(store, member, &mut index, limits, frames, |p| {
-                divider.packets.push(Seen::new(p));
-                divider.close(false);
+                divider.push(p)
             })?;
         }
     }
