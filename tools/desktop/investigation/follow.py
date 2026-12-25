@@ -614,7 +614,10 @@ class Follower:
                     now = rotation.signature(path)
                     if now == seen.get(str(n)) or now == changed.get(name):
                         continue
-                    _, sha = repository.inspect_file(path, self.workspace.native.flag)
+                    size, sha = path.stat().st_size, None
+                    # A file of another size is another one, and it can be too large to read.
+                    if size == row["bytes"]:
+                        _, sha = repository.inspect_file(path, self.workspace.native.flag)
                 except (OSError, Problem) as error:
                     if getattr(error, "code", None) == "import_cancelled":
                         raise
@@ -624,8 +627,9 @@ class Follower:
                     changed.pop(name, None)
                 else:
                     changed[name] = now
-                    what = dict(sha256=sha, imported_sha256=row["sha256"])
-                    self._remember("changed", name, sha, what)
+                    what = dict(bytes=size, imported_bytes=row["bytes"])
+                    what |= dict(sha256=sha, imported_sha256=row["sha256"])
+                    self._remember("changed", name, [size, sha], what)
             if fresh:
                 rotation.remember(self.repo, one.key, seen | fresh)
 

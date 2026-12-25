@@ -19,6 +19,7 @@ from contextlib import closing, redirect_stderr
 from unittest.mock import patch
 
 from scripts import make_fixtures as pcapng
+from scripts import recorder_ledger
 from tools.desktop import backup
 from tools.desktop import workspace as workspace_module
 from tools.desktop.follow import Loop, Teller
@@ -551,6 +552,18 @@ class Inputs(Following):
         report = self.step()
         self.assertEqual((self.through(report), report["condition"]), ((3, 3, 3), "current"))
 
+    def test_a_much_larger_file_in_place_of_an_imported_one(self):
+        self.write(1)
+        self.step()
+        # Nothing is read of it, so it can be larger than any file that may be imported.
+        with (self.folder / "trace_00001.pcap").open("wb") as file:
+            file.truncate(5 << 30)
+        with patch.object(follow.repository, "inspect_file") as inspect:
+            for _ in range(2):
+                self.assertEqual(self.step()["changed_after_import"]["count"], 1)
+            inspect.assert_not_called()
+        self.assertEqual(self.step()["history"]["changed"]["count"], 1)
+
 
 class Trouble(Following):
     def test_a_full_workspace_is_reported_and_nothing_is_refused(self):
@@ -857,6 +870,13 @@ class Counts(Following):
     def dropped(self, report):
         """The least that was lost, and what each interface said last and in which file."""
         found = report["packets_dropped_by_recorder"]
+        # The recorder check counts for itself, from the files.
+        there = {
+            int(path.stem[-5:]): recorder_ledger.File(recorder_ledger.survey(path), None)
+            for path in self.folder.glob("trace_*.pcapng")
+        }
+        if len(there) == report["files"]:
+            self.assertEqual(recorder_ledger.dropped(there), found["packets"])
         return found["packets"], {
             row["interface"]: (row["ifdrop"], row["osdrop"], row["place"])
             for row in found["interfaces"]
@@ -996,7 +1016,7 @@ class History(Following):
             report["history"][kind]["latest"] for kind in ("refused", "changed")
         )
         self.assertEqual((refused["error"], refused["times"]), ("bad_magic", 1))
-        self.assertEqual(changed["sha256"], hashlib.sha256(self.raw[1]).hexdigest())
+        self.assertEqual((changed["bytes"], changed["sha256"]), (len(self.raw[1]), None))
         self.assertEqual(changed["imported_sha256"], hashlib.sha256(self.raw[0]).hexdigest())
         self.assertLessEqual(report["history"]["since"], refused["first"])
         for name in ("trace_00001.pcap", "trace_00002.pcap"):
