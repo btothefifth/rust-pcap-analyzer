@@ -119,18 +119,27 @@ measure is `not_measured`, and that is never a pass.
 - All work must be done at the end. A run also ends when the rest will never be done, for example
   because the room for decoded results is full. Then `left_undone` says what it is, and a check fails.
 - A search must find everything, the second time too and with the same rows. One that stops at a limit
-  of the desktop is incomplete. An incomplete answer is not counted as a fast one.
+  of the desktop is incomplete, and so is one that was refused or not answered. An incomplete answer
+  is not counted as a fast one.
 - A file that is missing, refused, changed or late fails a check, and so does anything else that
-  holds up the import or the decoding.
+  holds up the import or the decoding. If the names of the files have no number, nobody can say
+  whether one is missing, so this is `not_measured`.
 
 **`performance`** and the **`targets`** are about time:
 
 - A request without an answer counts as slower than all others, and so does an incomplete search.
+  Only the requests that fail because the check itself has killed the server do not count. The receipt
+  names them as `server_killed_on_purpose`.
 - The wait for a file ends when a report first has that file. With synthetic traffic it begins when
   the writer gives the file its name. With a real recorder it begins with the last look into the folder
   before the file was there, which is a little too early and never too late. `waits_begin_with` says
   which. A file that never became searchable counts as slower than all others.
 - Whether the program keeps up is `not_measured` if the reports of the follower stop for too long.
+  That is more than a tenth of the second or of the last quarter of the run, or more than half of
+  one of the others.
+- A real recorder must finish files during the run, at least half as many as `traffic.file_seconds`
+  says, and the run must be at least two files long. Otherwise `the_recorder_went_on` is
+  `not_measured`, because files that were there before do not show that the program can follow.
 
 The check reads these fields of the [profile](qualification.json), and only keeps the others:
 
@@ -139,7 +148,7 @@ The check reads these fields of the [profile](qualification.json), and only keep
 | `traffic.file_seconds` | Needed for a real recorder. Without it nobody can say whether a file is searchable before the next one. |
 | `traffic.modbus_ports` | A list of ports, if the description of the recorder has no `decode`. With `not_applicable` there is nothing to search for. So far the program finds Modbus only on port 502, so with another port the searches are incomplete and fail. |
 | `service.seconds_until_searchable` | A target of its own. |
-| `service.dropped_packets_per_million`, `service.cut_packets_per_million` | How many packets the recorder may lose, or keep only in part. A PCAP file does not say how many were lost, so then it is not known. |
+| `service.dropped_packets_per_million`, `service.cut_packets_per_million` | How many packets the recorder may lose, or keep only in part. A PCAP file does not say how many were lost, so then it is not known. A PCAPNG file has the losses since the recorder was started, so start it again before the check if it lost many before. |
 | `service.people_at_the_same_time` | At least so many `--readers`. |
 
 Answer each field with a value or with `not_applicable`. The receipt says `provisional` as long as one

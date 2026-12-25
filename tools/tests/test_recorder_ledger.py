@@ -59,10 +59,12 @@ class Reader(unittest.TestCase):
             return block(5, struct.pack("<III", 0, 0, 0) + options)
 
         packet = struct.pack("<IIIII", 0, 0, 0, 60, 1500) + bytes(60)
+        interface = struct.pack("<HHI", 1, 0, 60)
         raw = b"".join(
             (
                 block(0x0A0D0D0A, bytes.fromhex("4d3c2b1a01000000") + b"\xff" * 8),
-                block(1, struct.pack("<HHI", 1, 0, 60)),
+                block(1, interface + option(2, b"eth0")),
+                block(1, interface + option(2, b"eth0")),
                 block(6, packet),
                 statistics(10, 1, 2),
                 block(3, struct.pack("<I", 60) + bytes(60)),
@@ -71,8 +73,35 @@ class Reader(unittest.TestCase):
                 statistics(20, 3, 4),
             )
         )
-        self.assertEqual(self.survey(raw), (3, 2, 7))
+        self.assertEqual(self.survey(raw), (3, 2, (((1, b"eth0", 0), 3, 4),)))
         self.assertEqual(self.survey(raw[:-4]), (None, None, None))
+        # Counts of an interface that the file does not have.
+        unknown = block(5, struct.pack("<III", 2, 0, 0) + option(5, bytes(8)))
+        self.assertEqual(self.survey(raw + unknown), (None, None, None))
+
+    def test_what_a_recorder_lost(self):
+        a, b = (1, b"eth0", 0), (1, b"eth0", 1)
+        for name, files, lost in (
+            ("nothing is said", [None, None], None),
+            ("none", [[(a, 0, None)]], 0),
+            ("the last word has all", [[(a, 3, None)], [(a, 9, None)]], 9),
+            ("a file that says nothing", [[(a, 3, None)], None], 3),
+            ("one packet can be in both", [[(a, 7, 4)]], 7),
+            ("two interfaces", [[(a, 7, 4), (b, 1, None)]], 8),
+            ("a restart", [[(a, 4000, 0)], [(a, 5000, 0)], [(a, 0, 0)]], 5000),
+            ("two restarts", [[(a, 5, 0)], [(a, 2, 0)], [(a, 1, 1)]], 8),
+            ("another count", [[(a, 5, None)], [(a, None, 2)]], 5),
+            ("a restart in one file", [[(a, 5, None), (a, 1, None)]], 6),
+        ):
+            with self.subTest(name):
+                files = {
+                    n: File(Survey(1, "", 1, 0, found and tuple(found)), 0.0)
+                    for n, found in enumerate(files)
+                }
+                self.assertEqual(recorder_ledger.dropped(files), lost)
+                # Not the order in which they were read, but that of the recording.
+                files = dict(sorted(files.items(), reverse=True)) | {99: File(None, 0.0)}
+                self.assertEqual(recorder_ledger.dropped(files), lost)
 
 
 class Folder(unittest.TestCase):
@@ -115,6 +144,22 @@ class Folder(unittest.TestCase):
         self.assertEqual((there.keys(), later, found.gaps()), ({1, 4}, {6}, 3))
         # A wait begins before the file was there, and never after.
         self.assertTrue(all(file.since <= found.seen[1] <= end for file in there.values()))
+
+    def test_names_without_a_number_do_not_show_a_gap(self):
+        found = self.inventory("a_0900.pcap", "a_1100.pcap", files="a_*.pcap")
+        there, _ = found.files(time.monotonic() + 1)
+        self.assertEqual((len(there), found.gaps()), (2, None))
+
+    def test_files_that_were_there_before_did_not_come(self):
+        found = self.inventory("1.pcap", "2.pcap")
+        begin = time.monotonic()
+        found.look()
+        self.write("3.pcap")
+        found.look(again=True)
+        end = time.monotonic()
+        self.write("4.pcap")
+        found.files(end)
+        self.assertEqual(found.came(begin, end), 1)
 
     def test_a_file_that_is_gone_was_not_read(self):
         found = self.inventory("1.pcap")

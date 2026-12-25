@@ -5,8 +5,9 @@
 - The [recorder check](docs/product/READINESS.md#run-the-check) says `passed`, `failed` or
   `not_qualified`. Work that will never be done, missing or old samples and incomplete searches no longer
   pass. It compares every file, packet and synthetic Modbus poll with an independent list, and counts
-  missing, doubled, wrong and uncertain ones separately. Receipts have a new format,
-  `qualification-receipt.v2`, and never contain the text of an error.
+  missing, doubled, wrong and uncertain ones separately. A run in which a recorder writes hardly any
+  file is `not_qualified`. Receipts have a new format, `qualification-receipt.v2`, and never contain
+  the text of an error.
 - The qualification profile is validated as a whole, and has fields for Modbus ports and for dropped and
   cut packets.
 - The [readiness page](docs/product/READINESS.md#gates) opens gate 0 again and says what is missing in

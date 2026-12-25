@@ -52,10 +52,14 @@ MINUTE = 60 * 10**9
 LIMITS = dict(candidates=4096, rows=16384)
 # How long the follower may take to finish after the last file, and one request.
 DRAIN, PATIENCE = 900, 180
-# A report older than this says nothing about now, unless a file lasts longer.
-STALE = 10
-# How long one look at the status counts, and how much of a quarter needs one.
-HOLDS, ENOUGH = 2, 0.9
+# A report older than this says nothing about now. While a step imports a file that lasts longer
+# there is no new one, and nobody waits for that longer than a minute.
+STALE, LONGEST = 10, 60
+# How long one look at the status counts, and how much of a quarter needs one. The last number is
+# for the quarters in which the program starts or is killed on purpose.
+HOLDS, ENOUGH, SOME = 2, 0.9, 0.5
+# A request that failed because this check killed the server.
+ON_PURPOSE = "server_killed_on_purpose"
 PAGE = os.sysconf("SC_PAGE_SIZE")
 ASKED = ("session_page", "open", "search", "repeated_search")
 
@@ -102,6 +106,8 @@ class Server:
         ]
         self.log = root / "server.txt"
         self.memory = self.together = 0
+        # Goes up when this check kills the server, and again when it is back.
+        self.kills = 0
         self.start()
 
     def start(self):
@@ -146,10 +152,12 @@ class Server:
         self.together = max(self.together, now)
 
     def kill(self):
+        self.kills += 1
         self.process.kill()
         self.process.wait()
         self.process.stdout.close()
         self.start()
+        self.kills += 1
 
     def stop(self):
         self.process.send_signal(signal.SIGTERM)
@@ -193,7 +201,7 @@ class Watch:
 
     def __init__(self, server, file_seconds=None, inventory=None):
         self.server, self.inventory = server, inventory
-        self.stale = max(STALE, file_seconds or 0)
+        self.stale = min(max(STALE, file_seconds or 0), LONGEST)
         self.report = self.told = None
         # Which files a snapshot has is looked up afterwards.
         self.searchable, self.decoded = {}, {}
@@ -271,13 +279,14 @@ class Person(threading.Thread):
         self.short = collections.Counter()
 
     def timed(self, name, operation, lacks=lambda answer: (), **request):
-        start = time.monotonic()
+        start, kills = time.monotonic(), self.watch.server.kills
         try:
             answer = self.watch.server.ask(operation, **request)
         except Refused as refused:
             self.refused[name, reason(str(refused))] += 1
         except (OSError, http.client.HTTPException, ValueError):
-            self.refused[name, "unreachable"] += 1
+            killed = kills % 2 or kills != self.watch.server.kills
+            self.refused[name, ON_PURPOSE if killed else "unreachable"] += 1
         else:
             took = time.monotonic() - start
             if why := lacks(answer):
@@ -422,16 +431,25 @@ def keeps_up(rows, begin, seconds, column, left, file_seconds):
     if left is None or left > max(seconds / 20, file_seconds or 0, 5):
         return False
     means = []
-    for quarter in (1, 3):
+    for quarter, needed in enumerate((SOME, ENOUGH, SOME, ENOUGH)):
         first, last = (begin + n * seconds / 4 for n in (quarter, quarter + 1))
-        if _covered(rows, first, last) < ENOUGH:
+        if _covered(rows, first, last) < needed:
             return None
         found = [row[column] for row in rows if first - HOLDS < row[0] < last]
         means.append(sum(found) / len(found))
     later = [row[column] for row in rows if row[0] >= begin + seconds / 4]
     # Files that wait all the time, and never fewer, are not worked on.
     stuck = min(later, default=0) > 0 and not any(b < a for a, b in pairwise(later))
-    return means[1] <= means[0] + 1 and not stuck
+    return means[3] <= means[1] + 1 and not stuck
+
+
+def went_on(came, seconds, file_seconds):
+    """Whether the recorder finished files as fast as its owner says, at least half as many. Old
+    files in the folder do not show that a program can follow. With fewer nothing is wrong, but
+    the run says nothing about this traffic."""
+    if not file_seconds or seconds < 2 * file_seconds:
+        return None
+    return True if came >= seconds / file_seconds / 2 else None
 
 
 def judge(targets, measured, refused=(), without=()):
@@ -674,11 +692,22 @@ def complete(site, written, found, imported):
     return checks | dict(zip(names, each, strict=True))
 
 
-def searches(site, times, incomplete):
-    """Whether each search found everything and gave the same rows again."""
+def unanswered(refused):
+    """How many requests of each kind had no answer, whatever the reason. While this check has
+    killed the server there is nobody who could answer."""
+    found = collections.Counter()
+    for (name, why), count in refused.items():
+        if why != ON_PURPOSE:
+            found[name] += count
+    return found
+
+
+def searches(site, times, incomplete, refused):
+    """Whether each search was answered, found everything and gave the same rows again."""
     if site.ports == []:
         return NOT_APPLICABLE
-    if incomplete:
+    without = unanswered(refused)
+    if incomplete or without["search"] or without["repeated_search"]:
         return False
     return True if times["repeated_search"] else None
 
@@ -687,8 +716,6 @@ def lost_by_recorder(site, written, offered, dropped):
     """What the recorder did not write, or not whole. Not known is something else than none."""
     cuts = [file.survey and file.survey.cut for file in written.files.values()]
     cut = None if None in cuts else sum(cuts)
-    if site.synthetic:
-        dropped = 0
 
     def share(count, total):
         rate = None if count is None or not total else round(1e6 * count / total, 3)
@@ -791,17 +818,20 @@ def run(args, contract, root):
             faults=collections.Counter(row["fault"] for row in rows if row["fault"]),
         )
         timely["the_writer_kept_time"] = max(row["behind"] for row in rows) < 1
-        gaps, dropped = len(written.lost), None
+        gaps, dropped = len(written.lost), 0
     else:
         there, later = inventory.files(end)
         written = Written(there, set(), later, None)
         surveys = [file.survey for file in there.values() if file.survey]
+        came = inventory.came(begin, end)
         offered |= dict(
             files=len(there),
+            files_during_the_run=came,
             packets=sum(found.packets or 0 for found in surveys),
             bytes=sum(found.bytes for found in surveys),
         )
-        gaps, dropped = inventory.gaps(), inventory.dropped()
+        timely["the_recorder_went_on"] = went_on(came, seconds, site.file_seconds)
+        gaps, dropped = inventory.gaps(), recorder_ledger.dropped(there)
     correct["the_workspace_is_intact"] = intact(args, root, site)
     try:
         found = audit(root, site, args.bin.resolve(), watch, written)
@@ -812,7 +842,7 @@ def run(args, contract, root):
     imported = figures(report, lists)
     every = collections.Counter()
     for person in people:
-        every.update({name: n for (name, _), n in person.refused.items()})
+        every.update(unanswered(person.refused))
         every.update(person.short)
     times = {name: [t for person in people for t in person.times[name]] for name in ASKED}
     measured = {name: percentiles(times[name], every[name], "not_answered") for name in ASKED}
@@ -833,15 +863,17 @@ def run(args, contract, root):
     correct["no_file_is_refused"] = not imported["files_refused"]
     correct["no_file_changed_after_its_import"] = not imported["files_changed_later"]
     correct["no_file_came_too_late"] = not imported["files_too_late"]
-    correct["missing_files_are_named"] = imported["files_missing"] == gaps
+    known = gaps is not None
+    correct["missing_files_are_named"] = imported["files_missing"] == gaps if known else None
     if not site.synthetic:
-        correct["no_file_is_missing"] = not (gaps or imported["files_missing"])
+        none = not (gaps or imported["files_missing"])
+        correct["no_file_is_missing"] = none if known or not none else None
     correct |= complete(site, written, found, imported)
     incomplete, refused = (
         sum((getattr(person, name) for person in people), collections.Counter())
         for name in ("incomplete", "refused")
     )
-    correct["every_search_is_complete"] = searches(site, times, incomplete)
+    correct["every_search_is_complete"] = searches(site, times, incomplete, refused)
     correct["no_program_broke_off"] = not (
         watch.errors["internal_error"] or refused["person", "internal_error"]
     )
@@ -940,6 +972,9 @@ def main():
     if shutil.disk_usage(args.scratch).free < 2 * args.disk_budget:
         p.error("--scratch needs twice the room of --disk-budget")
     root = Path(tempfile.mkdtemp(prefix="recorder-", dir=args.scratch))
+    if args.receipt:
+        # If this run breaks off, nobody should take the receipt of an earlier one for its own.
+        args.receipt.unlink(missing_ok=True)
     try:
         receipt = run(args, contract, root)
     finally:

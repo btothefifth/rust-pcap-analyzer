@@ -176,6 +176,20 @@ class Judgement(unittest.TestCase):
                 ):
                     self.assertEqual(qualify_recorder.main(), status)
 
+    def test_a_run_that_breaks_off_leaves_no_receipt_of_an_earlier_one(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            receipt = Path(scratch) / "receipt.json"
+            receipt.write_text('{"outcome": "passed"}')
+            given = ["", "--bin", ".", "--scratch", scratch, "--profile", "mixed"]
+            given += ["--disk-budget", "1", "--receipt", str(receipt)]
+            with (
+                patch.object(qualify_recorder.sys, "argv", given),
+                patch.object(qualify_recorder, "run", side_effect=RuntimeError),
+                self.assertRaises(RuntimeError),
+            ):
+                qualify_recorder.main()
+            self.assertFalse(receipt.exists())
+
     def site(self, ports):
         return Namespace(ports=ports, synthetic=False, profile={})
 
@@ -281,11 +295,26 @@ class Samples(unittest.TestCase):
             ("none", []),
             ("none in the second quarter", [row for row in every if not 25 <= row[0] < 50]),
             ("none in the last quarter", every[:75]),
+            ("none in the first quarter", every[25:]),
+            ("none in the third quarter", every[:50] + every[75:]),
             ("only a few in the last quarter", every[:90]),
         ):
             with self.subTest(name):
                 self.assertIsNone(self.keeps_up(rows))
         self.assertIs(self.keeps_up([row for row in every if row[0] != 80]), True)
+        # A program needs a moment to start, and to come back after it was killed.
+        begun = [row for row in every if row[0] >= 8 and not 50 <= row[0] < 58]
+        self.assertIs(self.keeps_up(begun), True)
+
+    def test_a_recorder_that_stood_still(self):
+        for came, seconds, file_seconds, expected in (
+            (0, 30, 4, None),
+            (3, 30, 4, None),
+            (4, 30, 4, True),
+            (1, 5, 4, None),  # Too short to say anything.
+            (9, 30, None, None),
+        ):
+            self.assertIs(qualify_recorder.went_on(came, seconds, file_seconds), expected)
 
 
 def report(**changed):
@@ -369,6 +398,11 @@ class Settling(unittest.TestCase):
         # Nobody can say from those that a program kept up.
         self.assertIsNone(qualify_recorder.keeps_up(self.watch.behind, 0, 40, 1, 1, 10))
 
+    def test_how_old_a_report_may_be(self):
+        for file_seconds, most in ((None, 10), (2, 10), (30, 30), (3600, 60)):
+            watch = qualify_recorder.Watch(self.watch.server, file_seconds)
+            self.assertEqual(watch.stale, most)
+
     def test_a_snapshot_counts_from_when_it_was_first_named(self):
         self.look(1, snapshot="a", decoded_snapshot=None)
         self.look(3, snapshot="b", decoded_snapshot="a")
@@ -391,10 +425,47 @@ class Searching(unittest.TestCase):
                 return {}
             return dict(rows=[], reasons=[], exhausted=[], counts={}) | next(answers)
 
-        watch = Namespace(server=Namespace(ask=ask), report=report(**changed))
+        self.server = Namespace(ask=ask, kills=0)
+        watch = Namespace(server=self.server, report=report(**changed))
         person = qualify_recorder.Person(watch, ports, True, threading.Event())
         person.look(watch.report)
         return person
+
+    def test_a_search_without_an_answer_is_not_complete(self):
+        site, times = Namespace(ports=[1502]), dict(repeated_search=[1.0])
+        for name in ("search", "repeated_search"):
+            refused = {(name, "workspace_busy"): 1}
+            self.assertIs(qualify_recorder.searches(site, times, {}, refused), False)
+        refused = {("open", "workspace_busy"): 1, ("search", qualify_recorder.ON_PURPOSE): 2}
+        self.assertIs(qualify_recorder.searches(site, times, {}, refused), True)
+
+    def test_every_request_without_an_answer_counts(self):
+        refused = {
+            ("open", "limit_exceeded"): 25,
+            ("open", "workspace_busy"): 1,
+            ("search", "unreachable"): 2,
+            ("search", qualify_recorder.ON_PURPOSE): 3,
+        }
+        self.assertEqual(qualify_recorder.unanswered(refused), dict(open=26, search=2))
+
+    def test_a_request_that_fails_because_the_check_killed_the_server(self):
+        person = self.person({}, {})
+        for before, after, reason in (
+            (0, 0, "unreachable"),
+            (0, 1, qualify_recorder.ON_PURPOSE),  # Killed meanwhile.
+            (1, 1, qualify_recorder.ON_PURPOSE),  # Not back yet.
+            (1, 2, qualify_recorder.ON_PURPOSE),
+            (2, 2, "unreachable"),
+        ):
+
+            def ask(_operation, *, after=after):
+                self.server.kills = after
+                raise ConnectionRefusedError
+
+            self.server.kills, self.server.ask = before, ask
+            person.refused.clear()
+            person.timed("open", "open")
+            self.assertEqual(person.refused, {("open", reason): 1})
 
     def test_both_searches_must_have_everything(self):
         lacks = dict(reasons=["budget_exhausted", "pending"], exhausted=["rows"])
@@ -421,7 +492,7 @@ class Searching(unittest.TestCase):
                 self.assertEqual(timed, times)
                 self.assertEqual(sorted(person.incomplete), sorted(incomplete))
                 site = Namespace(ports=[1502])
-                passed = qualify_recorder.searches(site, person.times, person.incomplete)
+                passed = qualify_recorder.searches(site, person.times, person.incomplete, {})
                 self.assertIs(passed, not incomplete)
 
     def test_a_gap_is_an_excuse_only_if_something_was_lost(self):
@@ -451,7 +522,8 @@ class Searching(unittest.TestCase):
                 dict(repeated_search_p95_seconds=3), {}, without=qualify_recorder.inapplicable(site)
             )
             self.assertEqual(row["result"], target)
-            self.assertIs(qualify_recorder.searches(site, dict(repeated_search=[]), {}), check)
+            found = qualify_recorder.searches(site, dict(repeated_search=[]), {}, {})
+            self.assertIs(found, check)
 
 
 class Words(unittest.TestCase):
@@ -486,8 +558,8 @@ class Run(unittest.TestCase):
         good = {"passed", NOT_APPLICABLE}
         return {name: v for name, v in receipt["correctness"].items() if v not in good}
 
-    def follow(self, *files, readers=1, owner=None):
-        """Run the check next to the files of a recorder."""
+    def follow(self, *files, during=(), readers=1, owner=None):
+        """Run the check next to the files of a recorder. Some of them come during the run."""
         contract = recorder_contract.load(qualify_recorder.PROFILES)
         contract["owner"] = owner or dict(traffic=dict(file_seconds=60))
         recorder_contract.validate(contract)
@@ -509,21 +581,36 @@ class Run(unittest.TestCase):
                 disk_budget=1 << 30,
                 decoders=2,
             )
-            return qualify_recorder.run(args, contract, root)
+            start = qualify_recorder.Server.start
+
+            def record():
+                for n, raw in during:
+                    time.sleep(0.3)
+                    (captures / "new").write_bytes(raw)
+                    (captures / "new").rename(captures / f"{n}.pcap")
+
+            def started(server):
+                start(server)
+                threading.Thread(target=record).start()
+
+            with patch.object(qualify_recorder.Server, "start", started):
+                return qualify_recorder.run(args, contract, root)
 
     def test_a_real_recorder_without_modbus_can_pass(self):
         spec = [dict(kind="short", connections=5, per_second=5)]
         traffic = recorder_traffic.Traffic(dict(traffic=spec), 1, BEGIN)
-        files = [(n, traffic.until(BEGIN + 2 * n * SECOND, last=n == 2)[0]) for n in (1, 2)]
+        files = [(n, traffic.until(BEGIN + 2 * n * SECOND, last=n == 4)[0]) for n in range(1, 5)]
         owner = answered(
-            traffic=dict(file_seconds=60),
+            traffic=dict(file_seconds=1),
             service=dict(seconds_until_searchable=60, cut_packets_per_million=0),
         )
-        receipt = self.follow(*files, owner=owner)
+        receipt = self.follow(*files[:2], during=files[2:], owner=owner)
         text = json.dumps(receipt)
         self.assertEqual((receipt["profile"], receipt["traffic"]), ("recorder", "recorder"))
         self.assertEqual(receipt["offered"]["counted_by"], "this_check")
-        self.assertEqual((receipt["offered"]["files"], receipt["imported"]["files"]), (2, 2))
+        self.assertEqual((receipt["offered"]["files"], receipt["imported"]["files"]), (4, 4))
+        self.assertEqual(receipt["offered"]["files_during_the_run"], 2)
+        self.assertEqual(receipt["performance"]["the_recorder_went_on"], "passed")
         self.assertEqual(receipt["offered"]["packets"], receipt["compared"]["packets"]["held"])
         self.assertEqual(self.not_passed(receipt), {}, text)
         self.assertFalse(receipt["provisional"])
@@ -539,10 +626,12 @@ class Run(unittest.TestCase):
 
     def test_what_nobody_can_compare_does_not_pass(self):
         one, two = recorded(2)
-        receipt = self.follow((1, one), (2, two))
+        receipt = self.follow((1, one), (2, two), owner=dict(traffic=dict(file_seconds=1)))
         self.assertEqual({*self.not_passed(receipt).values()}, {"not_measured"})
         self.assertEqual(receipt["correctness"]["every_poll_is_found"], "not_measured")
-        self.assertNotEqual(receipt["outcome"], "passed")
+        # Both files were there before, so nobody saw how the program follows a recorder.
+        self.assertEqual(receipt["performance"]["the_recorder_went_on"], "not_measured")
+        self.assertEqual(receipt["outcome"], "not_qualified")
         self.assertTrue(receipt["provisional"])
 
     def test_what_is_wrong_with_a_recording_does_not_pass(self):

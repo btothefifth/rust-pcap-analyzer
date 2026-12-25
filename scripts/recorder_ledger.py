@@ -38,7 +38,7 @@ _PCAP = {
 }
 _PCAPNG = bytes.fromhex("0a0d0d0a")
 _SECTION, _INTERFACE, _OLD, _SIMPLE, _STATISTICS, _ENHANCED = 0x0A0D0D0A, 1, 2, 3, 5, 6
-_DROPS = (5, 7)  # By the interface and by the system.
+_NAME, _DROPS = 2, (5, 7)  # By the interface and by the system.
 
 
 class Survey(NamedTuple):
@@ -48,8 +48,9 @@ class Survey(NamedTuple):
     packets: int | None
     # Packets of which the recorder kept only the beginning.
     cut: int | None
-    # What the recorder says it lost since its start, if it says so.
-    dropped: int | None
+    # What the recorder says it lost since its start: an interface and its two counts, in the
+    # order of the file. None if it says nothing.
+    dropped: tuple | None
 
 
 class File(NamedTuple):
@@ -97,13 +98,13 @@ def _options(body, endian):
 
 def _pcapng(stream):
     packets = cut = section = 0
-    endian, limits, drops = "<", [], {}
+    endian, limits, names, drops = "<", [], [], {}
     stream.seek(0)
     while head := stream.read(8):
         if head[:4] == _PCAPNG:
             order = _exactly(stream, 4)
             endian = "<" if order == bytes.fromhex("4d3c2b1a") else ">"
-            section, limits = section + 1, []
+            section, limits, names = section + 1, [], []
             head += order
         if len(head) < 8:
             raise _Damaged
@@ -114,7 +115,11 @@ def _pcapng(stream):
         if _exactly(stream, 4) != head[4:8]:
             raise _Damaged
         if kind == _INTERFACE:
-            limits.append(struct.unpack_from(endian + "4xI", body)[0])
+            link, limit = struct.unpack_from(endian + "H2xI", body)
+            limits.append(limit)
+            name = link, dict(_options(body[8:], endian)).get(_NAME)
+            # Several can have the same name, and then their order tells them apart.
+            names.append((*name, sum(known[:2] == name for known in names)))
         elif kind in (_ENHANCED, _OLD):
             kept, whole = struct.unpack_from(endian + "12xII", body)
             packets += 1
@@ -129,10 +134,13 @@ def _pcapng(stream):
                 for code, value in _options(body[12:], endian)
                 if code in _DROPS
             }
+            (n,) = struct.unpack_from(endian + "I", body)
+            if n >= len(names):
+                raise _Damaged
             if found:
                 # The counts go on through the file, so the last ones have all.
-                drops[section, body[:4]] = sum(found.values())
-    return packets, cut, sum(drops.values()) if drops else None
+                drops[section, n] = names[n], *(found.get(code) for code in _DROPS)
+    return packets, cut, tuple(drops.values()) or None
 
 
 def survey(path):
@@ -213,16 +221,36 @@ class Inventory(threading.Thread):
         return there, self.since.keys() - there.keys()
 
     def gaps(self):
-        """How many numbers are missing between the first file and the last one."""
-        if not self.recorder.names.numbered or not self.since:
+        """How many numbers are missing between the first file and the last one. Names without
+        a number do not show that."""
+        if not self.recorder.names.numbered:
+            return None
+        if not self.since:
             return 0
         first = min(self.since) if self.recorder.first is None else self.recorder.first
         return max(self.since) - first + 1 - len(self.since)
 
-    def dropped(self):
-        """The recorder counts from its start, so the newest file that has counts has them all."""
-        told = [(p, found.dropped) for p, found in self.surveys.items() if found]
-        return max(((p, n) for p, n in told if n is not None), default=(None, None))[1]
+    def came(self, begin, end):
+        """How many files the recorder finished in this time."""
+        return sum(begin < self.since[p] and at <= end for p, at in self.seen.items())
+
+
+def dropped(files):
+    """How many packets the recorder lost at least, or None if no file says anything.
+
+    It counts from its start, so its last word has all, and a smaller number than before means
+    that it was started again. A packet can be in both counts of an interface, so the larger one
+    is what is known."""
+    now, before = {}, 0
+    for _, file in sorted(files.items()):
+        for name, *counts in (file.survey and file.survey.dropped) or ():
+            said = dict(enumerate(counts))
+            said = {n: count for n, count in said.items() if count is not None}
+            known = now.get(name, {})
+            if any(count < known.get(n, 0) for n, count in said.items()):
+                before, known = before + max(known.values()), {}
+            now[name] = known | said
+    return before + sum(max(counts.values()) for counts in now.values()) if now else None
 
 
 class Held(NamedTuple):
