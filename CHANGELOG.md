@@ -11,6 +11,11 @@
 - If `investigation/search.v1` is damaged, the quality view, the topology and an evidence export stop with
   `invalid_projection`, as a search does. Before, they read the replay results of the search, which a search
   no longer leaves. A backup leaves the file out, so run a complete search after restoring.
+- After a new file of a recorder, only that file is read to [divide a long
+  connection](docs/search/TRANSACTIONS.md#storage-and-rebuilding) that goes on in it. Before, all its packets were read
+  again, so each file took longer than the one before. What is needed to go on is in the disposable file
+  `investigation/plans.v1`. `pcap-session parts` has `--checkpoint` and `--resume` for it, and `verify-workspace`
+  checks some divisions each time (`plans_compared`).
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with

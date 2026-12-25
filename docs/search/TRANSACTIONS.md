@@ -295,6 +295,14 @@ An outline has its own checksum and names the rows that it is of. If it is missi
 fit, the search reads the rows and makes it again. Rows that a search leaves out are not
 checked for damage by it. The next search that reads them does that.
 
+To divide a [long connection](#long-connections), a program reads all its packets. The file
+`investigation/plans.v1` keeps the result, and where to go on. So after a new file only that file is read.
+See the [measurements](../STATUS.md#dividing-a-long-connection-that-goes-on). This file is disposable too. It takes
+at most 64 MiB, and the connections that have not changed for the longest time go first. An entry counts only for the same files, by
+their receipts, and for the same native program. If it is missing or damaged, the packets are read again.
+`verify-workspace` [divides some connections again](../product/DEPLOYMENT.md#check-a-workspace) from their
+first packet and compares.
+
 With the workspace closed, deleting the projection leaves the receipts,
 cases and results intact. Rerun the same selection to rebuild from those
 inputs. A cursor remains valid when the rebuilt manifest and coverage match.

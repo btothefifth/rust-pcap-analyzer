@@ -551,7 +551,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         workspace = SimpleNamespace(
             repo=repo,
             native=workspace.native,
-            parts=workspace.parts,
+            parts=workspace.parts.reader(),
             quality=workspace.quality,
             replays=replay.Replay(workspace, read_only=True),
         )

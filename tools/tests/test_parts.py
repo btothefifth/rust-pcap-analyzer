@@ -537,11 +537,11 @@ class Parts(unittest.TestCase):
         divide = drilldown.parts
         calls = []
 
-        def recorded(call, data, sessions, *options):
+        def recorded(call, data, sessions, *options, **members):
             calls.append(len(sessions))
             if len(sessions) in broken:
                 raise Problem("source_quarantined", "pcap-session", "restore_dependency")
-            return divide(call, data, sessions, *options)
+            return divide(call, data, sessions, *options, **members)
 
         with small(), patch.object(drilldown, "parts", recorded):
             # A failure of all together says nothing about each one.
@@ -554,6 +554,7 @@ class Parts(unittest.TestCase):
             for broken, expected in ((set(), [3]), ({1, 3}, [3, 1, 1, 1])):
                 calls.clear()
                 site.workspace.parts.known.clear()
+                site.workspace.parts.store.drop()
                 again = site.search("available", page_size=200)
                 self.assertEqual(calls, expected)
                 self.assertEqual(again["rows"], [] if broken else found["rows"])
@@ -569,9 +570,9 @@ class Parts(unittest.TestCase):
         divide = drilldown.parts
         calls = []
 
-        def recorded(call, data, sessions, *options):
+        def recorded(call, data, sessions, *options, **members):
             calls.append(len(sessions))
-            return divide(call, data, sessions, *options)
+            return divide(call, data, sessions, *options, **members)
 
         with small(), patch.object(drilldown, "parts", recorded):
             found = site.search(limits=dict(candidates=1), page_size=200)

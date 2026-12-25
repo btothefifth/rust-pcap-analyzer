@@ -1,6 +1,6 @@
 # ADR 0007 — Decode a long recording once, and keep what was found small
 
-Proposed. The first two steps are built, see [the order](#order). This extends
+Proposed. The first three steps are built, see [the order](#order). This extends
 [ADR 0005](0005-query-storage.md) and [ADR 0006](0006-rotation-store.md) and keeps both.
 
 ## Problem
@@ -72,9 +72,10 @@ of every alert.
 ### 3. Go on instead of starting again
 
 Every part already declares what the packets before it say: where its first message begins and which
-requests wait. That is all a decoder needs to go on. So the planner keeps a **checkpoint** at the
-last edge that no later packet can move: the place of the packet, that declaration, and the requests
-that still wait for a reply.
+requests wait. That is all a decoder needs to go on. The planner that finds this out needs more: the
+packets of the part that is still open, and what it knows of both directions. So it keeps a **checkpoint**
+after the last packet of a file, with all of that. A run that goes on from there is the same as one that
+never stopped, so no rule of the planner has to know about files.
 
 - A checkpoint belongs to the exact files before it, by the SHA-256 of their receipts, and to the
   program and the size of parts. With anything else it does not fit and is not used.

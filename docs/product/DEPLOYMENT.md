@@ -238,8 +238,12 @@ earlier version. Their digests are right, so they are not damage and a backup ha
 version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). It also decodes up to 8
 connections again that a search has the rows of, other ones each time, and compares all that the search
 kept with the evidence. `rows_compared` counts them, and `rows_skipped` those whose evidence could not
-be made now, for example because the programs are others by now. If both are 0, no row was checked. The
-command repairs nothing. Run it on a schedule that suits the storage, and before a backup replaces an older one. The
+be made now, for example because the programs are others by now. If both are 0, no row was checked. In the
+same way it divides up to 4 long connections again from their first packet, for at most 30 seconds, and
+compares that with what went on from file to file (`plans_compared`). If either is another one
+(`reproduction_mismatch`), the program has a fault. Please report it, and delete `investigation/plans.v1` and
+`investigation/search.v1` with the workspace closed. Both are made again. The command repairs nothing. Run it
+on a schedule that suits the storage, and before a backup replaces an older one. The
 other commands compare only what they open.
 
 After damage, restore the workspace from a backup, or import the capture into a new

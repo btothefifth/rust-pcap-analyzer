@@ -12,6 +12,7 @@ from . import (
     case_writer,
     casefile,
     identities,
+    plan_store,
     replay,
     retention,
     rotation,
@@ -37,6 +38,8 @@ _UNABLE = (
     "native_timeout",
     "job_time_budget",
 )
+# The same for the divisions of long connections, which need all their packets.
+PLANS, PLAN_SECONDS = 4, 30
 # Kept or rebuilt for convenience. Nothing cites them.
 UNCITED = {"session-views", "replay-work", "quarantine", "recorders"}
 
@@ -226,6 +229,30 @@ def _rows(workspace, audit, state):
     return compared, skipped
 
 
+def _plans(workspace, audit, state):
+    """Divide some long connections again from their first packet, and compare that with what
+    went on from file to file. Return how many that were."""
+    pin = state["current_snapshot"]
+    if not pin or max(workspace.short(RESULT_PEAK, 1024)) > 0:
+        return 0
+    _, inputs = workspace.repo.open_snapshot(state, pin)
+    end, compared = time.monotonic() + PLAN_SECONDS, 0
+    with workspace.reserve(RESULT_PEAK, 1024), workspace.native.until(end):
+        for data in inputs.values():
+            try:
+                for session, same in workspace.parts.compare(data, PLANS - compared):
+                    if not same:
+                        name = f"{plan_store.NAME}/{session}"
+                        audit.report(name, "reproduction_mismatch")
+                    compared += 1
+            except Problem:
+                # That says nothing about the plan. It can take longer than there is time.
+                check_cancel(workspace.native.flag)
+            if compared >= PLANS or time.monotonic() > end:
+                break
+    return compared
+
+
 def damage(repo, state=None):
     """List each stored item that is missing, changed or unreadable. Empty means intact."""
     return _run(_Audit(repo), repo.load() if state is None else state)
@@ -243,10 +270,11 @@ def operate(workspace, request):
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
         found = _items(audit)
-    compared = skipped = 0
+    compared = skipped = divided = 0
     if not found:
         # Only what can be made again, so a backup does without this.
         compared, skipped = _rows(workspace, audit, state)
+        divided = _plans(workspace, audit, state)
         found = _items(audit)
         for data in repo.stores(state):
             if not views.staged(workspace.native, data):
@@ -262,6 +290,7 @@ def operate(workspace, request):
         older_cases=audit.older,
         rows_compared=compared,
         rows_skipped=skipped,
+        plans_compared=divided,
     )
 
 

@@ -1,7 +1,12 @@
 //! What the packets after a part say about the requests in it. A response can come long after
 //! its request. Without this, the part with the request would call it unanswered.
+use pcap_evidence_core::Result;
 use pcap_evidence_protocols::modbus::{
-    continuity::{after, Event},
+    continuity::{
+        after,
+        state::{self, load_keys, save_count, save_key, Decoder, Encoder},
+        Event,
+    },
     pairing::Key,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -194,6 +199,105 @@ impl Requests {
         }
     }
 
+    /// How many packets came.
+    pub(crate) fn packets(&self) -> u64 {
+        self.packets
+    }
+
+    /// Everything that matters for the packets to come, and for the parts so far.
+    pub(crate) fn save(&self, out: &mut Encoder) -> Result<()> {
+        let Self {
+            packets,
+            waiting,
+            doubted,
+            lossy,
+            parts,
+            found,
+        } = self;
+        out.u64(*packets);
+        out.u8(u8::from(*lossy));
+        save_count(out, waiting.len())?;
+        for (key, Waiting { asked, due }) in waiting {
+            save_key(out, key);
+            out.u64(*due as u64);
+            save_count(out, asked.len())?;
+            for (sequence, packet) in asked {
+                out.u32(*sequence);
+                out.u64(*packet);
+            }
+        }
+        save_count(out, doubted.len())?;
+        doubted.iter().for_each(|key| save_key(out, key));
+        save_count(out, parts.len())?;
+        for part in parts {
+            out.u64(part.last);
+            out.u64(part.shown_to);
+            match &part.later {
+                Later::Known(all) => {
+                    state::save_reason(out, None)?;
+                    save_count(out, all.len())?;
+                    for (sequence, sure) in all {
+                        out.u32(*sequence);
+                        out.u8(u8::from(*sure));
+                    }
+                }
+                Later::Unknown(reason) => state::save_reason(out, Some(reason))?,
+            }
+        }
+        save_count(out, found.len())?;
+        for found in found {
+            out.u64(found.packet);
+            out.u64(found.since);
+            out.option_u32(found.sequence);
+            out.u8(u8::from(found.sure));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        let mut requests = Self {
+            packets: from.u64()?,
+            lossy: from.boolean()?,
+            waiting: load_keys(from, |from| {
+                let due = from.u64()? as usize;
+                let mut asked = VecDeque::new();
+                for _ in 0..from.u32()? {
+                    asked.push_back((from.u32()?, from.u64()?));
+                }
+                Ok(Waiting { asked, due })
+            })?,
+            doubted: load_keys(from, |_| Ok(()))?.into_keys().collect(),
+            ..Self::default()
+        };
+        for _ in 0..from.u32()? {
+            let (last, shown_to) = (from.u64()?, from.u64()?);
+            let later = match state::load_reason(from)? {
+                Some(reason) => Later::Unknown(reason),
+                None => {
+                    let mut all = Answered::new();
+                    for _ in 0..from.u32()? {
+                        all.insert(from.u32()?, from.boolean()?);
+                    }
+                    Later::Known(all)
+                }
+            };
+            requests.parts.push(Closed {
+                last,
+                shown_to,
+                later,
+            });
+        }
+        for _ in 0..from.u32()? {
+            requests.found.push(Found {
+                packet: from.u64()?,
+                since: from.u64()?,
+                sequence: from.option_u32()?,
+                sure: from.boolean()?,
+            });
+        }
+        Ok(requests)
+    }
+
     /// One item for each part. `events` are the last ones, after all packets.
     pub(crate) fn finish(mut self, events: &[Event]) -> impl Iterator<Item = Later> {
         self.hear(u64::MAX, events);
@@ -223,7 +327,7 @@ mod tests {
         packets: u64,
         told: &[(u64, Event)],
         last: &[Event],
-    ) -> Vec<Result<String, &'static str>> {
+    ) -> Vec<std::result::Result<String, &'static str>> {
         let mut requests = Requests::default();
         for packet in 1..=packets {
             let events = told.iter().filter(|(at, _)| *at == packet);
