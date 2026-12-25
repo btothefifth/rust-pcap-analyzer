@@ -333,6 +333,32 @@ fn an_answer_belongs_to_no_request_that_was_sent_after_it() {
     }
 }
 
+/// Once it is clear that a request was lost, nobody can read answers that come in two packets.
+/// They can be those to requests that wait for a second lost one, and so are read after them.
+#[test]
+fn an_answer_that_nobody_can_read_may_be_the_one_to_a_request_that_waits() {
+    let mut link = Link::new();
+    (1000..1010).for_each(|n| link.poll(n, n));
+    let mut polls = BTreeMap::new();
+    for n in 0..120 {
+        polls.insert(link.sequence[0], (n, true));
+        let lost: &[usize] = if [1, 75].contains(&n) { &[0] } else { &[] };
+        link.send(0, &request(n, n), &[], lost);
+    }
+    (0..120).for_each(|n| link.send(1, &answer(n, n), &[5], &[]));
+    let capture = link.source.bytes();
+    let run = Run::new(&capture);
+    let connection = Connection { capture, polls };
+    for size in [20, 30, 40] {
+        let parts = run.parts(size, 1 << 20);
+        assert!(parts.len() > 3);
+        for part in parts {
+            let later = part.later.clone();
+            unanswered(&connection, &run.bundles(Some(part)), later.as_deref());
+        }
+    }
+}
+
 /// While a device thinks, both sides only tell each other that they are there. The packets before
 /// a part then have no data of the client, which must not let two parts report one answer.
 #[test]

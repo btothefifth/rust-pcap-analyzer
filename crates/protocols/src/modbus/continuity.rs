@@ -89,7 +89,7 @@ pub enum Event {
     Unasked(Key),
     /// This packet can have a request that is not among these events.
     Unread { packet: u64 },
-    /// Nobody can tell what became of the requests that waited.
+    /// Nobody can tell what became of the requests so far that no response belongs to.
     Interrupted,
 }
 
@@ -99,6 +99,9 @@ struct Segment {
     acknowledged: Option<u32>,
     packet: u64,
     bytes: Vec<u8>,
+    /// Whether a response that nobody can read came while this waited. It can be the one to a
+    /// request in here.
+    doubted: bool,
 }
 
 #[derive(Default)]
@@ -113,6 +116,8 @@ struct Side {
     acknowledged: Option<u32>,
     /// The packet with that byte.
     packet: u64,
+    /// [`Segment::doubted`] for any packet of that message.
+    doubted: bool,
     /// The bytes before `next`.
     recent: VecDeque<u8>,
     /// Segments after a hole, which a later packet can fill.
@@ -181,7 +186,8 @@ impl Continuity {
         self.next();
         if self.has_roles() {
             self.stop(reason);
-            self.unread(1 - self.server, self.packets);
+            // It can be from either side.
+            [0, 1].map(|at| self.unread(at, self.packets));
         }
     }
 
@@ -230,10 +236,10 @@ impl Continuity {
     fn stop(&mut self, reason: &'static str) {
         self.broken.get_or_insert(reason);
         self.events.push(Event::Interrupted);
-        let mut waiting = Vec::new();
+        let (mut waiting, mut cut) = (Vec::new(), Vec::new());
         for (at, side) in std::mem::take(&mut self.sides).into_iter().enumerate() {
             if !side.message.is_empty() {
-                self.unread(at, side.packet);
+                cut.push((at, side.packet));
             }
             waiting.extend(side.ahead.into_iter().map(|segment| (at, segment)));
         }
@@ -245,16 +251,24 @@ impl Continuity {
                 self.unread(at, packet);
             }
         }
+        for (at, packet) in cut {
+            self.unread(at, packet);
+        }
     }
 
     /// Nobody can tell which messages the bytes of this packet belong to.
     fn unread(&mut self, at: usize, packet: u64) {
-        self.events.push(if at == self.server {
-            // They can answer any request that waits.
-            Event::Interrupted
-        } else {
-            Event::Unread { packet }
-        });
+        if at != self.server {
+            self.events.push(Event::Unread { packet });
+            return;
+        }
+        // They can answer any request so far, also one that is not read yet.
+        self.events.push(Event::Interrupted);
+        let requests = &mut self.sides[1 - at];
+        requests.doubted = !requests.message.is_empty();
+        for segment in &mut requests.ahead {
+            segment.doubted = true;
+        }
     }
 
     fn read(&mut self, at: usize, header: &TcpHeader, bytes: &[u8]) -> Result<(), &'static str> {
@@ -284,6 +298,7 @@ impl Continuity {
                 acknowledged,
                 packet: self.packets,
                 bytes: bytes.to_vec(),
+                doubted: false,
             };
             self.take(at, segment)?;
         }
@@ -341,6 +356,7 @@ impl Continuity {
             acknowledged,
             packet,
             bytes,
+            doubted,
         } = segment;
         let side = &mut self.sides[at];
         let next = side.next.ok_or("start_not_captured")?;
@@ -373,6 +389,7 @@ impl Continuity {
             side.acknowledged = acknowledged;
             side.packet = packet;
         }
+        side.doubted |= doubted;
         // The sequence number of the first byte of `message`.
         let first = next.wrapping_sub(side.message.len() as u32);
         side.message.extend_from_slice(new);
@@ -404,7 +421,12 @@ impl Continuity {
                 Framing::Invalid(_) => return Err("not_modbus"),
             }
         }
-        self.sides[at].message.drain(..start);
+        let side = &mut self.sides[at];
+        side.message.drain(..start);
+        if side.doubted {
+            side.doubted = !side.message.is_empty();
+            self.events.push(Event::Interrupted);
+        }
         Ok(())
     }
 
@@ -726,10 +748,12 @@ mod tests {
         let mut link = Link::new();
         link.send(0, &message(1));
         link.reader.skip("packet_not_readable");
-        assert_eq!(
-            link.reader.events(),
-            [Event::Interrupted, Event::Unread { packet: 4 }]
-        );
+        let either = [
+            Event::Interrupted,
+            Event::Unread { packet: 4 },
+            Event::Interrupted,
+        ];
+        assert_eq!(link.reader.events(), either);
         link.send(0, &message(2));
         assert_eq!(link.reader.events(), [asked(2, 13, 5)]);
         link.send(1, &message(2));
@@ -770,6 +794,23 @@ mod tests {
                 asked(1, 25, 5),
                 answered(1, 25)
             ]
+        );
+        // Half a response can be the one to a request that waits for another one before it. That
+        // is not so for a request which came later.
+        let mut link = Link::new();
+        link.reader.skip("packet_not_readable");
+        link.send(0, &message(1));
+        link.next[0] += 12;
+        link.send(0, &message(2));
+        link.send(1, &message(2)[5..]);
+        assert_eq!(link.reader.events(), [Event::Interrupted]);
+        link.send(0, &message(3));
+        assert_eq!(link.reader.events(), []);
+        link.reader.finish();
+        let doubt = Event::Interrupted;
+        assert_eq!(
+            link.reader.events(),
+            [doubt, asked(2, 25, 5), doubt, asked(3, 37, 7)]
         );
         // After a new handshake nothing answers the requests before it.
         let mut link = Link::new();
