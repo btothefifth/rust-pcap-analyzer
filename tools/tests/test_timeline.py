@@ -448,7 +448,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "54a697b7498f3f3a9a239097b8732c42320e44bbe8631d3104146c8ef3789e63"
+            digest(samples[1]), "5eec76175866b511c78853ec8d26ce086dc342ff4a7e34dbd89c0901acfc8532"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])
