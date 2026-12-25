@@ -6,7 +6,7 @@ verification reads stored members independently of the search projection.
 
 from pathlib import Path
 
-from . import archive, case_reader, case_writer, casefile, retention
+from . import archive, case_reader, case_writer, casefile, retention, rotation
 from .common import MIB, Problem, check_cancel, checked, confined, digest
 from .repository import file_hash
 
@@ -24,8 +24,11 @@ KINDS = {
 }
 
 
-def dependencies(repo, snapshot_id):
-    """Resolve the exact ledger files behind a snapshot, never search files."""
+def dependencies(repo, snapshot_id, *, every=False):
+    """Resolve the exact ledger files behind a snapshot, never search files.
+
+    Of a rotation this names only the last step, which has the digest of the one before it
+    and so of every file. All of them would exceed the limit of a pin after 800 captures."""
     versions = repo.load()["snapshots"].get(snapshot_id)
     if not versions:
         raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
@@ -44,12 +47,18 @@ def dependencies(repo, snapshot_id):
             version,
             repo.path / "datasets" / version / "descriptor.json",
         )
+        if "step" in data and not every:
+            name, sha = rotation.head(data)
+            yield "declaration", digest([version, name]), sha, folder / name
+            continue
         for item in data["objects"]:
             if item["sha256"]:
                 path = folder / "sources" / f"{item['member']}.pcap"
                 yield "object_version", digest(item["object"]), item["sha256"], path
         for name, sha in data["dependencies"].items():
             kind = KINDS.get(Path(name).name, "history_page")
+            if name.startswith("steps/"):
+                kind = "declaration"  # A step holds the declared members that it added.
             yield kind, digest([version, name]), sha, folder / name
 
 
@@ -108,14 +117,16 @@ def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
 
 def _impact(repo, pin_id, identity, snapshot, files):
     available = {("case_revision", identity): identity}
+    behind = {}
     path = repo.path / "snapshots" / snapshot
     if path.is_file():
         available["snapshot", snapshot] = file_hash(path)
     # A discarded snapshot leaves its released dependencies to be listed as missing.
     if snapshot in repo.load()["snapshots"]:
-        for kind, key, _, path in dependencies(repo, snapshot):
+        for kind, key, sha, path in dependencies(repo, snapshot, every=True):
             if path.is_file():
                 available[kind, key] = file_hash(path)
+            behind[kind, key] = sha
     included = {casefile.checksum(raw) for raw in files.values()}
 
     def lookup(kind, key):
@@ -152,7 +163,8 @@ def _impact(repo, pin_id, identity, snapshot, files):
             return key
         return available.get((kind, key))
 
-    return retention.impact(repo.path, pin_id, lookup)
+    # Name each file that is gone, and not only the step that the pin names for all of them.
+    return retention.impact(repo.path, pin_id, lookup, behind)
 
 
 def _store(workspace, raw, identity, local, results=()):

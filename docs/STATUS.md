@@ -465,6 +465,58 @@ synthetic: Modbus connections that poll 10 registers, and other TCP traffic for
 - The quality view, the timeline and an evidence export with `quality` take at most
   4,096 connections.
 
+### A rotation imported file by file
+
+A recorder closes a file, and the workspace imports it into the
+[store of its rotation](adr/0006-rotation-store.md). These runs used the command
+interface with release binaries on the same host. All captures are synthetic Modbus
+polls.
+
+40 files of 33.3 MB each, 1.33 GB, 1,184,000 polls, 48 connections that go on through
+all files:
+
+| Step | Time |
+|---|---:|
+| Import of one file | 0.8 s for the first, 1.1 to 1.2 s later |
+| Refresh | 0.03 s for the first, 0.09 s for the last |
+| First query in a new process, and the next | 0.22 s, 0.08 s |
+| Quality view of 1, 8 and 32 files | 0.8 s, 9.7 s, 27.6 s |
+| One device in 20 s of traffic, first and last snapshot | 5.8 s, 9.3 s |
+| `verify-workspace` | 1.5 s |
+| Backup of all 40 snapshots | 27 s |
+
+The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
+
+1,024 files of 34 KB each, with 200 polls in 4 connections of their own:
+
+| Files | Import | Refresh | Query |
+|---:|---:|---:|---:|
+| 256 | 0.74 s | 0.43 s | 0.31 s |
+| 512 | 1.28 s | 0.81 s | 0.59 s |
+| 1,024 | 2.76 s | 1.68 s | 1.24 s |
+
+- An import, a refresh and a query each take 1 to 3 ms longer for every file that
+  is already there. The number of connections counts too. With new connections in
+  every file, an import went from 0.5 to 1.3 s over 24 files.
+- **A rotation is full at 65,536 pairs of a connection and a file.** 48 connections that
+  stay open reach that after 1,365 files, but 1,000 new ones in each file after 33. The
+  next import then fails with `import_sessions`, and the capture needs a new rotation.
+- The index of a file keeps about 400 bytes for every connection that it still
+  follows, also for those of earlier files.
+- Files this small take 3.1 times their captures. Large ones come close to 1.2 times.
+- Making the search catalog of 1,024 small files again took 49 s. That happens after a
+  restore or if the catalog is damaged.
+- **Transactions in a rotation of hundreds of files are not all searchable.** A
+  connection is still decoded with all files of the snapshot, even if it is in one of
+  them. One took about 1 s at 200 files. At 400 files none could be decoded, and the
+  search reported `replay_limit` for them.
+- There is no quality view above 1 GiB of captures or 4,096 connections, counted once
+  for each file that contains them. A search then says that its view is missing.
+- One evidence export takes at most 512 files.
+- No run used a real recorder, a network disk or a second program that reads at the same
+  time. The captures were in the page cache of the host, so reading from a slow disk was
+  not measured.
+
 ## Not done
 
 - Decoding a long connection in [parts](search/TRANSACTIONS.md#long-connections)

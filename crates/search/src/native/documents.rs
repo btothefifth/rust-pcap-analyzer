@@ -129,6 +129,18 @@ impl Native {
         let index = Index::load(&log, &self.limits)?;
         Ok(index.refreshed.then_some(index.docs))
     }
+
+    /// Has staging finished? Only the refresh barrier is read here. A reader
+    /// checks the documents themselves.
+    pub(crate) fn sealed(&self, id: Digest) -> Result<bool> {
+        let log = self.index(id);
+        if !log.dir.try_exists()? {
+            return Ok(false);
+        }
+        let last = log.read(log.last()?)?;
+        Ok(last.is_some_and(|(_, batch)| batch.is_empty()))
+    }
+
     fn index(&self, id: Digest) -> Log {
         Log::new(
             self.root.join("indices").join(name(&id)),

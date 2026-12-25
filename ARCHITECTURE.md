@@ -43,8 +43,10 @@ the same native readers. Optional clients stay outside the Cargo workspace.
 
 The CLI and loopback server both call `tools/desktop/workspace.py`. The
 [workspace](docs/product/INVESTIGATOR.md) keeps a manifest pointer, immutable
-input generations and snapshots. The modules in `tools/desktop/investigation`
-coordinate native commands. Ingest stages a new ledger and search projection,
+input versions and snapshots. The modules in `tools/desktop/investigation`
+coordinate native commands. All versions of a rotation share
+[one growing store](docs/adr/0006-rotation-store.md) and read it as it was at their
+own cursor. Ingest adds to the ledger and the search projection,
 views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.

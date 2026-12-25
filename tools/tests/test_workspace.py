@@ -128,12 +128,12 @@ class Investigation(unittest.TestCase):
                 self.assertTrue(call("cancel", {})["requested"])
             return old(path, flag, destination, **options)
 
-        def cancel_index(*args):
+        def cancel_build(*args):
             call("cancel", {})
-            return index(*args)
+            return build(*args)
 
-        index = repository.index
-        for name, wrapper in (("inspect_file", interrupt), ("index", cancel_index)):
+        build = repository.ingest_rotation
+        for name, wrapper in (("inspect_file", interrupt), ("ingest_rotation", cancel_build)):
             with patch.object(repository, name, wrapper):
                 self.assertEqual(
                     self.fails("import_cancelled", "import", self.path)["action"], "retry_import"

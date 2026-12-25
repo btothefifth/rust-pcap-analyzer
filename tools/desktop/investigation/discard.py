@@ -1,18 +1,19 @@
 """List what each snapshot keeps on disk, and discard the ones nothing depends on.
 
-Every import of a growing rotation, refresh and label edit adds a snapshot, and each
-snapshot keeps its own captures and indexes. Discarding is always an explicit choice.
+Every import, refresh and label edit adds a snapshot. The snapshots of one rotation share a
+store, which stays whole as long as one of them needs it. Discarding is always an explicit
+choice.
 """
 
 import re
 import shutil
 
 from ..storage import census
-from . import job_key, job_store, retention
+from . import job_key, job_store, retention, rotation
 from .common import HEX, Problem, checked, digest, read, sync
 from .repository import versions
 
-OPERATIONS = {"snapshots", "discard-snapshots"}
+OPERATIONS = {"snapshots", "discard-snapshots", "remove-inputs"}
 # Saved findings that open their snapshot again.
 SAVED = ("baselines", "correlations", "evidence-exports", "observations")
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
@@ -44,16 +45,29 @@ def _size(paths):
     return sum(census(path).bytes for path in paths)
 
 
-def listing(repo, state):
-    held = _holders(repo, state)
-    places = {}
-    damage = {}
+def _look(repo, state):
+    """The directories of each version, and what is wrong with it as far as names and sizes
+    tell. `verify-workspace` reads the files."""
+    places, damage = {}, {}
     for version in versions(state):
         try:
             places[version] = repo.places(version)
         except Problem as problem:
             places[version] = set()
             damage[version] = problem.as_dict()
+    for lineage in repo.lineages(places.keys() - damage.keys()):
+        for version in lineage:
+            try:
+                rotation.leftovers(repo.dataset(version))
+                break  # An earlier version needs only files that this one needs too.
+            except Problem as problem:
+                damage[version] = problem.as_dict()
+    return places, damage
+
+
+def listing(repo, state):
+    held = _holders(repo, state)
+    places, damage = _look(repo, state)
     everything = set().union(*places.values())
     rows = []
     for pin, inputs in state["snapshots"].items():
@@ -105,12 +119,16 @@ def discard(repo, state, chosen):
     for pin in chosen:
         del state["snapshots"][pin]
         state.setdefault("discarded", {})[pin] = state["revision"] + 1
+    # This looks at every store that stays, and refuses before anything has changed.
+    repo.unfinished(state)
     unused = repo.unused(state)
     if chosen:
         # From here on nothing opens them. A later run finishes an interrupted cleanup.
         repo.commit(state)
     for path in unused:
         shutil.rmtree(path)
+    # A store that only older snapshots need gives up what came after them.
+    unfinished, _, _ = repo.rewind(state)
     kept = {
         repo.record("snapshots", pin)["analysis"]["annotation_revision"]
         for pin in state["snapshots"]
@@ -127,10 +145,21 @@ def discard(repo, state, chosen):
         sync(repo.path / name)
     return dict(
         discarded=sorted(chosen),
-        generations=_captures(unused),
+        generations=_captures(unused) + unfinished,
         replay_results=evicted,
         freed_bytes=before - census(repo.path).bytes,
     )
+
+
+def remove(repo, state, chosen):
+    """Leave inputs out of the next refresh. Every snapshot that has them stays as it is."""
+    if missing := sorted(set(chosen) - state["inputs"].keys()):
+        raise Problem("input_missing", missing[0], "list_inputs")
+    for key in chosen:
+        del state["inputs"][key]
+    if chosen:
+        repo.commit(state)
+    return dict(removed=sorted(chosen), revision=state["revision"])
 
 
 def operate(workspace, op, request):
@@ -140,7 +169,15 @@ def operate(workspace, op, request):
         if request:
             raise Problem("invalid_request", op, "check_request")
         return listing(repo, state)
-    chosen = request["snapshots"]
-    if request.keys() != {"snapshots"} or len(set(chosen)) != len(chosen):
+    field, action = {
+        "discard-snapshots": ("snapshots", discard),
+        "remove-inputs": ("inputs", remove),
+    }[op]
+    chosen = request[field]
+    if (
+        request.keys() != {field}
+        or not isinstance(chosen, list)
+        or len(set(map(checked, chosen))) != len(chosen)
+    ):
         raise Problem("invalid_request", op, "check_request")
-    return discard(repo, state, chosen)
+    return action(repo, state, chosen)

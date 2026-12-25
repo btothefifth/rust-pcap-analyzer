@@ -14,10 +14,8 @@ from pathlib import Path
 
 from scripts import demo
 from scripts.portable_migration import COPY_LIMIT, Rehearsal, inventory, verify
-from tools.desktop.backup import search
-from tools.desktop.investigation import snapshots
+from tools.desktop.investigation import snapshots, views
 from tools.desktop.investigation.common import Problem, canonical, digest
-from tools.desktop.investigation.integrity import datasets
 from tools.desktop.investigation.repository import file_hash
 from tools.desktop.storage import census
 
@@ -123,9 +121,7 @@ def observations(manager, request):
         link = item["link"]
         data = inputs[link["input"]]
         with tempfile.TemporaryDirectory(dir=manager.root) as folder:
-            manifest = search(
-                ws, data, "export-session", link["session"], folder, "--pin", *data["pin"]
-            )
+            manifest = views.native(ws.native, data, "export-session", link["session"], folder)
             demo.require(
                 manifest["verification"] == "record_verified"
                 and file_hash(Path(folder) / "session.pcapng") == manifest["sha256"],
@@ -175,9 +171,6 @@ def rehearsal(root, binary, report):
             manager.prepare(operation)
             manager.activate(operation)
             current = manager.current()
-            for data in datasets(current.repo, current.repo.load()):
-                if data["projection"]:
-                    search(current, data, "compact", "0")
             verify_case(current, request, case)
         verify(manifest, inventory(manager.current()))
         demo.require(observations(manager, request) == expected, "observation_mismatch", operation)

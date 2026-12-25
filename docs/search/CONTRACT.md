@@ -127,6 +127,34 @@ itself excludes the CLI newline. A visibility sequence and digest must match
 the same successful alias update. A manifest created before a failed swap
 grants no access to staging.
 
+### Name the committed history instead of a published view
+
+The visible view depends on how it was reached. Its manifest names the one it
+replaced, so two catalogs over the same ledger can disagree about the digest.
+A reader that must find the same view again, for example after a restore, can
+use the committed history itself:
+
+```sh
+pcap-search ingest chain.json ledger catalog members --committed
+pcap-search query chain.json ledger catalog --cursor-sequence 7 --transport tcp
+pcap-search sync chain.json ledger catalog members --cursor-sequence 7
+```
+
+- `ingest --committed` commits the available files, stages their documents and
+  publishes nothing. It prints the [committed projection](../schemas/committed-projection.v1.schema.json)
+  with its digest.
+- `query`, `manifest` and `export-session` with `--cursor-sequence N` read the history that was
+  committed at cursor N. Members committed later stay invisible, so the same
+  ledger can grow while old positions are read. `chain.json` may be the shorter
+  declaration of that time or any longer one. `visibility_sequence` is null.
+- `sync` with `--cursor-sequence N` stages what a new or incomplete catalog
+  lacks for that history. The digest is the same as before. `migrate` takes the
+  option too, for a declaration that ends before the newest member.
+
+Each position shares the staged documents of its members, so a further position
+adds no documents. `cleanup` keeps only what the visible view and the newest
+history need. Run `sync` for an older position to read it again.
+
 ## Storage and limits
 
 `compact HORIZON` combines eligible visible indices in the unchanged prefix.

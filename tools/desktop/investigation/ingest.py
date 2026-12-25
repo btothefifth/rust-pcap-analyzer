@@ -1,9 +1,4 @@
-"""Build one private, unpublished workspace generation with the native producers.
-
-The caller supplies immutable N.pcap files and, on extension, a copy of the
-prior ledger. The native source registrations point to these files for the
-lifetime of the generation. Only the workspace publishes the resulting view.
-"""
+"""Index captures with the native producers. Only the workspace publishes the result."""
 
 from __future__ import annotations
 
@@ -11,8 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import snapshots
-from .common import MAX_LINES, MAX_SESSIONS, MAX_SOURCE, MIB, Problem, checked, seal
+from . import rotation, snapshots
+from .common import MAX_LINES, MAX_SESSIONS, MAX_SOURCE, MIB, Problem, checked
 
 INDEX_FLAGS = (
     "--source-bytes",
@@ -34,6 +29,19 @@ SEARCH_FLAGS = (
 )
 
 
+def unreadable(error):
+    """Whether a search command failed on damaged search documents. They are made from the rest
+    of the store, so it is enough to make them again."""
+    return error.code in ("invalid_index", "output_exists") and error.details.get("field") in (
+        "generation_seal",
+        "projection_content",
+        "projection_digest",
+        "projection_receipt",
+        "run_receipt",
+        "object_conflict",
+    )
+
+
 def _mismatch(member):
     return Problem(
         "source_mismatch", "member", "replace_member", field="object_version", member=member
@@ -44,12 +52,12 @@ def _too_many():
     return Problem("import_sessions", "source", "reduce_input", limit=MAX_SESSIONS)
 
 
-def _counted(call):
+def counted(call):
     """Name the limit on connections. A rotation has a document for each connection and file."""
 
-    def run(*args):
+    def run(*args, **options):
         try:
-            return call(*args)
+            return call(*args, **options)
         except Problem as error:
             if error.details.get("field") in (
                 "index_sessions",
@@ -71,7 +79,8 @@ def _receipt(path: Path):
     return json.loads(data), hashlib.sha256(data).hexdigest()
 
 
-def _single(call, directory, objects, point):
+def single(call, directory, objects, point):
+    """Return the receipt-backed snapshot input of one capture and where its run is."""
     if len(objects) != 1 or objects[0]["member"] != 0 or objects[0]["status"] != "committed":
         raise _mismatch(0)
     item = objects[0]
@@ -118,11 +127,23 @@ def _single(call, directory, objects, point):
     )
 
 
-def _advance(call, directory, objects, previous):
-    """Repair existing gaps before extending the head. No file implies no commitment."""
-    chain = (directory / "chain.json", directory / "ledger")
+def advance(call, directory, declaration, objects, previous):
+    """Repair existing gaps before extending the head. No file implies no commitment.
+    Return the projection of the history that is committed in the end."""
+    chain = (declaration, directory / "ledger")
     sources = directory / "sources"
-    catalog = directory / "catalog"
+    ingest = ("pcap-search", "ingest", *chain, directory / "catalog", sources, "--committed")
+
+    def commit():
+        try:
+            return call(*ingest, *SEARCH_FLAGS, limit=MAX_LINES)
+        except Problem as error:
+            if not unreadable(error):
+                raise
+        # This makes the search documents of the earlier files again too.
+        rotation.empty(directory)
+        return call(*ingest, *SEARCH_FLAGS, limit=MAX_LINES)
+
     prior = previous["objects"] if previous else []
     if len(objects) < len(prior):
         raise _mismatch(len(objects) + 1)
@@ -152,7 +173,7 @@ def _advance(call, directory, objects, previous):
             view = None
         elif view is None:
             try:
-                view = call("pcap-search", "ingest", *chain, catalog, sources, *SEARCH_FLAGS)
+                view = commit()
             except Problem as error:
                 if error.action == "replace_member":
                     # Read the committed cursor with an empty source location.
@@ -168,74 +189,27 @@ def _advance(call, directory, objects, previous):
                         if cursor["next_member"] <= len(objects):
                             error.details["member"] = cursor["next_member"]
                 raise
-    if view is None:
-        view = call("pcap-search", "sync", *chain, catalog, sources, *SEARCH_FLAGS)
-    if not view:
-        raise Problem("invalid_index", "projection", "retry_import")
-    pin = [view["visibility_sequence"], checked(view["projection_manifest_sha256"])]
-    projection = call("pcap-search", "manifest", *chain, catalog, "--pin", *pin, *SEARCH_FLAGS)
-    return pin, projection
+    return view or commit()
 
 
-def index(
-    call,
-    directory: Path,
-    declaration: dict | None,
-    objects: list[dict],
-    previous: dict | None,
-    capture_point: str | None,
-) -> dict:
-    """Return receipt-backed snapshot inputs and generation-relative run locators."""
-    call = _counted(call)
-    if declaration is None:
-        return _single(call, directory, objects, capture_point)
-
-    if not objects or len(objects) > len(declaration["members"]):
-        raise Problem("invalid_index", "declaration", "replace_member")
-    for n, item in enumerate(objects, 1):
-        path = directory / "sources" / f"{n}.pcap"
-        if (
-            item["member"] != n
-            or item["object"] != declaration["members"][n - 1]["object"]
-            or item["status"] not in ("gap", "committed")
-        ):
-            raise _mismatch(n)
-        if item["status"] == "gap":
-            if item["sha256"] is not None or path.exists():
-                raise _mismatch(n)
-        elif not path.is_file():
-            raise Problem("chain_member_missing", "member", "supply_member", member=n)
-        elif path.stat().st_size != item["bytes"]:
-            raise _mismatch(n)
-
-    seal(directory / "chain.json", declaration)
-    pin, projection = _advance(call, directory, objects, previous)
-    rows = projection["members"]
-    if len(rows) != len(objects):
-        raise Problem("invalid_index", "projection", "retry_import")
-    header = dict(declaration["header"])
-    runs = {}
-    for row, item in zip(rows, objects, strict=True):
-        n = item["member"]
-        run = "ledger/prepared/" + checked(row["receipt_sha256"])
-        receipt, receipt_hash = _receipt(directory / run / "member.json")
+def check_members(directory, header, rows):
+    """Compare what the ledger recorded about each new member with what was asked for.
+    Return the header as the ledger names it."""
+    for row in rows:
+        entry = row["entry"]
+        n = entry["member"]
+        run = directory / "ledger/prepared" / checked(entry["receipt_sha256"])
+        receipt, receipt_hash = _receipt(run / "member.json")
         context = receipt["context"]
-        header.setdefault("sha256", context["header_sha256"])
+        header = dict(header, sha256=header.get("sha256", context["header_sha256"]))
         if (
-            receipt_hash != row["receipt_sha256"]
-            or receipt["checkpoint_sha256"] != row["checkpoint_sha256"]
+            receipt_hash != entry["receipt_sha256"]
+            or receipt["checkpoint_sha256"] != entry["checkpoint_sha256"]
             or context["header_sha256"] != header["sha256"]
             or context["member"] != n
-            or context["object"] != item["object"]
-            or context["source_sha256"] != item["sha256"]
-            or row["status"] != item["status"]
+            or context["object"] != row["declared"]["object"]
+            or context["source_sha256"] != row["sha256"]
+            or (entry["status"] == "committed") != (row["sha256"] is not None)
         ):
             raise _mismatch(n)
-        runs[str(n)] = run
-    return dict(
-        entry=snapshots.chain_entry(header, projection),
-        objects=objects,
-        projection=projection,
-        pin=pin,
-        runs=runs,
-    )
+    return header

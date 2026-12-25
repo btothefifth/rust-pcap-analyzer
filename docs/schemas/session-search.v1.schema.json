@@ -7,7 +7,11 @@
       "const": "pcap-evidence.session-search.v1"
     },
     "visibility_sequence": {
-      "type": "string",
+      "description": "Null for a committed history, which was never published as a view.",
+      "type": [
+        "string",
+        "null"
+      ],
       "pattern": "^(0|[1-9][0-9]*)$"
     },
     "projection_manifest_sha256": {

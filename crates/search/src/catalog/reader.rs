@@ -4,10 +4,17 @@ use pcap_evidence_export::selection::{Options, Selection};
 
 /// A pin refers to a successful visibility swap. Possession of a staging
 /// object or an unpublished manifest is insufficient.
+/// Sequence 0 names a committed history instead. It has no place in the
+/// visibility log, see [`Catalog::committed`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pin {
     pub sequence: u64,
     pub manifest: Digest,
+}
+impl Pin {
+    pub fn visibility(&self) -> Option<u64> {
+        (self.sequence != 0).then_some(self.sequence)
+    }
 }
 impl From<&Alias> for Pin {
     fn from(a: &Alias) -> Self {
@@ -100,12 +107,42 @@ impl Catalog<'_> {
                 (Pin::from(&a), self.visible(&a)?)
             }
         };
+        self.view(pin, manifest, filter).map(Some)
+    }
+    fn view(&self, pin: Pin, manifest: Manifest, filter: &SessionFilter) -> Result<View> {
         let docs = self.collect_with(&manifest.parts, |id| self.db.sealed_batch(id))?;
-        Ok(Some(View {
+        Ok(View {
             pin,
             manifest,
             sessions: document::summarize_matching(&docs, self.limits(), filter)?,
-        }))
+        })
+    }
+
+    /// The projection of the history this chain handle has committed. It
+    /// follows from that history alone: not from how many steps published it,
+    /// and not from anything a visibility log holds. So every earlier cursor
+    /// stays readable beside later ones, and a rebuilt catalog names it with
+    /// the same digest.
+    pub fn committed(&self) -> Result<(Pin, Manifest)> {
+        let (cursor, history) = self.history()?;
+        let parts = history
+            .entries
+            .iter()
+            .map(|e| {
+                self.prepared(*e)?
+                    .ok_or_else(|| bad("projection_unavailable"))
+            })
+            .collect::<Result<_>>()?;
+        let manifest = self.describe(&cursor, history, parts);
+        let pin = Pin {
+            sequence: 0,
+            manifest: hash(&manifest.bytes(self.limits())?),
+        };
+        Ok((pin, manifest))
+    }
+    pub fn query_committed(&self, filter: &SessionFilter) -> Result<View> {
+        let (pin, manifest) = self.committed()?;
+        self.view(pin, manifest, filter)
     }
     pub fn current(&self) -> Result<Option<Pin>> {
         self.db
@@ -133,6 +170,25 @@ impl Catalog<'_> {
         limits: &pcap_evidence_export::Limits,
     ) -> Result<Selection> {
         let m = self.projection(pin)?;
+        self.select(&m, options, limits)
+    }
+
+    /// The same for the committed history of this chain handle.
+    pub fn select_committed(
+        &self,
+        options: &Options,
+        limits: &pcap_evidence_export::Limits,
+    ) -> Result<(Pin, Selection)> {
+        let (pin, m) = self.committed()?;
+        Ok((pin, self.select(&m, options, limits)?))
+    }
+
+    fn select(
+        &self,
+        m: &Manifest,
+        options: &Options,
+        limits: &pcap_evidence_export::Limits,
+    ) -> Result<Selection> {
         let history = self
             .chain
             .pin(m.revision, Some(m.cursor_sequence))?

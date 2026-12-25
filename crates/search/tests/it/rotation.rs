@@ -23,6 +23,10 @@ const FC23: &[u8] = include_bytes!("../../../../fixtures/semantics/modbus_fc23_s
 const TAP: &str = "north";
 
 fn chain(root: &Path, count: u32) -> Chain {
+    chain_at(root, count, None).unwrap()
+}
+
+fn chain_at(root: &Path, count: u32, cursor: Option<u64>) -> pcap_evidence_core::Result<Chain> {
     let header = Header {
         capture_point: TAP.into(),
         epoch: [42; 32],
@@ -54,7 +58,8 @@ fn chain(root: &Path, count: u32) -> Chain {
     cfg.sort_memory_bytes = 128 << 10;
     cfg.max_metadata_records = 16;
     cfg.max_sessions = 8;
-    Chain::open(&root.join("ledger"), Declaration { header, members }, cfg).unwrap()
+    let declaration = Declaration { header, members };
+    Chain::open_at(&root.join("ledger"), declaration, cfg, cursor)
 }
 
 fn catalog<'a>(root: &Path, chain: &'a Chain) -> Catalog<'a> {
@@ -301,3 +306,125 @@ fn late_repair_swaps_the_tail_and_keeps_historical_exports_reproducible() {
 }
 mod carried;
 mod milestone;
+
+/// The digest of a committed history may depend on nothing else: not on the number of
+/// publications, not on members committed later and not on the catalog that was asked.
+#[test]
+fn a_committed_history_keeps_its_name_and_rows_while_the_ledger_grows() {
+    let root = scratch!("search-committed");
+    split(&root, &[3, 4, 5, 6, 7]);
+    let spool = root.join("spool");
+    fs::create_dir(&spool).unwrap();
+    let supply = |n: u32| {
+        fs::copy(root.join(format!("v{n}")), spool.join(format!("{n}.pcap"))).unwrap();
+    };
+    // One call for each file, with declarations that end at the newest one.
+    let mut names = Vec::new();
+    for n in 1..=3 {
+        supply(n);
+        let ledger = chain(&root, n);
+        let db = catalog(&root, &ledger);
+        let (pin, manifest) = db.ingest_unpublished(&spool).unwrap();
+        assert_eq!(pin.visibility(), None);
+        assert_eq!(manifest.entries.len(), n as usize);
+        assert!(db.current().unwrap().is_none(), "nothing was published");
+        names.push((pin, db.query_committed(&Default::default()).unwrap()));
+    }
+    let ledger = chain(&root, 5);
+    let db = catalog(&root, &ledger);
+    db.gap(1, 1).unwrap();
+    supply(5);
+    names.push({
+        let (pin, _) = db.ingest_unpublished(&spool).unwrap();
+        (pin, db.query_committed(&Default::default()).unwrap())
+    });
+    let gap = ledger.snapshot().unwrap().sequence();
+    supply(4);
+    let repair = RepairLimits {
+        horizon_members: 2,
+        ..Default::default()
+    };
+    ledger
+        .repair(4, repair, |m| {
+            Ok(Some(spool.join(format!("{}.pcap", m.sequence))))
+        })
+        .unwrap();
+    let (repaired, manifest) = db.restage(&spool).unwrap();
+    assert_eq!(manifest.revision, 2);
+    assert!(names.iter().all(|(pin, _)| *pin != repaired));
+
+    // Each earlier position still reads the same, also with its own shorter declaration,
+    // and a catalog built from nothing agrees.
+    let positions = [(1, 1), (2, 2), (3, 3), (5, gap)];
+    for ((count, cursor), (pin, view)) in positions.into_iter().zip(&names) {
+        for declared in [count, 5] {
+            let past = chain_at(&root, declared, Some(cursor)).unwrap();
+            let db = catalog(&root, &past);
+            let again = db.query_committed(&Default::default()).unwrap();
+            assert_eq!((again.pin, &again.sessions), (*pin, &view.sessions));
+        }
+        let past = chain_at(&root, count, Some(cursor)).unwrap();
+        let empty = root.join(format!("rebuilt-{cursor}"));
+        fs::create_dir(&empty).unwrap();
+        let db = catalog(&empty, &past);
+        assert_eq!(db.committed().unwrap_err().field, "projection_unavailable");
+        assert_eq!(db.restage(&spool).unwrap().0, *pin);
+        assert_eq!(
+            db.query_committed(&Default::default()).unwrap().sessions,
+            view.sessions
+        );
+    }
+
+    // The past is for reading. The newest handle still needs the full declaration.
+    let past = chain_at(&root, 5, Some(2)).unwrap();
+    let refused = past.prepare(3, &root.join("v3")).unwrap().commit();
+    assert_eq!(refused.unwrap_err().field, "cursor_fixed");
+    let newest = ledger.snapshot().unwrap().sequence();
+    for outside in [0, newest + 1] {
+        let error = chain_at(&root, 5, Some(outside)).err().unwrap();
+        assert_eq!(error.field, "cursor_sequence");
+    }
+    let short = chain_at(&root, 3, None).err().unwrap();
+    assert_eq!(short.field, "checkpoint_declaration_mismatch");
+}
+
+#[test]
+fn staging_that_stopped_before_its_barrier_is_finished_not_trusted() {
+    let root = scratch!("search-restage");
+    split(&root, &[4, 7]);
+    let spool = root.join("spool");
+    fs::create_dir(&spool).unwrap();
+    for n in 1..=2 {
+        fs::copy(root.join(format!("v{n}")), spool.join(format!("{n}.pcap"))).unwrap();
+    }
+    let ledger = chain(&root, 2);
+    let db = catalog(&root, &ledger);
+    let (pin, _) = db.ingest_unpublished(&spool).unwrap();
+    for index in fs::read_dir(root.join("catalog/indices")).unwrap() {
+        let index = index.unwrap().path();
+        // The last batch of an index is the empty barrier.
+        fs::remove_file(index.join(format!("g{:020}", 2))).unwrap();
+    }
+    assert_eq!(
+        db.query_committed(&Default::default()).unwrap_err().field,
+        "index_not_refreshed"
+    );
+    assert_eq!(db.restage(&spool).unwrap().0, pin);
+    // A sealed index with other content is damage, which nothing repairs silently.
+    let index = fs::read_dir(root.join("catalog/indices"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let batch = index.join(format!("g{:020}", 1));
+    let mut bytes = fs::read(&batch).unwrap();
+    bytes[40] ^= 1;
+    fs::remove_file(&batch).unwrap();
+    fs::write(&batch, bytes).unwrap();
+    assert_eq!(
+        db.query_committed(&Default::default()).unwrap_err().field,
+        "generation_seal"
+    );
+    assert_eq!(db.restage(&spool).unwrap_err().field, "generation_seal");
+}

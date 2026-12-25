@@ -605,6 +605,10 @@ def collect() -> dict[str, dict]:
             raise ValueError("changed logical view after compaction")
         search("manifest", "merged")
         search("sync", "restart", str(sources))
+        # The committed history itself, whatever was published or merged above.
+        cursor = ["--cursor-sequence", "1"]
+        search("sync", "committed", str(sources), *cursor)
+        search("query", "committed-query", *cursor)
         copy = scratch / "copy.pcap"
         shutil.copyfile(sources / "1.pcap", copy)
         search("migrate", "moved", "1", "archive", "capture", "v2", str(copy))

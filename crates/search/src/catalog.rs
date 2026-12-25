@@ -71,31 +71,66 @@ impl<'a> Catalog<'a> {
         let pin = self
             .chain
             .pin(snapshot.revision(), Some(snapshot.sequence()))?;
-        let declaration = self.chain.declaration();
         for entry in pin.active_history(self.limits().max_members)?.entries {
-            if entry.status == pcap_evidence_index::chain::cursor::Status::Gap {
-                continue;
-            }
-            let m = declaration
-                .members
-                .get(entry.member as usize - 1)
-                .ok_or_else(|| bad("projection_member"))?;
-            if !self.objects.registered(&m.object)? {
-                let (_, ranges) = pin.resolve_with_ranges(
-                    entry.member,
-                    pcap_evidence_export::Limits::default().max_metadata_records,
-                )?;
-                let ranges = ranges.ok_or_else(|| bad("projection_member"))?;
-                self.objects.import_expected(
-                    ranges.object(),
-                    &spool.join(format!("{}.pcap", entry.member)),
-                    Some(&declaration.header.capture_point),
-                    None,
-                    Some(ranges.source_sha256()),
-                )?;
-            }
+            self.register(&pin, entry, spool)?;
         }
         self.reconcile()
+    }
+
+    fn register(&self, pin: &Pinned<'_>, entry: Entry, spool: &Path) -> Result<()> {
+        if entry.status == pcap_evidence_index::chain::cursor::Status::Gap {
+            return Ok(());
+        }
+        let declaration = self.chain.declaration();
+        let m = declaration
+            .members
+            .get(entry.member as usize - 1)
+            .ok_or_else(|| bad("projection_member"))?;
+        if self.objects.registered(&m.object)? {
+            return Ok(());
+        }
+        let (_, ranges) = pin.resolve_with_ranges(
+            entry.member,
+            pcap_evidence_export::Limits::default().max_metadata_records,
+        )?;
+        let ranges = ranges.ok_or_else(|| bad("projection_member"))?;
+        self.objects.import_expected(
+            ranges.object(),
+            &spool.join(format!("{}.pcap", entry.member)),
+            Some(&declaration.header.capture_point),
+            None,
+            Some(ranges.source_sha256()),
+        )?;
+        Ok(())
+    }
+
+    /// Stage each committed member whose projection is missing or unfinished,
+    /// and check that the whole history can be read. Publishes nothing.
+    pub fn restage(&self, spool: &Path) -> Result<(Pin, Manifest)> {
+        let (cursor, history) = self.history()?;
+        let pin = self.chain.pin(cursor.revision(), Some(cursor.sequence()))?;
+        for entry in history.entries {
+            if let Some(part) = self.prepared(entry)? {
+                if self.db.sealed(part.id)? {
+                    continue;
+                }
+            }
+            self.register(&pin, entry, spool)?;
+            let item = pin.resolve(entry.member)?;
+            if item.entry != entry {
+                return Err(bad("projection_member"));
+            }
+            self.stage(entry, &item.directory, &mut |_| Ok(()))?;
+        }
+        let (pin, manifest) = self.committed()?;
+        document::summarize(&self.collect(&manifest.parts)?, self.limits())?;
+        Ok((pin, manifest))
+    }
+
+    /// Commit every available file in order, without publishing a view.
+    pub fn ingest_unpublished(&self, spool: &Path) -> Result<(Pin, Manifest)> {
+        self.prepare_prefix(Some(spool), u32::MAX)?;
+        self.restage(spool)
     }
 
     /// Consume a bounded prefix of a recorder spool. Each N.pcap is immutable
@@ -112,6 +147,12 @@ impl<'a> Catalog<'a> {
     }
 
     fn ingest_prefix(&self, spool: Option<&Path>, through: u32) -> Result<u32> {
+        let count = self.prepare_prefix(spool, through)?;
+        self.reconcile()?;
+        Ok(count)
+    }
+
+    fn prepare_prefix(&self, spool: Option<&Path>, through: u32) -> Result<u32> {
         let mut count = 0;
         loop {
             let snapshot = self.chain.snapshot()?;
@@ -145,7 +186,6 @@ impl<'a> Catalog<'a> {
             self.prepare_member(member.sequence, None, &mut |_| Ok(()))?;
             count += 1;
         }
-        self.reconcile()?;
         Ok(count)
     }
     pub fn ingest_next(&self) -> Result<Pin> {

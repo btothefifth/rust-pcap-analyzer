@@ -1,6 +1,8 @@
 """Logical admission/lifecycle proof with tiny retained evidence and real workers."""
 
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.product_fixtures import packet, pcap
+from tools.desktop import storage
 from tools.desktop.resources import ResourceGuard
 from tools.desktop.server import Manager
 from tools.desktop.storage import MIN_JOB_BUDGET, StorageDenied, WorkspaceBudget, census
@@ -106,6 +109,24 @@ class WorkspaceBudgetTests(unittest.TestCase):
             child.wait(timeout=0)
         self.assertIsNone(child.poll())
         return job
+
+    def test_a_scratch_directory_may_vanish_while_the_workspace_is_measured(self):
+        for name in ("kept", "scratch"):
+            (self.root / name).mkdir()
+            (self.root / name / "file").write_bytes(b"12")
+        expected = census(self.root).files
+        del expected[self.root / "scratch/file"]
+        listed = os.scandir
+
+        def scandir(path):
+            if path == self.root / "scratch":
+                shutil.rmtree(path)
+            return listed(path)
+
+        with patch.object(storage.os, "scandir", scandir):
+            self.assertEqual(census(self.root).files, expected)
+        with self.assertRaises(FileNotFoundError):
+            census(self.root / "scratch")
 
     def test_recursive_retention_exact_limit_and_one_over(self):
         root = self.root / "logical"

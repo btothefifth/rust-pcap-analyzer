@@ -4,12 +4,23 @@ Each capture, index, map, label set, saved finding and pinned result is read onc
 report lists every damaged or missing item, so one run is enough to know what to restore.
 """
 
-from . import case_operations, case_reader, case_writer, casefile, replay, retention, topology
+from . import (
+    case_operations,
+    case_reader,
+    case_writer,
+    casefile,
+    replay,
+    retention,
+    rotation,
+    topology,
+    views,
+)
 from .archive import MAX_PACKAGE
-from .common import HEX, Problem, confined, digest, read
+from .common import HEX, Problem, check_cancel, confined, digest, read
 from .repository import file_hash, versions
 
 MANIFEST = "analysis-manifest.json"
+NAMED = 50
 # Kept or rebuilt for convenience. Nothing cites them.
 UNCITED = {"session-views", "replay-work", "quarantine"}
 
@@ -26,8 +37,9 @@ def objects(data):
 
 
 class _Audit:
-    def __init__(self, repo):
+    def __init__(self, repo, check=lambda: None):
         self.repo = repo
+        self.check = check
         self.hashes = {}
         self.damage = {}
         self.cases = {}
@@ -41,6 +53,7 @@ class _Audit:
 
     def matches(self, path, expected, **details):
         if path not in self.hashes:
+            self.check()
             present = path.is_file() and not path.is_symlink()
             self.hashes[path] = file_hash(path) if present else None
         if self.hashes[path] == expected:
@@ -60,14 +73,18 @@ class _Audit:
         return None
 
     def inputs(self, state):
+        seen = set()
         for version in versions(state):
             data = self.run(f"datasets/{version}", self.repo.dataset, version)
             if data is None:
                 continue
             for item, path in objects(data):
                 self.matches(path, item["sha256"])
-            for name, sha in data["dependencies"].items():
-                self.matches(confined(data["directory"], name), sha)
+            # The versions of a rotation share their files. Look at each once.
+            files = {(data["directory"], *item) for item in data["dependencies"].items()}
+            for directory, name, sha in sorted(files - seen):
+                self.matches(confined(directory, name), sha)
+            seen |= files
 
     def snapshot(self, state, pin):
         snapshot, _ = self.repo.open_snapshot(state, pin)
@@ -143,8 +160,35 @@ class _Audit:
 
 def damage(repo, state=None):
     """List each stored item that is missing, changed or unreadable. Empty means intact."""
-    state = repo.load() if state is None else state
-    audit = _Audit(repo)
+    return _run(_Audit(repo), repo.load() if state is None else state)
+
+
+def operate(workspace, request):
+    """Read everything again, whatever was checked before, and report on it."""
+    if request:
+        raise Problem("invalid_request", "verify-workspace", "check_request")
+    repo = workspace.repo
+    audit = _Audit(repo, lambda: check_cancel(workspace.native.flag))
+    state = repo.load()
+    found = _run(audit, state)
+    if not found:
+        # Only what can be made again, so a backup does without this.
+        for data in repo.stores(state):
+            if not views.staged(workspace.native, data):
+                name = audit.name(rotation.chain_file(data).parent)
+                found.append(dict(item=name, error="projection_pending"))
+    present = [path for path, sha in audit.hashes.items() if sha is not None]
+    return dict(
+        intact=not found,
+        files=len(present),
+        bytes=sum(path.stat().st_size for path in present),
+        damaged=len(found),
+        items=found[:NAMED],
+    )
+
+
+def _run(audit, state):
+    repo = audit.repo
     audit.inputs(state)
     audit.records()
     for pin in state["snapshots"]:

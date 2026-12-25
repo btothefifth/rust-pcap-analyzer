@@ -23,6 +23,12 @@ impl Catalog<'_> {
             .query_matching(pin, &SessionFilter::default())?
             .map(Prepared::new))
     }
+
+    /// The same for the committed history of this chain handle.
+    pub fn prepare_committed(&self) -> Result<Prepared> {
+        self.query_committed(&SessionFilter::default())
+            .map(Prepared::new)
+    }
 }
 
 impl Prepared {

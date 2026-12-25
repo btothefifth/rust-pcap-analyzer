@@ -6,9 +6,10 @@ import hashlib
 import ipaddress
 import json
 import re
+from functools import partial
 from io import BytesIO
 
-from . import snapshots
+from . import rotation, snapshots
 from .common import (
     MAX_DOC,
     MAX_LINES,
@@ -19,8 +20,9 @@ from .common import (
     confined,
     digest,
     parse,
+    patience,
 )
-from .ingest import SEARCH_FLAGS
+from .ingest import SEARCH_FLAGS, unreadable
 
 MAX_ROWS = MAX_SESSIONS
 PAGE_SIZE = 100
@@ -36,26 +38,54 @@ PENDING = {
     "projection_manifest_digest",
     "projection_unavailable",
     "index_not_refreshed",
-    "projection_content",
 }
 
 
-def _native(call, record, operation, *flags):
+def native(call, record, operation, *arguments):
+    """Run a search command on the history this version committed, whatever came later."""
     directory = record["directory"]
+    return call(
+        "pcap-search",
+        operation,
+        rotation.chain_file(record),
+        directory / "ledger",
+        directory / "catalog",
+        *arguments,
+        "--cursor-sequence",
+        record["projection"]["cursor_sequence"],
+        *SEARCH_FLAGS,
+        limit=MAX_LINES,
+    )
+
+
+def restage(call, record):
+    """Stage the search documents that a new or incomplete catalog lacks. This can read every
+    file of the rotation."""
+    rotation.declare(record)
+    size = sum(row["bytes"] for row in record["objects"])
+    slow = partial(call, seconds=patience(size, len(record["objects"])))
+    native(slow, record, "sync", record["directory"] / "sources")
+
+
+def rebuild(call, record):
+    """Make the search documents of a rotation again."""
+    rotation.empty(record["directory"])
+    restage(call, record)
+
+
+def staged(call, record):
+    """Whether the catalog has all search documents of this version, and they can be read."""
+    rotation.declare(record)
+    # Only a query opens the documents.
+    return _native(call, record, "query") is not None
+
+
+def _native(call, record, operation, *flags):
     try:
-        return call(
-            "pcap-search",
-            operation,
-            directory / "chain.json",
-            directory / "ledger",
-            directory / "catalog",
-            "--pin",
-            *record["pin"],
-            *SEARCH_FLAGS,
-            *flags,
-            limit=MAX_LINES,
-        )
+        return native(call, record, operation, *flags)
     except Problem as error:
+        if unreadable(error):
+            return None
         if error.code == "invalid_index" and error.details.get("field") in PENDING:
             return None
         raise
@@ -71,7 +101,9 @@ def matches_projection(call, snapshot, record):
     if not record["pin"] or not snapshots.matches_search(snapshot, entry, record["projection"]):
         return False
     actual = _native(call, record, "manifest")
-    return actual == record["projection"] and snapshots.matches_search(snapshot, entry, actual)
+    # A version of the earlier layout may name the view that it replaced.
+    expected = dict(record["projection"], supersedes=None)
+    return actual == expected and snapshots.matches_search(snapshot, entry, actual)
 
 
 def _require(ok, artifact):
@@ -217,9 +249,11 @@ def _sessions(call, record, filters):
     if record["entry"]["header_sha256"] is None:
         return _lone(record, filters)
     view = _native(call, record, "query", *filters.flags)
-    if (
-        view is None
-        or [view["visibility_sequence"], view["projection_manifest_sha256"]] != record["pin"]
+    # A version of the earlier layout pins the digest of a published view instead.
+    if view is None or (
+        "step" in record
+        and record["pin"][0] is None
+        and view["projection_manifest_sha256"] != record["pin"][1]
     ):
         return None
     rows = view["sessions"]

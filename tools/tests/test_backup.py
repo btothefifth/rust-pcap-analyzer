@@ -118,7 +118,7 @@ class Backup(unittest.TestCase):
         ws, *_ = demo.demonstrate(self.root, self.bin)
         with self.assertRaisesRegex(Problem, "invalid_path"):
             backup.transfer(self.source, self.source / "sub", self.bin)
-        with patch.object(backup, "search", side_effect=OSError), self.assertRaises(OSError):
+        with patch.object(backup.views, "restage", side_effect=OSError), self.assertRaises(OSError):
             backup.transfer(self.source, self.copy, self.bin)
         self.assertFalse((self.copy / "investigation/current").exists())
         with self.assertRaises(FileExistsError):

@@ -53,6 +53,8 @@ from .storage import (
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
 # At least. A large import takes three times its captures: its copy, the index and sorting.
 IMPORT_PEAK = 8 * MAX_BYTES
+# One file of a rotation leaves 21 files and directories.
+IMPORT_ENTRIES = 32
 # What the lines of the most connections add: in the index, its copy and sorting.
 SESSIONS_PEAK = 8 * MAX_LINES
 EXPORT_PEAK = 4 * MAX_DOC
@@ -116,9 +118,11 @@ class Workspace:
             )
 
     @contextmanager
-    def reserve(self, peak, entries=2048):
-        self._make_room(peak, entries)
-        claim = self.budget.reserve(self.repo.path, peak, entries=entries)
+    def reserve(self, peak, entries=2048, *, frees=False):
+        """Admit a writer. One that frees space is admitted even where there is none left."""
+        if not frees:
+            self._make_room(peak, entries)
+        claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
 
         def check_space():
             check_cancel(self.native.flag)
@@ -128,7 +132,7 @@ class Workspace:
                     raise _denied()
 
         try:
-            if claim.basis + peak > self.limit:
+            if claim.basis + peak > self.limit and not frees:
                 raise _denied()
             self.native.check_space = check_space
             yield
@@ -250,11 +254,13 @@ class Workspace:
                 raise Problem("invalid_request", "import", "check_request")
             # Shared storage holds a capture as one small object.
             maximum = MAX_SOURCE if self.shared is None else MAX_BYTES
-            size = repository.size(self.capture_root, request, maximum)
-            peak = max(IMPORT_PEAK, 3 * size)
+            work = repository.size(repo, self.capture_root, request, maximum)
+            # An index takes about as much space as its capture.
+            peak = max(IMPORT_PEAK, 3 * work.added + 2 * work.again) + work.moved
+            entries = max(2048, IMPORT_ENTRIES * work.files)
 
             def ingest(peak):
-                with self.reserve(peak):
+                with self.reserve(peak, entries):
                     repo.prepare()
                     return repository.ingest(
                         repo, repo.load(), self.capture_root, request, self.native, maximum
@@ -266,20 +272,22 @@ class Workspace:
                 if error.code != "workspace_disk_budget":
                     raise
             # A connection of one packet takes 100 times the space of the packet.
-            return ingest(peak + min(100 * size, SESSIONS_PEAK))
+            return ingest(peak + min(100 * (work.added + work.again), SESSIONS_PEAK))
         if op == "refresh":
             with self.reserve(2 * MAX_DOC):
                 repo.prepare()
                 return repo.refresh(
                     manifest, self.native, PROFILE, replay.select_maps(self, request)
                 )
-        from .investigation import discard
+        from .investigation import discard, integrity
 
+        if op == "verify-workspace":
+            return integrity.operate(self, request)
         if op in discard.OPERATIONS:
             if self.shared is not None:
                 # The shared state names every snapshot its readers may still open.
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
-            with self.reserve(2 * MAX_DOC):
+            with self.reserve(2 * MAX_DOC, 0, frees=True):
                 repo.prepare()
                 return discard.operate(self, op, request)
         if op in (
@@ -465,7 +473,8 @@ def main():
             workspace.recover(owner)
             result = workspace.call(options.operation, request)
         sys.stdout.buffer.write(canonical(result) + b"\n")
-        return 0
+        # A scheduled check has to notice damage without reading the report.
+        return 0 if result.get("intact", True) else 1
     except Problem as error:
         failure = error
     except WorkspaceBusy as busy:

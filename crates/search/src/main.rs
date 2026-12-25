@@ -13,7 +13,7 @@ use pcap_evidence_index::{
 };
 use pcap_evidence_search::{
     document::{Session, SessionFilter},
-    Catalog, Limits, Pin, View,
+    Catalog, Limits, Manifest, Pin, View,
 };
 use std::{collections::BTreeSet, io::Write, path::PathBuf, process::ExitCode};
 
@@ -33,11 +33,16 @@ export-session  SESSION DIRECTORY    Export verified packets as PCAPNG
 follow: --through N [--batch-members 4] [--queue-members 16] [--poll-ms 250] [--polls 600]
        Outputs recorder-progress.v1 lines with the absolute producer credit and visible pin.
 ingest: --batch-members N  Only read the next N consecutive sealed files (stop at a hole)
+        --committed        Leave the visible view alone and name the committed history
 query: --session SHA256, --member N, --open, --scope JSON, --time-ns START END
        --tuple IP:PORT IP:PORT, --transport tcp|udp|sctp|icmp|icmpv6
        Use the complete session scope object. Time overlap is [START, END).
        Separate up to 64 queries at one pin with --next-query (one output line each).
 query, manifest, export-session: --pin SEQUENCE MANIFEST_SHA256
+query, manifest, export-session, sync, migrate: --cursor-sequence N
+       Use the history committed at cursor N instead of the visible view. Later
+       members stay invisible, and DECLARATION may end at that history's head.
+       sync stages what is missing for it and publishes nothing.
 cleanup: --grace-seconds N (default 86400)
 Limits: --indices N, --shards N, --members N, --documents N, --projection-bytes N
 Pass the same pcap-index profile flags used to create CHAIN. A source directory
@@ -66,7 +71,7 @@ fn result<'a>(view: &View, sessions: impl Iterator<Item = &'a Session>) -> J {
     let m = &view.manifest;
     J::object([
         ("schema", "pcap-evidence.session-search.v1".into()),
-        ("visibility_sequence", J::int(view.pin.sequence)),
+        ("visibility_sequence", J::opt_int(view.pin.visibility())),
         (
             "projection_manifest_sha256",
             hex::encode(&view.pin.manifest).into(),
@@ -76,6 +81,17 @@ fn result<'a>(view: &View, sessions: impl Iterator<Item = &'a Session>) -> J {
         ("revision", J::int(m.revision)),
         ("cursor_sequence", J::int(m.cursor_sequence)),
         ("sessions", J::array(sessions.map(Session::json))),
+    ])
+}
+/// The digest names the history itself, whatever the visible view shows.
+fn committed((pin, manifest): (Pin, Manifest)) -> J {
+    J::object([
+        ("schema", "pcap-evidence.committed-projection.v1".into()),
+        (
+            "projection_manifest_sha256",
+            hex::encode(&pin.manifest).into(),
+        ),
+        ("manifest", manifest.json()),
     ])
 }
 fn run() -> Result<()> {
@@ -119,6 +135,8 @@ fn run() -> Result<()> {
     );
     let mut limits = Limits::default();
     let mut pin = None;
+    let mut sequence = None;
+    let mut unpublished = false;
     let mut filter = SessionFilter::default();
     let mut follow = follow::Options {
         declaration,
@@ -163,6 +181,19 @@ fn run() -> Result<()> {
                         .ok_or_else(|| usage("invalid pin"))?,
                 });
             }
+            "--cursor-sequence"
+                if matches!(
+                    cmd,
+                    Command::Query
+                        | Command::Manifest
+                        | Command::Export(..)
+                        | Command::Sync(_)
+                        | Command::Migrate(..)
+                ) =>
+            {
+                sequence = Some(args.parse("cursor sequence")?);
+            }
+            "--committed" if matches!(cmd, Command::Ingest(_)) => unpublished = true,
             "--session" if matches!(cmd, Command::Query) => {
                 filter.session = Some(digest(&mut args)?)
             }
@@ -233,12 +264,18 @@ fn run() -> Result<()> {
             batch_members.unwrap_or(std::num::NonZeroU32::new(4).unwrap()),
         );
     }
+    if (pin.is_some() && sequence.is_some()) || (unpublished && batch_members.is_some()) {
+        return Err(usage("choose one view"));
+    }
     let bound = limits.max_projection_bytes;
-    let chain = Chain::open(&root, decl, cfg)?;
+    let chain = Chain::open_at(&root, decl, cfg, sequence)?;
     let db = Catalog::open(&catalog, &chain, limits)?;
     let out = match cmd {
         Command::Query if !batch.is_empty() => {
-            let index = db.prepare(pin)?;
+            let index = match sequence {
+                Some(_) => Some(db.prepare_committed()?),
+                None => db.prepare(pin)?,
+            };
             let mut lines = String::new();
             for f in batch.iter().chain([&filter]) {
                 let row = index
@@ -264,10 +301,6 @@ fn run() -> Result<()> {
             db.objects().locator_json(&m.object)?
         }
         Command::Export(id, dest) => {
-            let pin = match pin {
-                Some(p) => p,
-                None => db.current()?.ok_or_else(|| usage("no visible sessions"))?,
-            };
             let options = Options {
                 sessions: vec![id],
                 ..Default::default()
@@ -277,7 +310,15 @@ fn run() -> Result<()> {
                 max_bytes: bound as u64,
                 ..Default::default()
             };
-            let selection = db.selection(pin, &options, &caps)?;
+            let (pin, selection) = if sequence.is_some() {
+                db.select_committed(&options, &caps)?
+            } else {
+                let pin = match pin {
+                    Some(p) => p,
+                    None => db.current()?.ok_or_else(|| usage("no visible sessions"))?,
+                };
+                (pin, db.selection(pin, &options, &caps)?)
+            };
             export_session(
                 &selection,
                 db.objects(),
@@ -287,6 +328,9 @@ fn run() -> Result<()> {
                 &caps,
             )?
         }
+        Command::Manifest if sequence.is_some() => db.committed()?.1.json(),
+        Command::Ingest(sources) if unpublished => committed(db.ingest_unpublished(&sources)?),
+        Command::Sync(sources) if sequence.is_some() => committed(db.restage(&sources)?),
         Command::Manifest => match pin.or(db.current()?) {
             Some(p) => db.projection(p)?.json(),
             None => J::Null,
@@ -320,7 +364,10 @@ fn run() -> Result<()> {
                 }
                 _ => {}
             }
-            let view = db.query_matching(pin, &filter)?;
+            let view = match sequence {
+                Some(_) => Some(db.query_committed(&filter)?),
+                None => db.query_matching(pin, &filter)?,
+            };
             view.as_ref()
                 .map_or(J::Null, |v| result(v, v.sessions.iter()))
         }

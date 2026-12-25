@@ -1,4 +1,8 @@
 use super::*;
+use pcap_evidence_index::chain::{
+    cursor::{History, Snapshot},
+    Token,
+};
 
 struct Change {
     expected: Option<Alias>,
@@ -69,8 +73,8 @@ impl Catalog<'_> {
             return Ok(None);
         }
         let pin = self.chain.pin(cursor.revision(), Some(cursor.sequence()))?;
-        let history = pin.active_history(self.limits().max_members)?;
-        let entries = history.entries;
+        let mut history = pin.active_history(self.limits().max_members)?;
+        let entries = std::mem::take(&mut history.entries);
         let mut parts = Vec::new();
         let mut offset = 0;
         if let Some(m) = old.as_ref().filter(|m| m.current_builder()) {
@@ -96,21 +100,8 @@ impl Catalog<'_> {
                 parts.push(self.stage(*entry, &item.directory, hook)?);
             }
         }
-        let header = &self.chain.declaration().header;
-        let mut m = Manifest {
-            capture_point: header.capture_point.clone(),
-            epoch: header.epoch,
-            revision: cursor.revision(),
-            cursor_sequence: cursor.sequence(),
-            last_page: history.last_page,
-            entries,
-            supersedes: old.as_ref().and_then(|m| m.supersedes),
-            parts,
-            template: [0; 32],
-            builder: String::new(),
-            format: 0,
-        };
-        m.identity();
+        let mut m = self.describe(&cursor, History { entries, ..history }, parts);
+        m.supersedes = old.as_ref().and_then(|m| m.supersedes);
         // Compact only a prefix still represented by the observed marker.
         // Commit the merge and catch-up together so even a full alias can
         // recover without a temporary increase to the shard allowance.
@@ -150,6 +141,41 @@ impl Catalog<'_> {
             desired,
         }))
     }
+    pub(super) fn describe(
+        &self,
+        cursor: &Snapshot<Token>,
+        history: History,
+        parts: Vec<Part>,
+    ) -> Manifest {
+        let header = &self.chain.declaration().header;
+        let mut m = Manifest {
+            capture_point: header.capture_point.clone(),
+            epoch: header.epoch,
+            revision: cursor.revision(),
+            cursor_sequence: cursor.sequence(),
+            last_page: history.last_page,
+            entries: history.entries,
+            supersedes: None,
+            parts,
+            template: [0; 32],
+            builder: String::new(),
+            format: 0,
+        };
+        m.identity();
+        m
+    }
+    pub(super) fn history(&self) -> Result<(Snapshot<Token>, History)> {
+        let cursor = self.chain.snapshot()?;
+        if cursor.next_member() == 1 {
+            return Err(bad("cursor_empty"));
+        }
+        let history = self
+            .chain
+            .pin(cursor.revision(), Some(cursor.sequence()))?
+            .active_history(self.limits().max_members)?;
+        Ok((cursor, history))
+    }
+
     fn merge_prefix(
         &self,
         m: &mut Manifest,

@@ -8,11 +8,60 @@ use pcap_evidence_core::{
     cli::{self, usage, ArgCursor},
     hex, publish, sha256, Error, ErrorCode, Result,
 };
-use std::{collections::BTreeMap, io::Write, process::ExitCode};
+use pcap_evidence_index::receipt::Receipt;
+use std::{collections::BTreeMap, io::Write, path::PathBuf, process::ExitCode};
+
+/// How many files a rotation can have here.
+const MAX_FILES: usize = 16_384;
+const MAX_LIST: usize = 16 << 20;
 
 fn digest(args: &mut ArgCursor) -> Result<Digest> {
     hex::decode_array(&args.text("SHA-256")?).ok_or_else(|| usage("expected SHA-256"))
 }
+/// The files of each member, for more of them than a command line can hold.
+#[derive(Default)]
+struct Files {
+    indexes: BTreeMap<u32, PathBuf>,
+    sources: BTreeMap<u32, PathBuf>,
+}
+
+impl Files {
+    fn add(&mut self, option: &str, member: u32, path: PathBuf) -> Result<()> {
+        let files = match option {
+            "--index" => &mut self.indexes,
+            _ => &mut self.sources,
+        };
+        if files.len() >= MAX_FILES {
+            return Err(Error::limit("members"));
+        }
+        match files.insert(member, path) {
+            None => Ok(()),
+            Some(_) => Err(usage("duplicate member")),
+        }
+    }
+
+    fn read(&mut self, list: &std::path::Path) -> Result<()> {
+        let raw = publish::read_bounded(list, MAX_LIST)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| usage("file list encoding"))?;
+        let list = Receipt::declaration(text, 8 * MAX_FILES)?;
+        for i in 0..list.array_len("files")? {
+            let row = format!("files.{i}");
+            let member = list.raw(&format!("{row}.member"))?;
+            let member = member.parse().map_err(|_| usage("file list member"))?;
+            for name in list.keys(&row)? {
+                let path = || Ok::<_, Error>(list.string(&format!("{row}.{name}"))?.into());
+                match name {
+                    "member" => {}
+                    "index" => self.add("--index", member, path()?)?,
+                    "source" => self.add("--source", member, path()?)?,
+                    _ => return Err(usage("file list row")),
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 fn run() -> Result<()> {
     let mut args = ArgCursor::new(std::env::args_os().skip(1));
     if args.peek() == Some(std::ffi::OsStr::new("validate-map")) {
@@ -41,7 +90,7 @@ fn run() -> Result<()> {
     let (mut snapshot, mut expected, mut request) = (None, None, None);
     let (mut map, mut pin, mut point) = (None, None, None);
     let (mut omit, mut exported) = (false, false);
-    let (mut sources, mut indexes) = (BTreeMap::new(), BTreeMap::new());
+    let mut files = Files::default();
     while let Some(flag) = args.next_text("option")? {
         match flag.as_str() {
             "--snapshot" if snapshot.is_none() => snapshot = Some(digest(&mut args)?),
@@ -53,24 +102,16 @@ fn run() -> Result<()> {
             "--omit-payload" if !omit => omit = true,
             "--export" if !exported => exported = true,
             "--index" | "--source" => {
-                let dest = if flag == "--index" {
-                    &mut indexes
-                } else {
-                    &mut sources
-                };
-                if dest.len() >= 256 {
-                    return Err(Error::limit("members"));
-                }
-                if dest
-                    .insert(args.parse::<u32>("member")?, args.path("member path")?)
-                    .is_some()
-                {
-                    return Err(usage("duplicate member"));
-                }
+                files.add(&flag, args.parse("member")?, args.path("member path")?)?;
             }
+            "--files" => files.read(&args.path("file list")?)?,
             _ => return Err(usage("unsupported or repeated argument")),
         }
     }
+    let Files {
+        indexes,
+        mut sources,
+    } = files;
     if map.is_none() && (pin.is_some() || point.is_some()) {
         return Err(usage("expected --register-map"));
     }
@@ -95,7 +136,7 @@ fn run() -> Result<()> {
         || !check && !sources.is_empty()
     {
         return Err(usage(
-            "check needs --request FILE. --export needs --index MEMBER PATH for every source.",
+            "check needs --request FILE. --export needs --index MEMBER PATH for every source, or --files LIST.",
         ));
     }
     let bytes = if exported {
