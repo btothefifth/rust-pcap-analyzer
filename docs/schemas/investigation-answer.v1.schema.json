@@ -40,7 +40,7 @@
       "additionalProperties": false,
       "required": ["counts", "coverage", "reasons", "exhausted", "missing_members"],
       "properties": {
-        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
+        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "unverified_pairs", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
         "coverage": {"enum": ["complete", "incomplete"]},
         "reasons": {"$ref": "#/$defs/reasons"},
         "exhausted": {"$ref": "#/$defs/reasons"},

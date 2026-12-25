@@ -41,6 +41,7 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds |
 | `epoch`, `session`, `analysis_key`, `map_sha256` | Lowercase SHA-256 hex |
 | `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row |
+| `pairing_verified` | `true` or `false`. A reply is verified if it was matched to its request and the capture has the start of the connection and all of its packets. |
 | `map_id`, `map_version`, `map_name`, `map_unit`, `map_status`, `map_reason`, `map_conversion` | Exact text in the attached interpretation |
 | `map_value` | A number or decimal or rational string, such as `"1/3"` |
 
@@ -84,7 +85,8 @@ execution. An out-of-range wire integer gives `query_literal_out_of_range`.
 
 [Coverage](../schemas/search-coverage.v1.schema.json) names the session,
 epoch, revision, analysis key and input receipts. `matched` and
-`unknown_predicate` count items. The other counts refer to sessions.
+`unknown_predicate` count items. `unverified_pairs` says how many of the matched ones
+have a reply that is not verified (`pairing_verified`). The other counts refer to sessions.
 A projected session can have no rows and still have undecoded regions.
 One is `protocol_ambiguous`: the content looks like Modbus on a port that is
 not set for it, and the other port is set for DNP3 or IEC 104. Another one is

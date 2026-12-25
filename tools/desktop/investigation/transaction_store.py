@@ -569,7 +569,15 @@ class _Batch:
             job, "projected", entry=entry, undecoded=projection["undecoded"]
         )
         _require(
-            canonical(dict(coverage, matched=0, unknown_predicate=0, time_unknown=False))
+            canonical(
+                dict(
+                    coverage,
+                    matched=0,
+                    unverified_pairs=0,
+                    unknown_predicate=0,
+                    time_unknown=False,
+                )
+            )
             == canonical(neutral)
         )
         for items, schema in (

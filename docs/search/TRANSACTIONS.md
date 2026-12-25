@@ -59,6 +59,10 @@ Open **Investigator → Find register activity**. All fields are optional.
   the connection, or in this part of a long one, contradicts that order. If packets are
   missing, the other exchanges are still matched, provided that the client waits for each
   reply. The [pairing rules](../streaming/CONTRACT.md#transactions) say what this cannot rule out.
+- **Reply not verified** marks a reply that was matched although the start of the connection
+  or some of its packets are missing. It could belong to another request. The result says
+  how many there are, and **Reply match → Verified only** leaves them out. A connection that
+  was open before the capture began has no verified reply.
 - **From** and **Until** are UTC times, written as the date and time in the empty
   fields show. The end is not included.
 

@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import quality_frames, semantic_search
+from . import predicate, quality_frames, semantic_search
 from .common import MAX_SOURCE, canonical, confined
 from .quality_headers import Pass
 
@@ -233,6 +233,7 @@ def _readings(projection, link, session, point):
                 model=model,
                 value=value,
                 reason=reason,
+                verified=predicate.verified_pair(row),
             )
         )
 

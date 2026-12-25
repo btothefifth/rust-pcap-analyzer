@@ -207,12 +207,47 @@ class Observations(Case):
         # The one reading above the range comes first, not the four before it.
         level = self.row(run, "process_range", address=100)
         self.assertEqual(
-            level["observed"], dict(minimum="20", maximum="90", readings=5), level["reason"]
+            level["observed"],
+            dict(minimum="20", maximum="90", readings=5, unverified_pairs=0),
+            level["reason"],
         )
         self.assertEqual([e["value"] for e in level["evidence"]], ["90", "20", "20", "20", "20"])
         low = self.row(run, "process_range", address=101)
         self.assertEqual((low["baseline"]["minimum"], low["outcome"]), ("7/100", "alert"))
         self.assertEqual([e["value"] for e in low["evidence"]], ["20"] * 4 + ["3/100"])
+
+    def test_a_rule_can_leave_out_values_whose_response_is_not_verified(self):
+        # The second connection was open before the capture. Its responses pair all the same.
+        plant = Plant().at(0).connect("whole").connect("open", handshake=False)
+        for second in range(5):
+            plant.at(second + 0.1).read("whole", 100, 2000).read("open", 101, 3000)
+        plant.at(5).read("whole")
+        model = register_map(register("level", 100), register("low", 101))
+        site = Site(self, {("a.pcap", "local"): plant}, model=model)
+
+        def compare(**changes):
+            run = self.compare(site, rule_set("process_range", **changes))
+            omitted = {item["reason"]: item["count"] for item in run["skipped"]}
+            found = {
+                row["feature_key"]["address"]: row["baseline"]
+                for row in self.rows(run, "process_range")
+            }
+            return found, omitted
+
+        whole = dict(minimum="20", maximum="20", readings=4, unverified_pairs=0)
+        found, omitted = compare()
+        self.assertEqual(found[100], whole)
+        self.assertEqual(
+            found[101], dict(minimum="30", maximum="30", readings=4, unverified_pairs=4)
+        )
+        self.assertNotIn("pairing_not_verified", omitted)
+        found, omitted = compare(verified_pairs=True)
+        self.assertEqual(found, {100: whole})
+        self.assertEqual(omitted, {"pairing_not_verified": 5})
+        # Only this rule uses responses.
+        with self.assertRaises(Problem) as refused:
+            self.compare(site, rule_set("new_peer", verified_pairs=True))
+        self.assertEqual(refused.exception.artifact, "verified_pairs")
 
     def test_a_value_below_its_range_is_outside_it(self):
         plant = Plant().at(0).connect("poll")
@@ -530,8 +565,8 @@ class Files(Case):
                 (
                     "outside_baseline_range",
                     "192.0.2.1",
-                    dict(minimum="4", maximum="22/5", readings=15),
-                    dict(minimum="43/10", maximum="9", readings=3),
+                    dict(minimum="4", maximum="22/5", readings=15, unverified_pairs=0),
+                    dict(minimum="43/10", maximum="9", readings=3, unverified_pairs=0),
                 ),
             ],
         )

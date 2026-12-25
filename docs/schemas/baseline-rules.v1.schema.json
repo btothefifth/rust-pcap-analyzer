@@ -77,6 +77,10 @@
         },
         "minimum_coverage": {
           "$ref": "#/$defs/fraction"
+        },
+        "verified_pairs": {
+          "description": "process_range uses only values whose response was matched with nothing missing.",
+          "const": true
         }
       },
       "required": [

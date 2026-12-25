@@ -100,6 +100,7 @@
         "parts",
         "evaluated",
         "matched",
+        "unverified_pairs",
         "pending",
         "unavailable",
         "stale_excluded",
@@ -122,6 +123,11 @@
           "minimum": 0
         },
         "matched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified_pairs": {
+          "description": "The matched rows whose reply was matched to its request although the start of the connection or some of its packets are missing.",
           "type": "integer",
           "minimum": 0
         },

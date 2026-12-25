@@ -84,8 +84,16 @@ class RegisterSearch(unittest.TestCase):
             },
         )
         # The client waits for each response, so a lost one leaves only its request without one.
-        lossy = Site(self, {("x.pcap", "local"): polls(lost=(1,))}).search(where={"address": 100})
+        site = Site(self, {("x.pcap", "local"): polls(lost=(1,))})
+        lossy = site.search(where={"address": 100})
         self.assertEqual(values(lossy), [500, 777, 777, 777])
+        self.assertEqual(lossy["counts"]["unverified_pairs"], 4)
+        self.assertEqual(found["counts"]["unverified_pairs"], 0)
+        for verified, count in ((True, 0), (False, 4)):
+            rows = site.search(where=dict(address=100, pairing_verified=verified))["rows"]
+            self.assertEqual(len(rows), count)
+        with self.assertRaisesRegex(Problem, "invalid_query"):
+            site.search(where=dict(pairing_verified="yes"))
         self.assertEqual(
             {row["pairing_reason"] for row in lossy["rows"]},
             {"matched_by_order_unverified_boundary", "candidate_unverified_boundary"},

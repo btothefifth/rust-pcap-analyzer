@@ -92,6 +92,13 @@ of each kind:
   The result counts what each one removed from each window. The first match counts.
 - `minimum_coverage` is the share of baseline bins that must be covered for an
   alert, such as `{"numerator":3,"denominator":4}`. Without it, all must be.
+- `"verified_pairs": true` makes `process_range` leave out values whose response was
+  [matched](../streaming/CONTRACT.md#transactions) although the start of the connection or
+  some of its packets are missing, because the value could belong to another request. They
+  are then omitted as `pairing_not_verified`, and their bins are not covered for that
+  register. Without it they count, and each result says how many there are
+  (`unverified_pairs`). In a capture that starts after its connections did, no pair is
+  verified.
 
 ## What counts as covered
 
