@@ -16,6 +16,7 @@ MAXIMUM = dict(visited_edges=65536, expansions=4096, time_ms=60000, results=500,
 class Observation:
     link: dict
     analysis_key: str | None
+    parts: int
     initiator: str
     initiator_basis: str
     first_ns: str | None
@@ -26,6 +27,7 @@ class Observation:
         return dict(
             link=self.link,
             analysis_key=self.analysis_key,
+            parts=self.parts,
             initiator=self.initiator,
             initiator_basis=self.initiator_basis,
         )
@@ -79,11 +81,10 @@ class Index:
             selected = next((m for m in items if m.link == query.link), None)
             if selected is None:
                 raise Problem("snapshot_mismatch", "link", "reopen_under_snapshot")
-            items = rows
-            page = items[query.offset : end]
+            page, more = rows()
         else:
-            page = [item.detail() for item in items[query.offset : end]]
-        return page, end if end < len(items) else None
+            page, more = [m.detail() for m in items[query.offset : end]], end < len(items)
+        return page, end if more else None
 
 
 class Traversal:

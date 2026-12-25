@@ -44,7 +44,7 @@ def damaged(seed):
     built, burst = Plant().connect("a"), 0
     for n in range(120):
         if rng.random() < 0.06:
-            burst = rng.choice([1, 1, 2, 5, 25])
+            burst = rng.choice([1, 1, 2, 5, 25, 45])
         lost = rng.choice([[0], [1], [0, 1]]) if burst else []
         burst = max(0, burst - 1)
         built.at(1 + n).read("a", 100, 1000 + n, lost=lost, tid=rng.choice([None, 0]))
@@ -74,7 +74,8 @@ class Findings(unittest.TestCase):
                 return Counter(map(about, quality_evidence.observe(ws.replays.read_result(job))))
 
             site.search()
-            whole = observed()
+            # The view tells lost bytes, because they can lie between two parts.
+            whole = Counter({row: n for row, n in observed().items() if row[0] != "stream.gap"})
             self.assertGreater(len(whole), 3)
             for size in (40, 70):
                 with self.subTest(seed=seed, size=size), small(size):
@@ -143,6 +144,45 @@ class Views(unittest.TestCase):
         self.assertGreater(sum("part" in item for item in manifests), 3)
         self.assertEqual(len({item["session"] for item in manifests}), 2)
 
+    def test_lost_bytes_are_the_same_whatever_the_parts(self):
+        def packets(row):
+            return {(link.get("member"), link.get("frame")) for link in row["links"]}
+
+        for seed in range(6):
+            told = []
+            for size in (10_000, 40, 70):
+                with small(size):
+                    site = Site(self, {("x.pcap", "local"): damaged(seed)})
+                    self.request = dict(snapshot=site.pin)
+                    site.search()
+                    _, rows = self.quality(site)
+                    gaps = [row for row in rows if row["metric"] == "stream.gap"]
+                    timeline = site.call("timeline", self.request)
+                for link in (link for row in gaps for link in row["links"]):
+                    self.assertIn("analysis_key", link)
+                told.append(
+                    (
+                        sorted(
+                            [row["bin_start_ns"], row["direction"], row["length"], packets(row)]
+                            for row in gaps
+                        ),
+                        sorted(
+                            [str(row["time"]["unix_ns"]), row["reason"]]
+                            for row in timeline["rows"]
+                            if row["kind"] == "undecoded"
+                        ),
+                        sorted(
+                            [str(band["from_ns"]), str(band["to_ns"])]
+                            for band in timeline["bands"]
+                            if band["reason"] == "missing_capture_bytes"
+                        ),
+                    )
+                )
+            with self.subTest(seed=seed):
+                self.assertGreater(len(told[0][0]), 0)
+                self.assertEqual(told[1], told[0])
+                self.assertEqual(told[2], told[0])
+
     def test_one_session_with_too_much_to_say_costs_no_other(self):
         site = self.site()
         site.search()
@@ -162,6 +202,64 @@ class Views(unittest.TestCase):
         site.search()
         self.assertEqual({protocol for protocol, _ in edges()}, {"modbus"})
 
+    def test_the_topology_stays_the_same_when_results_make_room(self):
+        site = self.site(plant().connect("c", client="192.0.2.11").read("c", 5, 5))
+        found = Counter(row["session"] for row in site.search(page_size=200)["rows"])
+
+        def graph(**request):
+            return site.call("topology", dict(self.request, **request))
+
+        def look():
+            """Every edge, after a look at the transactions of the session behind it."""
+            bases = {}
+            for edge in graph()["edges"]:
+                (session,) = graph(edge=edge["link"])["sessions"]
+                rows, offset = [], 0
+                while offset is not None:
+                    page = graph(
+                        edge=edge["link"], link=session["link"], page_size=25, offset=offset
+                    )
+                    self.assertLessEqual(len(page["rows"]), 25)
+                    rows += page["rows"]
+                    offset = page["next_offset"]
+                self.assertEqual(len({row["id"] for row in rows}), len(rows))
+                self.assertEqual({row["session"] for row in rows}, {session["link"]["session"]})
+                self.assertEqual(len(rows), found[session["link"]["session"]])
+                link = dict(session["link"], **{k: rows[-1][k] for k in ["part"] if k in rows[-1]})
+                pins = {name: rows[-1][name] for name in ("analysis_key", "bundle_sha256")}
+                pins.update(references=[rows[-1]["value_reference"]], bases=["source_records"])
+                checked = site.call("evidence", dict(self.request, link=link, **pins))
+                self.assertEqual({r["outcome"] for r in checked["results"]}, {"verified"})
+                bases[edge["initiator_basis"], session["parts"] > 0] = edge["link"]
+            return bases
+
+        before = look()
+        self.assertGreater(max(found.values()), 50)
+        self.assertEqual(
+            before.keys(),
+            {
+                ("first_observed_sender", True),
+                ("first_observed_sender", False),
+                ("opening_syn", False),
+            },
+        )
+        jobs = site.workspace.replays.jobs
+        for folder in list(jobs.results.iterdir()):
+            jobs.forget(folder.name)
+        # As after a restart of the program.
+        site.workspace._graph_view = None
+        site.workspace.replays.opening_proofs.clear()
+        self.assertEqual(look(), before)
+
+    def test_parts_that_no_search_of_this_snapshot_decoded(self):
+        site = self.site()
+        site.call("timeline", dict(self.request))
+        site.workspace.parts.known.clear()
+        view, _ = self.quality(site)
+        self.assertEqual((view["replay"]["replayed"], view["replay"]["partly_replayed"]), (2, 0))
+        graph = site.call("topology", dict(self.request))
+        self.assertEqual({edge["protocol"] for edge in graph["edges"]}, {"modbus"})
+
     def test_a_timeline_has_all_of_it(self):
         def content(report):
             return [
@@ -177,6 +275,18 @@ class Views(unittest.TestCase):
         self.assertGreater(len(report["jobs"]), 4)
         self.assertCountEqual(content(report), content(whole))
         self.assertEqual(len(report["series"]), len(whole["series"]))
+        # The page opens the replay of a point.
+        parts = 0
+        for row in (
+            report["rows"][1],
+            report["rows"][-1],
+            report["rows"][len(report["rows"]) // 2],
+        ):
+            place = {key: row[key] for key in ("session", "part") if key in row}
+            opened = site.call("open-job", dict(self.request, key=row["analysis_key"], **place))
+            self.assertIn(row["bundle_sha256"], [b["bundle_sha256"] for b in opened["bundles"]])
+            parts += "part" in row
+        self.assertGreater(parts, 1)
         self.assertEqual(report["omitted"], [])
 
     def test_a_short_time_of_it_becomes_a_case(self):

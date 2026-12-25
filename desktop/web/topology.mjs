@@ -249,14 +249,14 @@ export function topologyPanel({request, current, openSession}) {
         return el('div', {class: 'ws-result'},
           el('code', {}, link.session),
           el('div', {class: 'ws-actions'},
-            args.edge && item.analysis_key ? button('Transaction rows', () => {
+            args.edge && (item.analysis_key || item.parts) ? button('Transaction rows', () => {
               guard(); return load({edge: args.edge, link});
             }) : null,
             button('Inspect session', () => { guard(); return openSession(link); })));
       });
       const rows = data.rows.map(item => {
         if (item.session !== args.link?.session) throw Error('snapshot_mismatch');
-        return rowEvidence(item, args.link, guard);
+        return rowEvidence(item, {...args.link, ...item.part && {part: item.part}}, guard);
       });
       return el('div', {class: 'topology-detail'},
         el('strong', {}, args.link ? 'Transactions · ' + args.link.session :
@@ -304,7 +304,7 @@ export function topologyPanel({request, current, openSession}) {
 
     root.append(el('details', {class: 'ws-section'},
       el('summary', {}, 'Communication topology'),
-      el('p', {}, 'Explore observed sessions. Protocol labels and opening SYN decisions use available verified replays.'),
+      el('p', {}, 'Explore observed sessions. Protocol labels and opening SYN decisions come from decoded sessions.'),
       el('div', {class: 'ws-grid'}, el('label', {}, 'Protocol or transport', protocol),
         el('label', {}, 'From · UTC', start), el('label', {}, 'Until · UTC, not included', end)),
       el('div', {class: 'ws-actions'}, button('Show topology', () => load()), progress),

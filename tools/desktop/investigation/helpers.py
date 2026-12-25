@@ -23,7 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..storage import Owner, census, inherited, private_files
-from . import job_store, quality_evidence, replay, transaction_rows
+from . import job_store, opening, quality_evidence, replay, semantic_search, transaction_rows
 from .common import HEX, Native, Problem, check_cancel, confine, digest
 from .repository import Repository
 
@@ -43,7 +43,7 @@ IDLE = 60.0
 # How long the last writes of a stopped helper may take.
 _STOPPING = 5.0
 _PROJECTION = ("rows", "exchanges", "maps", "gaps", "undecoded")
-_FINDINGS = dict(observed=list, modbus=bool, units=list)
+_FINDINGS = dict(observed=list, streams=list, opening=(dict, type(None)), modbus=bool, units=list)
 
 
 def option(parser):
@@ -416,12 +416,15 @@ def ahead(workspace, wanted, budget, *, allowed):
         last.close()
 
 
-def rows(job, data, result):
+def rows(service, job, result, folder):
     """What a search keeps of a result: its rows, and for the quality view and the topology
-    what it says about lost bytes and services."""
+    what it says about lost bytes, services and who opened the connection."""
+    snapshot, data = service.selection(job)
     projection = transaction_rows.build(result, data)
+    row = semantic_search.sessions(data)[job["inputs"]["session"]]
+    opened = opening.examine(service, snapshot, folder, result, row)
     try:
-        return projection, quality_evidence.findings(result, data)
+        return projection, quality_evidence.findings(result, data, opened)
     except Problem as error:
         if error.code != "quality_replay_mismatch":
             raise
@@ -444,8 +447,7 @@ def _make(service, job, stage):
     manifest = job_store.finish(stage, job, details)
     checkpoint()
     result = service.contents(job, stage)
-    _, data = service.selection(job)
-    taken = rows(job, data, result)
+    taken = rows(service, job, result, stage)
     return dict(code=_CODE, details=details, manifest=digest(manifest), rows=taken)
 
 

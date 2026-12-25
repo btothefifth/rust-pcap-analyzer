@@ -104,7 +104,7 @@ lists all others.
 - Each session with Modbus is replayed once and kept in the workspace. A
   thousand transactions take about 6 seconds and 50 MB. Raise `--disk-bytes`
   above its default of 10 GiB for long captures.
-- A connection with more than about 2,500 transactions is decoded in
+- A connection with more than about 2,000 transactions is decoded in
   [parts](../search/TRANSACTIONS.md#long-connections),
   [several at a time](../search/TRANSACTIONS.md#several-at-a-time). A connection of 20,000
   reads of about 100 registers took one minute with `--decoders 8`.

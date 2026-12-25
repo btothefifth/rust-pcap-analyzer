@@ -235,6 +235,8 @@ function processDetail(row, model, ctx) {
       peers.textContent = error.message;
     }
   }
+  // A point of a connection that is too long for one replay belongs to a part of it.
+  const place = {session: row.session, ...row.part && {part: row.part}};
   async function load() {
     ctx.guard();
     const version = ++ctx.witness;
@@ -245,7 +247,7 @@ function processDetail(row, model, ctx) {
     bytesView.textContent = 'Checking the saved replay…';
     try {
       const result = await ctx.request('open-job',
-        {snapshot: ctx.data.snapshot, key: row.analysis_key, session: row.session}, guard);
+        {snapshot: ctx.data.snapshot, key: row.analysis_key, ...place}, guard);
       guard();
       const bundle = result.bundles?.find(b => b.bundle_sha256 === row.bundle_sha256);
       if (result.snapshot !== ctx.data.snapshot || result.key !== row.analysis_key ||
@@ -265,7 +267,7 @@ function processDetail(row, model, ctx) {
     el('div', {class: 'ws-actions'}, button('Show cited bytes', load),
       button('Inspect session', () => {
         ctx.guard();
-        return ctx.openSession({snapshot: ctx.data.snapshot, input: row.input, session: row.session});
+        return ctx.openSession({snapshot: ctx.data.snapshot, input: row.input, ...place});
       }), edge?.snapshot === ctx.data.snapshot ? button('Show graph edge', () => showEdge()) : null),
     bytesView, peers);
   if (row.before) detail.append(el('strong', {}, 'Previous report'),

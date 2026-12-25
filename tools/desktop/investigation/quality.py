@@ -5,7 +5,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
-from . import quality_evidence, quality_frames, quality_headers, quality_replay
+from . import part_streams, quality_evidence, quality_frames, quality_headers, quality_replay
 from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
 
@@ -23,6 +23,7 @@ def identity():
             __file__,
             quality_frames.__file__,
             quality_headers.__file__,
+            part_streams.__file__,
             quality_evidence.__file__,
             quality_replay.__file__,
         )
@@ -115,7 +116,8 @@ def searched(workspace, snapshot):
 
 
 def unavailable(workspace, snapshot, data, error, on_replay):
-    """Stands for a view that exceeds a limit. Only missing files and replays are known."""
+    """Stands for a view that exceeds a limit. Only missing files and replays are known. The
+    capture can be very large, so long connections that no search has divided stay unknown."""
     if error.code != "quality_limit":
         raise error
     from . import semantic_search
@@ -123,7 +125,7 @@ def unavailable(workspace, snapshot, data, error, on_replay):
     manifests, sessions = [], semantic_search.sessions(data)
     complete = partly = 0
     with searched(workspace, snapshot) as kept:
-        readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, read=True)
+        readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, divide=False)
         for session, row in sessions.items():
             found, covered = readings.of(session, row)
             complete += covered
@@ -168,9 +170,11 @@ def build(
     on_replay=None,
     kept=True,
     divided=None,
+    divide=True,
 ):
     """`kept` may give the open store of a search. `divided` names the parts of long sessions to
-    cover, by session. By default they are those that the snapshot's searches have decoded."""
+    cover, by session. By default they are all that are decoded. Without `divide` a session that
+    nobody has divided yet counts as not replayed."""
     limits = {} if limits is None else limits
     _require(
         isinstance(limits, dict)
@@ -227,6 +231,7 @@ def build(
             on_replay=on_replay,
             kept=kept,
             divided=divided,
+            divide=divide,
         )
     receipt_key = digest(basis)
     rows = frames.pop("rows") + replay.pop("rows")
@@ -431,7 +436,8 @@ def context(workspace, snapshot, inputs, rows, selector, *, kept=True):
         if "scope" in selector and selector.get("input", name) == name:
             scopes.add(digest(selector["scope"]))
         try:
-            view = build(workspace, snapshot, data, kept=kept)
+            # A search must not divide more connections than it may reach.
+            view = build(workspace, snapshot, data, kept=kept, divide=False)
         except Problem as error:
             if error.code != "quality_limit":
                 raise

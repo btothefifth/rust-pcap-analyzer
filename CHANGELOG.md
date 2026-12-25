@@ -19,7 +19,8 @@
   [Zeek](docs/product/ZEEK.md) and [Arkime](docs/product/ARKIME.md) cover these connections too,
   and exports also what was decoded while following a recorder. An export takes a period and
   counts connections that are decoded in `partial`.
-- The topology keeps what it knows about a connection after its replay result was removed.
+- The topology keeps what it knows about a connection after its replay result was removed,
+  also who opened it.
 - The timeline panel takes a device and times in UTC, and the topology panel times in UTC.
 - `pcap-index survey` reads what a capture holds without indexing it.
 - The state of a workspace names for each snapshot only what differs from the one before, so
@@ -84,7 +85,7 @@
   the quality view, the topology and the timeline together.
 - Transaction search, questions and baselines decode a long Modbus connection in
   [parts](docs/search/TRANSACTIONS.md#long-connections), and only the parts that can
-  overlap the requested time. A connection of more than about 2,500 polls used to
+  overlap the requested time. A connection of more than about 2,000 polls used to
   contribute nothing. `pcap-session parts` and `export-session --part` do the same on
   the command line.
 - The workspace may use 10 GiB by default instead of 1 GiB. When it runs out of
@@ -129,7 +130,7 @@
   made before these changes can no longer decode its connections.
 - Transaction evidence now covers each transaction's own stream ranges and
   nearby losses. Its size grows with the number of transactions, no longer
-  with their square, so a connection of about 2,500 polls can be replayed
+  with their square, so a connection of about 2,000 polls can be replayed
   where 100 failed before.
 - [Transaction search](docs/search/TRANSACTIONS.md) adds coil writes, the
   outcome of each request and an `exchanges` relation covering every Modbus

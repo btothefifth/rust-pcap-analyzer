@@ -377,7 +377,7 @@ def project(service, tx, job, data, budget, complete, retained):
             made = digest(manifest), rows
     if made is None:
         manifest, result = service.read_verified(job)
-        made = digest(manifest), helpers.rows(job, data, result)
+        made = digest(manifest), helpers.rows(service, job, result, service.jobs.results / key)
     return "projected", keep(tx, job, data, *made), None
 
 

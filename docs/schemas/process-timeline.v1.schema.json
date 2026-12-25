@@ -195,6 +195,12 @@
         "id": {"$ref": "#/$defs/hash"},
         "input": {"$ref": "#/$defs/hash"},
         "analysis_key": {"$ref": "#/$defs/hash"},
+        "part": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["first", "last"],
+          "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}}
+        },
         "bundle_sha256": {"$ref": "#/$defs/hash"},
         "scope": {"$ref": "#/$defs/scope"},
         "transaction_row_id": {"$ref": "#/$defs/optionalHash"},

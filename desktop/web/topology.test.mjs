@@ -123,6 +123,21 @@ test('topology filters keep every digit of a time and drill through pinned sessi
   assert.match(x.ui.root.textContent, /source_records · verified · match/);
 });
 
+test('the transactions of a connection that is too long for one replay name its parts', async t => {
+  const data = example(), part = {first: '1220', last: '2435'};
+  const item = {session, part, analysis_key: '1'.repeat(64), bundle_sha256: '3'.repeat(64),
+    value_reference: '2'.repeat(64), operation: 'read', space: 'holding_register', address: 5, unit_id: 1, value: 23};
+  const x = setup(t, (op, args) => op === 'evidence' ? {snapshot: pin, link: {...link, part}, results: []}
+    : args.link ? {...data, rows: [item]}
+      : args.edge ? {...data, sessions: [{link, analysis_key: null, parts: 3}]} : data);
+  await x.click('Show topology');
+  await x.click('2 sessions');
+  await x.click('Transaction rows');
+  assert.deepEqual(x.calls.at(-1)[1].link, link);
+  await x.click('Check value evidence');
+  assert.deepEqual(x.calls.at(-1)[1].link, {...link, part});
+});
+
 test('topology distinguishes uncertain coverage and drops superseded replies and controls', async t => {
   const data = example(3, 1);
   data.nodes[2].coverage = 'not observed, coverage unknown';

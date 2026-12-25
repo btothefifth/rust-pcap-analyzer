@@ -121,6 +121,19 @@ test('a point drills into its pinned job, highlights only the observed word and 
   assert.match(ui.root.textContent, /does not match this timeline point/);
 });
 
+test('a point of a long connection names the part that its replay is of', async () => {
+  const part = {first: '1220', last: '2435'}, [row] = sample.rows;
+  const data = {...sample, rows: [{...row, part}, ...sample.rows.slice(1)]};
+  const ui = setup(data, op => op === 'timeline' ? data : evidence(row, sample.interpretations[0]));
+  await ui.press('Show timeline');
+  await ui.click(ui.find(n => n.attrs['data-point'] === row.id));
+  await ui.press('Show cited bytes');
+  assert.deepEqual(ui.requests.at(-1),
+    ['open-job', {snapshot, key: row.analysis_key, session: row.session, part}]);
+  await ui.press('Inspect session');
+  assert.deepEqual(ui.sessions, [{snapshot, input: row.input, session: row.session, part}]);
+});
+
 test('the device and the times go to the service exactly and changes invalidate pending results and retained controls', async () => {
   let resolve;
   const pending = new Promise(done => { resolve = done; });

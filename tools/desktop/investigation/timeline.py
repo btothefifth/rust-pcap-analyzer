@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import job_key, snapshots, timeline_observations, timeline_series, views
+from . import job_key, part_streams, snapshots, timeline_observations, timeline_series, views
 from .common import MAX_DOC, Problem, canonical, checked, digest
 from .repository import file_hash
 
@@ -22,7 +22,12 @@ KINDS = (
 
 
 def identity():
-    files = (__file__, timeline_observations.__file__, timeline_series.__file__)
+    files = (
+        __file__,
+        part_streams.__file__,
+        timeline_observations.__file__,
+        timeline_series.__file__,
+    )
     return dict(
         schema_version=1, builder_sha256=digest({Path(p).name: file_hash(Path(p)) for p in files})
     )
@@ -189,11 +194,12 @@ def build(
             raise Problem("snapshot_mismatch", "timeline", "select_default_job")
         jobs.add(result["key"])
         first = int(result["inputs"].get("part", {"first": "1"})["first"])
-        begun, told = parts.setdefault(result["inputs"]["session"], (0, set()))
+        begun, regions = parts.get(result["inputs"]["session"], (0, None))
         _require(begun < first, "job")
-        parts[result["inputs"]["session"]] = first, told
+        regions = regions or part_streams.Regions()
+        parts[result["inputs"]["session"]] = first, regions
         for row, model, requested_at in timeline_observations.observations(
-            name, inputs[name], result, stamps[name], told
+            name, inputs[name], result, stamps[name], regions
         ):
             row["id"] = digest([pin, row["id"]])
             if model:

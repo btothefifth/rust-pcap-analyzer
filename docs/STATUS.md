@@ -574,7 +574,7 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   [four helpers](#several-replays-at-a-time) up to 3 files waited, and it took 48 s. Files that wait
   can be searched by session.
 - An open connection is decoded again from its beginning after each file, or from its last part
-  once it has more than about 2,500 polls. So the same traffic takes more time than in one
+  once it has more than about 2,000 polls. So the same traffic takes more time than in one
   file. With four helpers and 500 polls a second on 50 connections, 11 of 29 files waited
   after five minutes.
 - The rows for register searches take most of the space of the second run. They are kept up to

@@ -37,7 +37,7 @@ class Topology(unittest.TestCase):
         )
         return self.call("annotate", dict(snapshot=pin, labels=[label], assets=[asset]))["snapshot"]
 
-    def test_bit_replay_identifies_modbus_without_registers_and_reuses_opening(self):
+    def test_bit_replay_identifies_modbus_without_registers_and_keeps_the_opening(self):
         from unittest.mock import patch
 
         ws = Workspace(self.root / "bits", ROOT / "fixtures/semantics", binary().parent)
@@ -57,9 +57,10 @@ class Topology(unittest.TestCase):
                 (edge,) = ws.call("topology", dict(snapshot=pin))["edges"]
                 self.assertEqual(edge["protocol"], "modbus")
                 self.assertEqual(edge["initiator_basis"], "opening_syn")
-            self.assertEqual(read_verified.call_count, 2)
-            self.assertEqual(
-                sum(c.args[1:3] == ("pcap-history", "opening") for c in native.call_args_list), 1
+            # The search kept what both of these say.
+            self.assertEqual(read_verified.call_count, 0)
+            self.assertFalse(
+                any(c.args[1:3] == ("pcap-history", "opening") for c in native.call_args_list)
             )
 
     def test_labels_and_joins_do_not_change_addresses(self):

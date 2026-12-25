@@ -8,7 +8,7 @@ from typing import NamedTuple
 from tools.evidence import process
 from tools.evidence.index import ChainReader
 
-from . import job_key, parts, quality_evidence, replay, transaction_rows
+from . import job_key, part_streams, parts, quality_evidence, replay, transaction_rows
 from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, digest, read
 from .quality_evidence import require
 from .quality_frames import row
@@ -150,7 +150,10 @@ class _Rows:
         if member is not None:
             base["member"] = member
         links = [dict(base, member=p["member"], frame=p["frame"]) for p in packets] or [base]
-        first = packets[0] if packets else None
+        self.add(metric, reason, links, count=count, quantity=quantity, **extra)
+
+    def add(self, metric, reason, links, *, count=1, quantity="exact", **extra):
+        first = links[0] if "frame" in links[0] else None
         at = self.times[first["member"]][int(first["frame"]) - 1] if first else None
         item = row(
             "session",
@@ -187,6 +190,27 @@ class _Rows:
                 item["cut_bytes"] = cut
         self.emit(metric, reason, [dict(member=m, frame=f) for m, f in packets], **item)
 
+    def gap(self, gap):
+        """Lost bytes of a long connection. Neighboring parts can show one edge each."""
+        links = {}
+        for key, reference, ids in gap.edges:
+            base = dict(session=self.session, analysis_key=key)
+            if reference:
+                base["reference"] = reference
+            for member, frame in ids:
+                links.setdefault((member, int(frame)), dict(base, member=member, frame=frame))
+            if not ids:
+                links[-1, 0] = base
+        self.add(
+            "stream.gap",
+            "missing_capture_bytes",
+            [link for _, link in sorted(links.items(), key=lambda item: item[0])],
+            quantity="measured",
+            flow=gap.flow,
+            direction=gap.direction,
+            length=gap.length,
+        )
+
     def supplement(self, output, export):
         require(output["source_sha256"] == export["sha256"])
         _active(output["active_flows"])
@@ -218,15 +242,42 @@ class Reading(NamedTuple):
 
 class Readings:
     """Finds the replays of sessions. `kept` holds the findings of searches, also of results
-    that are gone. A result that is still there is only read for them if `read` asks for it.
-    `divided` names the parts of long sessions to look for. By default they are those that
-    `kept` has."""
+    that are gone, and only without them a result is read. `divided` names the parts of long
+    sessions to look for. By default they are all, or without `divide` those that are known."""
 
-    def __init__(self, workspace, snapshot, data, *, kept=None, read=False, divided=None):
+    def __init__(self, workspace, snapshot, data, *, kept=None, divided=None, divide=True):
         self.workspace, self.snapshot, self.data = workspace, snapshot, data
-        self.kept, self.read, self.divided = kept, read, divided
+        self.kept, self.divided, self.divide = kept, divided, divide
         self.service = workspace.replays
         self.jobs = (self.service or replay.Replay(workspace, read_only=True)).jobs
+
+    def _divide(self):
+        """The parts of each long session that can have been decoded. A timeline decodes them
+        without a search, and a search does it for all snapshots with the same packets."""
+        from . import semantic_search
+
+        results = self.workspace.repo.path / "results"
+        if not self.kept and not (results.exists() and any(results.iterdir())):
+            return {}
+        rows = semantic_search.sessions(self.data).items()
+        long = {name: parts.modbus(row) for name, row in rows if not parts.fits(row)}
+        # A search leaves out those without any sign of Modbus, unless it is asked for one of
+        # them. Then it knows the parts.
+        signs = [name for name, sign in long.items() if sign]
+        plans = self.workspace.parts
+        found = plans.known_of(self.data, signs)
+        missing = [name for name in signs if name not in found] if self.divide else []
+        # All at once is quicker. If that fails, one of them is damaged.
+        for names in (missing, *([name] for name in missing)):
+            if names and names[0] not in found:
+                try:
+                    found.update(zip(names, plans.plan(self.data, names), strict=True))
+                except Problem as error:
+                    if error.code == "import_cancelled":
+                        raise
+        divided = {name: [part.inputs() for part in all_of] for name, all_of in found.items()}
+        others = long.keys() - divided.keys() if self.kept else ()
+        return divided | {name: self.kept.parts(name) for name in others}
 
     def of(self, session, row):
         """The readings of a session, and whether they cover all of it."""
@@ -234,12 +285,10 @@ class Readings:
         if parts.fits(row):
             found = self.one(session)
             return ([found], True) if found else ([], False)
-        if self.divided is not None:
-            chosen = self.divided.get(session, ())
-        else:
-            chosen = self.kept.parts(session) if self.kept else ()
+        if self.divided is None:
+            self.divided = self._divide()
         found, through = [], 0
-        for part in sorted(chosen, key=lambda part: int(part["first"])):
+        for part in sorted(self.divided.get(session, ()), key=lambda part: int(part["first"])):
             if reading := self.one(session, part):
                 found.append(reading)
                 if int(part["first"]) <= through + 1:
@@ -261,9 +310,7 @@ class Readings:
         job = job_key.envelope(self.snapshot, self.data, session, part=part)
         path = self.workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()
-        # The views need the result itself of whole sessions only.
-        read = self.read and present and part is None
-        found = self.kept.findings(job) if self.kept and not read else None
+        found = self.kept.findings(job) if self.kept else None
         if found and self.jobs.agrees(job["key"], found[0]):
             return Reading(job, *found, None)
         if not present:
@@ -285,6 +332,7 @@ def build(
     on_replay=None,
     kept=None,
     divided=None,
+    divide=True,
 ):
     """Build the replay half; streams may hold precomputed internal run_stream outputs."""
     from . import semantic_search
@@ -298,9 +346,7 @@ def build(
     scopes = frames["sessions"]
     if active_flows is not None or streams:
         kept = None  # These need every result itself.
-    readings = Readings(
-        workspace, snapshot, data, kept=kept, read=on_replay is not None, divided=divided
-    )
+    readings = Readings(workspace, snapshot, data, kept=kept, divided=divided, divide=divide)
     known = semantic_search.sessions(data)
     complete = partly = 0
 
@@ -332,6 +378,15 @@ def build(
                 )
             )
 
+    def tell_all(session, found):
+        for reading in found:
+            tell(session, reading)
+        divided = (r for r in found if "part" in r.job["inputs"])
+        for gap in part_streams.gaps(
+            (r.job["inputs"]["part"], r.job["key"], r.findings["streams"]) for r in divided
+        ):
+            rows.gap(gap)
+
     room = _PARTS
     # The long ones come last. If there is too much to say about one of them, only it suffers.
     for session in sorted(scopes, key=lambda s: (not parts.fits(known[s]), s)):
@@ -347,14 +402,12 @@ def build(
         for reading in found if on_replay else ():
             on_replay(session, reading, partial(readings.rows, reading))
         if parts.fits(known[session]) or divided is not None:
-            for reading in found:
-                tell(session, reading)
+            tell_all(session, found)
             continue
         before = len(rows.rows), len(manifests), rows.remaining
         rows.remaining = granted = min(room, rows.remaining)
         try:
-            for reading in found:
-                tell(session, reading)
+            tell_all(session, found)
         except Problem as error:
             if error.code != "quality_limit":
                 raise

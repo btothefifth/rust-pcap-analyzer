@@ -160,13 +160,13 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
         request = dict(filters, snapshot=request["snapshot"])
     query = topology_graph.Request(graph.pin, request)
     graph.verify_producers()
-    selected = query.link["session"] if query.link else None
+    graph.rows = topology_graph.Rows(query)
     verified = perf_counter_ns()
 
     def cache_projection(session, reading, rows):
         if traversal:
             traversal.check()
-        graph.cache_projection(session, reading, rows, selected)
+        graph.cache_projection(session, reading, rows)
 
     for key, data in inputs.items():
         if traversal:

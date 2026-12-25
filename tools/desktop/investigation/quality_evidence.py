@@ -9,14 +9,14 @@ from collections import Counter, defaultdict
 from functools import cache
 from pathlib import Path
 
-from . import transaction_rows
+from . import part_streams, transaction_rows
 from .common import Problem, digest
 
 
 @cache
 def builder():
-    files = Path(__file__), Path(transaction_rows.__file__)
-    return digest([hashlib.sha256(path.read_bytes()).hexdigest() for path in files])
+    files = (__file__, part_streams.__file__, transaction_rows.__file__)
+    return digest([hashlib.sha256(Path(path).read_bytes()).hexdigest() for path in files])
 
 
 def require(condition):
@@ -60,6 +60,22 @@ def _witnesses(analysis, transaction):
             yield from message.get("raw", message).get("packets", [])
 
 
+def _held(stream, starts, ends):
+    """The runs of captured bytes, each with the packets of its first and of its last byte."""
+    pieces = [
+        (int(c["offset"]), int(c["offset"]) + int(c["evidence"]["byte_length"]))
+        for c in stream["chunks"]
+    ]
+    pieces.extend((int(c["start"]), int(c["end"])) for c in stream["conflicts"])
+    runs = []
+    for start, end in sorted(pieces):
+        if runs and start <= runs[-1][1]:
+            runs[-1][1] = max(end, runs[-1][1])
+        else:
+            runs.append([start, end])
+    return [[str(a), str(b), _ids(starts[a]), _ids(ends[b])] for a, b in runs]
+
+
 class _Share:
     """What a part of a long connection tells and its neighbors do not. All of them show
     some of the same packets."""
@@ -81,18 +97,27 @@ class _Share:
         return not packets or max(self.places[tuple(p)] for p in packets) > self.told
 
 
+def _ids(packets):
+    ids = {(p["member"], p["frame"]) for p in packets}
+    return [list(p) for p in sorted(ids, key=lambda p: (p[0], int(p[1])))]
+
+
 class _Observations:
-    def __init__(self, share=None):
-        self.share = share
+    def __init__(self, export):
+        self.export = export
+        self.share = _Share(export) if "part" in export else None
         self.found = []
+        # What a part holds of each stream. Only its neighbors tell where all gaps end.
+        self.streams = []
 
     def emit(self, metric, reason, packets=(), *, reported=False, **details):
-        ids = sorted({(p["member"], p["frame"]) for p in packets}, key=lambda p: (p[0], int(p[1])))
+        ids = _ids(packets)
         if reported or self.share is None or self.share.holds(reason, ids):
-            found = dict(details, metric=metric, reason=reason, packets=list(map(list, ids)))
+            found = dict(details, metric=metric, reason=reason, packets=ids)
             self.found.append(found)
 
     def stream(self, flow, direction, stream, evidence):
+        fid = flow["id"]
         # A gap lies between captured bytes, or a SYN, a FIN or an acknowledgment proves
         # its edge. Those have no packet id here, so such an edge is linked to the
         # session.
@@ -111,10 +136,11 @@ class _Observations:
                 "stream.conflict",
                 reason,
                 conflict["packets"],
-                flow=flow,
+                flow=fid,
                 direction=direction,
-                reference=_overlap(evidence.get((flow, direction, reason), []), start, end),
+                reference=_overlap(evidence.get((fid, direction, reason), []), start, end),
             )
+        gaps = []
         for gap in stream["gaps"]:
             reason = gap["reason"]
             if reason == "conflicting_capture_bytes":
@@ -122,16 +148,29 @@ class _Observations:
             start, end = int(gap["start"]), int(gap["end"])
             require(reason == "missing_capture_bytes" and start < end)
             require(not any(start < at < end for at in (*starts, *ends)))
-            self.emit(
-                "stream.gap",
-                reason,
-                ends.get(start, []) + starts.get(end, []),
-                flow=flow,
+            reference = _overlap(evidence.get((fid, direction, reason), []), start, end)
+            gaps.append([str(start), str(end), reference])
+            if self.share is None:
+                self.emit(
+                    "stream.gap",
+                    reason,
+                    ends.get(start, []) + starts.get(end, []),
+                    flow=fid,
+                    direction=direction,
+                    quantity="measured",
+                    length=end - start,
+                    reference=reference,
+                )
+        if self.share:
+            told = dict(
+                flow=fid,
                 direction=direction,
-                quantity="measured",
-                length=end - start,
-                reference=_overlap(evidence.get((flow, direction, reason), []), start, end),
+                resumes=part_streams.resumes(self.export, flow),
+                base=str(stream["base_sequence"]),
+                gaps=gaps,
+                held=_held(stream, starts, ends),
             )
+            self.streams.append(told)
 
     def project(self, result):
         evidence, pairings, truncated = _evidence(result["bundles"])
@@ -177,7 +216,7 @@ class _Observations:
                 )
             for direction, stream in enumerate(flow["streams"]):
                 if stream:
-                    self.stream(fid, direction, stream, evidence)
+                    self.stream(flow, direction, stream, evidence)
         ordinal = Counter()
         for candidate in analysis["transaction_candidates"]:
             fid = candidate["flow"]
@@ -199,14 +238,24 @@ class _Observations:
                 )
 
 
+def _read(result):
+    observations = _Observations(result["export"])
+    observations.project(result)
+    return observations
+
+
 def observe(result):
     """One item for each finding, with the packets that show it."""
-    export = result["export"]
-    observations = _Observations(_Share(export) if "part" in export else None)
-    observations.project(result)
-    return observations.found
+    return _read(result).found
 
 
-def findings(result, data):
-    """What the views of a whole capture need of a result. It is a small part of its size."""
-    return dict(observed=observe(result), **transaction_rows.services(result, data))
+def findings(result, data, opening=None):
+    """What the views of a whole capture need of a result. It is a small part of its size.
+    `opening` tells whether its first packet opened the connection, if a search found out."""
+    read = _read(result)
+    return dict(
+        observed=read.found,
+        streams=read.streams,
+        opening=opening,
+        **transaction_rows.services(result, data),
+    )

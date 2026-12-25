@@ -109,9 +109,9 @@ def _marker(bundle, region, stamp, base):
     )
 
 
-def observations(name, data, result, clocks, told):
-    """Emit one wire word per ordinal. A multi-word overlay attaches to the first. `told` has the
-    regions that earlier parts of the same connection showed. Neighbors share some packets."""
+def observations(name, data, result, clocks, regions):
+    """Emit one wire word per ordinal. A multi-word overlay attaches to the first. `regions` has
+    what earlier parts of the same connection could not decode. Neighbors share some packets."""
     projected = transaction_rows.build(result, data)
     items = {r["value_reference"]: r["value"] for r in projected["rows"]}
     models = {r["row_id"]: r for r in projected["maps"]}
@@ -132,6 +132,8 @@ def observations(name, data, result, clocks, told):
         return dict(
             input=name,
             session=result["inputs"]["session"],
+            # The page needs it to open the replay.
+            **({"part": result["inputs"]["part"]} if "part" in result["inputs"] else {}),
             analysis_key=result["key"],
             flow=int(bundle["flow"]),
             transaction=int(bundle["transaction"]) if bundle["transaction"] is not None else None,
@@ -165,18 +167,16 @@ def observations(name, data, result, clocks, told):
                     raw_words=[items[k] for k in model["field_references"]],
                 )
             yield event, overlay, r["request_time_ns"]
-    seen, here = set(), set()
+    seen = set()
+    regions.enter(result)
     scopes = transaction_rows.flow_scopes(result)
     for bundle in bundles.values():
         for region in bundle["undecoded"]:
             if region["reference"] in seen:
                 continue
             seen.add(region["reference"])
-            packets = _packets(bundle, region)
-            place = region["reason"], *packets
-            if packets and place in told:
+            if not regions.new(bundle, region):
                 continue
-            here.add(place)
+            packets = _packets(bundle, region)
             base = context(bundle, scopes[str(bundle["flow"])], None, None)
             yield _marker(bundle, region, clocks[packets[0]] if packets else None, base), None, None
-    told |= here
