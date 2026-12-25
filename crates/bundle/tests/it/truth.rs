@@ -37,6 +37,9 @@ struct Habits {
     /// The capture has two packets in the wrong order, or lacks one.
     swapped: u64,
     lost: u64,
+    /// A side that has nothing to say sends its last byte again to see whether the other one
+    /// is still there, and puts anything into it.
+    kept: u64,
 }
 
 /// One packet: its direction, its place in the stream, the acknowledgment and its bytes.
@@ -101,6 +104,13 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
         }
         if random.chance(300) {
             wire.send(0, &[]);
+        }
+        if waiting.is_empty() && random.chance(habits.kept) {
+            let side = random.below(2) as usize;
+            wire.send(1 - side, &[]);
+            wire.next[side] -= 1;
+            wire.send(side, &[random.below(256) as u8]);
+            wire.send(1 - side, &[]);
         }
     }
     let mut packets: Vec<Packet> = Vec::new();
@@ -202,6 +212,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         ("crowded", crowded, [100, 95]),
         ("unruly", unruly, [100, 85]),
         ("silent", silent, [0, 0]),
+        ("idle", Habits { kept: 100, ..calm }, [100, 100]),
     ];
     let kinds = cases.into_iter().flat_map(|(name, habits, least)| {
         let disturbed = least[1] < 100;

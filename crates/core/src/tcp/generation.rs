@@ -1089,22 +1089,34 @@ impl TcpTracker {
             let (mut a, mut b) = (assembler(0)?, assembler(1)?);
             let received = [1, 0].map(|other| received(&flow.inputs, other, edges, max_span));
             let told = acknowledgements(&flow.inputs);
+            // Up to where the other side has got each stream by now.
+            let mut got: [Option<u32>; 2] = [None; 2];
             for input in flow.inputs {
+                if input.segment.ack() && !input.segment.rst() {
+                    let (to, got) = (input.segment.acknowledgement, &mut got[1 - input.direction]);
+                    if got.is_none_or(|n| (to.wrapping_sub(n) as i32) > 0) {
+                        *got = Some(to);
+                    }
+                }
+                let stream = if input.direction == 0 { &mut a } else { &mut b };
+                let data_sequence = input.segment.data_sequence();
+                let fin = input.segment.fin();
+                let bytes = input.segment.payload.data();
+                if !fin && stream.is_keep_alive(data_sequence, bytes, got[input.direction]) {
+                    continue;
+                }
                 if !input.segment.payload.is_empty() {
                     observe(
                         flow.id,
                         input.direction,
-                        input.segment.data_sequence(),
+                        data_sequence,
                         &input.segment.payload,
                     )?;
                 }
                 if invalid[input.direction] {
                     continue;
                 }
-                let stream = if input.direction == 0 { &mut a } else { &mut b };
-                let data_sequence = input.segment.data_sequence();
                 let len = input.segment.payload.len();
-                let fin = input.segment.fin();
                 let step = stream
                     .push(data_sequence, input.segment.payload)
                     .and_then(|_| {

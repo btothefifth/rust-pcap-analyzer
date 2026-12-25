@@ -158,7 +158,11 @@ impl Continuity {
             return Err("another_handshake");
         }
         side.next = side.next.or(side.first);
-        if !bytes.is_empty() {
+        // It asks whether the other side is still there, with anything in place of a byte that
+        // the other side has. `TcpTracker` leaves it out as well.
+        let end = Some(sequence.wrapping_add(1));
+        let keep_alive = bytes.len() == 1 && !fin && end == side.got && end == side.next;
+        if !bytes.is_empty() && !keep_alive {
             let next = side.next.ok_or("start_not_captured")?;
             if after(sequence, next) {
                 if side.ahead.len() == WAITING {
@@ -474,6 +478,10 @@ mod tests {
         link.packet(0, ACK, 0, &message(2)[..5]);
         link.packet(0, ACK, 0, &message(2));
         link.next[0] += 12;
+        assert_eq!(link.state(), Ok([25, 13]));
+        // A question whether the other side is still there.
+        link.packet(1, ACK, 0, &[]);
+        link.packet(0, ACK, -1, &[77]);
         assert_eq!(link.state(), Ok([25, 13]));
         // The other side has got more than the capture.
         link.next[0] += 12;

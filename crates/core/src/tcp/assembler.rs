@@ -62,6 +62,8 @@ pub struct StreamAssembler {
     fin: Option<i64>,
     /// From where to where the other side acknowledged the stream.
     acknowledged: Option<(i64, i64)>,
+    /// The byte before `max`, as first captured.
+    last: Option<u8>,
     retained: usize,
     limits: Limits,
 }
@@ -93,6 +95,7 @@ impl StreamAssembler {
             max: 0,
             fin: None,
             acknowledged: None,
+            last: None,
             retained: 0,
             limits,
         })
@@ -106,6 +109,18 @@ impl StreamAssembler {
             base: Some(sequence),
             ..Self::new(None, limits)?
         })
+    }
+    /// Whether a segment only asks if the other side is still there. It then repeats the last
+    /// byte that the other side has `got`, and may have anything in its place. Nobody reads that.
+    pub fn is_keep_alive(&self, sequence: u32, bytes: &[u8], got: Option<u32>) -> bool {
+        let &[byte] = bytes else {
+            return false;
+        };
+        let end = sequence.wrapping_add(1);
+        let at = |base| sequence_delta(end, base);
+        got == Some(end)
+            && self.last.is_some_and(|last| last != byte)
+            && self.base.is_some_and(|base| at(base) == Ok(self.max))
     }
     pub fn push(&mut self, mut sequence: u32, mut bytes: EvidenceBytes) -> Result<()> {
         if bytes.is_empty() {
@@ -160,6 +175,9 @@ impl StreamAssembler {
         self.base.get_or_insert(sequence);
         self.retained = retained;
         self.min = min;
+        if max > self.max || self.last.is_none() && end == max {
+            self.last = bytes.data().last().copied();
+        }
         self.max = max;
         self.segments.push(Segment { start, bytes });
         Ok(())
