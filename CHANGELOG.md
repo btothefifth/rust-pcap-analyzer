@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with
+  `reproduction_mismatch`, because only the rows are left of such traffic.
 - One request without a reply no longer hides what comes after it, if the client sends every request with
   one transaction ID. The later replies are shown as [candidates](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
   for the request right before them. Before, all of them were without a request, and with more than about

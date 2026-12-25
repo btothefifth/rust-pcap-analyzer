@@ -41,6 +41,7 @@ from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site, register_map
 from tools.tests.native import binary
+from tools.tests.test_question import ask, endpoint, label
 from tools.tests.test_rotation_store import declaration, recorded
 
 
@@ -1194,6 +1195,33 @@ class Decoding(Following):
         self.assertEqual(
             [path.name for path in (self.repo.path / "results").iterdir()], [row["analysis_key"]]
         )
+
+    def test_a_question_about_it_gets_an_answer(self):
+        """Nothing but rows is left of what was decoded in advance. The evidence for an answer is
+        made again, and has to be that of these rows."""
+        plant = Plant().connect("a").write("a", 100, 1).write("a", 100, 2).close("a")
+        self.raw = [plant.pcap()]
+        self.describe(decode=[502], capture_point="tap-0")
+        self.write(1)
+        self.site.pin = self.drain()[0]["snapshot"]
+        label(
+            self.site, dict(endpoint=endpoint(self.site, "tap-0"), name="PLC-1", aliases=["pump"])
+        )
+        results = self.repo.path / "results"
+        self.assertEqual(list(results.iterdir()), [])
+        answer = ask(self.site)
+        told = [claim for claim in answer["claims"] if claim["kind"] == "write"]
+        self.assertEqual([claim["outcome"] for claim in told], ["verified", "verified"])
+        self.assertEqual(answer["coverage"]["coverage"], "complete")
+        self.assertEqual(list(results.iterdir()), [])
+        # Rows of another result are no evidence.
+        with closing(sqlite3.connect(self.repo.path / "search.v1")) as db:
+            db.execute("UPDATE projections SET result_sha256=?", ("0" * 64,))
+            db.execute("UPDATE findings SET result_sha256=?", ("0" * 64,))
+            db.commit()
+        with self.assertRaises(Problem) as caught:
+            ask(self.site)
+        self.assertEqual(caught.exception.code, "reproduction_mismatch")
 
     def test_decoding_goes_on_where_it_stopped(self):
         self.describe(decode=[502])
