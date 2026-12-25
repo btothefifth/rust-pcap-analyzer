@@ -385,7 +385,7 @@ class WorkspaceBudgetTests(unittest.TestCase):
         self.assertEqual(len(manager.budget.reservations), 1)
         with self.assertRaises(StorageDenied):
             manager.close()
-        self.assertTrue(manager.owner.exists())
+        self.assertTrue(manager.owner.path.exists())
         # The fixture knows no process was created; production does not assume it.
         for claim in list(manager.budget.reservations):
             claim.release()
@@ -405,7 +405,7 @@ class WorkspaceBudgetTests(unittest.TestCase):
         with patch.object(manager, "cancel", side_effect=OSError("injected cleanup failure")):
             with self.assertRaises(OSError):
                 manager.close()
-        self.assertTrue(manager.owner.exists())
+        self.assertTrue(manager.owner.path.exists())
         self.assertTrue(claim.active)
         with self.assertRaises(FileExistsError):
             Manager(self.captures, manager.workspace, disk_budget=manager.disk_budget)

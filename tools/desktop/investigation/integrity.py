@@ -7,19 +7,11 @@ report lists every damaged or missing item, so one run is enough to know what to
 from . import case_operations, case_reader, case_writer, casefile, replay, retention, topology
 from .archive import MAX_PACKAGE
 from .common import HEX, Problem, confined, digest, read
-from .repository import file_hash
+from .repository import file_hash, versions
 
 MANIFEST = "analysis-manifest.json"
 # Kept or rebuilt for convenience. Nothing cites them.
 UNCITED = {"session-views", "replay-work", "quarantine"}
-
-
-def versions(state):
-    """Every input version a snapshot or the next refresh depends on."""
-    found = set(state["inputs"].values())
-    for pinned in state["snapshots"].values():
-        found.update(pinned.values())
-    return sorted(found)
 
 
 def datasets(repo, state):

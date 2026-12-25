@@ -1,15 +1,27 @@
 """Shared, bounded publication and command primitives for local evidence."""
 
+import errno
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
+import threading
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
+
+from ..storage import inherited
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 BINARIES = (
     "pcap-index",
@@ -38,7 +50,12 @@ MAX_SESSIONS = 65536
 MAX_LINES = 128 * MIB
 MAX_MEMBERS = 64
 MAX_DATASETS = 64
+# What one native program may report as an error, and its address space at most.
+MAX_ERROR = 1 << 16
+MEMORY = 4096 * MIB
 HEX = re.compile("[a-f0-9]{64}")
+# What a filesystem without hard links answers.
+_NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
 
 
 class Problem(ValueError):
@@ -137,14 +154,26 @@ def seal(path, doc):
             parse(raw, limit)
         except ValueError as exc:
             raise Problem("document_structure", path.name, "reduce_input") from exc
+    # The name appears with all its bytes or not at all. A name made from the content could
+    # never be written again after a half-written file.
+    staged = path.with_name(f"{path.name}.{uuid.uuid4().hex}.next")
     try:
-        with path.open("xb") as stream:
+        with staged.open("xb") as stream:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
+        try:
+            os.link(staged, path)
+        except OSError as error:
+            # Some filesystems have no hard links. The owner of the workspace is alone here.
+            if error.errno not in _NO_LINKS or path.exists():
+                raise
+            os.replace(staged, path)
     except FileExistsError:
         if read(path) != doc:
             raise Problem("identity_mismatch", path.name, "restore_dependency") from None
+    finally:
+        staged.unlink(missing_ok=True)
     sync(path.parent)
 
 
@@ -153,44 +182,114 @@ def check_cancel(flag):
         raise Problem("import_cancelled", "operation", "retry_import")
 
 
+class _Output(threading.Thread):
+    """Read one output of a child as it comes, and keep no more than a limit of it."""
+
+    def __init__(self, stream, limit, *, drain=False):
+        super().__init__(daemon=True)
+        self.stream = stream
+        self.limit = limit
+        self.drain = drain
+        self.data = bytearray()
+        self.over = False
+        self.start()
+
+    def run(self):
+        while chunk := self.stream.read1(1 << 16):
+            room = self.limit - len(self.data)
+            self.data += chunk[:room]
+            if len(chunk) > room:
+                self.over = True
+                if not self.drain:
+                    return
+
+
+def _confine(pid):
+    """Ask the system to stop a child that takes far more memory than any limit here allows."""
+    if resource is not None and hasattr(resource, "prlimit"):
+        try:
+            resource.prlimit(pid, resource.RLIMIT_AS, (MEMORY, MEMORY))
+        except (ProcessLookupError, PermissionError, ValueError):
+            pass  # It has ended, or a lower limit applies already.
+
+
 class Native:
     """Trusted executables, fixed local limits, no shell or network adapters."""
 
     def __init__(self, bin_dir, flag):
         self.flag = flag
         self.check_space = lambda: None
+        self.deadline = math.inf
         self.paths = {
             role: Path(bin_dir) / (role + (".exe" if os.name == "nt" else "")) for role in BINARIES
         }
 
+    @contextmanager
+    def until(self, deadline):
+        """Let no call in this block run past a time of the monotonic clock, in seconds."""
+        previous = self.deadline
+        self.deadline = min(previous, deadline)
+        try:
+            yield
+        finally:
+            self.deadline = previous
+
+    def _watch(self, child, out, end, binary):
+        pause = 0.1
+        while True:
+            out.join(pause)
+            if not out.is_alive():
+                if out.over:
+                    return
+                try:
+                    child.wait(pause)
+                    return
+                except subprocess.TimeoutExpired:
+                    pass
+            check_cancel(self.flag)
+            started = time.monotonic()
+            self.check_space()
+            now = time.monotonic()
+            # Counting the files of a large workspace takes a while. Do not do it all the time.
+            # A request to stop still has to be seen within about a second.
+            pause = min(1.0, max(0.1, 10 * (now - started)))
+            if now > end:
+                raise Problem("native_timeout", binary, "reduce_input")
+            pause = min(pause, max(0.01, end - now))
+
     def __call__(self, binary, *args, limit=MAX_DOC, seconds=30, lines=False):
         check_cancel(self.flag)
-        end = time.monotonic() + seconds
+        end = min(time.monotonic() + seconds, self.deadline)
+        if end <= time.monotonic():
+            raise Problem("native_timeout", binary, "reduce_input")
         with subprocess.Popen(
             [self.paths[binary], *args],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            **inherited(),
         ) as child:
+            _confine(child.pid)
+            out = _Output(child.stdout, limit)
+            err = _Output(child.stderr, MAX_ERROR, drain=True)
             try:
-                while True:
-                    try:
-                        out, err = child.communicate(timeout=0.1)
-                        break
-                    except subprocess.TimeoutExpired:
-                        check_cancel(self.flag)
-                        self.check_space()
-                        if time.monotonic() > end:
-                            raise Problem("native_timeout", binary, "reduce_input") from None
+                self._watch(child, out, end, binary)
             finally:
                 if child.poll() is None:
                     child.kill()
                     child.wait()
+                out.join()
+                err.join()
+        if out.over:
+            raise Problem("document_bytes", binary, "reduce_input", limit=limit)
         check_cancel(self.flag)
         self.check_space()
+        if child.returncode < 0:
+            # The system stopped it, for example because it needed too much memory.
+            raise Problem("native_failure", binary, "reduce_input", signal=-child.returncode)
         if child.returncode:
             try:
-                info = json.loads(err)["error"]
+                info = json.loads(err.data)["error"]
                 raise Problem(
                     info["code"],
                     binary,
@@ -200,6 +299,6 @@ class Native:
                 )
             except (json.JSONDecodeError, KeyError, TypeError):
                 raise Problem("native_failure", binary, "check_installation") from None
-        if len(out) > limit:
-            raise Problem("document_bytes", binary, "reduce_input", limit=limit)
-        return [json.loads(line) for line in out.splitlines()] if lines else json.loads(out)
+        if lines:
+            return [json.loads(line) for line in out.data.splitlines()]
+        return json.loads(out.data)

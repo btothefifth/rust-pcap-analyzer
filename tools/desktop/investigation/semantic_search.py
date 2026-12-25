@@ -96,7 +96,7 @@ def missing_members(inputs, selector):
     ]
 
 
-def candidates(inputs, selector):
+def candidates(inputs, selector, check=lambda: None):
     _need(
         isinstance(selector, dict)
         and not selector.keys()
@@ -119,6 +119,7 @@ def candidates(inputs, selector):
     )
     result = []
     for key, data in _selected(inputs, selector):
+        check()
         for session, row in sessions(data).items():
             if chosen is not None and session not in chosen:
                 continue
@@ -144,14 +145,23 @@ def candidates(inputs, selector):
     return sorted(result, key=lambda c: c[:3])
 
 
-def _prepare(workspace, data, sessions):
-    """Divide the long sessions of one input together, which is far quicker."""
-    try:
-        workspace.parts.plan(data, sessions)
-    except Problem as error:
-        # Each session then reports its own failure.
-        if error.code == "import_cancelled":
+def _plan(workspace, data, session, others, budget):
+    """Divide a long session. Do the others that this search will reach at the same time,
+    which is far quicker. None if the search ran out of time."""
+    with workspace.native.until(budget.deadline / 1e9):
+        try:
+            workspace.parts.plan(data, others)
+        except Problem as error:
+            # Each session then reports its own failure.
+            if error.code == "import_cancelled":
+                raise
+        try:
+            (plan,) = workspace.parts.plan(data, [session])
+        except Problem as error:
+            if error.code == "native_timeout" and not budget.within_time():
+                return None
             raise
+    return plan
 
 
 def _units(workspace, snapshot, inputs, selected, selector, budget):
@@ -163,7 +173,8 @@ def _units(workspace, snapshot, inputs, selected, selector, budget):
     named = "sessions" in selector or "port" in selector
     selected = sorted(selected, key=lambda c: not parts.modbus(c.row))
     ahead = defaultdict(list)
-    for c in selected:
+    # Each candidate takes at least one of those that the budget allows.
+    for c in selected[: budget.left["candidates"]]:
         if not parts.fits(c.row) and (named or parts.modbus(c.row)):
             ahead[c.input].append(c.session)
     for c in selected:
@@ -173,16 +184,18 @@ def _units(workspace, snapshot, inputs, selected, selector, budget):
             yield whole
         elif not (named or parts.modbus(c.row)):
             yield whole._replace(reason="no_modbus_sign")
-        elif not budget.within_time():
-            yield whole
+        elif not budget.left["candidates"] or not budget.within_time():
+            yield whole  # The caller reports what the budget left out.
         else:
             try:
-                _prepare(workspace, data, ahead.pop(c.input, ()))
-                (plan,) = workspace.parts.plan(data, [c.session])
+                plan = _plan(workspace, data, c.session, ahead.pop(c.input, ()), budget)
             except Problem as error:
                 if error.code == "import_cancelled":
                     raise
                 yield whole._replace(reason=_reason(error.code))
+                continue
+            if plan is None:
+                yield whole
                 continue
             for part in plan:
                 if part.overlaps(window):
@@ -448,7 +461,7 @@ def search(workspace, request, *, read_only=False, observe=None):
     snapshot, inputs = repo.open_snapshot(repo.load(), pin)
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
-    selected = candidates(inputs, selector)
+    selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag))
     gaps = missing_members(inputs, selector)
     if read_only:
         workspace = SimpleNamespace(
@@ -463,8 +476,9 @@ def search(workspace, request, *, read_only=False, observe=None):
     manifests = []
     store = transaction_store.Store(repo.path, snapshot, OPTIONS)
     retained = Retained(workspace.replays, budget.left["replay_bytes"])
-    details = []
+    details, outcomes = [], []
     detail_bytes = 0
+    summary = predicate.Summary()
     hits, keep = [], budget.left["rows"]
     with store.reader() if read_only else store.batch() as tx:
         for unit in _units(workspace, snapshot, inputs, selected, selector, budget):
@@ -489,32 +503,28 @@ def search(workspace, request, *, read_only=False, observe=None):
             hits += found
             if len(hits) > 2 * keep:
                 _first(hits, keep, _ORDERS[order])
-            details.append(
-                predicate.coverage(
-                    job,
-                    status,
-                    epoch=data["entry"]["epoch"],
-                    reason=reason,
-                    undecoded=projection["undecoded"] if projection else (),
-                    time_unknown=unit.time_unknown,
-                    matched=len(found),
-                    unknown_predicate=unknown,
-                )
+            covered = predicate.coverage(
+                job,
+                status,
+                epoch=data["entry"]["epoch"],
+                reason=reason,
+                undecoded=projection["undecoded"] if projection else (),
+                time_unknown=unit.time_unknown,
+                matched=len(found),
+                unknown_predicate=unknown,
             )
-            detail_bytes += len(canonical(details[-1]))
-            if listed and detail_bytes > MAX_DOC:
-                raise Problem("view_limit", "coverage", "narrow_selection")
+            summary.add(covered)
+            outcomes.append((job["key"], status, reason))
+            if listed:
+                details.append(covered)
+                detail_bytes += len(canonical(covered))
+                if detail_bytes > MAX_DOC:
+                    raise Problem("view_limit", "coverage", "narrow_selection")
         _first(hits, keep, _ORDERS[order])
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
-        page_manifest = digest(
-            [
-                manifest,
-                [(r["analysis_key"], r["status"], r["reason"]) for r in details],
-                exhausted,
-            ]
-        )
+        page_manifest = digest([manifest, outcomes, exhausted])
         result = dict(
             schema="pcap-evidence.search-result.v1",
             snapshot=pin,
@@ -526,7 +536,7 @@ def search(workspace, request, *, read_only=False, observe=None):
             sessions=details if listed else None,
             exhausted=exhausted,
             missing_members=gaps,
-            **predicate.summary(details, exhausted=bool(exhausted), gaps=bool(gaps)),
+            **summary.result(exhausted=bool(exhausted), gaps=bool(gaps)),
             **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality

@@ -2,6 +2,15 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Discarding an old snapshot can no longer delete captures that a later one needs. That
+  happened when the same recording was imported as a file and again as a verified
+  recording. A workspace with a missing or damaged pointer, manifest or description is
+  refused as it is, and nothing is removed from it.
+- A [workspace](docs/product/INVESTIGATOR.md) whose owner was killed opens again without
+  manual steps. What an unfinished import left is removed first, and `status` says so.
+- The workspace directory and its files are closed to other users of the computer.
+- Native programs stop when their output reaches its limit, and on Linux get at most
+  4 GiB of address space. The time limit of a search covers all of its work.
 - The [Investigator](docs/product/INVESTIGATOR.md) imports 1 GiB of captures and
   65,536 connections at a time, instead of 16 MiB. The packets are read once for
   the quality view, the topology and the timeline together.

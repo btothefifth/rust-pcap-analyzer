@@ -238,13 +238,29 @@ One process owns a workspace at a time, through the `.owner.lock` file in
 the workspace directory. Ctrl+C, SIGTERM and a closed terminal release it.
 A killed process or a power failure leaves it behind.
 
-The next command then stops with `workspace_busy`. The message names the
-file, the process ID that wrote it and whether that process is still running.
-Once you are sure no process on this or another machine uses the
-workspace, delete the file and retry. Readers see only committed revisions.
-An interrupted import can leave files that a retry reports as
-`interrupted_generation`. [Discard them](INVESTIGATOR.md#free-space-from-old-snapshots)
-and import again.
+On Linux and macOS the owner also locks that file, and the programs it starts
+inherit the lock. The system releases it when the last of them ends. The next
+command then takes the workspace over and tidies up before it runs. It removes
+imports that were never published and scratch files, and marks interrupted
+replays so that the next search runs them again. Published captures, snapshots,
+cases and pins stay. `status` shows the last such cleanup under `recovery`:
+the process that ended, the time, and what was removed. If the published state
+itself is damaged, nothing is removed and `refused` says why. The cleanup then
+stays due, and the next command after a repair does it.
+
+The file `investigation/current` names the state that counts. If it is missing
+although later states exist, for example after an incomplete copy, every command
+stops with `missing_manifest` and changes nothing. `newest` in the answer names the
+last state in `manifests/` whose inputs are all there. Restore `current` from a
+backup, or write `{"manifest":"NAME"}` to it with that name. If there are two names,
+use the file that was written later. The other one was never published.
+
+A command that finds the workspace in use stops with `workspace_busy`. The
+message names the file, the process that wrote it and whether it still runs.
+A program that a killed owner started can hold the workspace a little longer.
+Some cases still need you to check that nothing uses the workspace, delete the
+file and retry: Windows, a filesystem without file locks, and a file from a
+version whose `status` has no `recovery`, which did not lock it.
 
 An interrupted backup or restore leaves the source unchanged and an
 incomplete destination without a `current` file. Delete that destination,

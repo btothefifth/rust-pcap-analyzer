@@ -57,8 +57,9 @@ def execute(args, stack):
         return gens.retention()
     if args.action == "stage":
         state.authorize("editor")
-        with ownership(args.source):
+        with ownership(args.source) as owner:
             native = project(args.source, args.bin, state)
+            native.recover(owner)
             doc = inventory(native)
             cursor = (
                 args.cursor

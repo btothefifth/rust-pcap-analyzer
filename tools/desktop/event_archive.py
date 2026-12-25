@@ -29,7 +29,7 @@ from .archive_pin import (
 from .archive_pin import current as current
 from .quick import sha
 from .resources import publish_state
-from .storage import WorkspaceBudget, interruptible, ownership
+from .storage import WorkspaceBudget, interruptible, ownership, private_files
 from .worker import BATCH_BYTES, BATCH_EVENTS, _checkpoint
 
 
@@ -324,6 +324,7 @@ def main():
         parser.error("job ID required")
     folder = root / "runs" / args.job
     interruptible()
+    private_files()
     with ownership(root):
         budget = WorkspaceBudget(root, args.disk_bytes)
         margin = budget.available() - (1 << 20)

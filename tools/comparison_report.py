@@ -89,7 +89,8 @@ def opened(options):
     workspace = Workspace(
         options.workspace, options.capture_root, options.bin_dir, max_bytes=options.disk_bytes
     )
-    with ownership(workspace.budget.root):
+    with ownership(workspace.budget.root) as owner:
+        workspace.recover(owner)
         yield Local(workspace, options.snapshot, options.capture_point, options.tolerance_ns)
 
 

@@ -7,15 +7,15 @@ import shutil
 import sys
 from pathlib import Path
 
-from .investigation import integrity, views
+from .investigation import integrity, recovery, views
 from .investigation.common import MIB, Problem, digest, sync
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.repository import Repository, file_hash
-from .storage import census, interruptible, ownership
+from .storage import census, interruptible, ownership, private_files
 from .workspace import Workspace
 
 # Rebuilt from the evidence on first use, or left by an interrupted replay.
-SKIPPED = {"session-views", "replay-work", "search.v1"}
+SKIPPED = {"session-views", "replay-work", "search.v1", recovery.RECEIPT}
 NAMED = 50
 
 
@@ -92,7 +92,8 @@ def transfer(source, destination, binary, expected=None):
     destination = destination.parent.resolve(strict=True) / destination.name
     require(source not in destination.parents, "invalid_path", destination)
     repo = Repository(source)
-    with ownership(source):
+    with ownership(source) as owner:
+        recovery.after(owner, repo)
         require(repo.pointer.is_file(), "missing_manifest", repo.pointer)
         rows = inventory(repo)
         identity = digest(rows)
@@ -163,6 +164,7 @@ def main():
     parser.add_argument("--expected-sha256", help="inventory_sha256 printed by the backup")
     args = parser.parse_args()
     interruptible()
+    private_files()
     try:
         receipt = transfer(args.source, args.destination, args.bin_dir, args.expected_sha256)
     except Problem as error:

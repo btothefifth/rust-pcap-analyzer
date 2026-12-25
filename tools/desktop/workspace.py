@@ -15,6 +15,7 @@ from .investigation import (
     job_store,
     parts,
     quality,
+    recovery,
     replay,
     repository,
     snapshots,
@@ -45,6 +46,8 @@ from .storage import (
     census,
     interruptible,
     ownership,
+    private,
+    private_files,
 )
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
@@ -77,7 +80,7 @@ class Workspace:
         question_provider: QuestionProvider | None = None,
     ):
         root = Path(root).resolve()
-        root.mkdir(parents=True, exist_ok=True)
+        private(root)
         from .investigation.session_index import bind, validate_provider
 
         self.session_provider = validate_provider(session_provider)
@@ -132,6 +135,9 @@ class Workspace:
         finally:
             self.native.check_space = lambda: None
             claim.release()
+
+    def recover(self, owner):
+        recovery.after(owner, self.repo)
 
     def shutdown(self):
         """Fence in-flight admissions and signal active work under the same lock."""
@@ -237,6 +243,7 @@ class Workspace:
                     for key, version in sorted(manifest["inputs"].items())
                 ],
                 snapshot=manifest["current_snapshot"],
+                recovery=recovery.last(repo),
             )
         if op == "import":
             if request.keys() - {"path", "capture_point", "gaps"}:
@@ -453,7 +460,9 @@ def main():
             **bindings,
         )
         interruptible()
-        with ownership(workspace.budget.root):
+        private_files()
+        with ownership(workspace.budget.root) as owner:
+            workspace.recover(owner)
             result = workspace.call(options.operation, request)
         sys.stdout.buffer.write(canonical(result) + b"\n")
         return 0
@@ -461,6 +470,8 @@ def main():
         failure = error
     except WorkspaceBusy as busy:
         failure = Problem("workspace_busy", "workspace", "close_owner", detail=str(busy))
+    except StorageDenied as denied:
+        failure = Problem("workspace_denied", "workspace", "inspect_workspace", detail=str(denied))
     except (OSError, ValueError):
         failure = Problem("invalid_request", "workspace", "check_request")
     sys.stderr.buffer.write(canonical(failure.as_dict()) + b"\n")

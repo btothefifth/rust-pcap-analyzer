@@ -252,7 +252,7 @@ class WorkspaceHttpTests(unittest.TestCase):
                     raise TimeoutError("cancel did not reach active call")
                 return {"cancelled": True}
             if name == "cancel":
-                self.assertTrue(self.manager.owner.exists())
+                self.assertTrue(self.manager.owner.path.exists())
                 cancelled.set()
                 return {"requested": True}
             raise AssertionError(name)
@@ -267,7 +267,7 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.assertTrue(started.wait(5))
                 if closing:
                     self.manager.close()
-                    self.assertFalse(self.manager.owner.exists())
+                    self.assertFalse(self.manager.owner.path.exists())
                     self.refused("status", error="workspace_closing")
                 else:
                     self.assertTrue(self.ok("cancel")["requested"])
@@ -294,7 +294,7 @@ class WorkspaceHttpTests(unittest.TestCase):
             def read(*_):
                 entered.set()
                 self.assertTrue(finish.wait(5))
-                self.assertTrue(manager.owner.exists())
+                self.assertTrue(manager.owner.path.exists())
                 return {}
 
             with patch.object(service, "_run", read):
@@ -309,14 +309,14 @@ class WorkspaceHttpTests(unittest.TestCase):
                     closing = pool.submit(manager.close)
                     self.assertTrue(service.native.flag.wait(2))
                     self.assertFalse(closing.done())
-                    self.assertTrue(manager.owner.exists())
+                    self.assertTrue(manager.owner.path.exists())
                 finally:
                     finish.set()
                     shared.authorize.side_effect = None
                 pending.result(timeout=5)
                 closing.result(timeout=5)
                 self.assertEqual(shared.authorize.call_count, 3)
-                self.assertFalse(manager.owner.exists())
+                self.assertFalse(manager.owner.path.exists())
 
     def test_shutdown_fences_reader_waiting_for_authorization(self):
         shared = self.manager.shared = Mock()
@@ -338,7 +338,7 @@ class WorkspaceHttpTests(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "workspace_closing"):
                 pending.result(timeout=5)
             read.assert_not_called()
-            self.assertFalse(self.manager.owner.exists())
+            self.assertFalse(self.manager.owner.path.exists())
 
     def test_capture_root_rejects_absolute_parent_and_symlink_paths(self):
         self.ok("init")

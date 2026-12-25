@@ -46,7 +46,10 @@ from .storage import (
     OWNER,
     StorageDenied,
     WorkspaceBudget,
+    inherited,
     interruptible,
+    private,
+    private_files,
     take,
 )
 from .worker import state
@@ -164,7 +167,7 @@ class Manager:
         self.workspace = Path(workspace).resolve()
         if self.workspace == self.capture_root:
             raise ValueError("choose a separate workspace, not the capture directory")
-        self.workspace.mkdir(parents=True, exist_ok=True)
+        private(self.workspace)
         (self.workspace / "runs").mkdir(exist_ok=True)
         self.engine = Path(engine).resolve(strict=True) if engine else None
         self.tshark = Path(tshark).resolve(strict=True) if tshark else None
@@ -426,6 +429,7 @@ class Manager:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     shell=False,
+                    **inherited(),
                     **flags,
                 )
             except Exception:
@@ -516,7 +520,7 @@ class Manager:
         self._reap()
         if self.budget.reservations:
             raise StorageDenied("workspace writers still active; owner marker retained")
-        self.owner.unlink(missing_ok=True)
+        self.owner.release()
 
     def research_path(self, job, rid):
         if not isinstance(rid, str) or not re.fullmatch(r"[0-9a-f]{32}", rid):
@@ -1058,6 +1062,7 @@ def main():
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
     interruptible()
+    private_files()
     m = Manager(
         a.capture_root,
         a.workspace,

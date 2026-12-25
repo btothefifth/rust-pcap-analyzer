@@ -13,6 +13,7 @@ from ..resources import publish_state
 from ..storage import census
 from . import snapshots
 from .common import (
+    HEX,
     MAX_BYTES,
     MAX_DATASETS,
     MAX_DOC,
@@ -47,6 +48,28 @@ def _live_binding(datasets):
     return None
 
 
+def versions(manifest, dropped=()):
+    """Every input version a snapshot or the next refresh depends on."""
+    found = set(manifest["inputs"].values())
+    for pin, inputs in manifest["snapshots"].items():
+        if pin not in dropped:
+            found.update(inputs.values())
+    return sorted(found)
+
+
+def _named(path, key, artifact):
+    """Read a record that is named by its digest."""
+    try:
+        found = read(path)
+    except Problem:
+        raise
+    except ValueError:
+        found = None  # Cut short or overwritten.
+    if found is None or digest(found) != key:
+        raise Problem("identity_mismatch", artifact, "restore_dependency")
+    return found
+
+
 class Repository:
     def __init__(self, root):
         self.path = Path(root) / "investigation"
@@ -68,18 +91,57 @@ class Repository:
             (self.path / name).mkdir(parents=True, exist_ok=True)
 
     def record(self, kind, key):
-        obj = read(self.path / kind / checked(key))
-        if digest(obj) != key:
-            raise Problem("identity_mismatch", kind, "restore_dependency")
-        return obj
+        return _named(self.path / kind / checked(key), key, kind)
 
     def load(self):
+        return self.published() or self._first()
+
+    def published(self):
+        """What the pointer selects. None before the first commit."""
         try:
             self.pointer.stat()
         except FileNotFoundError:
-            return initial()
-        pointer = read(self.pointer, 65536)
-        return self.record("manifests", pointer["manifest"])
+            return None
+        try:
+            key = read(self.pointer, 65536)["manifest"]
+        except Problem:
+            raise
+        except (ValueError, KeyError, TypeError):
+            raise Problem("identity_mismatch", "current", "restore_dependency") from None
+        return self.record("manifests", key)
+
+    def _sealed(self, folder):
+        return sorted(p.name for p in (self.path / folder).glob("*") if HEX.fullmatch(p.name))
+
+    def _first(self):
+        """The state of a workspace without a pointer. It is empty, or the first commit ended
+        just before it published the pointer.
+
+        A later state means that the pointer is lost. To call that workspace empty would let
+        the next cleanup take every capture in it for a leftover."""
+        found = {name: self.record("manifests", name) for name in self._sealed("manifests")}
+        # A commit that failed took its new input away again.
+        whole = {
+            name: manifest
+            for name, manifest in found.items()
+            if all((self.path / "datasets" / version).is_dir() for version in versions(manifest))
+        }
+        later = any(manifest["revision"] > 1 for manifest in found.values())
+        orphans = not found and self._sealed("snapshots") and self._sealed("datasets")
+        if later or len(whole) > 1 or orphans:
+            last = max((manifest["revision"] for manifest in whole.values()), default=0)
+            raise Problem(
+                "missing_manifest",
+                "current",
+                "restore_dependency",
+                newest=[name for name, m in whole.items() if m["revision"] == last],
+            )
+        return next(iter(whole.values()), None) or initial()
+
+    def finish(self, manifest):
+        """Publish a first state that a killed process had sealed."""
+        if manifest["revision"] and not self.pointer.exists():
+            publish_state(self.pointer, dict(manifest=digest(manifest)))
 
     def commit(self, manifest):
         manifest["revision"] += 1
@@ -90,10 +152,28 @@ class Repository:
 
     def dataset(self, version):
         directory = self.path / "datasets" / checked(version)
-        data = read(directory / "descriptor.json")
-        if digest(data) != version:
-            raise Problem("identity_mismatch", "descriptor", "restore_dependency")
+        data = _named(directory / "descriptor.json", version, "descriptor")
         return dict(data, directory=self.path / "work" / checked(data["generation"]))
+
+    def places(self, version):
+        """The directories an input version needs. Two versions share one copy of the captures
+        when a recording was imported as a file first and as a verified recording later."""
+        directory = self.dataset(version)["directory"]
+        if not directory.is_dir():
+            raise Problem("snapshot_dependency_missing", version, "restore_dependency")
+        return {self.path / "datasets" / version, directory}
+
+    def unused(self, manifest):
+        """The input directories nothing in this state needs. A damaged version refuses the
+        answer, because then nobody can tell which directory belongs to it."""
+        needed = set().union(*(self.places(version) for version in versions(manifest)))
+        return [
+            path
+            for folder in ("datasets", "work")
+            if (self.path / folder).is_dir()
+            for path in sorted((self.path / folder).iterdir())
+            if path not in needed
+        ]
 
     def publish_snapshot(self, manifest, snapshot, inputs):
         """Make a new or earlier snapshot current. The caller holds the workspace."""
@@ -382,7 +462,12 @@ def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
     generation = digest([key, envelope, objects, manifest["inputs"].get(key)])
     directory = repo.path / "work" / generation
     if directory.exists():
-        raise Problem("interrupted_generation", "generation", "inspect_workspace")
+        # This import was started before and never published.
+        unused = repo.unused(manifest)
+        if directory not in unused:
+            raise Problem("interrupted_generation", "generation", "inspect_workspace")
+        for path in unused:
+            shutil.rmtree(path)
     directory.mkdir()
     try:
         sources = directory / "sources"
@@ -476,7 +561,7 @@ def _publish(repo, manifest, key, data, receipt, flag, staged=None):
         try:
             repo.commit(manifest)
         finally:
-            retained = repo.load()["inputs"].get(key) == version
+            retained = (repo.published() or initial())["inputs"].get(key) == version
         return dict(input=key, changed=True, revision=manifest["revision"])
     finally:
         if not retained:
