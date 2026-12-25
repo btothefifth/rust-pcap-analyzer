@@ -3,7 +3,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import case_writer, casefile, closure, derivations, drilldown, records
+from . import case_contents, case_writer, casefile, closure, derivations, drilldown, records
 from .casefile import checksum, document, require
 from .common import Problem, canonical, digest
 from .repository import file_hash
@@ -51,6 +51,32 @@ def _reproduce(call, root, files, indexes, identity, point, bundle, replay, *, a
                 "reproduction",
             )
     return "reproduced"
+
+
+def _annotations(files, claim, snapshot, export, replay):
+    """The names of devices are those of the revision that the snapshot has, or some of them."""
+    if snapshot["analysis"]["annotation_revision"] == "0":
+        return
+    from . import topology
+
+    concerned = topology.Concerned(export, replay, claim["input_entry"]["capture_point"])
+    pinned = (
+        snapshot["analysis"]["annotation_revision"],
+        snapshot["projections"]["derived"].get("annotations"),
+    )
+    docs = [
+        document(files, "attachments/" + sha, "derived")
+        for sha in claim["extensions"].get("annotations", [])
+    ]
+    require(
+        any(
+            topology.bound(doc, concerned) == pinned
+            for doc in docs
+            if isinstance(doc, dict) and doc.get("schema") in (topology.SCHEMA, topology.EXCERPT)
+        ),
+        "annotations",
+        "derived",
+    )
 
 
 def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, quality_sha=None):
@@ -159,26 +185,6 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
     require(
         attachments <= {sha for rows in claim["extensions"].values() for sha in rows}, "attachments"
     )
-    if snapshot["analysis"]["annotation_revision"] != "0" and mode == "self_contained":
-        from . import topology
-
-        docs = [
-            document(files, "attachments/" + sha, "derived")
-            for sha in claim["extensions"].get("annotations", [])
-            if "attachments/" + sha in files
-        ]
-        require(
-            any(
-                doc.get("schema") == topology.SCHEMA
-                and doc.get("revision") == snapshot["analysis"]["annotation_revision"]
-                and topology.binding(topology.validate(doc))
-                == snapshot["projections"]["derived"].get("annotations")
-                for doc in docs
-                if isinstance(doc, dict)
-            ),
-            "annotations",
-            "derived",
-        )
     for sha in claim["extensions"].get("coverage", []):
         if quality_sha is not None and sha == quality_sha:
             # The timeline verifier already checked this shared full view.
@@ -224,6 +230,7 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         maps=[map_sha] if map_sha else [],
         members=attachments,
     )
+    require(claim["pairing"] == case_contents.certainty(bundle), "pairing", "derived")
     replay = None
     if mode == "self_contained":
         allowed.update(("session.pcapng", "replay.json"))
@@ -239,6 +246,8 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
             "replay.json",
             "derived",
         )
+        if job is None:  # A timeline checks these for all of its transactions at once.
+            _annotations(files, claim, snapshot, manifest, replay)
     else:
         require(claim["replay_sha256"] is None, "manifest.json")
     require(files.keys() == allowed, "inventory", "inventory")
@@ -264,7 +273,9 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         )
     return dict(
         result,
-        derived="recomputed",
+        # Without packets only the chain of digests was followed, down to theirs.
+        derived="recomputed" if included else "consistent",
+        pairing=claim["pairing"],
         interpretation="verified" if model else "not_applicable",
         reproduction=reproduction,
         closure=claim["closure"],

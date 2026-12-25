@@ -31,6 +31,7 @@ OPERATIONS = frozenset(
         "case-export",
         "case-import",
         "case-list",
+        "case-preview",
         "case-revise",
         "case-verify",
         "import-observations",
@@ -65,8 +66,13 @@ OPERATIONS = frozenset(
 
 # What the browser may ask of a case: the fields that it must and may give. It names a case by
 # its digest and a package to import by a path below the capture root, never another file.
+# It saves only what a preview has shown before, with an answer to each question.
 CASES = {
-    "case-export": ({"snapshot", "selections", "include_raw_bytes"}, {"note"}),
+    "case-export": (
+        {"snapshot", "selections", "mode", "annotations", "contents_sha256"},
+        {"include_raw_bytes", "note"},
+    ),
+    "case-preview": ({"snapshot", "selections", "mode", "annotations"}, set()),
     "case-import": ({"path"}, {"expected_manifest_sha256"}),
     "case-list": (set(), {"offset"}),
     "case-revise": ({"manifest_sha256", "note"}, set()),
@@ -77,7 +83,7 @@ CASES = {
 def _case(operation, request):
     must, may = CASES[operation]
     need(must <= request.keys() <= must | may, "case")
-    if operation == "case-export":
+    if operation in ("case-export", "case-preview"):
         # One transaction, the search that it came from, and what cites it.
         items = request["selections"]
         need(isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict), "case")

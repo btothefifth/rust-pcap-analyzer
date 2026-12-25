@@ -324,7 +324,13 @@ class HttpTests(unittest.TestCase):
         )
         citation = dict(version=result["version"], page=1, group=group["id"])
         selection = dict(link=link, bundle_sha256=bundle["bundle_sha256"], correlation=citation)
-        export = dict(snapshot=pin, selections=[selection], include_raw_bytes=True)
+        wanted = dict(
+            snapshot=pin, selections=[selection], mode="self_contained", annotations="related"
+        )
+        shown = send("case-preview", **wanted)
+        export = dict(
+            wanted, contents_sha256=shown["contents_sha256"], include_raw_bytes=True, note=""
+        )
         self.assertTrue(send("case-export", **export)["file"].endswith(".zip"))
         (saved,) = send("sensor-correlations", snapshot=pin)["correlations"]
         reopened = send("sensor-correlation", version=saved["version"], page=1)
@@ -342,6 +348,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(rendered.returncode, 0, rendered.stderr[-2000:])
         sent = dict(json.loads(rendered.stderr))
         self.assertEqual(sent["open"], dict(snapshot=pin, link=link))
+        self.assertEqual(sent["case-preview"], wanted)
         self.assertEqual(sent["case-export"], export)
         self.assertEqual(sent["sensor-correlation"], dict(version=result["version"]))
 

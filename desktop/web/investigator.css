@@ -46,6 +46,41 @@
   color: var(--muted);
 }
 
+.case-form {
+  display: grid;
+  gap: 10px;
+}
+
+.case-form textarea {
+  width: 100%;
+}
+
+.case-form [hidden] {
+  display: none;
+}
+
+.case-agree {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.case-kind {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 6px 0;
+}
+
+/* A case that cites something has one kind only, and no button before it. */
+.case-kind > :is(strong, small) {
+  grid-column: 2;
+}
+
+.case-kind > small {
+  color: var(--muted);
+}
+
 .ws-actions,
 .ws-result {
   display: flex;

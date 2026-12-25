@@ -42,37 +42,81 @@ and the stored derivations without launching a producer.
 
 ## In the desktop
 
-Open a transaction, choose **Save this transaction as a case**, write a note and confirm that the
-packets may be included. The panel shows the file below the workspace directory and the case digest.
-Send the file, and tell the receiver the digest in another way.
+Open a transaction, choose **Save as a case** and what the case has:
+
+| Choice | What it has | What the receiver can and cannot check |
+| --- | --- | --- |
+| **Complete** | Every packet of the connection, or of the part of a long connection that was decoded together, with all of its transactions. | They can check the packets and decode them again, without the capture files and without a network. |
+| **Only the packets of this transaction** | The packets that the result cites. If another transaction is in the same packet, it comes along. | They can check these packets. They cannot decode the connection again, so they rely on you for the values and for which reply belongs to which request. |
+| **No packets** | The decoded values, and where the packets were. | They can see whether the file is intact. For anything more they need the capture files. |
+
+**Show what would be saved** asks the server to put the case together without saving it. The same
+code counts and later saves, so the two cannot differ. You see the number of packets, of
+connections and of other transactions, the size, the packet indexes, the names of devices, how
+sure it is that the reply belongs to the request, and the place of the file. Then you confirm the
+content of the packets and the names of devices one by one, write a note and choose **Save as a
+case**. If the contents are different by then, nothing is saved and you look at them again.
+
+A packet index lists every packet of its capture file by position, time and digest, also those of
+other connections. It has none of their content. The case also names every capture of the snapshot
+by its capture point and its digests, and has the whole register map.
+
+The program sends nothing. Send the file yourself, and tell the receiver the digest in another way.
 
 **Saved cases** lists what the workspace has, the latest first. There you can
 
-- check a case again. It says whether decoding the saved packets gives the same result, and whether
-  this workspace still has what the case was made from,
+- [check a case](#what-a-check-shows) again. It also says whether this workspace still has what the
+  case was made from,
 - open the session that it cites, or go to its snapshot first,
 - change the note, which makes a new version and keeps the old one,
 - take in a case that somebody sent. Put the file below the capture directory, and enter the digest
   if you have it.
 
-The desktop saves one transaction for each case, always with its packets. Use the
-command line for several of them, for a case without packets, for selected citations, and for
-sources that are not in the package. It cannot save a case for a session without a decoded transaction.
+The desktop saves one transaction for each case. Use the command line for several of them, for
+selected citations, and for sources that are not in the package. It cannot save a case for a session
+without a decoded transaction. A case that cites an alert or a comparison is always complete.
 
-A case holds the connection of its transaction, or the part of a long connection that was decoded
-together. With Modbus polls that is about 12 MB for each 1,000 packets, most of it the decoded
+With Modbus polls a complete case has about 12 MB for each 1,000 packets, most of it the decoded
 packets. If the packet index of a capture file has no more room, the case is saved without it. The
 panel then says that the original capture files are needed to decode the packets again.
 
 `case-list` gives the same list on the command line, 50 at a time with `offset`. It reads only the
 manifest and the note of each case, and shows the first 20,000 characters of the note. A file in which
 these are damaged has `damaged` instead, and the others are still listed. Put a copy of the case in
-its place to use it again. Neither the panel nor `case-import` replaces a damaged file.
+its place to use it again. Neither the panel nor `case-import` replaces a damaged file. A case of an
+earlier version, which does not say how sure its pair of request and reply is, has `older`. This
+version refuses it with `case_older_format`. Save the transaction again.
 
 Through the desktop server, `case-verify` and `case-import` give the number of `packets` that were
 checked. On the command line they give the coordinates of each packet.
 
+## What a check shows
+
+These are four different statements. A case can pass the first and not the others.
+
+| Statement | What it means |
+| --- | --- |
+| The checksums are intact | The files belong together. With the digest from the sender it is also the case that they meant. Without packets this is all that can be checked. |
+| It was decoded again on this computer | The programs here made the same result from the saved packets. They run only if they are the ones that the case names. |
+| It can be decoded again offline | The case has every packet and index for that. Nobody needs to have done it. |
+| Who made it | Nothing in the file shows this. Anybody can make a case whose checks all pass. |
+
+If the packets are there, a check also compares each value with the bytes at the position that the
+case gives. That does not show that these bytes mean this value, or that a reply belongs to a
+request. Decoding again does.
+
+Each finding has `pairing`, with the `association` of its transaction (`verified`, `candidate`,
+`ambiguous` or `none`), its `pairing_status` and its `pairing_reason`.
+[How sure a reply is](../search/TRANSACTIONS.md#how-sure-a-reply-is) explains them. The preview, the
+list and a check show it, and a check refuses a case whose `pairing` is not that of its evidence.
+
 ## Choose what to include
+
+`case-preview` takes the same request as `case-export` and answers with the inventory, without
+saving anything. It needs no acknowledgement. Give its `contents_sha256` to `case-export`, and the
+case is refused with `case_changed` if it would have other contents. The digest covers everything
+but the note. The desktop always gives it. The answer to `case-export` has the same inventory under
+`contents`.
 
 - The default `self_contained` mode requires `"include_raw_bytes":true`.
   Each finding stores a session PCAPNG, the session manifest, original
@@ -86,6 +130,15 @@ checked. On the command line they give the coordinates of each packet.
 - `selected_records` requires the same raw-byte acknowledgement. The receiver
   can verify the cited records but cannot reproduce a whole transaction
   from this slice. The [closure rules](CLOSURE.md) describe the distinction.
+- `annotations` says which [names of devices](../product/TOPOLOGY.md#operator-annotations) a
+  `self_contained` case has. The default `related` keeps those of the devices of its session, and of
+  assets only those that were valid at the time of its packets. `none` and `all` are the others.
+  The other modes never have names. An asset is kept as it is, with the digests of its other
+  endpoints. When names are left out, the case has an
+  [excerpt](../schemas/annotation-excerpt.v1.schema.json) with the number of them and the digest of
+  the whole revision. The receiver can check that the snapshot used that revision, and that each name
+  belongs to a device of the session. They cannot check that a name is in the revision. For that,
+  use `all`. A [timeline case](../product/PROCESS_TIMELINE.md) always has the whole revision.
 - Omitted payload still leaves sensitive values, addresses, timestamps, sizes
   and hashes. Declaring `"external":true` requires `"acknowledge_sharing":true`.
   Nothing is uploaded.

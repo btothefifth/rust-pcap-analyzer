@@ -17,6 +17,7 @@ OPERATIONS = {
     "case-export",
     "case-import",
     "case-list",
+    "case-preview",
     "case-revise",
     "case-verify",
     "pin",
@@ -105,6 +106,13 @@ def _attachment_kind(category, files, index, sha):
             return sensors.KINDS[doc["schema"]] if "schema" in doc else None
         if doc.get("schema") == baseline_rules.RULES:
             return "rule_set"
+    if category == "annotations":
+        from . import topology
+
+        doc = casefile.document(files, f"findings/{index}/attachments/{sha}")
+        if isinstance(doc, dict) and doc.get("schema") == topology.EXCERPT:
+            # It is only in the case. The revision behind it has a pin from the snapshot.
+            return None
     return EXTENSION_KINDS[category]
 
 
@@ -260,6 +268,7 @@ def _saved(path, kept):
             dict(
                 link=item["link"],
                 bundle_sha256=item["bundle_sha256"],
+                pairing=item["pairing"],
                 closure=item["closure"],
                 cites=sorted(closure.EXTENSIONS & item["extensions"].keys()),
             )
@@ -289,7 +298,8 @@ def listed(workspace, request):
             row.update(_saved(path, kept))
         except _UNREADABLE as exc:
             # The others can still be used.
-            row["damaged"] = exc.code if isinstance(exc, Problem) else "invalid_case"
+            code = exc.code if isinstance(exc, Problem) else "invalid_case"
+            row |= dict(older=True) if code == "case_older_format" else dict(damaged=code)
         rows.append(row)
     following = offset + len(rows)
     return dict(
@@ -328,7 +338,7 @@ def operate(workspace, op, request, current=None):
         return retention.release(repo.path, request["pin"])
     if op == "pin":
         return dict(pin=_pin(repo, request["snapshot"]))
-    if op == "case-export":
+    if op in ("case-export", "case-preview"):
         # Keep the optional local replay cache pin outside the portable format.
         from . import replay
 
@@ -362,12 +372,15 @@ def operate(workspace, op, request, current=None):
                     item["transaction"] = shown
                 results.append(dict(kind="replay_result", key=key, sha256=digest(manifest)))
             selections.append(item)
-        identity, raw = case_writer.create(
-            workspace, *current, dict(request, selections=selections)
-        )
+        request = dict(request, selections=selections)
+        if op == "case-preview":
+            # The same code makes the case, and nothing of it stays here.
+            _, _, contents = case_writer.create(workspace, *current, request, preview=True)
+            return dict(contents, snapshot=request["snapshot"])
+        identity, raw, contents = case_writer.create(workspace, *current, request)
         findings = case_reader.verify(raw, identity)["findings"]
         stored = _store(workspace, raw, identity, True, results)
-        return dict(stored, closures=[item["closure"] for item in findings])
+        return dict(stored, closures=[item["closure"] for item in findings], contents=contents)
     if op == "case-import":
         path = confined(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")

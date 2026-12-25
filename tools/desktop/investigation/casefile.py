@@ -12,6 +12,8 @@ WARNING = (
     "and can be sensitive, even when payload bytes are omitted."
 )
 MODES = ("self_contained", "references_only", "selected_records")
+# How sure it is that a reply belongs to its request.
+ASSOCIATIONS = ("verified", "candidate", "ambiguous", "none")
 MAX_FINDINGS = 32
 MAX_NOTE = 65536
 # The records of a longer session are together in one member, in the same archive format.
@@ -26,6 +28,7 @@ _FINDING = {
     "manifest_sha256",
     "bundle_sha256",
     "bundle_document_sha256",
+    "pairing",
     "replay_sha256",
     "map_sha256",
     "references",
@@ -136,6 +139,15 @@ def _link(link):
     )
 
 
+def _certainty(stated):
+    return (
+        isinstance(stated, dict)
+        and stated.keys() == {"association", "pairing_status", "pairing_reason"}
+        and all(isinstance(text, str) and 0 < len(text) <= 200 for text in stated.values())
+        and stated["association"] in ASSOCIATIONS
+    )
+
+
 def check(manifest, note):
     """What can be said about a case from its manifest and its note alone."""
     require(isinstance(manifest, dict) and manifest.get("schema") == SCHEMA, MANIFEST)
@@ -160,10 +172,14 @@ def check(manifest, note):
     findings = manifest["findings"]
     require(isinstance(findings, list) and 1 <= len(findings) <= MAX_FINDINGS, MANIFEST)
     for item in findings:
+        if isinstance(item, dict) and item.keys() == _FINDING - {"pairing"}:
+            # Saved before a case said how sure its pair of request and reply is.
+            raise Problem("case_older_format", MANIFEST, "save_case_again")
         require(
             isinstance(item, dict)
             and item.keys() == _FINDING
             and _link(item["link"])
+            and _certainty(item["pairing"])
             and isinstance(item["extensions"], dict),
             MANIFEST,
         )

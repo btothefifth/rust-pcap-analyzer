@@ -391,6 +391,7 @@ class Workspace:
                 "endpoints",
                 "verify-job",
                 "case-list",
+                "case-preview",
                 "case-verify",
                 "replay",
             }
@@ -619,7 +620,7 @@ class Workspace:
                 return self.replays.operate(op, request)
         if op == "case-list":
             return case_operations.operate(self, op, request)
-        if op in case_operations.OPERATIONS - {"case-export", "pin"}:
+        if op in case_operations.OPERATIONS - {"case-export", "case-preview", "pin"}:
             with self.reserve(case_operations.PEAK):
                 return case_operations.operate(self, op, request)
         if op not in (
@@ -631,6 +632,7 @@ class Workspace:
             "evidence",
             "replay",
             "case-export",
+            "case-preview",
             "pin",
         ):
             raise Problem("invalid_operation", "request", "check_request")
@@ -660,7 +662,7 @@ class Workspace:
                 return session_index.publish(self, inputs, request["snapshot"])
         if op == "search-sessions":
             return session_index.search(self, inputs, plan)
-        if op in ("case-export", "pin"):
+        if op in ("case-export", "case-preview", "pin"):
 
             def reserved(peak, **options):
                 with self.reserve(peak, **options):

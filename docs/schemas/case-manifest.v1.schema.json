@@ -116,6 +116,7 @@
         "manifest_sha256",
         "bundle_sha256",
         "bundle_document_sha256",
+        "pairing",
         "replay_sha256",
         "map_sha256",
         "references",
@@ -194,6 +195,36 @@
         },
         "bundle_document_sha256": {
           "$ref": "#/$defs/sha"
+        },
+        "pairing": {
+          "description": "How sure it is that the reply belongs to the request, as a search row says it.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "association",
+            "pairing_status",
+            "pairing_reason"
+          ],
+          "properties": {
+            "pairing_status": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "pairing_reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "association": {
+              "enum": [
+                "verified",
+                "candidate",
+                "ambiguous",
+                "none"
+              ]
+            }
+          }
         },
         "replay_sha256": {
           "oneOf": [

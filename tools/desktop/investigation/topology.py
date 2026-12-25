@@ -5,10 +5,12 @@ import re
 from ipaddress import ip_address
 from time import perf_counter_ns
 
-from . import quality, replay, topology_graph, topology_index
+from . import quality, replay, topology_graph, topology_index, transaction_rows
 from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
+EXCERPT = "pcap-evidence.annotation-excerpt.v1"
+KINDS = ("labels", "assets")
 LISTED = 500
 OPERATIONS = {
     "graph-query",
@@ -118,8 +120,67 @@ def _load(repo, revision):
     return doc
 
 
+def _binding(sha):
+    return dict(schema_version=1, builder_sha256=digest(["asset-annotations.v1", sha]))
+
+
 def binding(doc):
-    return dict(schema_version=1, builder_sha256=digest(["asset-annotations.v1", digest(doc)]))
+    return _binding(digest(doc))
+
+
+class Concerned:
+    """Which names belong to the devices of one replay, at the time of its packets."""
+
+    def __init__(self, export, replayed, point):
+        analysis = replayed["analysis"]
+        scopes = transaction_rows.flow_scopes(dict(export=export, replay=replayed))
+        self.endpoints = {
+            topology_graph.endpoint_id(point, scopes[flow["id"]], flow[side]["address"])
+            for flow in analysis["flows"]
+            for side in ("endpoint_a", "endpoint_b")
+        }
+        times = [p["metadata"]["timestamp"]["unix_ns"] for p in analysis["packets"]]
+        # A packet without a time can be of any time.
+        known = times and None not in times
+        self.window = [edge(map(int, times)) for edge in (min, max)] if known else None
+
+    def __call__(self, item):
+        if "endpoint" in item:
+            return item["endpoint"] in self.endpoints
+        return not self.endpoints.isdisjoint(item["endpoints"]) and (
+            self.window is None
+            or int(item["valid_from_ns"]) <= self.window[1]
+            and self.window[0] < int(item["valid_until_ns"])
+        )
+
+
+def excerpt(doc, wanted):
+    """Some names of a revision, with its digest and how many others it has. Who gets them can
+    check which revision it was, but not that these names are in it."""
+    chosen = {kind: [item for item in doc[kind] if wanted(item)] for kind in KINDS}
+    return dict(
+        schema=EXCERPT,
+        revision=doc["revision"],
+        revision_sha256=digest(doc),
+        **chosen,
+        left_out={kind: len(doc[kind]) - len(chosen[kind]) for kind in KINDS},
+    )
+
+
+def bound(doc, concerned):
+    """The revision and the binding that a document in a case has: all of it, or an excerpt."""
+    if doc.get("schema") != EXCERPT:
+        return doc["revision"], binding(validate(doc))
+    _need(
+        doc.keys() == {"schema", "revision", "revision_sha256", "left_out", *KINDS}
+        and doc["left_out"].keys() == set(KINDS)
+        and all(type(n) is int and 0 <= n <= 2048 for n in doc["left_out"].values()),
+        "document",
+    )
+    kept = {kind: doc[kind] for kind in KINDS}
+    validate(dict(schema=SCHEMA, revision=doc["revision"], **kept))
+    _need(all(map(concerned, doc["labels"] + doc["assets"])), "endpoint")
+    return doc["revision"], _binding(checked(doc["revision_sha256"]))
 
 
 def load(repo, snapshot):

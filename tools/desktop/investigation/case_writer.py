@@ -3,13 +3,31 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import archive, basis, casefile, closure, drilldown, job_key, records, snapshots, views
+from . import (
+    archive,
+    basis,
+    case_contents,
+    casefile,
+    closure,
+    drilldown,
+    job_key,
+    records,
+    snapshots,
+    views,
+)
 from .casefile import checksum
 from .common import MIB, Problem, canonical, checked, confined, digest
 
 INDEX_LIMIT = 64 << 20
 QUERY_LIMIT = 64 << 10
+# Which names of devices a complete case has: those of its own devices, none, or all.
+ANNOTATIONS = ("related", "none", "all")
 _MARGIN = 4 * MIB  # The manifest, and a header for each member.
+
+
+def folder(repo):
+    """Where the cases of a workspace are, for a person who looks for the file."""
+    return (repo.path / "cases").relative_to(repo.path.parent).as_posix()
 
 
 def _file(path, limit=archive.MAX_MEMBER):
@@ -90,7 +108,8 @@ def _context(query, link):
 
 
 def _member(snapshot, data, link):
-    """The part of the session, if one is named. Both have to be in the pinned index."""
+    """The part of the session, if one is named, and the packets of the whole session. Both
+    have to be in the pinned index."""
     held = basis.packets(data, checked(link["session"]))
     if held is None:
         raise Problem("case_selection", "session", "repeat_query")
@@ -99,7 +118,23 @@ def _member(snapshot, data, link):
     part = job["inputs"].get("part")
     if part and int(part["last"]) > held:
         raise Problem("case_selection", "part", "repeat_query", packets=str(held))
-    return part
+    return part, held
+
+
+def _annotations(workspace, snapshot, export, replayed, point, choice):
+    """All names of the snapshot, the document that a case gets, and which concern it."""
+    from . import topology
+
+    doc = topology.load(workspace.repo, snapshot)
+    concerned = topology.Concerned(export, replayed, point)
+    if doc is None or choice is None:
+        return doc, None, concerned
+    if choice == "all":
+        return doc, doc, concerned
+    wanted = concerned if choice == "related" else lambda item: False
+    part = topology.excerpt(doc, wanted)
+    # All of it is better evidence, where that has no other names.
+    return doc, part if any(part["left_out"].values()) else doc, concerned
 
 
 def _finding(workspace, snapshot, data, choice, request, folder, room):
@@ -108,7 +143,7 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
     link = choice["link"]
     if not views.matches_projection(workspace.native, snapshot, data):
         raise Problem("projection_pending", "session_search", "rebuild")
-    part = _member(snapshot, data, link)
+    part, held = _member(snapshot, data, link)
     query = _context(choice["query"], link) if "query" in choice else None
     out = folder / "export"
     out.mkdir()
@@ -160,7 +195,7 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
     point = data["entry"]["capture_point"]
     if not isinstance(point, str):
         point = "local"
-    bundles = build(
+    everything = bundles = build(
         workspace.native,
         out,
         pin,
@@ -193,22 +228,28 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
         ]
     if len(bundles) != 1:
         raise Problem("case_selection", "bundle", "select_one_transaction")
-    bundle = bundles[0]
+    (bundle,) = bundles
     files["bundle.json"] = canonical(bundle)
     ids = choice.get("citations")
     chosen = closure.cited_records(bundle, ids) if mode == "selected_records" else None
     originals = {} if mode == "references_only" else records.collect(data, manifest, chosen)
     files.update(casefile.pack(originals))
+    replayed = drilldown.replay(workspace.native, out, pin)
     if mode == "self_contained":
         files["session.pcapng"] = _file(out / "session.pcapng")
-        files["replay.json"] = canonical(drilldown.replay(workspace.native, out, pin))
+        files["replay.json"] = canonical(replayed)
     extensions = {}
-    if snapshot["analysis"]["annotation_revision"] != "0" and mode == "self_contained":
-        from . import topology
-
-        doc = topology.load(workspace.repo, snapshot)
-        sha = digest(doc)
-        files["attachments/" + sha] = canonical(doc)
+    names = _annotations(
+        workspace,
+        snapshot,
+        manifest,
+        replayed,
+        data["entry"]["capture_point"],
+        request.get("annotations", "related") if mode == "self_contained" else None,
+    )
+    if names[1]:
+        sha = digest(names[1])
+        files["attachments/" + sha] = canonical(names[1])
         extensions["annotations"] = [sha]
     attachments = choice.get("attachments", {})
     if (
@@ -278,14 +319,23 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
         manifest_sha256=checksum(files["manifest.json"]),
         bundle_sha256=bundle["bundle_sha256"],
         bundle_document_sha256=checksum(files["bundle.json"]),
+        pairing=case_contents.certainty(bundle),
         references=[r["sha256"] for r in bundle["references"]],
         replay_sha256=checksum(files["replay.json"]) if "replay.json" in files else None,
         map_sha256=map_hash,
     )
-    return claim, files
+    return (
+        claim,
+        files,
+        case_contents.finding(
+            claim, files, manifest, everything, bundle, originals, indexes, held, names
+        ),
+    )
 
 
-def create(workspace, snapshot, inputs, request):
+def create(workspace, snapshot, inputs, request, *, preview=False):
+    """The identity and the bytes of a case, and what it holds. A preview differs only in that
+    it needs no consent, because nobody stores or gives away what it makes."""
     if request.keys() - {
         "snapshot",
         "selections",
@@ -295,6 +345,8 @@ def create(workspace, snapshot, inputs, request):
         "index_limit",
         "external",
         "acknowledge_sharing",
+        "annotations",
+        "contents_sha256",
         "note",
     }:
         raise Problem("invalid_request", "case", "check_request")
@@ -311,10 +363,14 @@ def create(workspace, snapshot, inputs, request):
         and mode != "self_contained"
     ):
         raise Problem("invalid_request", "mode", "check_request")
-    if mode != "references_only" and request.get("include_raw_bytes") is not True:
-        raise Problem("raw_bytes_acknowledgement", "records", "acknowledge_sensitive_data")
-    if request.get("external") and request.get("acknowledge_sharing") is not True:
-        raise Problem("sharing_acknowledgement", "case", "acknowledge_sensitive_data")
+    names = request.get("annotations", "related")
+    if names not in ANNOTATIONS or names == "all" and mode != "self_contained":
+        raise Problem("invalid_request", "annotations", "check_request")
+    if not preview:
+        if mode != "references_only" and request.get("include_raw_bytes") is not True:
+            raise Problem("raw_bytes_acknowledgement", "records", "acknowledge_sensitive_data")
+        if request.get("external") and request.get("acknowledge_sharing") is not True:
+            raise Problem("sharing_acknowledgement", "case", "acknowledge_sensitive_data")
     limit = request.get("index_limit", INDEX_LIMIT)
     if type(limit) is not int or not 0 <= limit <= INDEX_LIMIT:
         raise Problem("invalid_request", "index_limit", "check_request")
@@ -342,19 +398,27 @@ def create(workspace, snapshot, inputs, request):
         ):
             raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     notes = casefile.note_bytes(request.get("note", ""))
-    files = {"snapshot.json": canonical(snapshot), "note.txt": notes}
-    claims = []
+    files = {"snapshot.json": canonical(snapshot)}
+    claims, contents = [], []
     for i, item in enumerate(selections):
-        room = archive.MAX_PACKAGE - sum(map(len, files.values()))
+        # The note changes nothing else, however long it is.
+        room = archive.MAX_PACKAGE - casefile.MAX_NOTE - sum(map(len, files.values()))
         with TemporaryDirectory(dir=workspace.repo.path) as tmp:
-            claim, parts = _finding(
+            claim, parts, held = _finding(
                 workspace, snapshot, inputs[item["link"]["input"]], item, request, Path(tmp), room
             )
         claims.append(claim)
+        contents.append(held)
         files.update({f"findings/{i}/{key}": raw for key, raw in parts.items()})
-        if len(files) >= archive.MAX_MEMBERS or sum(map(len, files.values())) > archive.MAX_PACKAGE:
+        size = sum(map(len, files.values())) + casefile.MAX_NOTE
+        if len(files) + 1 >= archive.MAX_MEMBERS or size > archive.MAX_PACKAGE:
             raise Problem("case_limit", "case", "reduce_input")
-    return casefile.encode(
+    summary = case_contents.summary(
+        snapshot, mode, claims, casefile.inventory(files), contents, folder(workspace.repo)
+    )
+    if request.get("contents_sha256", summary["contents_sha256"]) != summary["contents_sha256"]:
+        raise Problem("case_changed", "contents_sha256", "preview_again")
+    identity, package = casefile.encode(
         dict(
             schema=casefile.SCHEMA,
             workspace=digest(workspace.repo.load()),
@@ -366,5 +430,6 @@ def create(workspace, snapshot, inputs, request):
             warning=casefile.WARNING,
             findings=claims,
         ),
-        files,
+        {**files, "note.txt": notes},
     )
+    return identity, package, dict(summary, bytes=len(package))

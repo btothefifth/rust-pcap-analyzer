@@ -74,6 +74,7 @@ PAGE_FILES = (
     "quality.mjs",
     "questions.mjs",
     "cases.mjs",
+    "case-form.mjs",
     "register-search.mjs",
     "investigation-tools.mjs",
     "topology.mjs",

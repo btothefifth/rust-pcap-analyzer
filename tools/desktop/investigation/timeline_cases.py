@@ -9,6 +9,7 @@ under another key to make a case.
 
 from . import (
     archive,
+    case_contents,
     case_operations,
     case_reader,
     case_writer,
@@ -146,6 +147,7 @@ def _pack(workspace, snapshot, data, view, link, job, report_sha):
             manifest_sha256=checksum(parts["manifest.json"]),
             bundle_sha256=bundle["bundle_sha256"],
             bundle_document_sha256=digest(bundle),
+            pairing=case_contents.certainty(bundle),
             references=refs,
             replay_sha256=checksum(parts["replay.json"]),
             map_sha256=model,
@@ -323,6 +325,7 @@ def _verify_session(snapshot, view, name, item, primary, parts, prefix, report_s
         extensions["annotations"] = [digest(annotations)]
     results = []
     for index, (claim, bundle) in enumerate(zip(claims, bundles, strict=True)):
+        require(claim["pairing"] == case_contents.certainty(bundle), "pairing", "derived")
         require(
             claim["link"] == link
             and claim["input_entry"] == view["entry"]
