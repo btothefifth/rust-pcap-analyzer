@@ -296,7 +296,9 @@ rendered `transaction:unit:function` text.
 - IEC 104 and the message records of other plugins do not pair on such a flow. The
   transaction reason is `transport_discontinuity`.
 - A TCP keep-alive repeats the last byte that the other side has already acknowledged, and may have
-  anything in its place. A single byte of this kind that differs is left out. It is no conflict.
+  anything in its place. A single byte of this kind that differs is left out. It is no conflict. If
+  the capture lacks the last byte, and it was sent in a packet of its own, nothing shows that the one in
+  the keep-alive is another one. It is then used, and the last value of that message can be wrong.
 - Both engines frame a contiguous run of Modbus bytes with one walker,
   `pcap_evidence_protocols::modbus::framing`. A message's `boundary_verified` flag describes
   the start of its run. Alignment is verified for a run starting at the observed SYN's first

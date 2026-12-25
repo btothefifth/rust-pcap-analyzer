@@ -276,6 +276,8 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         # Without packets only the chain of digests was followed, down to theirs.
         derived="recomputed" if included else "consistent",
         pairing=claim["pairing"],
+        # What the packets before a later part showed is only what the sender says.
+        declared_start="start" in link.get("part", {}),
         interpretation="verified" if model else "not_applicable",
         reproduction=reproduction,
         closure=claim["closure"],

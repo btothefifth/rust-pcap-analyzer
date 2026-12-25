@@ -99,7 +99,7 @@ test('values that are not verified are apart from the verified ones and say why'
   const data = structuredClone(sample);
   const [read] = data.series.filter(s => s.operation === 'read');
   const row = {...data.rows.find(r => r.id === read.points[0]), id: 'possible', kind: 'value_candidate',
-    association: 'candidate', reason: 'reply_not_verified'};
+    association: 'candidate', framing: 'candidate', reason: 'reply_not_verified'};
   data.rows.push(row);
   data.interpretations.push({...data.interpretations.find(m => m.row_id === read.points[0]), row_id: row.id});
   data.series.push({...read, id: 'candidates', operation: 'candidate_read', points: [row.id], bins: []});
@@ -115,6 +115,15 @@ test('values that are not verified are apart from the verified ones and say why'
   assert.match(ui.find(n => n.attrs['data-selected'] === 'possible').textContent, /Reply matchcandidate.*Reasonreply_not_verified/);
   // A verified series never takes a value that is not.
   data.series.at(-1).operation = 'read';
+  await ui.press('Show timeline');
+  assert.match(ui.root.textContent, /Invalid timeline point/);
+  // The same is true of requests, whose kind has one name.
+  Object.assign(row, {kind: 'write_requested', framing: 'candidate'});
+  data.series.at(-1).operation = 'candidate_write';
+  await ui.press('Show timeline');
+  const asked = ui.find(n => n.attrs['data-operation'] === 'candidate_write');
+  assert.match(asked.textContent, /^Possibly requested.*could be the middle of another message/);
+  data.series.at(-1).operation = 'write';
   await ui.press('Show timeline');
   assert.match(ui.root.textContent, /Invalid timeline point/);
 });

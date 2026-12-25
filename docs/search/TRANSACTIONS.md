@@ -104,6 +104,11 @@ that a message begins there, since the bytes could be the middle of a longer one
   before it where its first message begins and which requests still wait for a reply. So its replies are
   as sure as if the connection had been decoded whole.
 - Verified says what the capture shows. It does not show that a device applied a write.
+- Verified by order rests on a device that answers each request at most once. Assume that two
+  requests with one number wait at the same time, and the device answers the first one twice and the
+  second one not until much later. Then the count is right, and the late reply is matched to
+  the next request with that number. Nothing in the capture shows it. If there is one reply too many,
+  no reply with that number is verified.
 
 ## Candidates and coverage
 
@@ -184,9 +189,11 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
   - A reply that comes long after its request, with the end of a part between them, is
     listed without a match, and its request as unanswered. At least 32 packets after
     the end are taken into account.
-  - A few replies are [not verified](#how-sure-a-reply-is) although they would be in the
-    whole connection: those for which an earlier request with the same number still waits, and those
-    of a part that begins where packets were captured in another order than they were sent.
+  - Some replies are [not verified](#how-sure-a-reply-is) although they would be in the
+    whole connection: those for which an earlier request with the same number still waits, and all
+    of a part that begins inside a message, or where packets were captured in another order than
+    they were sent. That happens if a connection has no quiet moment within 64 packets, for example
+    because the device answers nothing for a while.
     [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
     connection. This is so if the part ends before a loss whose place is not known, or before two

@@ -330,6 +330,28 @@ class Views(unittest.TestCase):
         with self.assertRaises(Problem):
             site.call("case-export", dict(case, selections=[dict(item, link=whole)]))
 
+    def test_a_check_says_that_the_start_of_a_part_is_declared(self):
+        """What the packets before the part showed is not in the case."""
+        polls = Plant().connect("a")
+        for n in range(100):
+            polls.at(1 + n).read("a", 100, n)
+        site = self.site(polls.close("a"))
+        rows = site.search(page_size=200)["rows"]
+        for row, declared in ((rows[0], False), (rows[-1], True)):
+            place = dict(key=row["analysis_key"], bundle_sha256=row["bundle_sha256"])
+            link = site.call("open-job", dict(self.request, **place))["link"]
+            self.assertEqual("start" in link["part"], declared)
+            item = dict(
+                link=link, analysis_key=row["analysis_key"], bundle_sha256=row["bundle_sha256"]
+            )
+            receipt = site.call(
+                "case-export", dict(self.request, selections=[item], include_raw_bytes=True)
+            )
+            raw = (site.workspace.budget.root / receipt["file"]).read_bytes()
+            (checked,) = case_reader.verify(raw, receipt["manifest_sha256"])["findings"]
+            self.assertEqual(checked["pairing"]["association"], "verified")
+            self.assertIs(checked["declared_start"], declared)
+
     def test_a_long_transfer_is_named_and_left_out(self):
         site = self.site(plant(bulk=True))
         report = site.call("timeline", dict(self.request))

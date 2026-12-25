@@ -22,8 +22,7 @@ use std::str::FromStr;
 /// What the packets before some place of a connection say about those after it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
-    /// The sequence number of the first message in each direction that has no byte before the
-    /// place, or whose first byte is still to come.
+    /// The sequence number of the first message in each direction. All of it lies after the place.
     pub sequences: [u32; 2],
     /// Requests from before that have no response yet, as far as the caller needs them. A
     /// response with these identifiers can belong to one of them.
@@ -99,6 +98,8 @@ pub struct Continuity {
     server: usize,
     /// How many requests of each kind have no response yet.
     open: BTreeMap<Key, usize>,
+    /// Those that got a response too many. One request of the kind counts as open from then on.
+    doubted: BTreeSet<Key>,
     early: VecDeque<Early>,
     /// What became of [`Self::open`] with the last packet: a request came, or its response.
     moved: Vec<(Key, bool)>,
@@ -112,6 +113,7 @@ impl Continuity {
             sides: Default::default(),
             server: server.unwrap_or(0).min(1),
             open: BTreeMap::new(),
+            doubted: BTreeSet::new(),
             early: VecDeque::new(),
             moved: Vec::new(),
             broken: server.is_none().then_some("role_unknown"),
@@ -161,7 +163,8 @@ impl Continuity {
         // It asks whether the other side is still there, with anything in place of a byte that
         // the other side has. `TcpTracker` leaves it out as well.
         let end = Some(sequence.wrapping_add(1));
-        let keep_alive = bytes.len() == 1 && !fin && end == side.got && end == side.next;
+        let last = side.ahead.is_empty() && end == side.next;
+        let keep_alive = bytes.len() == 1 && !fin && end == side.got && last;
         if !bytes.is_empty() && !keep_alive {
             let next = side.next.ok_or("start_not_captured")?;
             if after(sequence, next) {
@@ -182,7 +185,8 @@ impl Continuity {
                 *got = Some(to);
             }
         }
-        self.answer()
+        self.answer();
+        Ok(())
     }
 
     /// Use the segments that waited for the bytes before them.
@@ -268,15 +272,15 @@ impl Continuity {
         } else {
             *self.open.entry(key).or_default() += 1;
             self.moved.push((key, true));
-            if self.open.len() > OPEN {
-                return Err("too_many_open_requests");
-            }
+        }
+        if self.open.len() + self.doubted.len() > OPEN {
+            return Err("too_many_open_requests");
         }
         Ok(())
     }
 
     /// Give each response its request, once everything that its sender had got is here.
-    fn answer(&mut self) -> Result<(), &'static str> {
+    fn answer(&mut self) {
         while let Some(early) = self.early.front() {
             let requests = &self.sides[1 - self.server];
             if requests.next.is_none_or(|n| after(early.acknowledged, n)) {
@@ -284,14 +288,20 @@ impl Continuity {
             }
             let key = early.key;
             self.early.pop_front();
-            let waiting = self.open.get_mut(&key).ok_or("response_without_request")?;
+            let Some(waiting) = self.open.get_mut(&key) else {
+                // All requests before it are here. So it is one answer too many, and each other
+                // one with these identifiers could be that of an earlier request.
+                if self.doubted.insert(key) {
+                    self.moved.push((key, true));
+                }
+                continue;
+            };
             *waiting -= 1;
             if *waiting == 0 {
                 self.open.remove(&key);
             }
             self.moved.push((key, false));
         }
-        Ok(())
     }
 
     /// [`Start::sequences`] after the packets so far, or why there is no certain start here.
@@ -309,25 +319,25 @@ impl Continuity {
             if !side.ahead.is_empty() || side.got.is_some_and(|n| after(n, end)) {
                 return Err("bytes_out_of_order");
             }
-            match mbap::frame(&side.message) {
-                _ if side.message.is_empty() => Ok(next),
-                Framing::NeedMore { minimum_total } if side.message.len() >= mbap::HEADER_LEN => {
-                    Ok(next.wrapping_add((minimum_total - side.message.len()) as u32))
-                }
-                _ => Err("inside_a_header"),
+            // Whoever has only the later packets could not read this message and would not know that
+            // it is there, nor whether the capture has the rest of it.
+            if !side.message.is_empty() {
+                return Err("inside_a_message");
             }
+            Ok(next)
         };
         Ok([of(&self.sides[0])?, of(&self.sides[1])?])
     }
 
     /// The requests that have no response yet.
     pub fn waiting(&self) -> impl Iterator<Item = Key> + '_ {
-        self.open.keys().copied()
+        self.open.keys().chain(&self.doubted).copied()
     }
 
     /// How many requests with these identifiers have no response yet.
     pub fn open(&self, key: &Key) -> usize {
-        self.open.get(key).copied().unwrap_or_default()
+        let open = self.open.get(key).copied().unwrap_or_default();
+        open + usize::from(self.doubted.contains(key))
     }
 
     /// The requests that the last packet completed (`true`) and those that it answered.
@@ -449,18 +459,27 @@ mod tests {
         assert_eq!(link.reader.waiting().collect::<Vec<_>>(), [key(2), key(3)]);
         link.send(1, &message(2));
         assert_eq!(link.reader.open(&key(2)), 1);
-        // A message goes on after the place, so the next one begins further on.
-        link.send(1, &message(3)[..5]);
-        assert_eq!(link.state(), Err("inside_a_header"));
-        link.send(1, &message(3)[5..8]);
-        assert_eq!(link.state(), Ok([49, 37]));
+        // No place inside a message will do, also if its header says where it ends.
+        for part in [&message(3)[..5], &message(3)[5..8]] {
+            link.send(1, part);
+            assert_eq!(link.state(), Err("inside_a_message"));
+        }
         link.send(1, &message(3)[8..]);
         assert_eq!(link.state(), Ok([49, 37]));
         assert_eq!(link.reader.open(&key(3)), 0);
+        // After a second answer to a request, one with these identifiers waits for good.
+        for moved in [&[(key(3), true)][..], &[]] {
+            link.send(1, &message(3));
+            assert_eq!(link.reader.moved(), moved);
+        }
+        link.poll(3);
+        assert_eq!(link.state(), Ok([61, 73]));
+        assert_eq!([2, 3].map(|id| link.reader.open(&key(id))), [1, 1]);
+        assert_eq!(link.reader.waiting().collect::<Vec<_>>(), [key(2), key(3)]);
         // The end of a direction, and a reset, change nothing.
         link.packet(0, ACK | 1, 0, &[]);
         link.packet(1, ACK | 4, 0, &[]);
-        assert_eq!(link.state(), Ok([49, 37]));
+        assert_eq!(link.state(), Ok([61, 73]));
     }
 
     #[test]
@@ -495,7 +514,7 @@ mod tests {
     #[test]
     fn nothing_is_certain_any_more_after_what_it_cannot_explain() {
         type Trouble = fn(&mut Link);
-        let troubles: [(&str, Trouble); 14] = [
+        let troubles: [(&str, Trouble); 13] = [
             (LOST, |link| {
                 link.next[0] += 12;
                 (0..=WAITING).for_each(|_| link.send(0, &message(9)));
@@ -538,7 +557,6 @@ mod tests {
             }),
             ("not_modbus", |link| link.send(0, &[7; 12])),
             ("not_modbus", |link| link.send(1, &[7; 12])),
-            ("response_without_request", |link| link.send(1, &message(9))),
             ("response_without_acknowledgement", |link| {
                 link.send(0, &message(9));
                 link.packet(1, 0, 0, &message(9));

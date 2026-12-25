@@ -94,7 +94,13 @@ function processChunks(entries, size, draw) {
 }
 
 // The observations that each kind of series plots.
-const PLOTTED = {read: 'value_reported', write: 'write_requested', candidate_read: 'value_candidate'};
+const PLOTTED = {read: 'value_reported', write: 'write_requested',
+  candidate_read: 'value_candidate', candidate_write: 'write_requested'};
+const SERIES = {read: 'Reported', write: 'Requested', candidate_read: 'Possibly reported', candidate_write: 'Possibly requested'};
+const DOUBTS = {
+  candidate_read: 'Part of the connection was not captured, so each value could be from another address.',
+  candidate_write: 'Part of the connection was not captured, so each could be the middle of another message.'
+};
 const CANDIDATES = ['value_candidate', 'write_reply_candidate', 'change_candidate'];
 
 function processPlot(series, ctx, ids) {
@@ -103,7 +109,7 @@ function processPlot(series, ctx, ids) {
     const model = ctx.models.get(id);
     if (row?.time.unix_ns == null || model?.status !== 'interpreted' || model.value == null ||
         model.map_sha256 !== series.map_sha256 || model.unit !== series.unit ||
-        row.kind !== PLOTTED[series.operation]) {
+        row.kind !== PLOTTED[series.operation] || (row.framing === 'candidate') !== (series.operation in DOUBTS)) {
       throw Error('Invalid timeline point');
     }
     // Display coordinates may round. Labels retain the producer's exact value.
@@ -157,8 +163,6 @@ function processPlot(series, ctx, ids) {
 }
 
 function processSeries(series, ctx) {
-  const candidate = series.operation === 'candidate_read';
-  const title = {read: 'Reported', write: 'Requested', candidate_read: 'Possibly reported'}[series.operation];
   const bin = item => {
     const links = ['first', 'min', 'max', 'last'].map(k =>
       button(k + ' · ' + processValue(ctx.models.get(item[k])), () => ctx.show(item[k]), {'data-link': item[k]}));
@@ -166,10 +170,10 @@ function processSeries(series, ctx) {
       el('div', {class: 'ws-actions'}, links), transactionPages(item.rows, id => ctx.link(id), 6));
   };
   return el('section', {class: 'pt-series', 'data-series': series.id, 'data-operation': series.operation},
-    el('h4', {}, title, ' · ', series.space, ' ', series.address,
+    el('h4', {}, SERIES[series.operation], ' · ', series.space, ' ', series.address,
       ' · ', ctx.models.get(series.points[0])?.name, ' (', series.unit, ')'),
     el('small', {}, processLocation(series.device), ' · ', series.map_id, ' v', series.version),
-    candidate ? el('small', {class: 'tx-caution'}, 'Part of the connection was not captured, so each value could be from another address.') : null,
+    DOUBTS[series.operation] && el('small', {class: 'tx-caution'}, DOUBTS[series.operation]),
     el('small', {}, series.points.length, ' points', series.points.length > 96 ? ' · 96 per chart page' : ''),
     processChunks(series.points, 96, ids => processPlot(series, ctx, ids)),
     el('details', {}, el('summary', {}, 'Time bins · ', series.bins.length), transactionPages(series.bins, bin, 4)));

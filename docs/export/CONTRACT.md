@@ -158,9 +158,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   run holds them. A replay of a part decodes it as that protocol when there is exactly
   one, because the bytes in the middle of a connection can look like several.
 - `start` says what the packets before a part show, if it is a Modbus connection: the sequence
-  number in each direction where the first message begins that these packets do not have whole,
-  and then `transaction:unit:function` for each request that has no response yet and whose
-  identifiers come again. Give it back with `--start` next to `--part`, and the replay of the
+  number in each direction where its first message begins, and then `transaction:unit:function`
+  for each request that has no response yet and whose identifiers come again. Give it back with `--start` next to `--part`, and the replay of the
   part is as certain as that of the whole session. The manifest keeps it as `part.start`, and the
   analysis marks such a stream with `anchored_by_declared_start`.
   - Nothing in the export shows that a start is right, because the packets before are not in it.
@@ -170,7 +169,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   - `start` is null for a part that shows the first packet. It is also null if nothing is certain
     there, and then `start_unverified` has the reason: for example `missing_capture_bytes` after a
     loss, `start_not_captured`, `not_modbus`, `bytes_out_of_order` where the capture has packets in
-    another order than they were sent, or `too_many_open_requests` above 256.
+    another order than they were sent, `inside_a_message` where only a part of a message came
+    before, or `too_many_open_requests` above 256.
 - A replay treats the two edges as cuts by the exporter. A message cut off there
   is not a lost one. Every other rule for missing observations still applies.
 - Two parts can both show a message. A [transaction bundle](../bundle/CONTRACT.md)

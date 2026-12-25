@@ -255,7 +255,7 @@
         "id": {"$ref": "#/$defs/hash"},
         "map_id": {"type": "string"},
         "map_sha256": {"$ref": "#/$defs/hash"},
-        "operation": {"enum": ["read", "write", "candidate_read"]},
+        "operation": {"enum": ["read", "write", "candidate_read", "candidate_write"]},
         "points": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
         "space": {"enum": ["holding_register", "input_register", "coil"]},
         "unit": {"type": "string"},

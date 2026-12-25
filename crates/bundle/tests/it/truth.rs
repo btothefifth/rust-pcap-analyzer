@@ -29,6 +29,10 @@ struct Habits {
     /// The device never answers, or only after the next request.
     silent: u64,
     late: u64,
+    /// The device answers nothing for a while, and then everything.
+    stalled: u64,
+    /// The device answers a request twice.
+    twice: u64,
     /// A message comes in two segments, or two messages in one.
     split: u64,
     joined: u64,
@@ -87,6 +91,7 @@ impl Wire {
 fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
     let mut wire = Wire::default();
     let mut waiting = VecDeque::new();
+    let mut stalled = 0;
     for n in 0..polls {
         let id = n % habits.identifiers;
         wire.message(0, &request(id, n), habits, random);
@@ -95,12 +100,20 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
         }
         let mut most = random.below(habits.depth) as usize;
         most += usize::from(random.chance(habits.late));
+        if stalled == 0 && random.chance(habits.stalled) {
+            stalled = 40 + random.below(60);
+        }
         if n + 1 == polls {
             most = 0;
+        } else if stalled > 0 {
+            stalled -= 1;
+            most = waiting.len();
         }
         while waiting.len() > most {
             let n = waiting.pop_front().unwrap();
-            wire.message(1, &answer(n % habits.identifiers, n), habits, random);
+            for _ in 0..=u8::from(random.chance(habits.twice)) {
+                wire.message(1, &answer(n % habits.identifiers, n), habits, random);
+            }
         }
         if random.chance(300) {
             wire.send(0, &[]);
@@ -162,12 +175,72 @@ fn certain(docs: &[Value]) -> Vec<u64> {
         };
         let asked = of("request", "starting_address_zero_based");
         let answered = of("response", "register_u16");
-        assert_eq!((asked.len(), answered.len()), (1, 2));
-        assert_eq!(asked[0], answered[0], "a certain pair is not a true one");
+        assert_eq!(asked.len(), 1);
+        let expected = [asked[0], 0x0102];
+        assert_eq!(answered, expected, "a certain pair is not a true one");
         polls.push(asked[0]);
     }
     polls.sort_unstable();
     polls
+}
+
+/// The polls that each part pairs for certain.
+fn in_parts(run: &Run, size: u64) -> Vec<Vec<u64>> {
+    let parts = run.parts(size, 1 << 20).into_iter();
+    parts
+        .map(|part| certain(&run.bundles(Some(part))))
+        .collect()
+}
+
+/// A device that answers nothing for a while leaves no quiet place, so a part has to begin among
+/// requests. If that is inside one, the packets of the part show only its end, and perhaps the
+/// capture lacks the rest. Another request has the same identifier, and gets no answer.
+#[test]
+fn a_part_that_begins_inside_a_request_is_not_certain() {
+    for (requests, same, missing, sizes) in [
+        (80, [37, 57], None, 82..=88),
+        (120, [2, 99], Some(66), 30..=36),
+    ] {
+        let mut link = Link::new();
+        let id = |n| if n == same[1] { same[0] } else { n };
+        (1000..1020).for_each(|n| link.poll(n, n));
+        for n in 0..requests {
+            // All of them come in two pieces, or only one does and its end is lost.
+            let (cuts, lost): (&[usize], &[usize]) = match missing {
+                None => (&[8], &[]),
+                Some(m) if m == n => (&[8, 10], &[2]),
+                Some(_) => (&[], &[]),
+            };
+            link.send(0, &request(id(n), n), cuts, lost);
+        }
+        for n in (0..requests).filter(|n| *n != same[1]) {
+            link.send(1, &answer(id(n), n), &[], &[]);
+        }
+        (2000..2020).for_each(|n| link.poll(n, n));
+        let run = Run::new(&link.source.bytes());
+        for size in sizes {
+            assert!(in_parts(&run, size).concat().len() >= 20);
+        }
+    }
+}
+
+/// A device sends one answer twice. Only the polls with the same identifier are in doubt, because
+/// any of them could have the answer to an earlier one.
+#[test]
+fn a_second_answer_casts_doubt_on_its_identifier_only() {
+    let mut link = Link::new();
+    for n in 0..200 {
+        link.poll(n % 40, n);
+        if n == 20 {
+            link.send(1, &answer(n, n), &[], &[]);
+        }
+    }
+    let run = Run::new(&link.source.bytes());
+    let others: Vec<_> = (0..200).filter(|n| n % 40 != 20).collect();
+    assert_eq!(certain(&run.bundles(None)), others);
+    let parts = in_parts(&run, 50);
+    assert!(parts.len() > 10);
+    assert_eq!(parts.concat(), others);
 }
 
 /// So many connections of each kind. A longer run is worth it after a change to the rules.
@@ -204,6 +277,19 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         late: 40,
         ..calm
     };
+    let stalled = Habits {
+        identifiers: 30,
+        split: 500,
+        silent: 200,
+        stalled: 50,
+        ..calm
+    };
+    let twice = Habits {
+        identifiers: 40,
+        twice: 5,
+        split: 100,
+        ..calm
+    };
     // Of the polls so many of a hundred have to be certain: in the whole, and in parts. An
     // edge between two halves of a message, or two packets in the wrong order, costs some.
     let cases = [
@@ -213,6 +299,8 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         ("unruly", unruly, [100, 85]),
         ("silent", silent, [0, 0]),
         ("idle", Habits { kept: 100, ..calm }, [100, 100]),
+        ("stalled", stalled, [0, 0]),
+        ("twice", twice, [90, 85]),
     ];
     let kinds = cases.into_iter().flat_map(|(name, habits, least)| {
         let disturbed = least[1] < 100;
@@ -221,6 +309,8 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
             identifiers: 7,
             depth: 3,
             late: 100,
+            // Nothing shows which of several answers is the second one of the same request.
+            twice: 0,
             ..habits
         };
         [

@@ -44,6 +44,10 @@
   cut packets.
 - The [readiness page](docs/product/READINESS.md#gates) opens gate 0 again and says what is missing in
   gates 1 and 2. They were marked as passed too early.
+- In the timeline, a request that may be the middle of another message has a series of its own
+  (`candidate_write`). The next value of that register is then no longer called another value than the one
+  that an earlier write asked for. A check of a case has `declared_start`, which says that the certainty of
+  a later part of a long connection rests on what its sender says.
 - A reply that may belong to another request is a [candidate](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
   everywhere. It is so if the start of its connection or some of its packets were not captured. Before,
   only the search said so. The timeline called such a reply an acknowledgement and compared its value

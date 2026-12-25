@@ -117,7 +117,7 @@ These are four different statements. A case can pass the first and not the other
 A case of a later [part](../search/TRANSACTIONS.md#long-connections) of a long connection does not have
 the packets before it. Its link says under `start` what they showed: where the first messages begin and
 which requests still waited. The certainty of its pairs rests on that, and only somebody with the capture
-files can check it.
+files can check it. A check gives such a finding `declared_start`: true, and the desktop says it too.
 
 If the packets are there, a check also compares each value with the bytes at the position that the
 case gives. That does not show that these bytes mean this value, or that a reply belongs to a

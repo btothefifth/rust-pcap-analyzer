@@ -336,6 +336,26 @@ class TimelineTests(unittest.TestCase):
         self.assertNotIn("change_observed", kinds)
         self.assertEqual(history[0], ["requested", "reply_candidate", "candidate_read_back"])
 
+    def test_a_write_that_may_not_be_one_hides_the_write_before_it(self):
+        """Another connection writes 7 after the verified 5, and the capture misses its start."""
+        plant = Plant()
+        plant.at(1).connect("b", client="192.0.2.11")
+        del plant.records[:]
+        plant.connect("a").at(2).write("a", 100, 5)
+        plant.at(3).write("b", 100, 7).at(4).read("a", 100, 7).at(5).write("a", 100, 8)
+        plant.at(6).read("a", 100, 8).close("a").close("b")
+        model = register_map(register("setpoint", 100))
+        site = Site(self, {("x.pcap", "local"): plant}, model=model)
+        report = site.call("timeline", dict(snapshot=site.pin))
+        self.assertEqual(Validator(json.loads(SCHEMA.read_bytes())).errors(report), [])
+        value = {r["id"]: r["raw_words"][0] for r in report["rows"] if r["raw_words"]}
+        found = {value[h["write"]]: [e["status"] for e in h["events"]] for h in report["history"]}
+        self.assertEqual(found[5], ["requested", "acknowledged"])
+        self.assertEqual(found[7], ["requested", "reply_candidate"])
+        self.assertEqual(found[8], ["requested", "acknowledged", "read_back"])
+        drawn = {s["operation"]: [value[p] for p in s["points"]] for s in report["series"]}
+        self.assertEqual(drawn, dict(write=[5, 8], candidate_write=[7], read=[7, 8]))
+
     def test_quality_band_stays_in_the_selected_vlan(self):
         # Use the same receipt and timestamps. Only the logical packet scope varies.
         views = deepcopy(self.views)
@@ -428,7 +448,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "aa948ecfaf1988e8dcc00d6952b3352d899293b0aa8b7d122fa0e7e68ab5138f"
+            digest(samples[1]), "0c58daffe60c22dcc4dc644340d2ad7cf87299f5e9276b522e0aca6f1a2275fe"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])

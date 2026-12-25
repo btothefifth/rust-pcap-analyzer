@@ -129,6 +129,9 @@ def derive(rows, models, bands, read_requests, candidates=False):
                     # After a loss it is as uncertain where a message begins as whose reply it is.
                     if track == "value_candidate" or row["framing"] == "verified":
                         writes[track, key] = row
+                    else:
+                        # If it happened, the next reading says nothing about the write before it.
+                        writes.pop((track, key), None)
         elif kind in tracks and _ns(row) is not None:
             changed, read_back = tracks[kind]
             key = kind, key
@@ -189,6 +192,13 @@ def derive(rows, models, bands, read_requests, candidates=False):
 _PLOTTED = dict(write_requested="write", value_reported="read", value_candidate="candidate_read")
 
 
+def _operation(row):
+    """Which series a row belongs to. One that is not verified never shares it with one that is."""
+    if row["kind"] == "write_requested" and row["framing"] != "verified":
+        return "candidate_write"
+    return _PLOTTED[row["kind"]]
+
+
 def series(rows, models, width, budget):
     groups = {}
     bins = defaultdict(dict)
@@ -204,7 +214,7 @@ def series(rows, models, width, budget):
             device=row["device"],
             space=row["space"],
             address=row["address"],
-            operation=_PLOTTED[row["kind"]],
+            operation=_operation(row),
             map_id=model["map_id"],
             map_sha256=model["map_sha256"],
             version=model["version"],
