@@ -1,0 +1,131 @@
+{
+  "schema": "pcap-evidence.qualification-profile.v1",
+  "version": 1,
+  "headroom": 2,
+  "owner": {
+    "recorder": {
+      "tool_and_version": null,
+      "file_format": null,
+      "how_a_finished_file_is_shown": null,
+      "late_or_missing_files": null
+    },
+    "traffic": {
+      "capture_points": null,
+      "interfaces_vlans_and_tunnels": null,
+      "protocols_and_ports": null,
+      "simultaneous_feeds": null,
+      "average_megabits_per_second": null,
+      "average_packets_per_second": null,
+      "p95_megabits_per_second": null,
+      "p95_packets_per_second": null,
+      "p99_megabits_per_second": null,
+      "p99_packets_per_second": null,
+      "median_file_bytes": null,
+      "largest_file_bytes": null,
+      "file_seconds": null
+    },
+    "machine": {
+      "operating_systems": null,
+      "processors": null,
+      "memory_bytes": null,
+      "disk_bytes_and_kind": null,
+      "network": null
+    },
+    "retention": {
+      "captures_days": null,
+      "index_days": null,
+      "cases_days": null,
+      "legal_hold": null
+    },
+    "service": {
+      "seconds_until_searchable": null,
+      "people_at_the_same_time": null,
+      "data_loss_after_a_failure": null,
+      "seconds_to_recover": null,
+      "who_may_see_what": null,
+      "highest_monthly_cost": null
+    },
+    "comparison": {
+      "arkime_queries": null,
+      "zeek_logs_packages_and_detections": null
+    }
+  },
+  "targets": {
+    "session_page_p95_seconds": 1,
+    "open_p95_seconds": 2,
+    "repeated_search_p95_seconds": 3,
+    "until_searchable_p95_files": 1
+  },
+  "profiles": {
+    "dense-ot": {
+      "about": "Many small control messages: 50 devices that are read ten times a second, on connections that stay open.",
+      "file_seconds": 10,
+      "readers": 1,
+      "decode": true,
+      "traffic": [{"kind": "modbus", "connections": 50, "per_second": 500}]
+    },
+    "mixed": {
+      "about": "A modest plant network: control messages of two protocols, file transfers and short office connections.",
+      "file_seconds": 10,
+      "readers": 1,
+      "decode": true,
+      "traffic": [
+        {"kind": "modbus", "connections": 20, "per_second": 40},
+        {"kind": "dnp3", "connections": 10, "per_second": 10},
+        {"kind": "bulk", "connections": 4, "per_second": 900},
+        {"kind": "short", "connections": 250, "per_second": 10}
+      ]
+    },
+    "large-frames": {
+      "about": "Throughput: 100 Mbit/s in frames of 1,454 bytes on eight connections.",
+      "file_seconds": 10,
+      "readers": 1,
+      "decode": false,
+      "traffic": [{"kind": "bulk", "connections": 8, "per_second": 8600}]
+    },
+    "short-flows": {
+      "about": "Many connections: 100 new ones a second, eight packets each.",
+      "file_seconds": 10,
+      "readers": 1,
+      "decode": false,
+      "traffic": [{"kind": "short", "connections": 250, "per_second": 100}]
+    },
+    "long-polls": {
+      "about": "Long connections that repeat the same Modbus and DNP3 questions.",
+      "file_seconds": 30,
+      "readers": 1,
+      "decode": true,
+      "traffic": [
+        {"kind": "modbus", "connections": 4, "per_second": 40},
+        {"kind": "dnp3", "connections": 4, "per_second": 40}
+      ]
+    },
+    "hard-rotation": {
+      "about": "Mirrored traffic in a tunnel with VLAN tags and split packets. Files come late, never or damaged, and the server is killed once.",
+      "file_seconds": 5,
+      "readers": 1,
+      "decode": true,
+      "vlans": [7],
+      "tunnel": true,
+      "split_bytes": 600,
+      "late_every": 5,
+      "missing_every": 7,
+      "damaged_every": 11,
+      "kill": true,
+      "traffic": [
+        {"kind": "modbus", "connections": 10, "per_second": 20},
+        {"kind": "bulk", "connections": 2, "per_second": 100}
+      ]
+    },
+    "people": {
+      "about": "Four people who read and search all the time while a modest network is recorded.",
+      "file_seconds": 10,
+      "readers": 4,
+      "decode": true,
+      "traffic": [
+        {"kind": "modbus", "connections": 20, "per_second": 40},
+        {"kind": "bulk", "connections": 4, "per_second": 900}
+      ]
+    }
+  }
+}

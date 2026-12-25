@@ -1263,7 +1263,7 @@ class Decoding(Following):
         def asked(*args):
             """Somebody comes at the beginning of every replay."""
             with workspace.control:
-                workspace.wanted = 1
+                workspace.people = [None]
                 if workspace.yields:
                     workspace._interrupt()
             return project(*args)
@@ -1271,10 +1271,10 @@ class Decoding(Following):
         steps = 0
         with patch.object(semantic_search, "project", asked):
             while (report := self.step())["decoded_through"] is None and steps < 40:
-                workspace.wanted = 0
+                workspace.people = []
                 self.assertIsNone(report["decode_error"])
                 steps += 1
-        workspace.wanted = 0
+        workspace.people = []
         self.assertEqual(report["decoded_through"], 1)
         # Each of the four connections needs one step after those that got nowhere.
         self.assertGreaterEqual(steps, workspace_module.FRUITLESS)
@@ -1613,7 +1613,7 @@ class Together(Following):
         waiting = threading.Thread(target=lambda: found.append(self.site.search(snapshot=pin)))
         waiting.start()
         deadline = time.monotonic() + 20
-        while not self.site.workspace.wanted and time.monotonic() < deadline:
+        while not self.site.workspace.people and time.monotonic() < deadline:
             time.sleep(0.01)
         self.assertEqual(release()["searchable_through"], 2)
         waiting.join(20)
@@ -1646,7 +1646,7 @@ class Together(Following):
 
         waiting = threading.Thread(target=ask)
         waiting.start()
-        while not self.site.workspace.wanted:
+        while not self.site.workspace.people:
             time.sleep(0.01)
         self.assertEqual(self.site.call("cancel", {}), dict(requested=True))
         waiting.join(20)
@@ -1738,7 +1738,7 @@ class Together(Following):
 
         waiting = threading.Thread(target=ask)
         waiting.start()
-        while not self.site.workspace.wanted:
+        while not self.site.workspace.people:
             time.sleep(0.01)
         self.site.workspace.shutdown()
         waiting.join(20)

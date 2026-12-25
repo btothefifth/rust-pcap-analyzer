@@ -4,6 +4,8 @@ import hashlib
 import json
 import shutil
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -146,6 +148,139 @@ class Investigation(unittest.TestCase):
         (row,) = call("unassigned", dict(snapshot=after["snapshot"]))["rows"]
         self.assertEqual(row["reason"], "fragment_set_open_at_member_end")
 
+    def held(self, people):
+        """Somebody imports a file, and others ask for something else meanwhile."""
+        inside, go, old = threading.Event(), threading.Event(), repository.inspect_file
+
+        def slow(path, flag, destination=None, **options):
+            if destination:
+                inside.set()
+                go.wait(20)
+            return old(path, flag, destination, **options)
+
+        found = {}
+
+        def ask(name, operation, request):
+            try:
+                found[name] = self.service.call(operation, request)
+            except Problem as problem:
+                found[name] = problem.code
+
+        asked = [("import", "import", self.path)]
+        asked += [(n, "status", {}) for n in range(people)]
+        threads = [threading.Thread(target=ask, args=one) for one in asked]
+        with patch.object(repository, "inspect_file", slow):
+            threads[0].start()
+            self.assertTrue(inside.wait(20))
+            for thread in threads[1:]:
+                thread.start()
+            end = time.monotonic() + 20
+            most = min(people, workspace.QUEUE)
+            while len(self.service.people) < most and time.monotonic() < end:
+                time.sleep(0.01)
+            yield found
+            go.set()
+            for thread in threads:
+                thread.join(20)
+        self.assertEqual((self.service.people, self.service.active), ([], False))
+        yield found
+
+    def test_people_wait_for_each_other(self):
+        held = self.held(3)
+        self.assertEqual(next(held), {})
+        found = next(held)
+        self.assertEqual({found[n]["initialized"] for n in range(3)}, {True})
+        self.assertTrue(found["import"]["changed"])
+
+    def test_people_who_wait_can_give_up(self):
+        held = self.held(2)
+        next(held)
+        self.assertEqual(self.service.call("cancel", {}), dict(requested=True))
+        found = next(held)
+        self.assertEqual(set(found.values()), {"import_cancelled"})
+
+    def test_a_long_queue_is_refused(self):
+        held = self.held(workspace.QUEUE + 2)
+        next(held)
+        found = list(next(held).values())
+        self.assertEqual(found.count("workspace_busy"), 2)
+
+    def together(self, work):
+        """Ask for several things at once. `work` does what an operation would do. Return how to
+        ask, which waits until the request waits or runs, and the answers in their order."""
+        service, answers, threads = self.service, [], []
+
+        def execute(operation, request):
+            work(request["n"])
+            return request["n"]
+
+        def ask(n, operation="refresh", **options):
+            def run():
+                try:
+                    answers.append(service.call(operation, dict(n=n), **options))
+                except Problem as problem:
+                    answers.append((n, problem.code))
+
+            def known():
+                return service.active, len(service.people), len(service.line)
+
+            before = known()
+            threads.append(threading.Thread(target=run))
+            threads[-1].start()
+            end = time.monotonic() + 20
+            while known() == before and threads[-1].is_alive() and time.monotonic() < end:
+                time.sleep(0.001)
+
+        def finish():
+            for thread in threads:
+                thread.join(20)
+            self.assertEqual((service.active, service.people, service.line), (False, [], []))
+            return answers
+
+        self.enterContext(patch.object(service, "_execute", execute))
+        return ask, finish
+
+    def test_people_are_served_in_order_and_take_turns_with_a_program(self):
+        go = threading.Event()
+        ask, finish = self.together(lambda n: go.wait(20))
+        ask(0)
+        for n in (1, 2, 3):
+            ask(n)
+        for n in ("a", "b"):
+            ask(n, "follow", background=True)
+        ask(4)
+        go.set()
+        self.assertEqual(finish(), [0, "a", 1, "b", 2, 3, 4])
+
+    def test_the_step_of_a_program_does_not_count_as_waiting_for_people(self):
+        go = threading.Event()
+        ask, finish = self.together(lambda n: n == "step" and go.wait(20))
+        with patch.multiple(workspace, TURN=0.2, QUEUE=3):
+            ask("step", "follow", background=True)
+            for n in range(4):
+                ask(n)
+            time.sleep(0.5)
+            go.set()
+            # Also those who wait for a program are not more than can wait.
+            self.assertEqual(finish(), [(3, "workspace_busy"), "step", 0, 1, 2])
+
+    def test_the_same_job_is_shared_by_those_who_wait_for_it(self):
+        ran, go = [], threading.Event()
+
+        def work(n):
+            ran.append(n)
+            go.wait(20)
+            while n == "job" and self.service.people:
+                time.sleep(0.001)
+
+        ask, finish = self.together(work)
+        ask("other")
+        for _ in range(3):
+            ask("job", "run-job")
+        go.set()
+        self.assertEqual(finish(), ["other", "job", "job", "job"])
+        self.assertEqual(ran, ["other", "job"])
+
     def test_failed_operation_releases_writer_without_publication(self):
         call = self.service.call
         before = call("status", {})
@@ -153,7 +288,8 @@ class Investigation(unittest.TestCase):
 
         def interrupt(path, flag, destination=None, **options):
             if destination:
-                self.fails("workspace_busy", "refresh", {})
+                with patch.object(workspace, "TURN", 0.05):
+                    self.fails("workspace_busy", "refresh", {})
                 self.assertTrue(call("cancel", {})["requested"])
             return old(path, flag, destination, **options)
 

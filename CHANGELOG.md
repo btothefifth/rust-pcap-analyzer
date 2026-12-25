@@ -2,10 +2,19 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- [Is it ready for production?](docs/product/READINESS.md) has a decision for each use, what is done
+  and what the owner of a network has to supply. `python3 -B -m scripts.qualify_recorder` follows a
+  recorder, or makes traffic of seven kinds, and compares delays and completeness with
+  [targets](docs/product/qualification.json).
 - The desktop and a command [follow the files of a recorder](docs/product/RECORDER.md).
   Each finished file is imported, becomes searchable and can be decoded in advance. The
   status says which file is searchable, how long that takes, and which files are missing, damaged,
-  late or changed. Searching for sessions goes on during an import.
+  late or changed. The desktop also says how old the status is and when the running step began.
+  Searching for sessions goes on during an import.
+- Requests wait for each other, up to 15 seconds and in the order in which they came. They used to be
+  refused at once with `workspace_busy`, so two people or two browser tabs got in each other's way.
+  A recorder's next step and people take turns.
+- Opening one transaction no longer checks all others of its connection again.
 - A transaction search, a baseline and decoding in advance make up to
   [four replays at a time](docs/search/TRANSACTIONS.md#several-at-a-time), each in a program of its
   own, and are about four times as fast with four. `--decoders` changes the number. Decoding in

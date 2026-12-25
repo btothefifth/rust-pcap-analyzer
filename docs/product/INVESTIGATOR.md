@@ -157,9 +157,11 @@ or operator data is required.
 argument, as `@FILE` to read a file, or as `-` to read standard input. An
 operating system can limit one argument to about 128 KiB, so pass larger
 requests such as a saved answer in a file. A request can hold up to 8 MiB. The
-CLI and HTTP server share a single owner lock. The service accepts one operation at a time and lets a
-concurrent `cancel` interrupt copying or indexing. Keep source captures in a
-separate directory. Import a single file with `{"path":"file.pcap"}` and
+CLI and HTTP server share a single owner lock. The service does one operation at a time. Up to
+eight more wait in the order in which they came. One that waits 15 seconds for others stops with
+`workspace_busy`. The steps of a [recorder](RECORDER.md) take turns with them and do not count. A
+`cancel` stops the operation that runs, also while it copies or indexes, and those that wait. It cannot
+tell who asked for them. Keep source captures in a separate directory. Import a single file with `{"path":"file.pcap"}` and
 an optional `capture_point`. For a rotation, supply the declaration path.
 Use `"gaps":[1]` only when the first file really is missing. Import the
 declaration again after restoring it. A different file under an existing

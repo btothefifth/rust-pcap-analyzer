@@ -141,7 +141,8 @@ One replay holds about 2,000 polls of one register. A longer connection is divid
 into [parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls of one
 register, or 50 polls of 125 registers. Each part is one candidate with its own coverage
 record, which names its first and last packet in `part`. A search with `time_ns`
-decodes only the parts that can overlap that time.
+decodes only the parts that can overlap that time. It returns every row of those parts. To
+get only the rows of that time, also test `request_time_ns` in `where`, as the desktop does.
 
 - Decoding takes about one second for 100 to 170 polls of 10 registers. See the
   [measurements](../STATUS.md#large-captures-in-the-investigator).

@@ -127,7 +127,8 @@ decoded once more.
 
 ## Read its status
 
-The desktop shows a summary. The status file has the whole report and is written after every
+The desktop shows a summary and how old it is. A report comes after each step, so while a large file
+is imported the last one still says what was true before. The status file has the whole report and is written after every
 step, so if it is old, the follower does not run. While no other program has the workspace open, this
 command makes the same report:
 

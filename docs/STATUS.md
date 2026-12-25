@@ -1,7 +1,8 @@
 # Status
 
 This is the only status page. It says what works today, what is being changed,
-and what is not done. Dated reviews and receipts from earlier work are in
+and what is not done. [Is it ready for production?](product/READINESS.md) gives the decision for
+each use and what is missing for it. Dated reviews and receipts from earlier work are in
 [`archive/2026/`](archive/2026/); they describe past states of the code.
 
 The [product roadmap](product/product-strategy-and-local-first-roadmap.pdf)
@@ -583,7 +584,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   them. After that one more file takes 2.4 s, the list of sessions of all files 1.2 s
   and the status 0.2 s. Each file takes 21 to 25 entries of the 262,144 that a workspace may have.
 - `verify-workspace` found nothing wrong after each run.
-- No real network was followed, and no run took longer than ten minutes.
+- No real network was followed. The longest run took 30 minutes. It is one of the runs with
+  [seven kinds of traffic](product/READINESS.md#measured-with-synthetic-traffic), some of which
+  missed the proposed targets.
 
 ## Not done
 
@@ -637,7 +640,8 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 These parts of the original specifications need data, machines or a decision that
 this repository does not have. The code they concern is in place and was tested on
-synthetic or public data only.
+synthetic or public data only. The [readiness page](product/READINESS.md#what-the-owner-has-to-supply)
+lists the questions, and has a check to run next to a recorder.
 
 | Subject | What is missing |
 |---|---|

@@ -5,6 +5,7 @@ import errno
 import re
 import sys
 import threading
+import time
 from concurrent.futures import Future
 from contextlib import contextmanager
 from pathlib import Path
@@ -66,6 +67,9 @@ REQUEST_LIMIT = 8 * MIB
 BESIDE = ("status", "search-sessions", "follow-status")
 # Everything else waits for the step to end: at worst for the import of one large file.
 PATIENCE = 120
+# How long a person waits behind other people, and how many can wait. The server takes 12 requests
+# at once, and one of them may be the cancellation.
+TURN, QUEUE = 15, 8
 # So often can people stop decoding before it has made anything. Then it finishes something.
 FRUITLESS = 3
 _DIGEST = re.compile(rb'"([0-9a-f]{64})"')
@@ -115,9 +119,11 @@ class Workspace:
         self.active = False
         # The operation belongs to a program that follows a recorder and not to a person.
         self.background = False
-        # Those programs wait here for their turn, and so many people for one of them.
+        # Those programs and people wait here, in the order in which they came.
         self.line = []
-        self.wanted = 0
+        self.people = []
+        # Whether the last operation was for a person. Then a program is next.
+        self.served = False
         self.withdrawn = 0
         self.yields = False
         self.interrupted = False
@@ -283,43 +289,69 @@ class Workspace:
     def _give_way(self):
         self.resolute = False
         self.yields = True
-        if self.wanted:
+        if self.people:
             self._interrupt()
 
     def _interrupt(self):
         self.interrupted = True
         self.native.flag.set()
 
-    def _wait(self, ready):
-        """Wait on the control lock, which the caller holds."""
-        done = self.control.wait_for(lambda: self.closing or ready(), PATIENCE)
-        if self.closing:
-            raise Problem("workspace_closing", "workspace", "reopen_workspace")
-        if not done:
-            raise Problem("workspace_busy", "operation", "retry")
+    def _first(self, place):
+        """Whether it is the turn of one who waits. If people and programs both wait, they take
+        turns, so that neither can keep the other out."""
+        if self.active:
+            return False
+        people, programs = self.people[:1], self.line[:1]
+        first = programs or people if self.served else people or programs
+        return first[0] is place
 
-    def _turn(self):
-        """Let a person wait for a step that follows a recorder."""
-        before = self.withdrawn
-        self.wanted += 1
-        if self.yields:
-            self._interrupt()
+    def _admit(self, operation, ticket):
+        """Wait until a person's request can begin, can run beside the step of a program, or can
+        share what already runs. The time of such a step does not count as waiting for people."""
+        place, before = object(), self.withdrawn
+
+        def ready():
+            if self.active and self.background and operation in BESIDE:
+                return True
+            if self.active and self.pending and self.pending[0] == ticket:
+                return True
+            return self._first(place)
+
+        self.people.append(place)
         try:
-            self._wait(lambda: self.withdrawn != before or not (self.active and self.background))
+            if ready():
+                return
+            if len(self.people) > QUEUE:
+                raise Problem("workspace_busy", "operation", "retry")
+            if self.yields:
+                self._interrupt()
+            left = {True: PATIENCE, False: TURN}
+            while not ready():
+                step, begin = self.active and self.background, time.monotonic()
+                if left[step] <= 0:
+                    raise Problem("workspace_busy", "operation", "retry")
+                self.control.wait(left[step])
+                if self.closing:
+                    raise Problem("workspace_closing", "workspace", "reopen_workspace")
+                if self.withdrawn != before:
+                    raise Problem("import_cancelled", "operation", "retry_import")
+                left[step] -= time.monotonic() - begin
         finally:
-            self.wanted -= 1
+            self.people.remove(place)
             self.control.notify_all()
-        if self.withdrawn != before:
-            raise Problem("import_cancelled", "operation", "retry_import")
 
     def _line_up(self):
-        """Let a program that follows a recorder wait for people, and for those before it."""
-        ticket = object()
-        self.line.append(ticket)
+        """Let a program that follows a recorder wait for its turn."""
+        place = object()
+        self.line.append(place)
         try:
-            self._wait(lambda: not (self.active or self.wanted) and self.line[0] is ticket)
+            done = self.control.wait_for(lambda: self.closing or self._first(place), PATIENCE)
+            if self.closing:
+                raise Problem("workspace_closing", "workspace", "reopen_workspace")
+            if not done:
+                raise Problem("workspace_busy", "operation", "retry")
         finally:
-            self.line.remove(ticket)
+            self.line.remove(place)
             self.control.notify_all()
 
     def _beside(self):
@@ -372,20 +404,21 @@ class Workspace:
                 return dict(requested=self._cancel())
             if background:
                 self._line_up()
-            elif self.active and self.background and operation not in BESIDE:
-                self._turn()
+            else:
+                self._admit(operation, ticket)
             beside = waiting = None
             if self.active and self.background:
                 beside = self._beside()
             elif self.active:
-                if ticket is None or self.pending is None or self.pending[0] != ticket:
-                    raise Problem("workspace_busy", "operation", "retry")
                 waiting = self.pending[1]
             else:
                 self.native.flag.clear()
                 self.active = True
                 self.background = background
+                self.served = not background
                 self.pending = (ticket, Future()) if ticket else None
+                # Who waits counts the time of a step apart.
+                self.control.notify_all()
         if beside is not None:
             return beside.call(operation, request)
         if waiting is not None:
@@ -412,7 +445,7 @@ class Workspace:
         mine = self.active and not self.background
         if mine:
             self.native.flag.set()
-        waiting = self.wanted > 0
+        waiting = bool(self.people)
         if waiting:
             self.withdrawn += 1
             self.control.notify_all()
@@ -489,7 +522,9 @@ class Workspace:
             if self.beside is not None:
                 # It may still read what this removes. No new reading starts meanwhile.
                 with self.beside.control:
-                    self.beside.control.wait_for(lambda: not self.beside.active)
+                    self.beside.control.wait_for(
+                        lambda: not (self.beside.active or self.beside.people)
+                    )
             with self.reserve(2 * MAX_DOC, 0, frees=True):
                 repo.prepare()
                 return discard.operate(self, op, request)

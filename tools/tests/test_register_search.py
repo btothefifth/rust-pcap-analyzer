@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from tools.desktop.investigation import replay, topology
+from tools.desktop.investigation import derivations, replay, topology
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.tests import ROOT
 from tools.tests.captures import CLIENT, SERVER, Plant, Site
@@ -156,7 +156,9 @@ class RegisterSearch(unittest.TestCase):
         (row,) = found.search(where=dict(value=7))["rows"]
         request = dict(snapshot=found.pin, key=row["analysis_key"])
         whole = found.call("open-job", request)
-        one = found.call("open-job", dict(request, bundle_sha256=row["bundle_sha256"]))
+        with patch.object(replay.derivations, "verify", wraps=derivations.verify) as verify:
+            one = found.call("open-job", dict(request, bundle_sha256=row["bundle_sha256"]))
+        self.assertEqual(verify.call_count, 1)
         (bundle,) = one["bundles"]
         self.assertIn(bundle, whole["bundles"])
         self.assertEqual(bundle["bundle_sha256"], row["bundle_sha256"])
