@@ -1,18 +1,22 @@
 """Quality evidence from committed default replays. This module never submits a job."""
 
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 from tools.evidence import process
 from tools.evidence.index import ChainReader
 
-from . import job_key, quality_evidence, replay
+from . import job_key, parts, quality_evidence, replay, transaction_rows
 from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, digest, read
 from .quality_evidence import require
 from .quality_frames import row
 from .quality_headers import limit
 from .repository import file_hash
 
+# How much of a view the parts of long connections may take.
+_PARTS = MAX_DOC // 4
 _METRICS = ("stream.gap", "stream.conflict", "coverage.boundary", "inferred_loss", "extent")
 _STREAM_REASONS = {
     "active_state_budget",
@@ -160,10 +164,18 @@ class _Rows:
             quantity=quantity,
             **extra,
         )
+        self.charge(item)
+        self.rows.append(item)
+
+    def charge(self, item):
         self.remaining -= len(canonical(item)) + 1
         if self.remaining < 0:
             limit("quality_bytes", MAX_DOC)
-        self.rows.append(item)
+
+    def unknown(self, reason):
+        """Nothing is known about some or all of the session."""
+        for metric in _METRICS:
+            self.emit(metric, reason, quantity="extent_unknown", count="unknown")
 
     def place(self, observation):
         """Add what depends on the capture and not on the replay: the time and a cut."""
@@ -195,27 +207,66 @@ class _Rows:
             )
 
 
-def results(workspace, snapshot, data, sessions, *, kept=None, read=True):
-    """The job of each session with the digest of its manifest, what quality_evidence observed
-    in its verified result, and the result. All but the job are None if it was not replayed.
-    `kept` holds the observations of searches, also of results that are gone. A result that is
-    still there is only read for them if `read` asks for it."""
-    service = workspace.replays
-    jobs = (service or replay.Replay(workspace, read_only=True)).jobs
-    for session in sessions:
-        check_cancel(workspace.native.flag)
-        job = job_key.envelope(snapshot, data, session)
-        path = workspace.repo.path / "results" / job["key"]
-        present = path.exists() or path.is_symlink()
-        found = kept.findings(job) if kept and not (read and present) else None
-        if found and jobs.agrees(job["key"], found[0]):
-            yield session, job, *found, None
-        elif not present:
-            yield session, job, None, None, None
+class Reading(NamedTuple):
+    """A replay of a whole session or of a part, and what quality_evidence found in it."""
+
+    job: dict
+    manifest_sha256: str
+    findings: dict
+    result: dict | None  # None if it is gone or was not needed.
+
+
+class Readings:
+    """Finds the replays of sessions. `kept` holds the findings of searches, also of results
+    that are gone. A result that is still there is only read for them if `read` asks for it.
+    `divided` names the parts of long sessions to look for. By default they are those that
+    `kept` has."""
+
+    def __init__(self, workspace, snapshot, data, *, kept=None, read=False, divided=None):
+        self.workspace, self.snapshot, self.data = workspace, snapshot, data
+        self.kept, self.read, self.divided = kept, read, divided
+        self.service = workspace.replays
+        self.jobs = (self.service or replay.Replay(workspace, read_only=True)).jobs
+
+    def of(self, session, row):
+        """The readings of a session, and whether they cover all of it."""
+        check_cancel(self.workspace.native.flag)
+        if parts.fits(row):
+            found = self._one(session)
+            return ([found], True) if found else ([], False)
+        if self.divided is not None:
+            chosen = self.divided.get(session, ())
         else:
-            service = service or replay.Replay(workspace)
-            manifest, result = service.read_verified(job)
-            yield session, job, digest(manifest), quality_evidence.observe(result), result
+            chosen = self.kept.parts(session) if self.kept else ()
+        found, through = [], 0
+        for part in sorted(chosen, key=lambda part: int(part["first"])):
+            if reading := self._one(session, part):
+                found.append(reading)
+                if int(part["first"]) <= through + 1:
+                    through = max(through, int(part["last"]))
+        return found, through >= sum(map(int, row["packets"].values()))
+
+    def rows(self, reading):
+        """The transaction rows of a reading."""
+        if reading.result:
+            return transaction_rows.build(reading.result, self.data)["rows"]
+        return self.kept.get(reading.job, self.data)[0]["rows"]
+
+    def _one(self, session, part=None):
+        job = job_key.envelope(self.snapshot, self.data, session, part=part)
+        path = self.workspace.repo.path / "results" / job["key"]
+        present = path.exists() or path.is_symlink()
+        # The views need the result itself of whole sessions only.
+        read = self.read and present and part is None
+        found = self.kept.findings(job) if self.kept and not read else None
+        if found and self.jobs.agrees(job["key"], found[0]):
+            return Reading(job, *found, None)
+        if not present:
+            return None
+        self.service = self.service or replay.Replay(self.workspace)
+        manifest, result = self.service.read_verified(job)
+        findings = quality_evidence.findings(result, self.data)
+        return Reading(job, digest(manifest), findings, result)
 
 
 def build(
@@ -228,8 +279,11 @@ def build(
     streams=None,
     on_replay=None,
     kept=None,
+    divided=None,
 ):
     """Build the replay half; streams may hold precomputed internal run_stream outputs."""
+    from . import semantic_search
+
     if active_flows is not None:
         _active(active_flows)
         require(streams is None)
@@ -239,28 +293,29 @@ def build(
     scopes = frames["sessions"]
     if active_flows is not None or streams:
         kept = None  # These need every result itself.
-    read = on_replay is not None
-    found = results(workspace, snapshot, data, sorted(scopes), kept=kept, read=read)
-    for session, job, manifest_sha256, observations, result in found:
-        rows.session, rows.scope, rows.key = session, scopes[session], None
-        if manifest_sha256 is None:
-            for metric in _METRICS:
-                rows.emit(metric, "not_replayed", quantity="extent_unknown", count="unknown")
-            continue
-        if on_replay and result is not None:
-            on_replay(result, data)
-        rows.key = job["key"]
-        manifests.append(
-            dict(session=session, analysis_key=rows.key, manifest_sha256=manifest_sha256)
+    readings = Readings(
+        workspace, snapshot, data, kept=kept, read=on_replay is not None, divided=divided
+    )
+    known = semantic_search.sessions(data)
+    complete = partly = 0
+
+    def tell(session, reading):
+        job, rows.key = reading.job, reading.job["key"]
+        manifest = dict(
+            session=session, analysis_key=rows.key, manifest_sha256=reading.manifest_sha256
         )
-        for observation in observations:
+        if "part" in job["inputs"]:
+            manifest["part"] = job["inputs"]["part"]
+        rows.charge(manifest)
+        manifests.append(manifest)
+        for observation in reading.findings["observed"]:
             rows.place(observation)
         events = streams.get(session)
         if active_flows is not None:
             events = run_stream(workspace, snapshot, job, active_flows)
         if events is not None:
             require(events["producer_sha256"] == snapshot["analysis"]["executables"]["pcap-stream"])
-            rows.supplement(events, result["export"])
+            rows.supplement(events, reading.result["export"])
             supplements.append(
                 dict(
                     session=session,
@@ -271,6 +326,39 @@ def build(
                     config_sha256=events["config_sha256"],
                 )
             )
+
+    room = _PARTS
+    # The long ones come last. If there is too much to say about one of them, only it suffers.
+    for session in sorted(scopes, key=lambda s: (not parts.fits(known[s]), s)):
+        rows.session, rows.scope, rows.key = session, scopes[session], None
+        found, covered = readings.of(session, known[session])
+        if covered:
+            complete += 1
+        elif found:
+            partly += 1
+            rows.unknown("partly_replayed")
+        else:
+            rows.unknown("not_replayed")
+        for reading in found if on_replay else ():
+            on_replay(session, reading, partial(readings.rows, reading))
+        if parts.fits(known[session]) or divided is not None:
+            for reading in found:
+                tell(session, reading)
+            continue
+        before = len(rows.rows), len(manifests), rows.remaining
+        rows.remaining = granted = min(room, rows.remaining)
+        try:
+            for reading in found:
+                tell(session, reading)
+        except Problem as error:
+            if error.code != "quality_limit":
+                raise
+            del rows.rows[before[0] :], manifests[before[1] :]
+            rows.remaining, rows.key = before[2], None
+            rows.unknown("too_many_findings")
+        else:
+            room -= granted - rows.remaining
+            rows.remaining += before[2] - granted
     require(streams.keys() <= {item["session"] for item in supplements})
     identity = dict(
         schema_version=1,
@@ -284,6 +372,7 @@ def build(
         **identity,
         manifests=manifests,
         rows=rows.rows,
-        replayed=len(manifests),
-        not_replayed=len(frames["sessions"]) - len(manifests),
+        replayed=complete,
+        partly_replayed=partly,
+        not_replayed=len(scopes) - complete - partly,
     )

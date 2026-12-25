@@ -178,7 +178,7 @@ def replay_of(snapshot, data, candidate, part=None):
     return Unit(job, candidate.input, data, part.untimed, part)
 
 
-def _units(workspace, snapshot, inputs, selected, selector, budget):
+def units(workspace, snapshot, inputs, selected, selector, budget):
     """The replays that cover the candidates, those which look like Modbus first.
 
     A long session without any sign of Modbus is most often a file transfer. It is
@@ -556,8 +556,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             allowed=mode == "complete",
         ) as ahead,
     ):
-        units = _units(workspace, snapshot, inputs, selected, selector, budget)
-        for unit, counted in ahead.over(units):
+        replays = units(workspace, snapshot, inputs, selected, selector, budget)
+        for unit, counted in ahead.over(replays):
             check_cancel(workspace.native.flag)
             job, data = unit.job, unit.data
             status, projection, reason = "pending", None, None

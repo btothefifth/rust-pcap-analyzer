@@ -77,14 +77,14 @@ def _events(base, row, bundle):
     )
 
 
-def _marker(bundle, region, clocks, base):
+def _packets(bundle, region):
+    """The packets that show where a region begins and ends, in their order."""
     refs = {r["sha256"]: r for r in bundle["references"]}
-    ref = region["reference"]
-    spans = [refs[k] for k in refs[ref]["inputs"] if "frame" in refs[k]]
-    stamp = None
-    if spans:
-        span = min(spans, key=lambda s: (s["member"], int(s["frame"])))
-        stamp = clocks[(span["member"], span["frame"])]
+    spans = [refs[k] for k in refs[region["reference"]]["inputs"] if "frame" in refs[k]]
+    return sorted({(s["member"], s["frame"]) for s in spans}, key=lambda p: (p[0], int(p[1])))
+
+
+def _marker(bundle, region, stamp, base):
     pair = bundle["pairing"]
     return _row(
         dict(
@@ -104,13 +104,14 @@ def _marker(bundle, region, clocks, base):
             unix_ns=stamp and stamp["unix_ns"],
             raw=stamp and stamp["raw"],
         ),
-        [ref, pair["reference"]],
+        [region["reference"], pair["reference"]],
         reason=region["reason"],
     )
 
 
-def observations(name, data, result, clocks):
-    """Emit one wire word per ordinal. A multi-word overlay attaches to the first."""
+def observations(name, data, result, clocks, told):
+    """Emit one wire word per ordinal. A multi-word overlay attaches to the first. `told` has the
+    regions that earlier parts of the same connection showed. Neighbors share some packets."""
     projected = transaction_rows.build(result, data)
     items = {r["value_reference"]: r["value"] for r in projected["rows"]}
     models = {r["row_id"]: r for r in projected["maps"]}
@@ -164,12 +165,18 @@ def observations(name, data, result, clocks):
                     raw_words=[items[k] for k in model["field_references"]],
                 )
             yield event, overlay, r["request_time_ns"]
-    seen = set()
+    seen, here = set(), set()
     scopes = transaction_rows.flow_scopes(result)
     for bundle in bundles.values():
         for region in bundle["undecoded"]:
             if region["reference"] in seen:
                 continue
             seen.add(region["reference"])
+            packets = _packets(bundle, region)
+            place = region["reason"], *packets
+            if packets and place in told:
+                continue
+            here.add(place)
             base = context(bundle, scopes[str(bundle["flow"])], None, None)
-            yield _marker(bundle, region, clocks, base), None, None
+            yield _marker(bundle, region, clocks[packets[0]] if packets else None, base), None, None
+    told |= here

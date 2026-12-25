@@ -1059,7 +1059,7 @@ function qualitySample(data, args) {
       source_bytes: 524, packet_record_bytes: 500, non_packet_record_bytes: 24},
     members: [member, {member: 2, status: 'gap', receipt_sha256: '7'.repeat(64)}]
   };
-  const replay = {replayed: 1, not_replayed: 1, key: '8'.repeat(64), manifests_sha256: '9'.repeat(64)};
+  const replay = {replayed: 1, partly_replayed: 1, not_replayed: 1, key: '8'.repeat(64), manifests_sha256: '9'.repeat(64)};
   const first = {scope: 'session', session, metric: 'stream.conflict', reason: 'conflicting_capture_bytes',
     count: 1, additive: false, quantity: 'exact', bin_start_ns: 'unknown_time',
     links: [{member: 1, frame: '4', session, reference: 'c'.repeat(64), analysis_key: 'd'.repeat(64)}]};
@@ -1103,7 +1103,7 @@ test('quality is opt-in, keeps unknown extents separate and pages exact evidence
   for (const label of ['Chain · Revision 2', 'Missing members · 2 · Packet counts unknown',
     'Unknown time', 'Member 1 · Frame 4', 'chain_gap', 'Unknown extent', 'reconstruction-limiting',
     'Additive within scope', 'Non-additive', 'Provider drop counters are unavailable',
-    'Rows 1–25 of 26', '7 records · 112 bytes read', 'c'.repeat(64)]) assert.ok(text.includes(label), label);
+    '1 in part · 1 not replayed', 'Rows 1–25 of 26', '7 records · 112 bytes read', 'c'.repeat(64)]) assert.ok(text.includes(label), label);
   assert.ok(text.includes('Member 1 · Frame 5'));
   assert.ok(!text.includes('Member 1 · Frame 6'));
   await ui.action('Next →');

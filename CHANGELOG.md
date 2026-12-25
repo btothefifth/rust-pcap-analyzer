@@ -10,6 +10,13 @@
   [four replays at a time](docs/search/TRANSACTIONS.md#several-at-a-time), each in a program of its
   own, and are about four times as fast with four. `--decoders` changes the number. Decoding in
   advance no longer writes a record of each replay that it drops again.
+- The [quality view](docs/product/QUALITY.md), the [topology](docs/product/TOPOLOGY.md) and the
+  [process timeline](docs/product/PROCESS_TIMELINE.md) cover connections that are too long for one
+  replay, by the parts that a search decodes. The quality view counts the sessions that are
+  `partly_replayed`. The timeline replays only the parts of the selected time, and names long
+  connections without a sign of Modbus in `omitted` instead of failing.
+- The topology keeps what it knows about a connection after its replay result was removed.
+- The timeline panel takes a device and times in UTC, and the topology panel times in UTC.
 - `pcap-index survey` reads what a capture holds without indexing it.
 - The state of a workspace names for each snapshot only what differs from the one before, so
   10,000 snapshots of a recorder take 2 MB instead of up to 35 MB, which was over the limit. A

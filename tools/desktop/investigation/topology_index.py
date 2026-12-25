@@ -66,7 +66,7 @@ class Index:
             items.sort()
         self.contributions = signatures.hexdigest()
 
-    def page(self, query, projections):
+    def page(self, query, rows):
         if query.edge:
             edge = self.edges.get(query.edge)
             if edge is None or edge.row["link"]["contributions_sha256"] != query.expected:
@@ -79,7 +79,7 @@ class Index:
             selected = next((m for m in items if m.link == query.link), None)
             if selected is None:
                 raise Problem("snapshot_mismatch", "link", "reopen_under_snapshot")
-            items = projections[selected.analysis_key, True][3] if selected.analysis_key else []
+            items = rows
             page = items[query.offset : end]
         else:
             page = [item.detail() for item in items[query.offset : end]]

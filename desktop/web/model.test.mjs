@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {count,timestamp,utcNs,utcText,virtualRange,bytes,overlaps,packetRefs,shortValue,productFields} from './model.mjs';
+import {count,serverEndpoint,timestamp,utcNs,utcText,virtualRange,bytes,overlaps,packetRefs,shortValue,productFields} from './model.mjs';
 test('u64 display does not round',()=>assert.equal(count('18446744073709551615'),'18,446,744,073,709,551,615'));
 test('nanosecond identity preserved',()=>assert.equal(timestamp('1700000000123456789'),'1700000000.123456789 s Unix'));
 test('negative fractional timestamp preserved',()=>assert.equal(timestamp('-1'),'-0.000000001 s Unix'));
@@ -10,6 +10,10 @@ test('UTC text keeps every nanosecond and reads back exactly',()=>{
   assert.equal(utcNs('2024-01-31'),'1706659200000000000');assert.equal(utcNs('2024-01-31T08:30Z'),'1706689800000000000');
   assert.equal(utcText(null),'Time unknown');
   for(const text of ['','soon','2024-02-30 00:00:00','2024-01-31 25:00:00','31.01.2024'])assert.throws(()=>utcNs(text),/YYYY-MM-DD/);
+});
+test('a device is an address with the Modbus port unless another one is given',()=>{
+  for(const [text,address,port] of [[' 192.0.2.10 ','192.0.2.10',502],['192.0.2.10:1502','192.0.2.10',1502],['2001:DB8::1','2001:db8::1',502],['[2001:db8::1]:1502','2001:db8::1',1502],['[::1]','::1',502]])assert.deepEqual(serverEndpoint(text),{address,port});
+  for(const text of ['','pump','192.0.2','192.0.2.10:','192.0.2.10:65536','192.0.2.10:x','502'])assert.throws(()=>serverEndpoint(text),/Enter a device/);
 });
 test('virtual rows remain bounded for a billion entries',()=>{const v=virtualRange(36000000,400,1000000000);assert.ok(v.end-v.start<30);assert.ok(v.start>900000);});
 test('empty virtual table',()=>assert.deepEqual(virtualRange(0,400,0),{start:0,end:0,top:0,bottom:0}));

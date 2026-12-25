@@ -108,11 +108,20 @@ class Answers(unittest.TestCase):
         self.assertEqual(*(site.call("open-job", request)["bundles"] for site in sites))
 
     def test_the_parts_of_long_connections_come_in_their_order(self):
-        with small(20):
+        check, taken = helpers._checked, []
+
+        def checked(answer):
+            taken.append(check(answer) is not None)
+            return check(answer)
+
+        with small(20), patch.object(helpers, "_checked", checked):
             sites = self.sites({("x.pcap", "local"): plant(3, 60)})
             found = self.same(sites, page_size=200)
         self.assertGreater(found["counts"]["parts"], 6)
         self.assertTrue(sites[1].workspace.helpers.running())
+        # The search repeats what it does not take, and nobody would see that.
+        self.assertGreater(len(taken), 3)
+        self.assertEqual(set(taken), {True})
 
 
 @unittest.skipUnless(sys.platform == "linux", "looks at processes in /proc")

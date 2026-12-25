@@ -5,7 +5,7 @@
   "$comment": "The wire comparison excludes map and job pins. Changes cite two reports. Bin extrema and endpoints always identify observed rows.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "snapshot", "key", "projection", "inputs", "jobs", "request", "rows", "wire", "interpretations", "history", "series", "bands", "unknown_time"],
+  "required": ["schema", "snapshot", "key", "projection", "inputs", "jobs", "omitted", "request", "rows", "wire", "interpretations", "history", "series", "bands", "unknown_time"],
   "properties": {
     "schema": {"const": "pcap-evidence.process-timeline.v1"},
     "snapshot": {"$ref": "#/$defs/hash"},
@@ -19,6 +19,20 @@
     },
     "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}},
     "jobs": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
+    "omitted": {
+      "description": "Connections too long for one replay that nothing marks as Modbus. They were not decoded.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "session", "reason"],
+        "properties": {
+          "input": {"$ref": "#/$defs/hash"},
+          "session": {"$ref": "#/$defs/hash"},
+          "reason": {"const": "no_modbus_sign"}
+        }
+      }
+    },
     "request": {
       "type": "object",
       "additionalProperties": false,

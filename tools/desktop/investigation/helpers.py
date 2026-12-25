@@ -43,6 +43,7 @@ IDLE = 60.0
 # How long the last writes of a stopped helper may take.
 _STOPPING = 5.0
 _PROJECTION = ("rows", "exchanges", "maps", "gaps", "undecoded")
+_FINDINGS = dict(observed=list, modbus=bool, units=list)
 
 
 def option(parser):
@@ -185,7 +186,10 @@ def _checked(answer):
             and HEX.fullmatch(manifest)
             and isinstance(details, dict)
             and all(isinstance(projection[name], list) for name in _PROJECTION)
-            and (findings is None or isinstance(findings, list))
+            and (
+                findings is None
+                or all(isinstance(findings[name], kind) for name, kind in _FINDINGS.items())
+            )
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -413,13 +417,11 @@ def ahead(workspace, wanted, budget, *, allowed):
 
 
 def rows(job, data, result):
-    """What a search keeps of a result: its rows and, of a whole session, what it says about
-    lost bytes. The quality view covers whole sessions only."""
+    """What a search keeps of a result: its rows, and for the quality view and the topology
+    what it says about lost bytes and services."""
     projection = transaction_rows.build(result, data)
-    if "part" in job["inputs"]:
-        return projection, None
     try:
-        return projection, quality_evidence.observe(result)
+        return projection, quality_evidence.findings(result, data)
     except Problem as error:
         if error.code != "quality_replay_mismatch":
             raise

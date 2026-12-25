@@ -238,7 +238,7 @@ class QualityReplayTests(unittest.TestCase):
         def project():
             sink = quality_replay._Rows(dict(rows=[time, cut], frame_times={0: ["unknown_time"]}))
             sink.session, sink.scope, sink.key = digest("session"), {}, digest("key")
-            for item in quality_evidence.observe(dict(bundles=[], replay=replay)):
+            for item in quality_evidence.observe(dict(bundles=[], replay=replay, export={})):
                 sink.place(item)
             return dict(rows=sink.rows)
 

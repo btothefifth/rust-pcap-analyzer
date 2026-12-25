@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import job_key, semantic_search, snapshots, topology_index, transaction_rows, views
+from . import semantic_search, snapshots, topology_index, transaction_rows, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 from .repository import file_hash
 
@@ -256,7 +256,10 @@ class Graph:
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         self.service = service
         self.quality = quality or {}
-        self.projections = {}
+        # What the replays of a session say. A long one has several.
+        self.projections = defaultdict(list)
+        # The transaction rows of the session that a request looks into.
+        self.rows = []
         annotations = annotations or {}
         self.labels = {
             label["endpoint"]: {k: v for k, v in label.items() if k != "endpoint"}
@@ -268,39 +271,36 @@ class Graph:
             for node in asset["endpoints"]:
                 self.joins[node].append(asset)
 
-    def cache_projection(self, result, data, selected=None):
-        detail = result["inputs"]["session"] == selected
-        decoded = any(
-            b["protocol"] == "modbus"
-            and any(f["name"] == "function" and f["status"] == "observed" for f in b["fields"])
-            for b in result["bundles"]
-        )
-        self.projections[result["key"], detail] = (
-            result["export"]["sha256"],
-            transaction_rows.service_units(result, data),
-            "modbus" if decoded else "undecided",
-            transaction_rows.build(result, data)["rows"] if detail else [],
-        )
+    def cache_projection(self, session, reading, rows, selected=None):
+        """Take what quality_replay read of a session, or of a part of a long one. A result is
+        too large to keep that of every session."""
+        source = reading.result and reading.result["export"]["sha256"]
+        self.projections[session].append((reading.job, reading.findings, source))
+        if session == selected and "part" not in reading.job["inputs"]:
+            self.rows = rows()
 
-    def _projection(self, data, session, row, selected):
-        if self.service and row["transport"] == "tcp":
-            check_cancel(self.service.workspace.native.flag)
-            job = job_key.envelope(self.snapshot, data, session)
-            path = self.service.jobs.results / job["key"]
-            key = (job["key"], session == selected)
-            if key not in self.projections and (path.exists() or path.is_symlink()):
-                self.cache_projection(self.service.read_result(job), data, selected)
-            if key in self.projections:
-                source, units, protocol, _ = self.projections[key]
-                opening = _opening(
-                    self.service,
-                    job,
-                    source,
-                    row,
-                    self.snapshot["analysis"]["executables"]["pcap-history"],
-                )
-                return job["key"], units, ("opening_syn" if opening else FIRST), protocol
-        return None, [], FIRST, "undecided"
+    def _projection(self, session, row):
+        """The replay of a session, what identifies all that is known of it, the units that
+        answered, who began it, and its protocol."""
+        found = self.projections.get(session)
+        if not found or row["transport"] != "tcp":
+            return None, None, [], FIRST, "undecided"
+        check_cancel(self.service.workspace.native.flag)
+        units = [unit for _, findings, _ in found for unit in findings["units"]]
+        decoded = any(findings["modbus"] for _, findings, _ in found)
+        protocol = "modbus" if decoded else "undecided"
+        (job, _, source), *_ = found
+        if "part" in job["inputs"]:
+            # No single replay shows it.
+            return None, digest([job["key"] for job, _, _ in found]), units, FIRST, protocol
+        opening = source and _opening(
+            self.service,
+            job,
+            source,
+            row,
+            self.snapshot["analysis"]["executables"]["pcap-history"],
+        )
+        return job["key"], job["key"], units, ("opening_syn" if opening else FIRST), protocol
 
     def _assets(self, pair, first):
         if first is None:
@@ -332,7 +332,6 @@ class Graph:
         edges = {}
         nodes = index.nodes
         observed, absent = set(), set()
-        requested_session = query.link["session"] if query.link else None
         for key, data, session, row in _sessions(self.inputs):
             if traversal:
                 traversal.check()
@@ -349,9 +348,7 @@ class Graph:
             )
             if outside and not (None in gaps.get(key, ()) or digest(scope) in gaps.get(key, ())):
                 continue
-            analysis, units, basis, protocol = self._projection(
-                data, session, row, requested_session
-            )
+            analysis, known, units, basis, protocol = self._projection(session, row)
             if query.filters.get("protocol") not in (None, protocol, row["transport"]):
                 continue
             addresses = (row["initiator"]["address"], row["responder"]["address"])
@@ -392,7 +389,7 @@ class Graph:
             if group not in edges:
                 edges[group] = _Edge(self.pin, key, entry, scope, pair, row["transport"], protocol)
             edge = edges[group]
-            edge.add(pair[0], row["packets"], basis, services, assets, session, analysis)
+            edge.add(pair[0], row["packets"], basis, services, assets, session, known)
             index.add(edge, observation)
         index.absent = absent - observed
         index.seal(query.filters)
@@ -406,7 +403,7 @@ class Graph:
         return self.display(query, index)
 
     def display(self, query, index):
-        page, next_offset = index.page(query, self.projections)
+        page, next_offset = index.page(query, self.rows)
         rows, visible, overflow = self._visible(query, index.edges, index.nodes, index.absent)
         result = dict(
             schema=SCHEMA,

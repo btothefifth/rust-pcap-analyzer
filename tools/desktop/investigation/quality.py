@@ -2,6 +2,7 @@
 
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 
 from . import quality_evidence, quality_frames, quality_headers, quality_replay
@@ -120,10 +121,16 @@ def unavailable(workspace, snapshot, data, error, on_replay):
     from . import semantic_search
 
     manifests, sessions = [], semantic_search.sessions(data)
-    for _, job, sha, _, result in quality_replay.results(workspace, snapshot, data, sessions):
-        if sha is not None:
-            on_replay(result, data)
-            manifests.append(dict(analysis_key=job["key"], manifest_sha256=sha))
+    complete = partly = 0
+    with _kept(workspace, snapshot) as kept:
+        readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, read=True)
+        for session, row in sessions.items():
+            found, covered = readings.of(session, row)
+            complete += covered
+            partly += bool(found) and not covered
+            for reading in found:
+                on_replay(session, reading, partial(readings.rows, reading))
+                manifests.append([reading.job["key"], reading.manifest_sha256])
     rows = [
         quality_frames.row(
             "member",
@@ -140,7 +147,11 @@ def unavailable(workspace, snapshot, data, error, on_replay):
         entry=data["entry"],
         limit=error.artifact,
         bin_ns=1,
-        replay=dict(manifests=manifests, not_replayed=len(sessions) - len(manifests)),
+        replay=dict(
+            manifests=manifests,
+            partly_replayed=partly,
+            not_replayed=len(sessions) - complete - partly,
+        ),
         rows=rows,
     )
 
@@ -156,9 +167,10 @@ def build(
     page=None,
     on_replay=None,
     kept=True,
+    divided=None,
 ):
-    """`kept` may give the open store of a search. None counts only replays whose results are
-    still there, for a caller that has to read them."""
+    """`kept` may give the open store of a search. `divided` names the parts of long sessions to
+    cover, by session. By default they are those that the snapshot's searches have decoded."""
     limits = {} if limits is None else limits
     _require(
         isinstance(limits, dict)
@@ -214,6 +226,7 @@ def build(
             active_flows=active_flows,
             on_replay=on_replay,
             kept=kept,
+            divided=divided,
         )
     receipt_key = digest(basis)
     rows = frames.pop("rows") + replay.pop("rows")

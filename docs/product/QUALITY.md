@@ -101,10 +101,26 @@ summary to the snapshot and the receipt component key.
 The replay component names the manifests of the results that it covers. Running a
 new job changes that component while keeping the receipt component stable. A
 [transaction search](../search/TRANSACTIONS.md) keeps what each result says about lost
-bytes and boundaries next to its rows. The view uses that instead of reading the result
-again, and so it stays the same after a result was removed to make room. The
-[topology](TOPOLOGY.md) and a view with `active_flows` need the results themselves and
-count such a session as not replayed.
+bytes and boundaries next to its rows. The view and the [topology](TOPOLOGY.md) use that
+instead of reading the result again, and so they stay the same after a result was removed
+to make room. A view with `active_flows` needs the results themselves and counts such a
+session as not replayed.
+
+A session that is too long for one replay is covered by the
+[parts](../search/TRANSACTIONS.md#long-connections) that searches have decoded. Its entries
+in `manifests` name their `part`. Neighboring parts share some packets, and the view reports
+what they show once.
+
+- `replay.replayed` counts the sessions whose parts cover all of it.
+- `replay.partly_replayed` counts those of which some parts are decoded. The view shows what
+  these say, and a row with the reason `partly_replayed` stands for the rest.
+- `replay.not_replayed` counts sessions without any replay.
+- All parts together may take a quarter of the view. The findings of a session that does
+  not fit there are left out, with the reason `too_many_findings`.
+- An exchange that is ambiguous in the whole connection can be matched in a part, and a
+  request at the end of a part can lack its response. See the
+  [differences](../search/TRANSACTIONS.md#long-connections).
+
 To inspect a separate physical export stream, supply `active_flows` from 1
 through 256. This runs the pinned streaming producer on verified exported
 sessions. Its physical interfaces can differ from the logical interfaces

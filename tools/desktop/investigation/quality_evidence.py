@@ -1,4 +1,4 @@
-"""What the replay of a session says about lost, repeated and unseen bytes.
+"""What the replay of a session, or of a part of it, says about lost, repeated and unseen bytes.
 
 It follows from the result alone. So it can be kept when the result makes room for others,
 and a view of many sessions does not have to read each of them again."""
@@ -9,12 +9,14 @@ from collections import Counter, defaultdict
 from functools import cache
 from pathlib import Path
 
-from .common import Problem
+from . import transaction_rows
+from .common import Problem, digest
 
 
 @cache
 def builder():
-    return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    files = Path(__file__), Path(transaction_rows.__file__)
+    return digest([hashlib.sha256(path.read_bytes()).hexdigest() for path in files])
 
 
 def require(condition):
@@ -58,13 +60,37 @@ def _witnesses(analysis, transaction):
             yield from message.get("raw", message).get("packets", [])
 
 
+class _Share:
+    """What a part of a long connection tells and its neighbors do not. All of them show
+    some of the same packets."""
+
+    def __init__(self, export):
+        part = export["part"]
+        self.begins = part["first"] == "1"
+        self.ends = not part["continues"]
+        self.told = int(part["previous_last_frame"])
+        origins = (packet["origin"] for packet in export["packets"])
+        self.places = {(o["member"], o["frame"]): n for n, o in enumerate(origins, 1)}
+
+    def holds(self, reason, packets):
+        """The first part that shows all packets of an observation tells it."""
+        if reason == "midstream_start" and not self.begins:
+            return False
+        if reason == "unclosed_end" and not self.ends:
+            return False
+        return not packets or max(self.places[tuple(p)] for p in packets) > self.told
+
+
 class _Observations:
-    def __init__(self):
+    def __init__(self, share=None):
+        self.share = share
         self.found = []
 
-    def emit(self, metric, reason, packets=(), **details):
+    def emit(self, metric, reason, packets=(), *, reported=False, **details):
         ids = sorted({(p["member"], p["frame"]) for p in packets}, key=lambda p: (p[0], int(p[1])))
-        self.found.append(dict(details, metric=metric, reason=reason, packets=list(map(list, ids))))
+        if reported or self.share is None or self.share.holds(reason, ids):
+            found = dict(details, metric=metric, reason=reason, packets=list(map(list, ids)))
+            self.found.append(found)
 
     def stream(self, flow, direction, stream, evidence):
         # A gap lies between captured bytes, or a SYN, a FIN or an acknowledgment proves
@@ -158,11 +184,14 @@ class _Observations:
             index = ordinal[fid]
             ordinal[fid] += 1
             reason = candidate["reason"]
+            if self.share and (fid, index) not in pairings:
+                continue  # Another part reports these messages.
             if reason == "transport_discontinuity" or reason.endswith("_may_lie_in_transport_loss"):
                 self.emit(
                     "inferred_loss",
                     reason,
                     _witnesses(analysis, candidate),
+                    reported=True,
                     quantity="inferred",
                     reference=pairings.get((fid, index)),
                     flow=fid,
@@ -172,6 +201,12 @@ class _Observations:
 
 def observe(result):
     """One item for each finding, with the packets that show it."""
-    observations = _Observations()
+    export = result["export"]
+    observations = _Observations(_Share(export) if "part" in export else None)
     observations.project(result)
     return observations.found
+
+
+def findings(result, data):
+    """What the views of a whole capture need of a result. It is a small part of its size."""
+    return dict(observed=observe(result), **transaction_rows.services(result, data))

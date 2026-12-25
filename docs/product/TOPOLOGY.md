@@ -24,8 +24,10 @@ Use the edge link unchanged. It binds the filters and contributing session
 and replay identities. A new replay can invalidate a link even under the
 same snapshot. Reopen the graph if contributions change. Pass a returned
 session link as `link` alongside `edge` for its available
-[transaction rows](../search/TRANSACTIONS.md). Run the default replay job
-for a session to obtain decoded fields and their evidence.
+[transaction rows](../search/TRANSACTIONS.md). Protocols, units and rows are
+known for sessions that a transaction search or a replay job has decoded. A
+session too long for one replay has the rows of its decoded
+[parts](../search/TRANSACTIONS.md#long-connections).
 
 A node retains its observed address, capture point and packet scope.
 Service identities also distinguish transport, port and decoded unit ID.

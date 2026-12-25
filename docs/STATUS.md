@@ -587,10 +587,8 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 ## Not done
 
-- One replay holds about 2,500 single-register polls. Transaction search, questions
-  and baselines divide a longer connection into parts. The process timeline, the
-  replay half of the quality view, the Modbus check of the topology and evidence
-  exports do not. They report `replay_limit` or leave its transactions out.
+- One replay holds about 2,500 single-register polls. A longer connection is divided into
+  parts. Evidence exports do not know them and leave its transactions out.
 - A response that comes after everything its part shows stays unmatched, and its request
   counts as unanswered. The next part can show the same request with its response.
 - Live recordings, shared workspaces and one exported part or session still take

@@ -163,16 +163,16 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
     selected = query.link["session"] if query.link else None
     verified = perf_counter_ns()
 
-    def cache_projection(result, data):
+    def cache_projection(session, reading, rows):
         if traversal:
             traversal.check()
-        graph.cache_projection(result, data, selected)
+        graph.cache_projection(session, reading, rows, selected)
 
     for key, data in inputs.items():
         if traversal:
             traversal.check()
         try:
-            view = quality.build(workspace, snapshot, data, on_replay=cache_projection, kept=None)
+            view = quality.build(workspace, snapshot, data, on_replay=cache_projection)
         except Problem as error:
             view = quality.unavailable(workspace, snapshot, data, error, cache_projection)
         graph.quality[key] = view

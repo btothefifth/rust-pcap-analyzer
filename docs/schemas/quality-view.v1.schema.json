@@ -116,6 +116,7 @@
         "bin_ns",
         "manifests",
         "replayed",
+        "partly_replayed",
         "not_replayed"
       ],
       "properties": {
@@ -166,6 +167,25 @@
               "manifest_sha256": {
                 "type": "string",
                 "pattern": "^[a-f0-9]{64}$"
+              },
+              "part": {
+                "description": "The packets of a long session that this replay covers, counted from 1.",
+                "type": "object",
+                "required": [
+                  "first",
+                  "last"
+                ],
+                "properties": {
+                  "first": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  },
+                  "last": {
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]{0,19}$"
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "additionalProperties": false
@@ -173,6 +193,10 @@
           "maxItems": 16384
         },
         "replayed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partly_replayed": {
           "type": "integer",
           "minimum": 0
         },

@@ -549,7 +549,7 @@ class Workspace:
             from .investigation import timeline_service
 
             peak = case_operations.PEAK if op == "timeline-case" else MAX_RESULT + RESULT_PEAK
-            with self.reserve(peak):
+            with self.searching(peak, 2048):
                 repo.prepare()
                 return timeline_service.operate(self, op, request)
 

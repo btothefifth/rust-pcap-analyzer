@@ -185,7 +185,8 @@ class Quality(unittest.TestCase):
         # Whoever needs the result itself counts it as missing.
         less = self.call("quality", dict(snapshot=pin, active_flows=1))
         self.assertNotEqual(less["view_sha256"], streams["view_sha256"])
-        self.assertNotEqual(self.call("topology", dict(snapshot=pin))["quality"], graph["quality"])
+        # The topology still knows the protocol, the units and the rows.
+        self.assertEqual(self.call("topology", dict(snapshot=pin))["quality"], graph["quality"])
         path.unlink()
         self.assertNotEqual(quality()["view_sha256"], view["view_sha256"])
 

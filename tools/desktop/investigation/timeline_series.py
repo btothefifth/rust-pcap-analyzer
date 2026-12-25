@@ -34,7 +34,7 @@ def bands(name, quality, clocks, markers):
     seen = set()
     for item in quality["rows"]:
         metric = item["metric"]
-        if item["reason"] == "not_replayed":
+        if item["reason"] in ("not_replayed", "partly_replayed"):
             continue
         if item["scope"] == "session":
             if metric not in (
