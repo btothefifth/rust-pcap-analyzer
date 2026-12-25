@@ -1632,12 +1632,14 @@ test('sessions of a capture point, network, VLAN, TCP sign and likely protocol',
 /** What the server counts for a complete case of a connection with five transactions. */
 const caseInventory = (link, {annotations = {labels: {saved: 2, unrelated: 0, left_out: 3},
   assets: {saved: 1, unrelated: 0, left_out: 4}}, ...fields} = {}) => ({
-  mode: 'self_contained', contents_sha256: '7'.repeat(64), sessions: 1, captures_named: 2,
+  mode: 'self_contained', contents_sha256: '7'.repeat(64), sessions: 1,
+  other_captures: [{file: 'yard/line-7.pcap'}, {point: 'tap-2'}],
   folder: 'investigation/cases', bytes: 48200, snapshot: link.snapshot,
   findings: [{link, closure: 'reproducible_offline',
     pairing: {association: 'candidate', pairing_status: 'paired', pairing_reason: 'candidate_unverified_boundary'},
     packets: {content: 13, listed: 13, session: 13}, transactions: {selected: 1, others: 4},
     indexes: [{member: 0, file: 'plant.pcap', included: true, bytes: 900, packets: 26}],
+    recorder: {interfaces: 1, notes: [], more: 0},
     capture_files: 0, register_maps: 0, annotations, cites: {}, search: true, ...fields}]
 });
 
@@ -1677,7 +1679,7 @@ test('the transaction that is open becomes a case only after its contents were s
   for (const shown of [/Packets with their content13C/, /This one and 4 others in the same connection/,
     /Not verified\. The reply could belong to another request\. \(paired, candidate_unverified_boundary\)/,
     /3 saved, 7 not saved/, /For plant\.pcap\. They list 26 packets by position and digest, also of other connections/,
-    /1 of this snapshot by capture point and digest, without packets/, /47\.1 KiB without your note/,
+    /names all captures of this snapshot, without their packets: file yard\/line-7\.pcap, tap-2/, /47\.1 KiB without your note/,
     /investigation\/cases in the workspace\. Nothing is sent anywhere\./]) assert.match(form.textContent, shown);
 
   // Packets and names of devices are agreed to one by one.
@@ -1702,6 +1704,20 @@ test('the transaction that is open becomes a case only after its contents were s
     await ui.action('Save as a case');
     assert.match(form.textContent, shown);
   }
+});
+
+test('a case says what else it would give away', async () => {
+  const notes = [{kind: 'application', text: 'Dumpcap'}, {kind: 'filter', text: 'host 10.0.0.9'}, {kind: 'other', text: null}];
+  const devices = [1, 2, 3, 4, 5, 6].map(n => `10.0.0.${n}`);
+  const {ui, form} = await caseUI((_op, _args, {link}) => caseInventory(link, {
+    recorder: {interfaces: 2, notes, more: 20},
+    cites: {baseline: {documents: 3, other_addresses: devices, other_sessions: 1},
+      coverage: {documents: 1, other_addresses: [], other_sessions: 0}}}));
+  await ui.action('Show what would be saved');
+  for (const shown of [/23 notes about 2 interfaces and the packets: program “Dumpcap”, capture filter “host 10\.0\.0\.9”, something else that cannot be shown here and 20 more/,
+    /Save the content of 13 packets and 23 notes of the recorder\./,
+    /the alert, its run and its rules \(names 1 other connection and 6 other devices: 10\.0\.0\.1, .*10\.0\.0\.5 and 1 more\), what is missing from the capture/])
+    assert.match(form.textContent, shown);
 });
 
 test('each kind of case says what a receiver can check, and another choice needs another look', async () => {

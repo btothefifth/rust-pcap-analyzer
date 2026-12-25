@@ -52,23 +52,54 @@ function listedTransactions({others}, complete) {
   return `This one and ${caseCount(others, 'other')} ${complete ? 'in the same connection' : 'in the same packets'}`;
 }
 
+/** The first few of a list, so that a long one does not hide the rest of the contents. */
+function firstFew(items, most, total = items.length) {
+  const shown = items.slice(0, most);
+  return shown.join(', ') + (total > shown.length ? ` and ${total - shown.length} more` : '');
+}
+
+const NOTE_KINDS = {comment: 'comment', hardware: 'hardware', system: 'operating system', application: 'program',
+  interface: 'interface', description: 'description of an interface', filter: 'capture filter',
+  address: 'address of the recorder', other: 'something else'};
+
+/** What the recorder wrote beside the packets. It is in every case that has packets. */
+function listedNotes({interfaces, notes, more}) {
+  if (!notes.length) return 'None';
+  const shown = notes.map(({kind, text}) =>
+    `${NOTE_KINDS[kind] ?? kind} ${text === null ? 'that cannot be shown here' : `“${text}”`}`);
+  const total = notes.length + more;
+  return `${caseCount(total, 'note')} about ${caseCount(interfaces, 'interface')} and the packets: ${firstFew(shown, 12, total)}`;
+}
+
+const CITED = {correlation: 'the comparison of capture points', baseline: 'the alert, its run and its rules',
+  coverage: 'what is missing from the capture'};
+
+/** An alert comes with its whole run, and that can name devices that are in no saved packet. */
+function listedCites(cites) {
+  return Object.entries(cites).map(([kind, {other_addresses: devices, other_sessions: sessions}]) => {
+    const others = [sessions && caseCount(sessions, 'other connection'),
+      devices.length && `${caseCount(devices.length, 'other device')}: ${firstFew(devices, 5)}`].filter(Boolean).join(' and ');
+    return (CITED[kind] ?? kind) + (others && ` (names ${others})`);
+  }).join(', ');
+}
+
 /** What the server counted in the case that it would save. */
 export function caseContents(data) {
   const [found] = data.findings, {packets, link: {part}} = found;
   const rest = packets.listed - packets.content;
-  const cited = {correlation: 'the comparison of capture points', baseline: 'the alert, its run and its rules',
-    coverage: 'what is missing from the capture'};
+  const captures = data.other_captures.map(item => item.point ?? `file ${item.file}`);
   return facts({
     'Packets with their content': [packets.content || 'None',
       rest && `${rest} more only by file, position and digest`].filter(Boolean).join(', '),
     'Connections': data.sessions + (part ? `, of which packets ${part.first} to ${part.last} of ${packets.session}` : ''),
     'Transactions': listedTransactions(found.transactions, data.mode === COMPLETE),
     'Request and reply': pairText(found.pairing),
+    ...packets.content && {'Notes of the recorder': listedNotes(found.recorder)},
     'Names of devices': listedNames(found.annotations),
     'Packet indexes': listedIndexes(found.indexes),
     'Register map': found.register_maps ? `The whole file, ${caseCount(found.register_maps, 'map')}` : 'None',
-    ...Object.keys(found.cites).length && {'Cites': Object.keys(found.cites).map(kind => cited[kind] ?? kind).join(', ')},
-    ...data.captures_named > 1 && {'Other captures': `${data.captures_named - 1} of this snapshot by capture point and digest, without packets`},
+    ...Object.keys(found.cites).length && {'Cites': listedCites(found.cites)},
+    ...captures.length && {'Other captures': `The case names all captures of this snapshot, without their packets: ${firstFew(captures, 10)}`},
     ...found.search && {'Your search': 'The search that led here, as you gave it'},
     'Size': `${fileSize(data.bytes)} without your note`,
     'Place': `${data.folder} in the workspace. Nothing is sent anywhere.`
@@ -123,10 +154,12 @@ export function caseSaver({snapshot, send, select, cites = false, saved: tell = 
     return {box, label: el('label', {class: 'case-agree'}, box, el('span', {}, text))};
   }
   function show(request, data) {
-    const [{packets, annotations, closure}] = data.findings;
+    const [{packets, annotations, closure, recorder}] = data.findings;
     const kept = annotations ? annotations.labels.saved + annotations.assets.saved : 0;
+    const notes = recorder.notes.length + recorder.more;
     const consents = [
-      packets.content && agree(`Save the content of ${caseCount(packets.content, 'packet')}. It can have passwords, addresses and process values.`),
+      packets.content && agree(`Save the content of ${caseCount(packets.content, 'packet')}` +
+        `${notes ? ` and ${caseCount(notes, 'note')} of the recorder` : ''}. It can have passwords, addresses and process values.`),
       kept && agree(`Save ${caseCount(kept, 'name')} of devices with their roles.`)
     ].filter(Boolean);
     const save = button('Save as a case', () => {

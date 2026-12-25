@@ -6,7 +6,9 @@
 - Before a case is saved, the desktop [shows what it would have](docs/cases/PACKAGES.md#in-the-desktop):
   packets, sessions, other transactions, indexes, names and size. You choose the whole connection, the
   packets of the transaction or no packets, and agree to packets and names separately. Names of other
-  devices stay out unless you ask for them. The new operation is `case-preview`.
+  devices stay out unless you ask for them. It also shows what the recorder wrote beside the
+  packets, the names of the other captures, and the other devices in the run of a cited alert. The new
+  operation is `case-preview`.
 - A case says how sure it is that a reply belongs to its request, and a check says
   [one by one](docs/cases/PACKAGES.md#what-a-check-shows) what it showed. Cases from before have to be saved
   again.

@@ -195,7 +195,8 @@ def check(manifest, note):
         require(False, "note.txt")
 
 
-def unpack(raw, expected=None):
+def stored(raw, expected=None):
+    """The parts of a case whose digest and inventory are right, whatever its format says."""
     files = archive.decode(raw)
     manifest = document(files, MANIFEST)
     require(isinstance(manifest, dict) and manifest.get("schema") == SCHEMA, MANIFEST)
@@ -218,6 +219,11 @@ def unpack(raw, expected=None):
             if expected_rows.pop(row["path"], None) != row:
                 _inventory_mismatch(manifest, files, row["path"])
         _inventory_mismatch(manifest, files, next(iter(expected_rows), MANIFEST))
+    return identity, manifest, files
+
+
+def unpack(raw, expected=None):
+    identity, manifest, files = stored(raw, expected)
     if "notes" in manifest:
         from .question_notes import verify
 

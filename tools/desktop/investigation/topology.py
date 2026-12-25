@@ -134,11 +134,13 @@ class Concerned:
     def __init__(self, export, replayed, point):
         analysis = replayed["analysis"]
         scopes = transaction_rows.flow_scopes(dict(export=export, replay=replayed))
-        self.endpoints = {
-            topology_graph.endpoint_id(point, scopes[flow["id"]], flow[side]["address"])
+        ends = [
+            (scopes[flow["id"]], flow[side]["address"])
             for flow in analysis["flows"]
             for side in ("endpoint_a", "endpoint_b")
-        }
+        ]
+        self.addresses = {address for _, address in ends}
+        self.endpoints = {topology_graph.endpoint_id(point, *end) for end in ends}
         times = [p["metadata"]["timestamp"]["unix_ns"] for p in analysis["packets"]]
         # A packet without a time can be of any time.
         known = times and None not in times

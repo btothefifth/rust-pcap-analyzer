@@ -1,19 +1,25 @@
 """What a person sees before a case is saved is what the case then has, and no more."""
 
 import json
+import struct
 import unittest
 
 from scripts import fixture_builder as build
+from scripts import make_fixtures as pcapng
+from tools.desktop import backup
 from tools.desktop.investigation import (
     archive,
     case_reader,
     casefile,
+    recorder_notes,
     retention,
     topology,
 )
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.storage import census
+from tools.desktop.workspace import Workspace
 from tools.tests.captures import Plant, Site, register, register_map
+from tools.tests.native import binary
 from tools.tests.test_parts import small
 
 OTHER = "192.0.2.8"
@@ -25,6 +31,52 @@ def plant(**options):
     for n in range(5):
         found.read("a", 100, 4000 + n).write("b", 7, 5000 + n)
     return found
+
+
+# What a recorder and a person can write into a file, by the kind that a preview gives.
+NOTES = dict(
+    hardware=b"Rack 4 of the ACME plant",
+    system=b"Linux on scada-relay-7",
+    application=b"Dumpcap 4.2",
+    interface=b"line4",
+    description=b"Mirror of the boiler switch",
+    filter=b"not host 198.51.100.77",
+)
+
+
+def noted(found):
+    """The same packets in a PCAPNG file with everything that can stand beside them."""
+
+    def options(*rows):
+        return b"".join(pcapng.opt(code, value) for code, value in (*rows, (0, b"")))
+
+    def interface(name, *rows):
+        body = struct.pack("<HHI", 1, 0, 65535)
+        return pcapng.block(1, body + options((2, name), (9, b"\x09"), *rows))
+
+    raw = pcapng.block(
+        0x0A0D0D0A,
+        bytes.fromhex("4d3c2b1a01000000")
+        + b"\xff" * 8
+        + options(
+            (1, b"Call Kim about this"),
+            *((n, NOTES[k]) for n, k in ((2, "hardware"), (3, "system"), (4, "application"))),
+        ),
+    )
+    raw += interface(
+        NOTES["interface"],
+        (3, NOTES["description"]),
+        (4, bytes([198, 51, 100, 9, 255, 255, 255, 0])),
+        (6, bytes.fromhex("02005e100001")),
+        (11, b"\0" + NOTES["filter"]),
+    )
+    raw += interface(b"spare", (11, b"\1" + bytes(8)), (2988, b"\0\0\0\1secret"))
+    for n, (time, packet, size) in enumerate(found.records):
+        head = struct.pack("<IIIII", 0, time >> 32, time & 0xFFFFFFFF, len(packet), size)
+        comment = [(1, b"Look here")] if n % 2 else []
+        padded = packet + bytes(-len(packet) % 4)
+        raw += pcapng.block(6, head + padded + options((2, bytes(4)), *comment))
+    return raw
 
 
 class Saved(unittest.TestCase):
@@ -99,7 +151,8 @@ class Preview(Saved):
         # One transaction is chosen, and the complete case has the whole connection.
         self.assertEqual(found["transactions"], dict(selected=1, others=4))
         self.assertEqual(found["packets"], dict(content=13, listed=13, session=13))
-        self.assertEqual((seen["sessions"], seen["captures_named"]), (1, 1))
+        self.assertEqual((seen["sessions"], seen["other_captures"]), (1, []))
+        self.assertEqual(found["recorder"], dict(interfaces=0, notes=[], more=0))
         self.assertEqual(found["register_maps"], 1)
         (index,) = found["indexes"]
         # The index also lists the packets of the other connection.
@@ -158,6 +211,59 @@ class Preview(Saved):
                 row = self.verified(site, self.package(site, saved))
                 self.assertEqual(row["derived"], "recomputed" if content else "consistent")
                 self.assertEqual(row["reproduction"] == "reproduced", mode == "self_contained")
+
+    def test_what_the_recorder_wrote_is_shown_before_it_is_saved(self):
+        site = self.site(noted(plant()))
+        expected = [
+            ("comment", "Call Kim about this"),
+            *((kind, NOTES[kind].decode()) for kind in ("hardware", "system", "application")),
+            ("interface", "line4"),
+            ("description", NOTES["description"].decode()),
+            ("address", "198.51.100.9"),
+            ("address", "02:00:5e:10:00:01"),
+            ("filter", NOTES["filter"].decode()),
+            ("interface", "spare"),
+            ("filter", None),
+            ("other", None),
+            ("comment", "Look here"),
+        ]
+        for mode in casefile.MODES:
+            with self.subTest(mode=mode):
+                request = self.request(site, mode=mode)
+                recorder = site.call("case-preview", request)["findings"][0]["recorder"]
+                raw = self.package(site, self.save(site, request))
+                held = b"".join(archive.decode(raw).values())
+                notes = [(row["kind"], row["text"]) for row in recorder["notes"]]
+                if mode == "references_only":
+                    self.assertEqual((recorder["interfaces"], notes), (0, []))
+                    self.assertFalse([text for text in NOTES.values() if text in held])
+                else:
+                    self.assertEqual((recorder["interfaces"], notes), (2, expected))
+                    self.assertEqual([text for text in NOTES.values() if text not in held], [])
+
+    def test_only_a_few_notes_are_shown_and_the_rest_is_counted(self):
+        block = pcapng.epb(0, 0, b"abc")
+        raw = {(0, "metadata-0"): pcapng.shb()}
+        for n in range(recorder_notes.SHOWN + 7):
+            body = block[8:-8] + pcapng.opt(1, b"%d " % n + b"x" * 500) + pcapng.opt(0, b"")
+            raw[0, str(n + 1)] = pcapng.block(6, body)
+        found = recorder_notes.listed(raw)
+        self.assertEqual((len(found["notes"]), found["more"]), (recorder_notes.SHOWN, 7))
+        self.assertEqual({len(row["text"]) for row in found["notes"]}, {201})
+
+    def test_other_captures_are_named_before_they_are_given_away(self):
+        captures = {("plant.pcap", "tap"): plant()}
+        for n, (file, point) in enumerate((("ACME-site-7.pcap", None), ("x.pcap", "yard")), 50):
+            other = Plant().connect("c", client=f"198.51.100.{n}", server="198.51.100.2")
+            captures[file, point] = other.read("c", 1, 2)
+        site = Site(self, captures)
+        request = self.request(site, mode="references_only")
+        seen = site.call("case-preview", request)
+        named = sorted(seen["other_captures"], key=canonical)
+        self.assertEqual(named, [dict(file="ACME-site-7.pcap"), dict(point="yard")])
+        held = b"".join(archive.decode(self.package(site, self.save(site, request))).values())
+        self.assertIn(b"ACME-site-7.pcap", held)
+        self.assertNotIn(b"198.51.100.", held)
 
     def test_a_packet_with_two_transactions_brings_the_other_one_along(self):
         capture = Plant().connect("a").read("a", 100, 1)
@@ -358,6 +464,22 @@ class Certainty(Saved):
         self.assertTrue(rows[identity]["older"])
         self.assertNotIn("damaged", rows[identity])
         self.assertNotIn("older", rows[saved["manifest_sha256"]])
+
+        # It is no damage. A backup has it, and so has what is made from the backup.
+        source, folder = site.workspace.repo.path.parent, site.root / "backups"
+        folder.mkdir()
+        for destination in (folder / "one", folder / "two"):
+            backup.transfer(source, destination, binary().parent)
+            copy = Workspace(destination, destination, binary().parent)
+            found = copy.call("verify-workspace", {})
+            self.assertEqual((found["intact"], found["older_cases"]), (True, 1))
+            source = destination
+        # But it is still checked as far as this version can.
+        path = source / "investigation/cases" / (identity + ".zip")
+        path.write_bytes(raw.replace(b"192.0.2.2", b"192.0.2.3"))
+        found = copy.call("verify-workspace", {})
+        self.assertEqual((found["intact"], found["older_cases"]), (False, 0))
+        self.assertEqual([row["item"] for row in found["items"]], [f"cases/{identity}.zip"])
 
 
 if __name__ == "__main__":

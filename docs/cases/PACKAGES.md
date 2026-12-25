@@ -53,13 +53,25 @@ Open a transaction, choose **Save as a case** and what the case has:
 **Show what would be saved** asks the server to put the case together without saving it. The same
 code counts and later saves, so the two cannot differ. You see the number of packets, of
 connections and of other transactions, the size, the packet indexes, the names of devices, how
-sure it is that the reply belongs to the request, and the place of the file. Then you confirm the
-content of the packets and the names of devices one by one, write a note and choose **Save as a
-case**. If the contents are different by then, nothing is saved and you look at them again.
+sure it is that the reply belongs to the request, and the place of the file. You also see what a
+case has beside the packets:
+
+- **Notes of the recorder.** A PCAPNG file can say which computer and program recorded it, with which
+  interfaces, addresses and capture filter, and can have comments. They stand in the blocks that
+  somebody needs to read the packets, so every case with packets has them.
+- **Other captures.** Every case names all captures of the snapshot, by their capture point and
+  digests. One that was imported without a capture point is named by its file name, so import
+  it with a point if that name should stay with you. The files that the packets of the case come from are
+  always named.
+- **What an alert or a comparison brings along.** It cannot be checked without the whole run that found it,
+  and that has the addresses of all devices in it.
+
+Then you confirm the content of the packets with the notes of the recorder, and the names of devices.
+Write a note and choose **Save as a case**. If the contents are different by then, nothing is saved
+and you look at them again.
 
 A packet index lists every packet of its capture file by position, time and digest, also those of
-other connections. It has none of their content. The case also names every capture of the snapshot
-by its capture point and its digests, and has the whole register map.
+other connections. It has none of their content. The case also has the whole register map.
 
 The program sends nothing. Send the file yourself, and tell the receiver the digest in another way.
 
@@ -85,7 +97,8 @@ manifest and the note of each case, and shows the first 20,000 characters of the
 these are damaged has `damaged` instead, and the others are still listed. Put a copy of the case in
 its place to use it again. Neither the panel nor `case-import` replaces a damaged file. A case of an
 earlier version, which does not say how sure its pair of request and reply is, has `older`. This
-version refuses it with `case_older_format`. Save the transaction again.
+version refuses to open it with `case_older_format`. Save the transaction again. The old file stays
+where it is, and backups have it too.
 
 Through the desktop server, `case-verify` and `case-import` give the number of `packets` that were
 checked. On the command line they give the coordinates of each packet.
