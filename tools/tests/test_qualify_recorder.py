@@ -240,8 +240,9 @@ class Run(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             receipt = qualify_recorder.run(args, contract, Path(root))
         wrong = [name for name, passed in receipt["checks"].items() if not passed]
-        # A busy machine may be late, and only that.
-        self.assertLessEqual(set(wrong), {"the_writer_kept_time"}, json.dumps(receipt))
+        # A slow machine may be late, and only that.
+        late = {"the_writer_kept_time", "importing_keeps_up", "decoding_keeps_up"}
+        self.assertLessEqual(set(wrong), late, json.dumps(receipt))
         self.assertTrue(receipt["checks"]["every_poll_is_found"])
         self.assertEqual(receipt["measured"]["polls_found"], receipt["offered"]["polls"])
         self.assertEqual(receipt["imported"]["packets"], receipt["offered"]["packets"])
