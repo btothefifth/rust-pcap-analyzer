@@ -7,7 +7,7 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_export::{
     export_session,
-    parts::{session_parts, Size},
+    parts::{is_later, session_parts, Size},
     replay_session, retrieval_plan,
     selection::{verified_source, Member, Members, Options, Part, Selection, Sessions},
     source::{self, Local},
@@ -44,11 +44,14 @@ Options: --session SESSION (repeatable), --include-ambiguous, --with-predecessor
          --start START is what `parts` says of the packets before that part. The
          replay then knows where the first message begins and which requests
          have no response yet, and is as certain as one of the whole session
+         --later LATER is what `parts` says of the packets after that part:
+         which of its requests got a response there. The manifest passes it on
 Parts:   divides each session into runs of at most 4096 packets and 14000
          payload bytes, or the numbers given, with the times of each run. A
          single larger packet is its own part. For Modbus on its usual ports
          `start` is what the packets before say, or `start_unverified` is why
-         nothing certain follows from them. Writes one line for each session
+         nothing certain follows from them. `later` or `later_unverified` say
+         the same of the packets after. Writes one line for each session
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N
@@ -141,6 +144,7 @@ fn part(text: &str) -> Result<Part> {
                 first: first.parse().ok()?,
                 last: last.parse().ok()?,
                 start: None,
+                later: None,
             })
         })
         .filter(|part| 0 < part.first && part.first <= part.last)
@@ -202,7 +206,8 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
         ..Default::default()
     };
     let mut size = Size::default();
-    let (mut revision, mut sequence, mut pin, mut start) = (None, None, None, None);
+    let (mut revision, mut sequence, mut pin) = (None, None, None);
+    let (mut start, mut later) = (None, None);
     let mut format = Format::default();
     let mut chain = None;
     let mut profile = Vec::new();
@@ -227,6 +232,13 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
                     .map_err(|()| usage("--start takes a start from parts"))?;
                 start = Some(known);
             }
+            "--later" if task != Task::Parts => {
+                let text = args.text("later")?;
+                if !is_later(&text) {
+                    return Err(usage("--later takes what parts says in `later`"));
+                }
+                later = Some(text);
+            }
             "--members" => options.members = Some(members(&args.text("members")?)?),
             "--format" if dest.is_some() => {
                 format = Format::parse(&args.text("format")?)
@@ -247,8 +259,10 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
         }
     }
     match &mut options.part {
-        Some(part) => part.start = start,
-        None if start.is_some() => return Err(usage("--start belongs to a --part")),
+        Some(part) => (part.start, part.later) = (start, later),
+        None if start.is_some() || later.is_some() => {
+            return Err(usage("--start and --later belong to a --part"))
+        }
         None => {}
     }
     if options.part.is_some()

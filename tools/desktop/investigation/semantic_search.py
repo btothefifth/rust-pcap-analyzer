@@ -332,7 +332,7 @@ class Filter:
         found = tx.without_match(job, data, self.relation, self.options)
         if found is None or not service.jobs.agrees(job["key"], found[0]):
             return None
-        return dict(rows=[], exchanges=[], maps=[], gaps=[], undecoded=found[1])
+        return dict(rows=[], exchanges=[], replied=[], maps=[], gaps=[], undecoded=found[1])
 
     def hits(self, projection):
         models = {item["row_id"]: item for item in projection["maps"]}

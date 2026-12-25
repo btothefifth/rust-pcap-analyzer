@@ -29,9 +29,10 @@ def _row(base, kind, time, references, *, reason=None, **extra):
     )
 
 
-def _events(base, row, bundle):
+def _events(base, row, bundle, asked=True):
     """What the capture shows of a register word. A reply that may belong to another request
-    gives candidates only: an address that it may have, or an answer that a write may have got."""
+    gives candidates only: an address that it may have, or an answer that a write may have got.
+    If an earlier part `asked` for the write, only the reply is new."""
     write = row["operation"] == "write"
     verified = row["association"] == "verified"
     references = [v for k, v in row.items() if k.endswith("_reference")]
@@ -43,15 +44,12 @@ def _events(base, row, bundle):
             kind, reason = "value_candidate", "reply_not_verified"
         yield _row(base, kind, _clock(row, "response"), references, reason=reason)
         return
-    yield _row(base, "write_requested", _clock(row, "request"), references)
+    if asked:
+        yield _row(base, "write_requested", _clock(row, "request"), references)
     if row["pairing_status"] != "paired":
-        yield _row(
-            base,
-            "write_unconfirmed",
-            _clock(row, "request"),
-            references,
-            reason=row["pairing_reason"],
-        )
+        later = row["outcome"] == "answered_later"
+        reason = "response_in_a_later_part" if later else row["pairing_reason"]
+        yield _row(base, "write_unconfirmed", _clock(row, "request"), references, reason=reason)
         return
     fields = [f for f in bundle["fields"] if f["role"] == "response"]
     references.extend(
@@ -150,7 +148,8 @@ def observations(name, data, result, clocks, regions):
             coverage=bundle["pairing"]["boundaries"],
         )
 
-    for r in projected["rows"]:
+    asked = len(projected["rows"])
+    for i, r in enumerate(projected["rows"] + projected["replied"]):
         bundle = bundles[r["bundle_sha256"]]
         base = context(bundle, r["scope"], r["server"], r["unit_id"])
         base.update(
@@ -166,7 +165,7 @@ def observations(name, data, result, clocks, regions):
             raw_words=[r["value"]],
         )
         model = models.get(r["id"])
-        for event in _events(base, r, bundle):
+        for event in _events(base, r, bundle, i < asked):
             overlay = None
             if model and event["kind"] in _MAPPED:
                 overlay = dict(

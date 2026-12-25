@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from collections import Counter
 from unittest.mock import patch
 
 from scripts.timeline_fixture import NAME
@@ -15,6 +16,7 @@ from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import SECOND, SERVER, START, Plant, Site, register_map
 from tools.tests.native import binary
+from tools.tests.test_parts import late, small
 
 EXAMPLE = ROOT / "tools/tests/fixtures/schema_samples/investigation-answer.v1.json"
 SCHEMA = ROOT / "docs/schemas/investigation-answer.v1.schema.json"
@@ -177,6 +179,26 @@ class Questions(unittest.TestCase):
         self.assertEqual(claims[-1]["label"], "candidate (stored_bundle)")
         # A candidate was reported, so it is not among what the answer leaves out.
         self.assertEqual(answer["omitted"], [])
+
+    def test_a_write_with_a_late_reply_counts_once(self):
+        # Every fourth of 120 requests writes.
+        with small(33):
+            found = site(self, late(60))
+            answer = ask(found, shutdown_ns=str(START + 1000 * SECOND))
+        self.assertEqual(answer["coverage"]["counts"]["matched"], 30)
+        self.assertEqual(answer["excluded"]["reply_without_request"], 0)
+        self.assertEqual(valid(answer), [])
+        replies = Counter(text.partition("(function 6). ")[2] for text in writes(answer))
+        self.assertEqual(
+            replies,
+            {
+                "The device replied that it accepted the request.": 20,
+                "The device rejected it with exception 2 (illegal data address).": 2,
+                "No reply was captured.": 6,
+                "The device replied, but so much later that a search lists that reply on "
+                "its own.": 2,
+            },
+        )
 
     def test_a_request_after_a_loss_may_begin_elsewhere(self):
         built = Plant().connect("a")

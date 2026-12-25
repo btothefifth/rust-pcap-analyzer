@@ -2,7 +2,7 @@
 //! pair that is called certain must be a true one, however the connection is divided.
 use crate::parts::{answer, is_sure, request, Link, Run};
 use pcap_evidence_testkit::json::Value;
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 
 /// A small deterministic generator (xorshift).
 struct Random(u64);
@@ -33,6 +33,8 @@ struct Habits {
     stalled: u64,
     /// The device answers a request twice.
     twice: u64,
+    /// The answer comes up to a hundred polls later.
+    slow: u64,
     /// A message comes in two segments, or two messages in one.
     split: u64,
     joined: u64,
@@ -87,16 +89,34 @@ impl Wire {
     }
 }
 
-/// The capture of a connection with so many polls. Poll N reads register N, whose value is N.
-fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
+/// A connection as its capture has it, and as it was.
+struct Connection {
+    capture: Vec<u8>,
+    /// By the sequence number of its first byte, the polls that were sent, and whether the
+    /// capture has all bytes of the answer.
+    polls: BTreeMap<u32, (u16, bool)>,
+}
+
+/// A connection with so many polls. Poll N reads register N, whose value is N.
+fn connection(polls: u16, habits: Habits, random: &mut Random) -> Connection {
     let mut wire = Wire::default();
-    let mut waiting = VecDeque::new();
+    let mut waiting = Vec::new();
+    let mut slow = Vec::new();
     let mut stalled = 0;
-    for n in 0..polls {
+    let mut messages = [vec![None; polls.into()], vec![None; polls.into()]];
+    let mut send = |wire: &mut Wire, side: usize, n: u16, random: &mut Random| {
         let id = n % habits.identifiers;
-        wire.message(0, &request(id, n), habits, random);
-        if !random.chance(habits.silent) {
-            waiting.push_back(n);
+        let bytes = [request(id, n), answer(id, n)][side].clone();
+        let from = wire.next[side];
+        wire.message(side, &bytes, habits, random);
+        messages[side][usize::from(n)] = Some(from..wire.next[side]);
+    };
+    for n in 0..polls {
+        send(&mut wire, 0, n, random);
+        if random.chance(habits.slow) {
+            slow.push((n + random.below(100) as u16, n));
+        } else if !random.chance(habits.silent) {
+            waiting.push(n);
         }
         let mut most = random.below(habits.depth) as usize;
         most += usize::from(random.chance(habits.late));
@@ -109,10 +129,14 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
             stalled -= 1;
             most = waiting.len();
         }
-        while waiting.len() > most {
-            let n = waiting.pop_front().unwrap();
+        let ready = waiting.len().saturating_sub(most);
+        let due = |(due, _): &(u16, u16)| *due <= n || n + 1 == polls;
+        let late = slow.iter().filter(|s| due(s)).map(|(_, n)| *n);
+        let ready: Vec<_> = waiting.drain(..ready).chain(late).collect();
+        slow.retain(|s| !due(s));
+        for n in ready {
             for _ in 0..=u8::from(random.chance(habits.twice)) {
-                wire.message(1, &answer(n % habits.identifiers, n), habits, random);
+                send(&mut wire, 1, n, random);
             }
         }
         if random.chance(300) {
@@ -147,14 +171,55 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Vec<u8> {
     }
     let mut link = Link::new();
     let start = link.sequence;
+    let mut captured = vec![false; wire.next[1] as usize];
     for packet in packets {
         if !random.chance(habits.lost) {
+            if packet.side == 1 {
+                let from = packet.sequence as usize;
+                captured[from..from + packet.bytes.len()].fill(true);
+            }
             link.sequence[packet.side] = start[packet.side] + packet.sequence;
             link.sequence[1 - packet.side] = start[1 - packet.side] + packet.acknowledged;
             link.packet(packet.side, 0x18, &packet.bytes);
         }
     }
-    link.source.bytes()
+    let [asked, answered] = messages;
+    let polls = (0..polls).zip(asked).zip(answered);
+    let polls = polls.map(|((n, asked), answered)| {
+        let whole = answered.is_some_and(|bytes: std::ops::Range<u32>| {
+            bytes.into_iter().all(|at| captured[at as usize])
+        });
+        (start[0] + asked.unwrap().start, (n, whole))
+    });
+    Connection {
+        capture: link.source.bytes(),
+        polls: polls.collect(),
+    }
+}
+
+/// How many polls `docs` call unanswered. Each of them must be without an answer in the
+/// capture. `later` is what the planner says of the packets after those of `docs`.
+fn unanswered(connection: &Connection, docs: &[Value], later: Option<&str>) -> usize {
+    let mut found = 0;
+    for doc in docs {
+        let reported = doc.get("reported").map(|r| r.array_at("requests").len());
+        if doc.str_at("pairing.reason") != "response_not_observed" || reported == Some(0) {
+            continue;
+        }
+        let fields = doc.array_at("fields").iter();
+        let mut asked = fields.filter(|f| f.str_at("name") == "starting_address_zero_based");
+        let asked = asked.next().unwrap().u64_at("value");
+        let mut polls = connection.polls.iter();
+        let (sequence, (_, answered)) = polls.find(|(_, (n, _))| u64::from(*n) == asked).unwrap();
+        let named = |text: String| later.is_some_and(|all| all.split(',').any(|one| one == text));
+        if named(sequence.to_string()) {
+            assert!(answered, "nothing answered poll {asked}");
+        } else if later.is_some() && !named(format!("?{sequence}")) {
+            assert!(!answered, "poll {asked} was answered");
+            found += 1;
+        }
+    }
+    found
 }
 
 /// The polls that `docs` pair for certain.
@@ -301,6 +366,16 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         ("idle", Habits { kept: 100, ..calm }, [100, 100]),
         ("stalled", stalled, [0, 0]),
         ("twice", twice, [90, 85]),
+        ("slow", Habits { slow: 60, ..silent }, [0, 0]),
+        (
+            "slow",
+            Habits {
+                slow: 60,
+                silent: 40,
+                ..unique
+            },
+            [85, 80],
+        ),
     ];
     let kinds = cases.into_iter().flat_map(|(name, habits, least)| {
         let disturbed = least[1] < 100;
@@ -322,18 +397,27 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     });
     for (name, habits, least) in kinds {
         let (mut all, mut whole, mut parts) = (0, 0, 0);
+        let mut silent = [0, 0];
         for _ in 0..RUNS {
-            let run = Run::new(&connection(120, habits, &mut random));
+            let connection = connection(120, habits, &mut random);
+            let run = Run::new(&connection.capture);
             all += 120;
-            whole += certain(&run.bundles(None)).len();
+            let docs = run.bundles(None);
+            whole += certain(&docs).len();
+            silent[0] += unanswered(&connection, &docs, Some("none"));
             let size = 20 + random.below(120);
-            let docs = run.parts(size, 1 << 20).into_iter();
-            let docs: Vec<_> = docs.flat_map(|part| run.bundles(Some(part))).collect();
-            let polls = certain(&docs);
+            let mut all_docs = Vec::new();
+            for part in run.parts(size, 1 << 20) {
+                let later = part.later.clone();
+                let docs = run.bundles(Some(part));
+                silent[1] += unanswered(&connection, &docs, later.as_deref());
+                all_docs.extend(docs);
+            }
+            let polls = certain(&all_docs);
             assert!(polls.windows(2).all(|two| two[0] != two[1]), "{name}");
             parts += polls.len();
         }
-        println!("{name} {habits:?}: {whole} of {all} certain in the whole, {parts} in parts");
+        println!("{name} {habits:?}: {whole} of {all} certain in the whole, {parts} in parts, {silent:?} unanswered");
         for (certain, least) in [whole, parts].into_iter().zip(least) {
             assert!(certain * 100 >= all * least, "{name}");
         }

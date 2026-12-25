@@ -19,7 +19,7 @@ from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import SECOND, START, Plant, Site, register, register_map
-from tools.tests.test_parts import small
+from tools.tests.test_parts import late, small
 
 LOST = (10, 33, 34)
 
@@ -184,6 +184,34 @@ class Views(unittest.TestCase):
                 self.assertGreater(len(told[0][0]), 0)
                 self.assertEqual(told[1], told[0])
                 self.assertEqual(told[2], told[0])
+
+    def test_a_late_reply_to_a_write_confirms_it_once(self):
+        for by, distant in ((25, set()), (60, {13, 41})):
+            told = []
+            for size in (10_000, 33):
+                with small(size):
+                    site = Site(self, {("x.pcap", "local"): late(by)})
+                    self.request = dict(snapshot=site.pin)
+                    site.search()
+                    timeline = site.call("timeline", self.request)
+                self.assertEqual(schema("process-timeline").errors(timeline), [])
+                rows = {row["id"]: row for row in timeline["rows"]}
+                told.append(
+                    {
+                        rows[item["write"]]["address"]: [
+                            (event["status"], rows[event["row"]]["reason"])
+                            for event in item["events"]
+                        ]
+                        for item in timeline["history"]
+                    }
+                )
+            whole, parts = told
+            self.assertEqual(len(whole), 30)
+            self.assertEqual({len(events) for events in whole.values()}, {2})
+            # A part that shows only the reply does not know which words were written.
+            unconfirmed = [("requested", None), ("unconfirmed", "response_in_a_later_part")]
+            with self.subTest(by=by):
+                self.assertEqual(parts, whole | dict.fromkeys(distant, unconfirmed))
 
     def test_one_session_with_too_much_to_say_costs_no_other(self):
         site = self.site()

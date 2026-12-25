@@ -183,6 +183,8 @@ def build(
         bindings.append(dict(input=name, entry=data["entry"], view_sha256=digest(quality[name])))
     jobs = set()
     observed = []
+    # The writes to which a reply is known. A later part of the connection can have it.
+    replied = set()
     models = {}
     markers = []
     read_requests = {}
@@ -215,6 +217,8 @@ def build(
                 model["row_id"] = row["id"]
             if row["kind"] == "undecoded":
                 markers.append(row)
+            if row["kind"].startswith("write_") and row["time"]["basis"].startswith("response"):
+                replied.add(row["transaction_row_id"])
             remaining -= len(canonical(row)) + len(canonical(model))
             if remaining < 0:
                 _limit("document_bytes", MAX_DOC)
@@ -236,6 +240,11 @@ def build(
                 _limit("document_bytes", MAX_DOC)
             bands.append(band)
     bands.sort(key=lambda b: b["id"])
+    observed = [
+        row
+        for row in observed
+        if row["kind"] != "write_unconfirmed" or row["transaction_row_id"] not in replied
+    ]
     observed.sort(key=_sort)
     history = []
     changes = []

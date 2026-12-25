@@ -72,6 +72,8 @@ class _Excluded:
         self.device, self.unit, self.before = device, unit, before
         self.units, self.functions, self.other = Counter(), Counter(), Counter()
         self.jobs = {}
+        # A late reply can be in another part of the connection than its request.
+        self.asked, self.alone = set(), Counter()
 
     def __call__(self, unit, status, reason, projection):
         if projection is None:
@@ -84,15 +86,16 @@ class _Excluded:
             and row["operation"] != "read"
             and row["source_function"] not in _HARMLESS
         ]
-        same = ("flow", "transaction_id", "source_function")
-        asked = {tuple(row[k] for k in same) for row in rows if row["role"] == "request"}
         for row in rows:
             time = row["request_time_ns"]
+            same = tuple(row[k] for k in ("session", "transaction_id", "source_function"))
             if row["role"] != "request":
                 # An undecoded function's reply is not paired with its request.
-                if tuple(row[k] for k in same) not in asked:
-                    self.other["reply_without_request"] += 1
-            elif time is not None and int(time) >= self.before:
+                if row["pairing_status"] != "paired" and row["outcome"] != "asked_earlier":
+                    self.alone[same] += 1
+                continue
+            self.asked.add(same)
+            if time is not None and int(time) >= self.before:
                 continue
             elif self.unit not in (None, row["unit_id"]):
                 self.units[str(row["unit_id"])] += 1
@@ -109,10 +112,8 @@ class _Excluded:
         return dict(
             units=dict(self.units),
             functions=dict(self.functions),
-            **{
-                k: self.other[k]
-                for k in ("reply_without_request", "request_time_unknown", "outside_label_validity")
-            },
+            reply_without_request=sum(n for key, n in self.alone.items() if key not in self.asked),
+            **{k: self.other[k] for k in ("request_time_unknown", "outside_label_validity")},
         )
 
 
@@ -294,6 +295,11 @@ class Session:
         where = {
             "server": device["address"],
             "or": [dict(operation="write"), dict(operation="read_write")],
+            # A late reply has a row of its own, and the row of its request is enough.
+            "not": {
+                "role": "response",
+                "or": [dict(pairing_status="paired"), dict(outcome="asked_earlier")],
+            },
             "request_time_ns_lt": before,
         }
         if device["valid_from_ns"] is not None:

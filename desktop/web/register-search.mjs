@@ -9,9 +9,11 @@ const OUTCOME_WORDS = {
   answered: 'Accepted',
   exception: 'Rejected',
   unanswered: 'No reply captured',
+  answered_later: 'Replied much later',
   ambiguous: 'Reply uncertain',
   unresolved: 'Reply unknown',
   no_request: 'Request not captured',
+  asked_earlier: 'Asked much earlier',
   no_response_expected: 'No reply expected'
 };
 
@@ -216,6 +218,10 @@ function registerRow(row, reading, open) {
           ' · Matched by order') : '',
         candidate ? el('span', {title: 'The start of the connection or some packets before this reply are missing. It could belong to another request.'},
           ' · Reply not verified') : '',
+        row.outcome === 'answered_later' ? el('span', {title: 'So many packets are between them that they were decoded apart.'},
+          ' · Its reply is a row of its own') : '',
+        row.role === 'response' && (row.request_time_ns || row.outcome === 'asked_earlier') ? el('span',
+          {title: 'So many packets are between them that they were decoded apart.'}, ' · Its request is a row of its own') : '',
         row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
           ' · Start of message not verified') : '')),
     el('span', {class: 'badge ' + colour},
@@ -238,7 +244,7 @@ export function registerPanel(context) {
       compare: input('compare', 'Value is', {choices: [['eq', 'equal to'], ['ne', 'not equal to'],
         ['gt', 'above'], ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']]}),
       value: input('value', 'Value · raw', {placeholder: 'Any'}),
-      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, 6)]}),
+      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, -1)]}),
       match: input('match', 'Reply match', {choices: [['', 'Any, or no reply'], ['verified', 'Verified only'],
         ['candidate', 'Not verified only']]}),
       from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),

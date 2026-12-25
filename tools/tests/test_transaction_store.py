@@ -104,7 +104,9 @@ def items(view, data, session="first", *, empty=False, part=None, options=OPTION
     undecoded = ["missing_capture_bytes"] if empty else []
     coverage = predicate.coverage(job, "projected", entry=entry, undecoded=undecoded)
     gaps = [dict(reason=reason, start_ns=None, end_ns=None) for reason in undecoded]
-    projection = dict(rows=rows, exchanges=exchanges, maps=maps, gaps=gaps, undecoded=undecoded)
+    projection = dict(
+        rows=rows, exchanges=exchanges, replied=[], maps=maps, gaps=gaps, undecoded=undecoded
+    )
     return job, data, projection, coverage, digest([job["key"], "result"])
 
 
@@ -511,7 +513,8 @@ class TransactionStore(unittest.TestCase):
     def test_content_digest_refuses_an_edited_document_and_a_changed_digest(self):
         with self.store.batch() as tx:
             tx.put(*self.first)
-        raw = canonical(dict(rows=[], exchanges=[], maps=[], gaps=[], coverage=self.first[3]))
+        empty = dict.fromkeys(("rows", "exchanges", "replied", "maps", "gaps"), [])
+        raw = canonical(dict(empty, coverage=self.first[3]))
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("UPDATE projections SET document=?", (zlib.compress(raw),))
         with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.batch() as tx:

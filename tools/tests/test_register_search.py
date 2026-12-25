@@ -57,9 +57,14 @@ class RegisterSearch(unittest.TestCase):
         self.assertEqual(functions(covers=103), ([], 1))
         self.assertEqual(functions(covers=28), ([15], 1))
         self.assertEqual(functions(covers_ne=100), ([15, 17], 1))
+        # A response without its request is a row of its own.
+        self.assertEqual(functions(role="request"), ([3, 15, 23, 17], 0))
+        self.assertEqual(functions(role="response"), ([6], 0))
         for request in (
             dict(relation="exchanges", where=dict(covers_ge=1)),
             dict(where=dict(covers=1)),
+            dict(where=dict(role="request")),
+            dict(relation="exchanges", where=dict(role="reply")),
         ):
             with self.assertRaisesRegex(Problem, "invalid_query"):
                 found.search(**request)

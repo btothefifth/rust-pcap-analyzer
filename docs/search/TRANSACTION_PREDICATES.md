@@ -31,7 +31,8 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | --- | --- |
 | `operation` | `read` or `write`. Exchanges also have `read_write` (FC23) and `other`. |
 | `space` | `holding_register`, `input_register` or `coil`. Exchanges also have `discrete_input`. |
-| `outcome` | `answered`, `exception`, `unanswered`, `no_response_expected`, `no_request`, `ambiguous` or `unresolved` |
+| `outcome` | `answered`, `exception`, `unanswered`, `answered_later`, `no_response_expected`, `no_request`, `asked_earlier`, `ambiguous` or `unresolved` |
+| `role` | `request` or `response`. Exchanges only. A response has a row of its own if its request was not captured or is [far before it](TRANSACTIONS.md#long-connections). |
 | `value`, `address`, `starting_address`, `transaction_id`, `server_port` | JSON integer from 0 through 65535. Addresses are zero-based. |
 | `unit_id`, `source_function`, `exception_code` | JSON integer from 0 through 255 |
 | `client`, `client_port` | IP address, and a JSON integer from 0 through 65535. Exchanges only. |
@@ -56,7 +57,8 @@ appear as exchanges only.
 
 A write row repeats the request. Its `outcome` says whether the device
 answered, rejected it with `exception_code`, or was never seen to respond.
-`unresolved` means a gap or conflict leaves that open.
+`unresolved` means a gap or conflict leaves that open. `answered_later` means that the
+reply came so long after the request that it has a row of its own.
 
 `server` is a literal IP address. `vlan` matches a single VLAN tag exactly.
 Use `vlans` for the full ordered tag stack and `tunnel_path` for the ordered

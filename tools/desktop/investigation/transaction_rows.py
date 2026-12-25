@@ -5,6 +5,10 @@
 response, and for every response without a request. Reads of packed bits, mask
 writes, rejected and unanswered requests appear only there. `gaps` hold the time
 of bytes that belong to no message.
+
+A long connection is decoded in parts. Each message is in the rows of one part. If the
+response is in a later part than its request, both have an entry. Its identifier follows
+from the first byte of the message, so it is the same however the connection is divided.
 """
 
 from collections import defaultdict
@@ -41,11 +45,6 @@ _WRITES = {
     22: ("address_zero_based", None),
     23: ("write_start_zero_based", "write_quantity"),
 }
-_UNANSWERED = {
-    "response_not_observed": "unanswered",
-    "captured_function_explicitly_suppresses_response": "no_response_expected",
-    "request_not_observed": "no_request",
-}
 
 
 def _require(ok):
@@ -69,11 +68,6 @@ def order(row):
         row.get("ordinal", 0),
         row["id"],
     )
-
-
-def _id(row):
-    """A row stays the same when files that do not concern it join the rotation."""
-    return digest({k: v for k, v in row.items() if k != "revision"})
 
 
 def _origin(span):
@@ -100,6 +94,35 @@ def flow_scopes(result):
     }
 
 
+class _Beside:
+    """What the planner knows about the packets that a part of a connection does not show."""
+
+    def __init__(self, part):
+        part = part or dict(first="1", first_frame="1", later="none")
+        self.begins = part["first"] == part["first_frame"]
+        start, later = part.get("start"), part.get("later")
+        self.open = None if start is None else start.split(",")[2:]
+        self.later = None if later is None else later.split(",")
+
+    def reply_to(self, request):
+        """The outcome of a request whose response is not here."""
+        name = str(request["sequence"])
+        if self.later is None or "?" + name in self.later:
+            return "unresolved"
+        return "answered_later" if name in self.later else "unanswered"
+
+    def request_of(self, response):
+        """The outcome of a response whose request is not here."""
+        if self.begins:
+            return "no_request"
+        if self.open is None:
+            return "unresolved"
+        fields = response["fields"]
+        key = [fields[name][0]["value"] for name in ("transaction_id", "unit_id", "function")]
+        key[2] &= 0x7F
+        return "asked_earlier" if ":".join(map(str, key)) in self.open else "no_request"
+
+
 def _messages(bundle, candidate, analysis, packets):
     # #13 emits one MBAP header per ADU, in the candidate's message order.
     # Keep repeated requests separate even when their transaction IDs match.
@@ -123,11 +146,17 @@ def _messages(bundle, candidate, analysis, packets):
             first, packet = min(
                 (packets[_origin(p)] for p in msg["raw"]["packets"]), key=lambda p: p[0]
             )
+            (begin,) = (span for span in msg["raw"]["spans"] if span["start"] == "0")
+            stream = analysis["flows"][int(bundle["flow"])]["streams"][int(app["direction"])]
             yield dict(
                 role=role,
                 event=event,
                 fields=values,
                 first=first,
+                place=dict(
+                    member=begin["member"], frame=begin["frame"], offset=begin["packet_start"]
+                ),
+                sequence=(int(stream["base_sequence"]) + int(msg["stream_offset"])) % 2**32,
                 timestamp=packet["metadata"]["timestamp"],
                 server=packet["destination" if role == "request" else "source"],
                 client=packet["source" if role == "request" else "destination"],
@@ -213,7 +242,14 @@ def association(pair):
     return "candidate" if pair["reason"].endswith("unverified_boundary") else "verified"
 
 
-def _outcome(pair, request, response):
+def _id(schema, base, msg, ordinal=None):
+    """The name of what was seen: the message that begins with this byte of this packet, or an
+    item of it. It stays the same with more files, another division and a newer decoder."""
+    seen = {k: base[k] for k in ("capture_point", "epoch", "session")}
+    return digest(dict(seen, schema=schema, role=msg["role"], ordinal=ordinal, **msg["place"]))
+
+
+def _outcome(pair, request, response, beside):
     """An exception rejects the request. An echo or a value reports success."""
     code = _first(response["fields"], "exception_code") if response else None
     if code is not None:
@@ -222,9 +258,15 @@ def _outcome(pair, request, response):
         outcome = "answered"
     elif pair["status"] == "ambiguous":
         outcome = "ambiguous"
+    elif pair["reason"] == "captured_function_explicitly_suppresses_response":
+        outcome = "no_response_expected"
+    elif pair["reason"] == "response_not_observed":
+        outcome = beside.reply_to(request)
+    elif pair["reason"] == "request_not_observed":
+        outcome = beside.request_of(response)
     else:
         # Loss and unverified messages leave the other side undetermined.
-        outcome = _UNANSWERED.get(pair["reason"], "unresolved")
+        outcome = "unresolved"
     return dict(outcome=outcome, exception_code=None)
 
 
@@ -237,21 +279,20 @@ def _span(fields, names, function):
     return dict(start=_first(fields, start), quantity=_first(fields, quantity) if quantity else 1)
 
 
-def _exchanges(bundle, messages, matched, base):
-    """One entry per request with its response. Other responses stand alone."""
+def _exchanges(bundle, messages, matched, base, beside):
+    """One entry per request with its response. A response stands alone if its request was not
+    captured, or if another part has the entry of that."""
     pair = bundle["pairing"]
     for msg in messages:
         asking = msg["role"] == "request"
-        if matched and not asking:
-            if matched["request"]["reported"]:
-                continue
-            # An earlier part reports the request, but could not see this response.
-            msg, asking = matched["request"], True
-        request = msg if asking else None
+        if matched and not asking and matched["request"]["reported"]:
+            continue
+        request = msg if asking else matched.get("request")
         response = matched.get("response") if asking else msg
         fields = msg["fields"]
         function = fields["function"][0]["value"] & 0x7F
-        read, write = (_span(request and fields, names, function) for names in (_READS, _WRITES))
+        asked = request and request["fields"]
+        read, write = (_span(asked, names, function) for names in (_READS, _WRITES))
         kinds = [k for k, names in (("read", _READS), ("write", _WRITES)) if function in names]
         identity = dict(
             schema=EXCHANGE,
@@ -270,8 +311,8 @@ def _exchanges(bundle, messages, matched, base):
         )
         yield dict(
             identity,
-            id=_id(identity),
-            **_outcome(pair, request, response),
+            id=_id(EXCHANGE, base, msg),
+            **_outcome(pair, request, response, beside),
             read=read,
             write=write,
             first_frame=str(min(m["first"] for m in (request, response) if m)),
@@ -300,7 +341,7 @@ def _times(request, response):
     )
 
 
-def _items(bundle, messages, matched, candidate, packets, base):
+def _items(bundle, messages, matched, candidate, packets, base, beside):
     refs = {r["sha256"]: r for r in bundle["references"]}
     pair = bundle["pairing"]
     for msg in messages:
@@ -311,7 +352,7 @@ def _items(bundle, messages, matched, candidate, packets, base):
             continue
         request = msg if writing else matched.get("request")
         response = matched.get("response") if writing else msg
-        outcome = _outcome(pair, request, response)
+        outcome = _outcome(pair, request, response, beside)
         first = min(m["first"] for m in (request, response) if m)
         words = fields[_ITEMS[msg["role"]][function]]
         space = _SPACES[function]
@@ -341,7 +382,7 @@ def _items(bundle, messages, matched, candidate, packets, base):
             address = _address(word, function, ordinal, request, response, pair, candidate, refs)
             yield dict(
                 **identity,
-                id=_id(identity),
+                id=_id(SCHEMA, base, msg, ordinal),
                 **address,
                 first_frame=str(first),
                 member=span["member"],
@@ -409,7 +450,8 @@ def _build(result, entry, services_only):
         # With the session it is enough to make the replay again.
         base["part"] = result["inputs"]["part"]
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
-    rows, exchanges, maps, units = [], [], [], {}
+    beside = _Beside(part)
+    rows, exchanges, maps, replied, units = [], [], [], [], {}
     # The engine decodes nothing when a connection could be two protocols.
     regions = {
         ("flow", app["flow"]): "protocol_ambiguous"
@@ -458,18 +500,24 @@ def _build(result, entry, services_only):
             _require(len(messages) == len(matched) == 2)
         messages = [m for m in messages if m["reported"]]
         scoped = dict(base, scope=scopes[flow])
-        for exchange in _exchanges(bundle, messages, matched, scoped):
+        rest = matched, candidate, packets, scoped, beside
+        for exchange in _exchanges(bundle, messages, matched, scoped, beside):
             server, unit = exchange["server"], exchange["unit_id"]
             units[digest(server), unit] = dict(server=server, unit_id=unit)
             charge(exchange, "exchanges")
             if not services_only:
                 exchanges.append(exchange)
         ids = {}
-        for row in _items(bundle, messages, matched, candidate, packets, scoped):
+        for row in _items(bundle, messages, *rest):
             charge(row, "transaction_rows")
             if not services_only:
                 rows.append(row)
             ids[row["value_reference"]] = row["id"]
+        if matched and [m["role"] for m in messages] == ["response"]:
+            for row in _items(bundle, [matched["request"]], *rest):
+                charge(row, "transaction_rows")
+                if not services_only:
+                    replied.append(row)
         # Multi-word interpretations apply at their starting address once.
         for model in bundle["interpretations"]:
             row_id = ids.get(model["field_references"][0])
@@ -484,6 +532,8 @@ def _build(result, entry, services_only):
         rows=sorted(rows, key=order),
         exchanges=sorted(exchanges, key=order),
         maps=maps,
+        # What a write of an earlier part carries, to which only this part has the reply.
+        replied=sorted(replied, key=order),
         undecoded=list(regions.values()),
         gaps=list(gaps.values()),
     )

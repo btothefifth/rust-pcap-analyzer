@@ -19,6 +19,8 @@ pub struct Part {
     /// What [`crate::parts::session_parts`] found in the packets before those it shows. An
     /// export cannot check it without reading them all, and only passes it on.
     pub start: Option<Start>,
+    /// What it found in the packets after them, for the reader of the export.
+    pub later: Option<String>,
 }
 
 /// A packet by member and frame, in capture order.

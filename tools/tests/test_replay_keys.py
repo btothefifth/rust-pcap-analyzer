@@ -90,10 +90,11 @@ class Keys(Growing):
             with self.subTest(connection=name, files=(one, other)):
                 before, after = found[one][name], found[other][name]
                 self.assertNotEqual(before[0]["analysis_key"], after[0]["analysis_key"])
-                self.assertFalse({r["id"] for r in before} & {r["id"] for r in after})
-                self.assertEqual(
-                    [row["value"] for row in after][: len(before)], [row["value"] for row in before]
-                )
+                # A message keeps its name when the connection goes on.
+                for field in ("id", "value"):
+                    now = [row[field] for row in after]
+                    self.assertEqual(now[: len(before)], [row[field] for row in before])
+                self.assertEqual(len({row["id"] for row in after}), len(after))
 
     def test_an_earlier_snapshot_reads_the_results_of_a_later_one(self):
         self.supply(1, 2, 3)
@@ -160,7 +161,8 @@ class Keys(Growing):
         self.assertEqual((before.keys(), after.keys()), ({7, 1, 3}, {7, 1, 2, 3}))
         self.assertEqual((before[7]["revision"], after[7]["revision"]), ("1", "2"))
         self.assertEqual(dict(before[7], revision="2"), after[7])
-        self.assertNotEqual(before[3]["id"], after[3]["id"])
+        self.assertEqual(before[3]["id"], after[3]["id"])
+        self.assertNotEqual(before[3]["analysis_key"], after[3]["analysis_key"])
 
     def test_the_key_names_the_files_that_the_export_read(self):
         self.supply(1, 2, 4, 5)

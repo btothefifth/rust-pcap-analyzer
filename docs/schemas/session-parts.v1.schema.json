@@ -82,6 +82,25 @@
               "string",
               "null"
             ]
+          },
+          "later": {
+            "description": "Give this to --later with the part. The requests of the part that got a response after the last shown packet, by the sequence number of their first byte. With ? it is not known whether they did. All others without a response there have none. Null if later_unverified says why nothing is known.",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "later_unverified": {
+            "description": "Why the packets after the part do not say which of its requests got a response.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -92,7 +111,9 @@
           "last_timestamp_ns",
           "packets_without_timestamp",
           "start",
-          "start_unverified"
+          "start_unverified",
+          "later",
+          "later_unverified"
         ],
         "additionalProperties": false
       }

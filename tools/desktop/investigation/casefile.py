@@ -3,7 +3,7 @@
 from hashlib import sha256
 
 from . import archive
-from .common import HEX, MAX_DOC, START, Problem, canonical, checked, document_limit, parse
+from .common import HEX, LATER, MAX_DOC, START, Problem, canonical, checked, document_limit, parse
 
 SCHEMA = "pcap-evidence.case-manifest.v1"
 MANIFEST = "manifest.json"
@@ -131,13 +131,18 @@ def _link(link):
     return (
         all(isinstance(name, str) and HEX.fullmatch(name) for name in names)
         and isinstance(part, dict)
-        and part.keys() - {"start"} == {"first", "last"}
+        and part.keys() - {"start", "later"} == {"first", "last"}
         and all(
             isinstance(n, str) and n.isascii() and n.isdigit() and len(n) < 21
             for n in (part["first"], part["last"])
         )
-        and ("start" not in part or isinstance(part["start"], str))
-        and START.fullmatch(part.get("start", "0,0"))
+        and all(
+            isinstance(text, str) and pattern.fullmatch(text)
+            for text, pattern in (
+                (part.get("start", "0,0"), START),
+                (part.get("later", "none"), LATER),
+            )
+        )
     )
 
 
