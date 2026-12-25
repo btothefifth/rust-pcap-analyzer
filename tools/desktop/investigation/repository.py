@@ -53,7 +53,8 @@ def stored(manifest):
         removed = sorted(before.keys() - inputs.keys())
         rows.append(dict(snapshot=pin, changed=changed, removed=removed))
         before = inputs
-    return dict(manifest, snapshots=rows)
+    named = dict(identities_revision=manifest["revision"]) if "identities" in manifest else {}
+    return dict(manifest, snapshots=rows, **named)
 
 
 def _unpack(packed):
@@ -62,7 +63,11 @@ def _unpack(packed):
         found[row["snapshot"]] = before = before | row["changed"]
         for key in row["removed"]:
             del before[key]
-    return dict(packed, snapshots=found)
+    state = dict(packed, snapshots=found)
+    # An older program copies the citation into its own states, and leaves the record as it is.
+    if state.pop("identities_revision", None) != state["revision"]:
+        state.pop("identities", None)
+    return state
 
 
 def state_name(manifest):
@@ -205,7 +210,7 @@ class Repository:
 
     def identities(self, manifest):
         """The bytes behind each object name in use. A workspace from before this record gets it
-        with its next import, from all that is kept."""
+        with its next import, from all that is kept. So does one that an older program changed."""
         key = manifest.get("identities")
         if key is None:
             return identities.gather(self, manifest)

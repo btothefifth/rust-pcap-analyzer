@@ -33,6 +33,11 @@
       "description": "The digest of the object-identities record that belongs to this state. A workspace has none before its first import.",
       "$ref": "#/$defs/sha256"
     },
+    "identities_revision": {
+      "description": "The revision for which `identities` was written. An older program changes `revision` and not this, so then the record is made again.",
+      "type": "integer",
+      "minimum": 1
+    },
     "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
   },
   "$defs": {

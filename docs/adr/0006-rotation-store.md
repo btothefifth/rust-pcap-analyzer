@@ -60,6 +60,9 @@ perhaps a record that no manifest cites. The next commit removes that.
   all that it keeps. If one name has two contents there, every import is refused with
   `object_conflict`, which lists the inputs, snapshots and cases of each content.
   Everything else still works. Discard the snapshots of one of them to go on.
+- The manifest also says for which revision the record was written. A program from before the record
+  opens such a workspace and works with it, but does not check names and does not write the record.
+  After that the record no longer counts, and is made again in the same way.
 - `verify-workspace` and the backup compare the record with all that is kept. A lost or
   damaged record refuses every import. `discard-snapshots` with an empty list makes it again.
 

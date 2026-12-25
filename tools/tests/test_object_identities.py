@@ -12,7 +12,8 @@ from tools.desktop.investigation import (
     rotation,
 )
 from tools.desktop.investigation.casefile import checksum
-from tools.desktop.investigation.common import Problem, canonical, read
+from tools.desktop.investigation.common import Problem, canonical, digest, read, seal
+from tools.desktop.resources import publish_state
 from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
 from tools.tests import ROOT
@@ -218,6 +219,32 @@ class Names(unittest.TestCase):
         done = self.call("discard-snapshots", dict(snapshots=[]))
         self.assertEqual((done["freed_names"], done["names_kept"]), (0, None))
         self.assertEqual(self.record().keys(), {"one.pcap", "two.pcap", "three.pcap"})
+
+    def test_a_record_that_an_older_program_left_behind_does_not_count(self):
+        """It copies what it does not know of the state, and only the revision tells."""
+
+        def published():
+            return read(self.repo.path / "manifests" / read(self.repo.pointer)["manifest"])
+
+        first = published()
+        old = {field: first[field] for field in ("identities", "identities_revision")}
+        record = self.repo.record("identities", old["identities"])
+        self.give_up()
+        self.give_up(("three.pcap", 3))
+        expected = self.record()
+        state = published() | old
+        for folder, doc in (("manifests", state), ("identities", record)):
+            seal(self.repo.path / folder / digest(doc), doc)
+        publish_state(self.repo.pointer, dict(manifest=digest(state)))
+
+        for name in ("one.pcap", "two.pcap"):
+            self.refused(self.changed(name), site=self.reopened())
+        self.assertTrue(self.call("verify-workspace")["intact"])
+        (self.sources / "four.pcap").write_bytes(polled(4))
+        self.call("import", dict(path="four.pcap"))
+        self.assertEqual(self.record(), expected | {"four.pcap": checksum(polled(4))})
+        self.assertEqual(len(list(self.repo.path.glob("identities/*"))), 1)
+        self.intact()
 
     def test_two_contents_from_before_the_record_are_named_and_not_hidden(self):
         second = self.give_up()
