@@ -71,11 +71,11 @@ impl Base {
     }
 }
 
-/// The size and the digest of the file that a document would be.
-fn file(path: &'static str, doc: &J) -> Result<(usize, J)> {
+/// The size and the digest of the file that `write` would make.
+fn file(path: &'static str, write: impl FnOnce(&mut dyn FnMut(&str))) -> Result<(usize, J)> {
     let mut sha = sha256::Sha256::new();
     let mut size = 0;
-    doc.canonical_chunks(&mut |chunk| {
+    write(&mut |chunk| {
         size += chunk.len();
         sha.update(chunk.as_bytes());
     });
@@ -110,10 +110,20 @@ pub fn rows(
         Some((maps, point)) => build::mapped_replay(dir, ranges, Some(key), omit, maps, point),
         None => build::replay(dir, ranges, Some(key), omit),
     }?;
-    let documents = J::array(bundles.iter().map(|b| b.json().clone()));
+    // The array of all bundles, without a copy of them.
+    let documents = |put: &mut dyn FnMut(&str)| {
+        put("[");
+        for (n, bundle) in bundles.iter().enumerate() {
+            if n > 0 {
+                put(",");
+            }
+            bundle.json().canonical_chunks(&mut *put);
+        }
+        put("]");
+    };
     let files = [
-        file("bundles.json", &documents)?,
-        file("replay.json", &replay)?,
+        file("bundles.json", documents)?,
+        file("replay.json", |put| replay.canonical_chunks(put))?,
     ];
     // The program that makes the bundles also counts what is around them.
     if files[0].0 + r#"{"bundles":}"#.len() + 1 > MAX_OUTPUT {

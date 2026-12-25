@@ -159,7 +159,7 @@ class _Round:
                 units = [unit for unit in units if int(unit.part.first) > int(self.after[1])]
             else:
                 self.failed.pop(candidate.session, None)
-            yield from [unit for unit in units if not tx.knows(unit.job)]
+            yield from [unit for unit in units if not (tx.knows(unit.job) and tx.told(unit.job))]
             self.queue.popleft()
 
     def _parts(self, candidate, budget):

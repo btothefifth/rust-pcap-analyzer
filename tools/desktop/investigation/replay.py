@@ -12,11 +12,13 @@ from . import (
     derivations,
     diff,
     drilldown,
+    helpers,
     job_key,
     job_store,
     jobs,
     parts,
     records,
+    row_outline,
     snapshots,
     transaction_rows,
     transaction_store,
@@ -93,6 +95,10 @@ def model(repo, snapshot):
             "snapshot_dependency_missing", "register_map", "restore_dependency", missing=[sha]
         )
     return path
+
+
+def _mismatch(job):
+    return Problem("reproduction_mismatch", job["key"], "inspect_worker")
 
 
 def _request(snapshot, datasets, request):
@@ -242,8 +248,21 @@ class Replay:
         made = self.ahead.fetch(job, stage) if self.ahead else None
         return made or self.make(job, stage, checkpoint)
 
-    def read_result(self, job, wanted=None):
-        return self.read_verified(job, wanted)[1]
+    def run(self, job, limits=None):
+        """Make a result unless it is there. If a search named it with another digest, it is
+        refused before anything is kept of it, so that the rows stay in use."""
+        with self._kept(job) as rows:
+            expected = rows.source(job) if rows else None
+        state = self.jobs.run(job, limits=limits, expected=expected)
+        if state.get("error") == "reproduction_mismatch":
+            raise _mismatch(job)
+        return state
+
+    def opened(self, job, wanted=None):
+        """A result that is there, compared with what searches show of it."""
+        manifest, result = self.read_verified(job, wanted)
+        self._compare(job, manifest, result, self.jobs.results / job["key"], wanted)
+        return manifest, result
 
     def read_verified(self, job, wanted=None):
         manifest = self.jobs.load(job)
@@ -253,13 +272,11 @@ class Replay:
         """Read a result. Make it again in a scratch directory if it is gone by now. Without
         a record of it, `manifest` is the digest that it had."""
         try:
-            made, result = self.read_verified(job)
+            return self.opened(job)[1]
         except Problem as problem:
             if problem.code not in ("cache_entry_missing", "job_missing"):
                 raise
-            made, result = self._remake(job, manifest, problem)
-        self._compare(job, made, result)
-        return result
+            return self._remake(job, manifest, problem)
 
     def _remake(self, job, manifest, problem):
         with self._kept(job) as rows:
@@ -269,8 +286,10 @@ class Replay:
         with self._scratch(job) as (stage, checkpoint):
             made = job_store.finish(stage, job, self.make(job, stage, checkpoint))
             if digest(made) != manifest:
-                raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
-            return made, self.contents(job, stage)
+                raise _mismatch(job)
+            result = self.contents(job, stage)
+            self._compare(job, made, result, stage)
+            return result
 
     def _kept(self, job):
         """What searches keep, to look for the rows of this job. Of a result that no job made
@@ -291,28 +310,42 @@ class Replay:
             keys = rows.some(most) if rows else []
         return [self.envelope(dict(snapshot=pin, key=key)) for key in keys]
 
-    def _compare(self, job, manifest, result):
-        """Refuse a result of which a search shows other rows. One native program makes the rows,
-        and this is the independent reading of the same packets. `result` can have the evidence
-        of one transaction only. Rows of another version of this program are no concern here."""
+    def _compare(self, job, manifest, result, folder, wanted=None):
+        """Refuse a result of which searches keep something else: other rows, another word about
+        lost bytes, or an outline that hides rows. One native program makes all of that, and this
+        is the independent reading of the same packets, which lie in `folder`. If one bundle was
+        `wanted`, only its rows are compared. What another version of this program keeps is no
+        concern here."""
         snapshot, data = self.selection(job)
         if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
             return
         with self._kept(job) as rows:
             kept = rows and rows.get(job, data)
-        if not kept:
-            return
-        projection, source = kept
-        wanted = {bundle["bundle_sha256"] for bundle in result["bundles"]}
-        shown = {
-            name: [row for row in projection[name] if row["bundle_sha256"] in wanted]
-            for name in ("rows", "exchanges", "replied")
-        }
-        ids = {row["id"] for row in shown["rows"]}
-        shown["maps"] = [item for item in projection["maps"] if item["row_id"] in ids]
-        made = transaction_rows.build(result, data)
-        if source != digest(manifest) or canonical(shown) != canonical({k: made[k] for k in shown}):
-            raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
+            if not kept:
+                return
+            beside = [rows.findings(job), rows.outline(job)]
+        shown, source = kept
+        if wanted is None:
+            made, *others = helpers.rows(self, job, result, folder)
+        else:
+            shown = {
+                name: [row for row in shown[name] if row["bundle_sha256"] == wanted]
+                for name in ("rows", "exchanges", "replied")
+            } | dict(maps=shown["maps"])
+            ids = {row["id"] for row in shown["rows"]}
+            shown["maps"] = [item for item in shown["maps"] if item["row_id"] in ids]
+            if not result["bundles"] and not any(shown.values()):
+                return  # Nobody named this one, so it is no mismatch.
+            made = transaction_rows.build(result, data)
+            others = [None, row_outline.build(kept[0])]
+            beside[0] = None
+        same = source == digest(manifest)
+        same = same and canonical(shown) == canonical({name: made[name] for name in shown})
+        # Another version of the program can have made these two. Then they are not used.
+        for known, item in zip(beside, others, strict=True):
+            same = same and (known is None or canonical(known[1]) == canonical(item))
+        if not same:
+            raise _mismatch(job)
 
     def contents(self, job, path, wanted=None):
         """The packets of a result are always verified. If one bundle is wanted, only that one
@@ -447,22 +480,19 @@ class Replay:
             current = self.repo.open_snapshot(self.repo.load(), request["snapshot"])
             job = _request(*current, request)
             parts.vouch(self.workspace, current[1][request["link"]["input"]], job)
-            result = self.jobs.run(job) if op == "run-job" else self.jobs.submit(job)
+            result = self.run(job) if op == "run-job" else self.jobs.submit(job)
             return dict(result, snapshot=job["snapshot"])
         job = self.envelope(request)
         if op == "open-job":
             wanted = checked(request["bundle_sha256"]) if "bundle_sha256" in request else None
-            result = self.jobs.run(job)
+            result = self.run(job)
             if result["state"] == "complete":
-                opened = self.read_result(job, wanted)
-                self._compare(job, result["manifest"], opened)
-                result.update(opened)
+                result.update(self.opened(job, wanted)[1])
                 if wanted is not None:
                     return self._transaction(job, result)
             return result
         result = self.jobs.verify(job)
         if result["state"] == "complete":
-            manifest, checked_result = self.read_verified(job)
-            self._compare(job, manifest, checked_result)
+            checked_result = self.opened(job)[1]
             result.update(records=checked_result["records"], digests=checked_result["digests"])
         return dict(result, snapshot=job["snapshot"])

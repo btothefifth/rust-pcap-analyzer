@@ -236,8 +236,10 @@ the exit status is 1. A `projection_pending` item is a search catalog, which is 
 the rest. Import the rotation again to repair it. `older_cases` counts the saved cases of an
 earlier version. Their digests are right, so they are not damage and a backup has them, but this
 version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). It also decodes up to 8
-connections again that a search has the rows of, other ones each time, and compares the rows with
-the evidence. `rows_compared` counts them. The command repairs nothing. Run it on a schedule that suits the storage, and before a backup replaces an older one. The
+connections again that a search has the rows of, other ones each time, and compares all that the search
+kept with the evidence. `rows_compared` counts them, and `rows_skipped` those whose evidence could not
+be made now, for example because the programs are others by now. If both are 0, no row was checked. The
+command repairs nothing. Run it on a schedule that suits the storage, and before a backup replaces an older one. The
 other commands compare only what they open.
 
 After damage, restore the workspace from a backup, or import the capture into a new
@@ -262,7 +264,8 @@ against itself, and the receipt says `"compared_with_expected": false`.
 The backup holds the `investigation/` tree: captures, maps, annotations,
 ledgers, snapshots, replay jobs and results, pins and cases. It leaves out
 what the workspace rebuilds from them: the search catalogs, published
-session views and unfinished replay work. It also leaves out the external
+session views, unfinished replay work, and the [rows](../search/TRANSACTIONS.md#rows-and-their-evidence)
+of decoded traffic. Run a complete search after restoring to have these again. It also leaves out the external
 capture root and the desktop's own analysis jobs.
 
 Before copying, the command checks every record that carries a digest and

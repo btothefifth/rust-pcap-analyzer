@@ -361,10 +361,11 @@ def operate(workspace, op, request, current=None):
                 ):
                     raise Problem("snapshot_mismatch", "analysis_key", "check_request")
                 # The result can be gone since the search showed it. Then it is made again.
-                made = engine.jobs.run(job)
+                made = engine.run(job)
                 if made["state"] != "complete":
                     raise Problem("case_selection", "analysis_key", "repeat_query", replay=made)
-                manifest = engine.jobs.load(job)
+                # What a case holds is what the search showed, or there is no case.
+                manifest, _ = engine.opened(job, item.get("bundle_sha256"))
                 # The same transaction has another digest in a result than in the snapshot.
                 shown = engine.shown(job, item.get("bundle_sha256"))
                 if shown:

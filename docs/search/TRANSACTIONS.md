@@ -254,10 +254,15 @@ one register it takes about 50 KB, and its packets take less than 200 bytes. So 
 | Kept | In the index of the search | Until the workspace needs the room, or for as long as a case has it |
 
 - A row names its evidence with a digest, although nobody has written that evidence yet. If what is made
-  later has another digest or gives another row, it is refused with `reproduction_mismatch`.
+  later has another digest or gives another row, it is refused with `reproduction_mismatch`, and nothing of
+  it is kept. The other connections stay as they are.
 - **A row in a list has not been checked by the second program.** That happens when you open it. A
-  case, the timeline and each message that an [answer](../product/QUESTIONS.md) cites are made from the evidence.
-  A list, a count and the alerts of a [baseline](../product/BASELINES.md) are made from rows.
+  case, the timeline and each message that an [answer](../product/QUESTIONS.md) cites are made from the evidence
+  and compared with the rows. A list, a count, the alerts of a [baseline](../product/BASELINES.md), and what the
+  [quality view](../product/QUALITY.md) and the topology say about lost bytes and services are not.
+- Evidence can only be made by the programs that a snapshot names. **After an update of the programs the
+  rows of an earlier snapshot are still shown, but they no longer open** (`pinned_executable_mismatch`).
+  Refresh, and search in the new snapshot. Saved cases and pinned results do not depend on it.
 - `verify-workspace` [makes the evidence of some rows again](../product/DEPLOYMENT.md#check-a-workspace) and compares.
 - If `pcap-bundle rows` fails, the search takes the longer way through the evidence, and says what is wrong
   if that fails too.
@@ -276,7 +281,10 @@ dropped. A full database gives up its oldest entries. If the current
 search needs all that is left, it stops with `projection_bytes` in `exhausted`.
 If the workspace has no room for an operation even after it removed all replay results, it
 removes this file too.
-Rebuilding decodes the captures again.
+Rebuilding decodes the captures again. A backup leaves the file out. Until a complete search has run
+again, the quality view counts the connections as `not_replayed`, and `available` searches find nothing. If
+the file is damaged, searches and these views stop with `invalid_projection`: delete it with the
+workspace closed.
 
 The file also keeps a short outline of the rows of each session or part: which devices,
 addresses, functions and outcomes they have, and between which numbers their values and times

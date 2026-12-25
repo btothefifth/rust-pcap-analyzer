@@ -545,15 +545,21 @@ are polls a second, from the middle one of three runs:
 
 | Helpers | 20 connections of 500 polls | 4 connections of 3,000 polls, in parts | 20 connections of 300 polls of 10 registers | Memory of the helpers |
 |---:|---:|---:|---:|---:|
-| 1, no other program | 385 | 382 | 260 | |
-| 2 | 905 | 850 | 548 | 0.4 GB |
-| 4, the default | 1,637 | 1,575 | 977 | 0.8 GB |
-| 8 | 2,554 | 2,481 | 1,405 | 1.5 GB |
+| 1, no other program | 1,142 | 1,247 | 641 | |
+| 2 | 2,152 | 2,300 | 1,205 | 0.2 GB |
+| 4, the default | 3,814 | 4,135 | 2,049 | 0.4 GB |
+| 8 | 5,647 | 6,075 | 2,571 | 0.7 GB |
 
 - All answers of one column were the same bytes.
+- Before one native program [made the rows](search/TRANSACTIONS.md#rows-and-their-evidence), the first line
+  was 385, 382 and 260, and four helpers took 0.8 GB.
+- Each helper runs that program, which takes memory of its own: about 500 MB for 2,500 polls in one part, the
+  longest part there is.
 - The search itself takes in the results one after the other, which is why eight are less than
   twice as fast as four.
-- The runs in the section above were made with one program.
+- The sections about large captures, rotated files and [a recorder](#following-a-recorder) were measured with
+  an earlier version, which wrote the evidence of every message in a search and kept it. So decoding took
+  about three times as long there, and a workspace took more space.
 
 ### Searching decoded traffic again
 

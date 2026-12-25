@@ -103,7 +103,9 @@ new job changes that component while keeping the receipt component stable. A
 [transaction search](../search/TRANSACTIONS.md) keeps what each result says about lost
 bytes and boundaries next to its rows. The view and the [topology](TOPOLOGY.md) use that
 instead of reading the result again, and so they stay the same after a result was removed
-to make room. A view with `active_flows` needs the packets of each session, and writes them
+to make room. It comes from the same program as the rows and
+[is compared with the evidence](../search/TRANSACTIONS.md#rows-and-their-evidence) only when somebody opens
+the whole result, makes a timeline or checks the workspace. A view with `active_flows` needs the packets of each session, and writes them
 again if they are not there.
 
 A session that is too long for one replay is covered by its decoded

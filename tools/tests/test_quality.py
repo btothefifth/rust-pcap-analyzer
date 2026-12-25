@@ -171,15 +171,22 @@ class Quality(unittest.TestCase):
         # The view is the same if it has to read the results.
         path.unlink()
         self.assertEqual(quality(), view)
+
+        def refused():
+            with self.assertRaises(Problem) as problem:
+                quality()
+            self.assertEqual(problem.exception.code, "invalid_projection")
+
+        # With a damaged file nobody can tell what was decoded.
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE manifests(view_id TEXT PRIMARY KEY, document BLOB)")
-        self.assertEqual(quality(), view)
+        refused()
         path.write_bytes(b"not a database, and long enough to be read as one" * 200)
-        self.assertEqual(quality(), view)
+        refused()
         path.write_bytes(kept)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE findings SET document=x'00'")
-        self.assertEqual(quality(), view)
+        refused()
         path.write_bytes(kept)
         self.call("evict-job", dict(key=keys[0]))
         self.assertEqual(quality(), view)

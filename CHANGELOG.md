@@ -6,7 +6,11 @@
   [rows with one native program](docs/search/TRANSACTIONS.md#rows-and-their-evidence) and no longer write the
   evidence of every message. A row still names its evidence with a digest. Who opens it gets the evidence, checked
   against the packets as before and compared with the row. So a list can show a row that no second
-  program has checked yet. `verify-workspace` checks some of them each time (`rows_compared`).
+  program has checked yet. `verify-workspace` checks some of them each time (`rows_compared`). After an update of
+  the programs, rows of earlier snapshots no longer open. Refresh and search again.
+- If `investigation/search.v1` is damaged, the quality view, the topology and an evidence export stop with
+  `invalid_projection`, as a search does. Before, they read the replay results of the search, which a search
+  no longer leaves. A backup leaves the file out, so run a complete search after restoring.
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with

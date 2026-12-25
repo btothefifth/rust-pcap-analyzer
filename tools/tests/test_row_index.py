@@ -8,16 +8,20 @@ import random
 import struct
 import tempfile
 import unittest
+from contextlib import contextmanager
 from ipaddress import ip_address
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts.fixture_builder import ethernet, ipv4, modbus_adu
 from tools.desktop.investigation import (
     case_writer,
+    drilldown,
     helpers,
     integrity,
     job_key,
+    quality_evidence,
     row_index,
     semantic_search,
     transaction_store,
@@ -131,6 +135,22 @@ def stray():
     return built.connect("again", port=42000, sequence=(90_000, 1)).read("again", 100, 7)
 
 
+def changed():
+    """A long connection in which old segments come again with other bytes, ten polls later. The
+    part before can show the first of the two packets and not the second."""
+    built = Plant().connect("a")
+    sequence = built.connections["a"]["sequence"]
+    sent = []
+    for n in range(120):
+        sent.append(tuple(sequence))
+        built.at(1 + n).read("a", 100, n)
+        if n > 10 and n % 4 < 2:
+            now, sequence[:] = tuple(sequence), sent[n - 10]
+            built.send("a", 0, b"\xff" * 12)
+            sequence[:] = now
+    return built
+
+
 def quiet():
     """A client that waits, says nothing for long, and then writes."""
     built = Plant().connect("a", handshake=False)
@@ -223,6 +243,7 @@ class Rows(unittest.TestCase):
             late=late(40),
             lost=damaged(3),
             stray=stray(),
+            changed=changed(),
             quiet=quiet(),
         )
         for name, built in captures.items():
@@ -248,23 +269,91 @@ class Rows(unittest.TestCase):
         self.assertGreater(self.compare(site), 3)
 
 
+def value(found):
+    for row in found.projection["rows"]:
+        row["value"] ^= 1
+
+
+def source(found):
+    found.source = "0" * 64
+
+
+def bundle(found):
+    for name in ("rows", "exchanges"):
+        for row in found.projection[name]:
+            row["bundle_sha256"] = "1" * 64
+
+
+def outcome(found):
+    for row in found.projection["exchanges"]:
+        row["outcome"] = "unanswered"
+
+
+def missing(found):
+    del found.projection["rows"][1:]
+
+
+def undecoded(found):
+    found.projection["undecoded"] = ["protocol_ambiguous"]
+
+
+def findings(found):
+    found.findings = dict(found.findings, observed=[], units=[], modbus=False)
+
+
+def outline(found):
+    found.outline = dict(found.outline, rows=[], exchanges=[])
+
+
+# What the native program could tell wrongly. The first four concern each row.
+WRONG = (value, source, bundle, outcome, missing, undecoded, findings, outline)
+
+
+@contextmanager
+def telling(wrong, only=None):
+    """The native program makes a mistake, for all connections or only for one key."""
+    make = row_index.make
+
+    def mistaken(service, job, *args):
+        found = SimpleNamespace()
+        found.source, rows = make(service, job, *args)
+        found.projection, found.findings, found.outline = rows
+        if only in (None, job["key"]):
+            wrong(found)
+        return found.source, (found.projection, found.findings, found.outline)
+
+    with patch.object(row_index, "make", mistaken):
+        yield
+
+
 class Trust(unittest.TestCase):
     """What rests on a row is compared with the evidence."""
 
     def setUp(self):
+        self.make(value)
+
+    def make(self, wrong):
         self.site = Site(self, {("x.pcap", "local"): devices(2, 9)})
-        make = row_index.make
-
-        def wrong(*args):
-            source, (projection, findings, outline) = make(*args)
-            for row in projection["rows"]:
-                row["value"] ^= 1
-            return source, (projection, findings, outline)
-
-        with patch.object(row_index, "make", wrong):
+        with telling(wrong):
             self.found = self.site.search(page_size=200)
         self.row = self.found["rows"][0]
         self.place = dict(snapshot=self.site.pin, key=self.row["analysis_key"])
+        self.one = dict(self.place, bundle_sha256=self.row["bundle_sha256"])
+
+    def case(self):
+        (name,) = self.site.workspace.repo.load()["inputs"]
+        link = dict(snapshot=self.site.pin, input=name, session=self.row["session"])
+        chosen = dict(
+            link=link,
+            analysis_key=self.row["analysis_key"],
+            bundle_sha256=self.row["bundle_sha256"],
+        )
+        return dict(snapshot=self.site.pin, selections=[chosen], include_raw_bytes=True)
+
+    def kept(self):
+        """The results and their digests that the workspace has."""
+        root = self.site.workspace.repo.path
+        return [*root.glob("results/*"), *root.glob("replay-jobs/*/analysis-sha256")]
 
     def refused(self, operation, request):
         with self.assertRaises(Problem) as caught:
@@ -272,16 +361,110 @@ class Trust(unittest.TestCase):
         self.assertEqual(caught.exception.code, "reproduction_mismatch")
 
     def test_a_wrong_row_does_not_open(self):
-        one = dict(self.place, bundle_sha256=self.row["bundle_sha256"])
-        for request in (self.place, one):
+        for request in (self.place, self.one):
             self.refused("open-job", request)
         self.refused("verify-job", self.place)
         self.refused("diff-jobs", dict(old=self.place, new=self.place))
+
+    def test_nothing_that_the_program_tells_is_taken_for_granted(self):
+        for wrong in WRONG:
+            with self.subTest(wrong.__name__):
+                self.make(wrong)
+                found = self.site.call("verify-workspace", {})
+                self.assertEqual(
+                    {item["error"] for item in found["items"]}, {"reproduction_mismatch"}
+                )
+                if wrong in WRONG[:4]:
+                    self.refused("open-job", self.one)
+                    # A case names what the list showed, or there is no case.
+                    self.refused("case-preview", self.case())
+                    self.refused("case-export", self.case())
+                self.refused("open-job", self.place)
+                self.refused("verify-job", self.place)
+
+    def test_a_row_that_does_not_open_leaves_the_others_as_they_are(self):
+        site = Site(
+            self, {("x.pcap", "a"): devices(3, 5), ("y.pcap", "b"): devices(2, 5)}, model=MODEL
+        )
+        site.search("available")
+        bad = min(job["key"] for job in jobs(site))
+        with telling(source, only=bad):
+            before = site.search(page_size=200)
+            self.assertEqual((before["coverage"], len(before["rows"])), ("complete", 50))
+            self.site = site
+            for _ in range(2):
+                self.refused("open-job", dict(snapshot=site.pin, key=bad))
+                self.assertEqual(self.kept(), [])
+                self.assertEqual(canonical(site.search(page_size=200)), canonical(before))
+                self.assertEqual(
+                    canonical(site.search("available", page_size=200)["rows"]),
+                    canonical(before["rows"]),
+                )
+            good = next(row["analysis_key"] for row in before["rows"] if row["analysis_key"] != bad)
+            opened = site.call("open-job", dict(snapshot=site.pin, key=good))
+            self.assertEqual(opened["state"], "complete")
+        # The rows of another program run would have the right digest. Until then it stays so.
+        self.refused("open-job", dict(snapshot=site.pin, key=bad))
+
+    def test_evidence_that_was_wrong_once_is_not_kept(self):
+        self.site = Site(self, {("x.pcap", "local"): devices(2, 9)})
+        before = self.site.search(page_size=200)
+        request = dict(snapshot=self.site.pin, key=before["rows"][0]["analysis_key"])
+        native = drilldown.replay
+        with patch.object(drilldown, "replay", lambda *args: dict(native(*args), note="other")):
+            self.refused("open-job", request)
+        self.assertEqual(self.kept(), [])
+        self.assertEqual(canonical(self.site.search(page_size=200)), canonical(before))
+        self.assertEqual(self.site.call("open-job", request)["state"], "complete")
+
+    def test_two_readings_that_differ_hide_only_their_own_connection(self):
+        """The evidence was there first, for example from an earlier version of this program."""
+        site = Site(self, {("x.pcap", "local"): devices(3, 5)})
+        site.search("available")
+        every = list(jobs(site))
+        site.workspace.replays.jobs.run(every[0])
+        with telling(source):
+            found = site.search(page_size=200)
+            self.assertEqual((found["coverage"], len(found["rows"])), ("complete", 30))
+        path = site.workspace.repo.path / "replay-jobs" / every[0]["key"] / "analysis-sha256"
+        site.call("evict-job", dict(key=every[0]["key"]))
+        path.write_bytes(canonical(dict(sha256="1" * 64)))
+        found = site.search(page_size=200)
+        self.assertEqual((found["coverage"], len(found["rows"])), ("incomplete", 20))
+
+    def test_a_timeline_does_not_rest_on_what_was_told_about_lost_packets(self):
+        built = Plant().connect("a")
+        for n in range(12):
+            built.at(1 + n).write("a", 100, n, lost=(n % 2,) if n in (4, 9) else ())
+        for wrong in (findings, value, undecoded):
+            with self.subTest(wrong.__name__):
+                self.site = Site(self, {("x.pcap", "local"): built}, model=MODEL)
+                with telling(wrong):
+                    self.site.search()
+                for operation in ("timeline", "timeline-case"):
+                    self.refused(operation, dict(snapshot=self.site.pin))
+
+    def test_an_update_that_drops_the_findings_gets_them_again(self):
+        site = Site(self, {("x.pcap", "local"): devices(3, 5)})
+        rows = site.search(page_size=200)["rows"]
+        quality = site.call("quality", dict(snapshot=site.pin))
+        self.assertEqual(quality["replay"]["not_replayed"], 0)
+        with patch.object(quality_evidence, "builder", lambda: "7" * 64):
+            left = site.call("quality", dict(snapshot=site.pin))["replay"]["not_replayed"]
+            self.assertEqual(left, 3)
+            for where in ({}, dict(address=9999)):
+                found = site.search(page_size=200, where=where, limits=dict(replay_jobs=2))
+                self.assertEqual(found["coverage"], "complete")
+                self.assertEqual(found["rows"], [] if where else rows)
+            view = site.call("quality", dict(snapshot=site.pin))
+            self.assertEqual(view["replay"]["not_replayed"], 0)
+            self.assertEqual(view["rows"], quality["rows"])
 
     def test_a_check_of_the_workspace_finds_wrong_rows(self):
         found = self.site.call("verify-workspace", {})
         keys = {row["analysis_key"] for row in self.found["sessions"]}
         self.assertEqual((found["intact"], found["rows_compared"]), (False, len(keys)))
+        self.assertEqual(found["rows_skipped"], 0)
         self.assertEqual(
             {(item["item"], item["error"]) for item in found["items"]},
             {(f"{transaction_store.NAME}/{key}", "reproduction_mismatch") for key in keys},
@@ -295,6 +478,12 @@ class Trust(unittest.TestCase):
             with patch.object(integrity, "ROWS", most):
                 found = site.call("verify-workspace", {})
             self.assertEqual((found["intact"], found["rows_compared"]), (True, compared))
+        for code, intact in (("native_timeout", True), ("native_failure", False)):
+            with patch.object(drilldown, "replay", side_effect=Problem(code, "", "")):
+                found = site.call("verify-workspace", {})
+            skipped = 5 if intact else 0
+            self.assertEqual((found["intact"], found["rows_skipped"]), (intact, skipped))
+            self.assertEqual({row["error"] for row in found["items"]}, set() if intact else {code})
 
     def test_the_evidence_gives_the_rows_if_the_program_does_not(self):
         expected = canonical(Site(self, {("x.pcap", "local"): devices(2, 9)}).search())

@@ -27,6 +27,16 @@ MANIFEST = "analysis-manifest.json"
 NAMED = 50
 # How many results of searches are compared with their evidence, and for how long at most.
 ROWS, ROW_SECONDS = 8, 30
+# Why evidence cannot be made now, whatever the rows say: other programs, no space or no time.
+_UNABLE = (
+    "pinned_executable_missing",
+    "pinned_executable_mismatch",
+    "workspace_disk_budget",
+    "workspace_io",
+    "transient_io",
+    "native_timeout",
+    "job_time_budget",
+)
 # Kept or rebuilt for convenience. Nothing cites them.
 UNCITED = {"session-views", "replay-work", "quarantine", "recorders"}
 
@@ -186,12 +196,13 @@ class _Audit:
 
 def _rows(workspace, audit, state):
     """Decode some of what the searches keep again, with evidence, and compare both. Return how
-    many connections, or parts of long ones, that were. They are others each time."""
+    many connections, or parts of long ones, that were, and how many of the chosen ones could not
+    be decoded now. They are others each time."""
     pin = state["current_snapshot"]
     if not pin or max(workspace.short(RESULT_PEAK, 64)) > 0:
-        return 0
+        return 0, 0
     service = replay.Replay(workspace, read_only=True)
-    end, compared = time.monotonic() + ROW_SECONDS, 0
+    end, compared, skipped = time.monotonic() + ROW_SECONDS, 0, 0
     with workspace.reserve(RESULT_PEAK, 64):
         for job in audit.run(transaction_store.NAME, service.some, pin, ROWS) or ():
             if time.monotonic() > end:
@@ -204,11 +215,15 @@ def _rows(workspace, audit, state):
                     audit.report(f"{transaction_store.NAME}/{job['key']}", error.code)
                 elif error.code == "invalid_projection":
                     audit.report(transaction_store.NAME, error.code)
-                else:
-                    # That says nothing about the rows. The programs can be others by now.
+                elif error.code in _UNABLE:
+                    # That says nothing about the rows.
+                    skipped += 1
                     continue
+                else:
+                    # The packets do not bear out the evidence, or it cannot be made at all.
+                    audit.report(f"{transaction_store.NAME}/{job['key']}", error.code)
             compared += 1
-    return compared
+    return compared, skipped
 
 
 def damage(repo, state=None):
@@ -228,10 +243,10 @@ def operate(workspace, request):
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
         found = _items(audit)
-    compared = 0
+    compared = skipped = 0
     if not found:
         # Only what can be made again, so a backup does without this.
-        compared = _rows(workspace, audit, state)
+        compared, skipped = _rows(workspace, audit, state)
         found = _items(audit)
         for data in repo.stores(state):
             if not views.staged(workspace.native, data):
@@ -246,6 +261,7 @@ def operate(workspace, request):
         items=found[:NAMED],
         older_cases=audit.older,
         rows_compared=compared,
+        rows_skipped=skipped,
     )
 
 

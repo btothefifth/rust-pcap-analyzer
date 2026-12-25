@@ -94,7 +94,7 @@ class Findings(unittest.TestCase):
             def observed(part=None, data=data, session=session, snapshot=snapshot, ws=workspace):
                 job = job_key.envelope(snapshot, data, session, part=part)
                 self.assertEqual(ws.replays.jobs.run(job)["state"], "complete")
-                return Counter(map(about, quality_evidence.observe(ws.replays.read_result(job))))
+                return Counter(map(about, quality_evidence.observe(ws.replays.opened(job)[1])))
 
             site.search()
             # The view tells lost bytes, because they can lie between two parts.
@@ -631,7 +631,9 @@ class Exports(unittest.TestCase):
         before = self.export(site, kinds=kinds)
         catalog = site.workspace.repo.path / "search.v1"
         catalog.write_bytes(catalog.read_bytes()[: 1 << 14])
-        self.assertEqual(self.export(site, kinds=kinds), before)
+        with self.assertRaises(Problem) as problem:
+            self.export(site, kinds=kinds)
+        self.assertEqual(problem.exception.code, "invalid_projection")
         catalog.unlink()
         self.assertEqual(self.export(site, kinds=kinds), before)
 

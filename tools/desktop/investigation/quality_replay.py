@@ -313,7 +313,7 @@ class Readings:
         path = self.workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()
         found = self.kept.findings(job) if self.kept else None
-        if found and self.jobs.agrees(job["key"], found[0]):
+        if found and found[1] and self.jobs.agrees(job["key"], found[0]):
             return Reading(job, *found, None)
         if not present:
             return None

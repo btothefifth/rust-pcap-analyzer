@@ -532,6 +532,13 @@ class _Batch:
         """The digest of the result and its findings, or None."""
         return self._beside("findings", job, quality_evidence.builder())
 
+    def told(self, job):
+        """Whether the findings of this version are there, or that there cannot be any."""
+        query = "SELECT 1 FROM findings WHERE analysis_key=? AND builder=?"
+        return bool(
+            self.db.execute(query, (checked(job["key"]), quality_evidence.builder())).fetchone()
+        )
+
     def sum_up(self, job, outline):
         """Remember the outline of the rows of a projection. Another program can have made
         other rows of the same result, so it is only good for exactly these."""
@@ -542,8 +549,17 @@ class _Batch:
         if self._outline(job, self._made(job)[1]) is None and not self._cramped():
             self.sum_up(job, row_outline.build(projection))
 
+    def outline(self, job):
+        """The digest of the rows and their outline, or None."""
+        rows = self._made(job)[1]
+        found = self._outline(job, rows)
+        return found and (rows, found)
+
     def _outline(self, job, projection_sha256):
-        found = self._beside("outlines", job, row_outline.builder())
+        try:
+            found = self._beside("outlines", job, row_outline.builder())
+        except Problem:
+            return None  # The rows say the same, and the next search makes it from them.
         return found[1] if found and found[0] == projection_sha256 else None
 
     def _put_beside(self, table, job, builder, made_of, item):
@@ -562,16 +578,16 @@ class _Batch:
         )
 
     def _beside(self, table, job, builder):
-        """What is kept beside a projection. None if it is not there or damaged, or if the file
-        is of an earlier version: the result and the rows say the same."""
+        """What is kept beside a projection. None if it is not there, or if the file is of an
+        earlier version."""
         try:
             row = self.db.execute(
                 f"SELECT * FROM {table} WHERE analysis_key=? AND builder=?",
                 (checked(job["key"]), builder),
             ).fetchone()
-            return row and (row[2], self._unpack(row[4], row[3]))
-        except (sqlite3.DatabaseError, Problem):
+        except sqlite3.OperationalError:
             return None
+        return row and (row[2], self._unpack(row[4], row[3]))
 
     @staticmethod
     def _unpack(document, sha):

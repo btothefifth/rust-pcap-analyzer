@@ -154,7 +154,7 @@ def build(
     candidates=False,
     omitted=(),
 ):
-    """Results are (input id, Replay.read_result(job)) pairs, one for each selected session or
+    """Results are (input id, Replay.opened(job)[1]) pairs, one for each selected session or
     part of a long one. The parts of a session come in their order. `omitted` names long
     sessions that were left out. `candidates` also compares values whose reply is not verified."""
     _require(type(candidates) is bool, "candidates")

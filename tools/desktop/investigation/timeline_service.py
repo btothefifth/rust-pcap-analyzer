@@ -64,7 +64,7 @@ def _jobs(workspace, snapshot, inputs, selector):
                 timeline._limit("replay_bytes", MAX_RESULT)
             limits["timeout_ms"] = min(millis, limits["timeout_ms"])
             limits["max_bytes"] = min(remaining, limits["max_bytes"])
-            state = service.jobs.run(job, limits=limits)
+            state = service.run(job, limits)
             if state["state"] != "complete":
                 raise Problem(
                     "replay_unavailable", session, "inspect_job", reason=state.get("error")
@@ -161,7 +161,7 @@ def operate(workspace, op, request):
         )
         for name, data in inputs.items()
     }
-    results = ((name, service.read_result(job)) for name, job in jobs)
+    results = ((name, service.opened(job)[1]) for name, job in jobs)
     report = timeline.build(snapshot, inputs, results, views, omitted=omitted, **params)
     if op == "timeline-case":
         from . import timeline_cases

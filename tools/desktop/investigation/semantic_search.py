@@ -329,16 +329,28 @@ def _cached(service, tx, job, data):
     return found[0]
 
 
+def _tell_again(service, tx, job, budget):
+    """The quality view needs more than the rows. An update can have dropped that, and only the
+    packets tell it. Without the time for it the rows are still good."""
+    if budget.left["replay_jobs"] < 1 or tx.full():
+        return
+    budget.charge("replay_jobs")
+    made = service.ahead.rows(job, math.inf if budget.patient else budget.deadline / 1e9)
+    if made and made[0] == tx.source(job):
+        tx.keep(job, made[0], made[1][1])
+
+
 def project(service, tx, job, data, budget, complete, where=None):
     """With `where` the projection can lack its rows, if that filter leaves out all of them."""
     key = job["key"]
     made = None
+    whole = not complete or tx.told(job)
     if budget.patient:
-        if tx.holds(job, data):
+        if whole and tx.holds(job, data):
             return "projected", None, None
         if refused := given_up(service, key):
             return "unavailable", None, refused
-    if where and (nothing := where.nothing(service, tx, job, data)):
+    if whole and where and (nothing := where.nothing(service, tx, job, data)):
         return "projected", nothing, None
     cached = _cached(service, tx, job, data)
     current = (service.jobs.results / key).is_dir()
@@ -352,6 +364,8 @@ def project(service, tx, job, data, budget, complete, where=None):
             current = False
     if cached is not None:
         tx.sum_up_again(job, cached)
+        if not whole:
+            _tell_again(service, tx, job, budget)
         return "projected", cached, None
     if not current and not complete:
         refused = given_up(service, key)
@@ -395,6 +409,9 @@ def project(service, tx, job, data, budget, complete, where=None):
         if not current:
             # Nothing was wrong. Whoever opens a row makes the result again.
             service.jobs.forget(key)
+    if tx.source(job) not in (None, made[0]):
+        # Two readings of the same packets, and one of them is wrong. The others are fine.
+        return "unavailable", None, "replay_failed"
     return "projected", keep(tx, job, data, *made), None
 
 
@@ -406,8 +423,7 @@ def keep(tx, job, data, source, rows):
     )
     tx.put(job, data, projection, coverage, source)
     tx.sum_up(job, outline)
-    if findings is not None:
-        tx.keep(job, source, findings)
+    tx.keep(job, source, findings)
     return projection
 
 
@@ -416,7 +432,7 @@ def missing(service, tx, unit, budget):
     key = unit.job["key"]
     return (
         not unit.reason
-        and not tx.knows(unit.job)
+        and not (tx.knows(unit.job) and tx.told(unit.job))
         and not (service.jobs.results / key).exists()
         and "projection_bytes" not in budget.exhausted
         and given_up(service, key) is None
