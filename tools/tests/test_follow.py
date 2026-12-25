@@ -34,6 +34,7 @@ from tools.desktop.investigation import (
     repository,
     rotation,
     semantic_search,
+    transaction_rows,
     transaction_store,
 )
 from tools.desktop.investigation.common import Problem, canonical
@@ -1281,6 +1282,26 @@ class Decoding(Following):
         self.assertEqual((again["decoded_through"], again["condition"]), (1, "current"))
         self.assertEqual(again["not_decoded"], report["not_decoded"])
         # Somebody who asks for everything gets another attempt.
+        self.assertEqual(self.site.search(snapshot=report["snapshot"])["counts"]["evaluated"], 2)
+
+    def test_a_connection_whose_rows_are_refused_does_not_stop_the_decoding(self):
+        self.describe(decode=[502])
+        self.write(1)
+        build, refused = transaction_rows.build, []
+
+        def refuse(result, data):
+            session = result["inputs"]["session"]
+            refused[:] = refused or [session]
+            if session == refused[0]:
+                raise Problem("transaction_evidence_mismatch", "replay", "verify_job")
+            return build(result, data)
+
+        self.site.workspace.ahead = 0
+        with patch.object(transaction_rows, "build", refuse):
+            report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], report["decode_error"]), (1, None))
+        ((one,), count) = (report["not_decoded"][name] for name in ("first", "count"))
+        self.assertEqual((one["session"], one["reason"], count), (refused[0], "replay_failed", 1))
         self.assertEqual(self.site.search(snapshot=report["snapshot"])["counts"]["evaluated"], 2)
 
     def test_a_connection_that_becomes_too_long_is_decoded_from_its_beginning(self):

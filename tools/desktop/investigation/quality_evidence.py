@@ -86,7 +86,16 @@ class _Share:
         self.ends = not part["continues"]
         self.told = int(part["previous_last_frame"])
         origins = (packet["origin"] for packet in export["packets"])
-        self.places = {(o["member"], o["frame"]): n for n, o in enumerate(origins, 1)}
+        self.shown = [(o["member"], int(o["frame"])) for o in origins]
+        self.places = {origin: n for n, origin in enumerate(self.shown, 1)}
+        if self.ends and self.told == len(self.shown):
+            # The part before this one shows the end of the connection as well.
+            self.told += 1
+
+    def _place(self, member, frame):
+        """A file and a packet that was left out count as the packet that follows them."""
+        at = member, int(frame)
+        return self.places.get(at) or bisect_left(self.shown, at) + 1
 
     def holds(self, reason, packets):
         """The first part that shows all packets of an observation tells it."""
@@ -94,7 +103,7 @@ class _Share:
             return False
         if reason == "unclosed_end" and not self.ends:
             return False
-        return not packets or max(self.places[tuple(p)] for p in packets) > self.told
+        return not packets or max(self._place(*p) for p in packets) > self.told
 
 
 def _ids(packets):
@@ -110,9 +119,11 @@ class _Observations:
         # What a part holds of each stream. Only its neighbors tell where all gaps end.
         self.streams = []
 
-    def emit(self, metric, reason, packets=(), *, reported=False, **details):
+    def emit(self, metric, reason, packets=(), *, at=None, reported=False, **details):
+        """`at` is where it happened, if no packet shows it."""
         ids = _ids(packets)
-        if reported or self.share is None or self.share.holds(reason, ids):
+        place = ids if at is None else _ids([at])
+        if reported or self.share is None or self.share.holds(reason, place):
             found = dict(details, metric=metric, reason=reason, packets=ids)
             self.found.append(found)
 
@@ -180,6 +191,7 @@ class _Observations:
                 "coverage.boundary",
                 edge["reason"],
                 packets,
+                at=edge,
                 member=edge["member"],
                 kind=edge["kind"],
                 quantity="extent_unknown"
@@ -239,8 +251,11 @@ class _Observations:
 
 
 def _read(result):
-    observations = _Observations(result["export"])
-    observations.project(result)
+    try:
+        observations = _Observations(result["export"])
+        observations.project(result)
+    except (KeyError, IndexError, ValueError, TypeError, AttributeError) as exc:
+        raise Problem("quality_replay_mismatch", "analysis", "check_worker") from exc
     return observations
 
 
