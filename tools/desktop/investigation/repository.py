@@ -493,7 +493,10 @@ def size(repo, root, request, maximum):
     return Work(added, sum(again), moved, len(new) + len(again))
 
 
-Collected = namedtuple("Collected", "key declaration objects files receipt seen")
+# `figures` has the counts of new files, which a rotation keeps with them.
+Collected = namedtuple(
+    "Collected", "key declaration objects files receipt seen figures", defaults=[None]
+)
 
 
 def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {})):
@@ -668,9 +671,7 @@ def ingest_rotation(repo, manifest, found, previous, native, call):
         undo = partial(shutil.rmtree, directory)
         _clear(repo, manifest, directory)
     try:
-        data = rotation.extend(
-            repo, found.key, found.declaration, found.objects, found.files, previous, native, call
-        )
+        data = rotation.extend(repo, found, previous, native, call)
     except BaseException:
         if directory.exists():
             undo()

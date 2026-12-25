@@ -1,16 +1,17 @@
 """Take in the files of a recorder as it finishes them. One call does one bounded step.
 
-The published inputs say which files the workspace has, so a step that was interrupted leaves
-nothing to repair here. What the state file adds are notes: since when a file waits, why one
-was refused, how many packets came and what is decoded. If they are lost, a refused file is
-tried once more, the waiting time and the figures start again, and the results are looked up."""
+The published inputs say which files the workspace has and how many packets are in them, so a
+step that was interrupted leaves nothing to repair here. What the state file adds are notes:
+since when a file waits, what went wrong with files so far, and what is decoded. If they are
+lost, a refused file is tried once more, the waiting time and the history start again, and the
+results are looked up. The history says since when it goes back."""
 
 import secrets
 import time
 from typing import NamedTuple
 
 from ..resources import publish_state
-from . import decoding, repository, rotation, snapshots, transaction_store
+from . import decoding, recorder_counts, repository, rotation, snapshots, transaction_store
 from . import recorder as recorders
 from .common import (
     HEX,
@@ -44,6 +45,8 @@ ENTRIES = 256
 DECLARED = 768 << 10
 SHOWN = 20
 LAGS = 1000
+# Of every kind of trouble the notes keep so many files. The rest are only counted.
+TROUBLES = 100
 _CRASHES = ("native_failure", "native_timeout")
 # Native programs name the file as the cause of every error, but these say nothing about it.
 _ELSEWHERE = ("io", "usage", "invalid_index", "output_exists", "invariant")
@@ -79,7 +82,7 @@ def _stop(reason, place, **details):
 
 
 def _view(row):
-    return {k: v for k, v in row.items() if k not in ("signature", "programs", "since")}
+    return {k: v for k, v in row.items() if k not in ("signature", "programs", "since", "same")}
 
 
 def _at_fault(problem):
@@ -93,6 +96,20 @@ def _at_fault(problem):
 def _some(rows):
     rows = list(rows)
     return dict(count=len(rows), first=rows[:SHOWN])
+
+
+def _history():
+    """What went wrong with files, also with those that have left the folder."""
+    kinds = {kind: dict(count=0, files=[]) for kind in ("refused", "changed", "crashed")}
+    return dict(since=time.time(), kinds=kinds)
+
+
+def _past(history):
+    """How often that was, and the latest ones."""
+    return dict(since=history["since"]) | {
+        kind: dict(count=kept["count"], latest=[_view(row) for row in kept["files"][-SHOWN:][::-1]])
+        for kind, kept in history["kinds"].items()
+    }
 
 
 class Follower:
@@ -115,23 +132,19 @@ class Follower:
             refused={},
             changed={},
             crashes={},
-            # What the import that is going on adds to the figures below.
-            importing=[],
+            history=_history(),
             # The round of decoding that is going on, and the last one that is finished.
             round=None,
             decoded=None,
             lags=[],
             batch=FILES,
-            packets=0,
-            cut=0,
-            dropped=None,
         )
         try:
             found = read(self.path, MAX_DOC) if self.path.is_file() else {}
         except (Problem, ValueError):
             found = {}
         if isinstance(found, dict) and found.get("schema") == STATE:
-            self.state |= found
+            self.state |= {name: found[name] for name in self.state.keys() & found.keys()}
         self.look()
 
     def look(self):
@@ -145,7 +158,6 @@ class Follower:
                 (self.gaps if row["status"] == "gap" else self.have)[place] = one, n
         self.claims = self._claims()
         self.ahead, self.late, self.ignored = self._sort()
-        self._count()
 
     def _inputs(self, versions):
         found = []
@@ -221,11 +233,28 @@ class Follower:
             return None
         return row
 
+    def _remember(self, kind, name, same, what, known=False):
+        """Note a trouble for later. The same one with the same file counts once, however often
+        the file is tried. `known` says so if its note may have gone already."""
+        kept, now, same = self.state["history"]["kinds"][kind], time.time(), digest(same)
+        for row in kept["files"]:
+            if (row["file"], row["same"]) == (name, same):
+                row |= dict(last=now, times=row["times"] + 1)
+                return
+        if known:
+            return
+        kept["count"] += 1
+        kept["files"].append(dict(what, file=name, first=now, last=now, times=1, same=same))
+        del kept["files"][:-TROUBLES]
+
     def _refuse(self, name, problem, signature):
-        before = self.state["refused"].get(name)
+        before, what = self.state["refused"].get(name), problem.as_dict()
+        same = [signature, problem.code]
+        known = before is not None and [before["signature"], before["error"]] == same
+        self._remember("refused", name, same, what, known)
         self.state["refused"][name] = dict(
             file=name,
-            **problem.as_dict(),
+            **what,
             signature=signature,
             programs=self.programs,
             since=time.time(),
@@ -352,6 +381,7 @@ class Follower:
         if problem.code in _CRASHES:
             count = self.state["crashes"].get(name, 0) + 1
             self.state["crashes"][name] = count
+            self._remember("crashed", name, [signature, problem.code], problem.as_dict())
             if count < ATTEMPTS:
                 raise problem
         elif problem.code != "file_unreadable" and not _at_fault(problem):
@@ -502,11 +532,11 @@ class Follower:
             files,
             None,
             seen | {str(n): rotation.signature(path) for n, path in files.items()},
+            {n: recorder_counts.of(self.surveys[name]) for n, name in names.items()},
         )
         size = sum(objects[n - 1]["bytes"] for n in files)
         work = repository.Work(size, sum(again), 0, max(1, len(files)) + len(again))
-        self.state["importing"] = [self._figures(name) for name in names.values()]
-        # A step that is killed right after the import would not count them.
+        # A step that is killed during the import would forget since when the files wait.
         self._save()
         workspace = self.workspace
         started = time.monotonic()
@@ -520,34 +550,6 @@ class Follower:
             self.done.append(dict(imported=name, packets=self.surveys[name]["packets"]))
         self.look()
         return True
-
-    def _figures(self, name):
-        survey = self.surveys[name]
-        rows = [
-            row
-            for row in survey["interfaces"]
-            if row["isb_ifdrop"] is not None or row["isb_osdrop"] is not None
-        ]
-        dropped = None
-        if rows:
-            total = sum(int(row[k] or 0) for row in rows for k in ("isb_ifdrop", "isb_osdrop"))
-            dropped = dict(file=name, packets=total)
-        return dict(
-            place=self.recorder.names.place(name),
-            packets=int(survey["packets"]),
-            cut=int(survey["packets_cut_by_snaplen"]),
-            dropped=dropped,
-        )
-
-    def _count(self):
-        """Add the figures of an import once it is published."""
-        for row in self.state["importing"]:
-            if row["place"] in self.have:
-                self.state["packets"] += row["packets"]
-                self.state["cut"] += row["cut"]
-                # The recorder counts from its start, so the newest file has the last word.
-                self.state["dropped"] = row["dropped"] or self.state["dropped"]
-        self.state["importing"] = []
 
     def _add(self, group):
         old = group.into.data if group.into else None
@@ -622,6 +624,8 @@ class Follower:
                     changed.pop(name, None)
                 else:
                     changed[name] = now
+                    what = dict(sha256=sha, imported_sha256=row["sha256"])
+                    self._remember("changed", name, sha, what)
             if fresh:
                 rotation.remember(self.repo, one.key, seen | fresh)
 
@@ -796,6 +800,7 @@ class Follower:
         return self.report(error)
 
     def _save(self):
+        # These say what to do with a file in the folder. The history keeps what is past.
         names = set(self.files.sealed.values())
         for field in ("waiting", "refused", "changed", "crashes"):
             self.state[field] = {k: v for k, v in self.state[field].items() if k in names}
@@ -841,6 +846,7 @@ class Follower:
             condition = "decoding"
         else:
             condition = "current"
+        counts = recorder_counts.totals(self.inputs, SHOWN)
         refused = [_view(row) for row in self.state["refused"].values()]
         refused += [
             dict(file=name, **Problem("file_name", "member", "rename_file").as_dict())
@@ -876,13 +882,15 @@ class Follower:
                 longest=lags[-1] if lags else None,
             ),
             files=len(self.have),
-            packets=self.state["packets"],
-            packets_cut_by_snaplen=self.state["cut"],
-            packets_dropped_by_recorder=self.state["dropped"],
+            packets=counts.packets,
+            packets_cut_by_snaplen=counts.cut,
+            files_without_counts=counts.uncounted,
+            packets_dropped_by_recorder=counts.dropped,
             missing=_some(sorted(self.gaps)),
             refused=_some(refused),
             changed_after_import=_some(sorted(self.state["changed"])),
             too_late=_some(self.files.sealed[p] for p in self.ignored),
+            history=_past(self.state["history"]),
             inputs=[one.key for one in self.inputs],
             snapshot=pin,
             # A search of this one finds everything decoded. Later ones can have connections

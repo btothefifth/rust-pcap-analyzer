@@ -17,7 +17,7 @@ All versions of a rotation share one store in `investigation/work/`:
 | --- | --- | --- |
 | `sources/N.pcap` | The workspace's own copy of file N | Never |
 | `ledger/` | The [native ledger](../index/CHAIN.md) | New files only |
-| `steps/N.json` | What import N added: declaration rows, member receipts, the index of each and the SHA-256 of every new ledger file | Never |
+| `steps/N.json` | What import N added: declaration rows, member receipts, the index of each, the SHA-256 of every new ledger file and, for the file of a [followed recorder](../product/RECORDER.md#what-the-recorder-lost), its counts of packets and losses | Never |
 | `catalog/` | Search documents, the declaration as one file and what the recorder's files looked like | Made again from the rest |
 
 Each step names the SHA-256 of the step before it. A version of the rotation is a

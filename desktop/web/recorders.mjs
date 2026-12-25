@@ -27,6 +27,31 @@ function recorderDelay(seconds) {
 
 const recorderPlace = value => value == null ? 'None yet' : String(value);
 
+// What the recorder says it lost. A packet can be in both counts of an interface, so they stay apart.
+function recorderLosses(dropped) {
+  if (!dropped) return 'Not reported';
+  const each = dropped.interfaces.map(row => {
+    const said = [
+      row.ifdrop != null && `${count(row.ifdrop)} at the interface`,
+      row.osdrop != null && `${count(row.osdrop)} in the system`
+    ].filter(Boolean);
+    return `${row.interface ?? 'unnamed'}: ${said.join(', ') || 'not reported'}`;
+  });
+  return `At least ${count(dropped.packets)} packets · ${each.join(' · ')}`;
+}
+
+function recorderRestarts({count: often, latest: [last]}) {
+  const fell = last.fell.map(row => `${row.interface ?? 'unnamed'} ${count(row.before)} to ${count(row.after)}`);
+  return `${count(often)} × · last in file ${last.place}, where its count fell: ${fell.join(', ')}`;
+}
+
+// Troubles with files stay known after the file has left the folder.
+function recorderHistory({refused, changed, crashed}) {
+  const kinds = [[refused, 'refused'], [changed, 'written again after the import'],
+    [crashed, 'ended a program']].filter(([kept]) => kept.count);
+  return kinds.map(([kept, what]) => `${count(kept.count)} ${what} (last ${kept.latest[0].file})`).join(' · ');
+}
+
 function recorderTrouble(report) {
   const found = [];
   const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late} = report;
@@ -64,7 +89,8 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
     return el('div', {class: 'ws-section'}, el('strong', {}, path),
       lines.map(line => el('span', {class: 'ws-error'}, line)));
   }
-  const dropped = report.packets_dropped_by_recorder;
+  const {packets_dropped_by_recorder: dropped, files_without_counts: uncounted, history} = report;
+  const past = history && recorderHistory(history);
   return el('div', {class: 'ws-section'},
     el('strong', {}, `${report.capture_point} · ${report.recording}`),
     el('p', {class: 'ws-message'}, RECORDER_STATES[report.condition] ?? report.condition),
@@ -77,7 +103,10 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
       'Files waiting': count(report.pending.files) +
         (report.pending.files ? ` · oldest ${recorderDelay(report.pending.oldest_seconds)}` : ''),
       'Until searchable': `median ${recorderDelay(report.seconds_to_searchable.median)} · longest ${recorderDelay(report.seconds_to_searchable.longest)}`,
-      'Dropped by the recorder': dropped ? count(dropped.packets) + ' packets' : 'Not reported'
+      'Lost by the recorder itself': recorderLosses(dropped),
+      ...dropped?.restarts.count && {'Recorder started again': recorderRestarts(dropped.restarts)},
+      ...uncounted && {'Files without counts': count(uncounted)},
+      ...past && {'Files with trouble so far': past}
     }));
 }
 

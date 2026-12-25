@@ -41,17 +41,39 @@ test('a page without a recorder asks for none', async () => {
   assert.ok(!asked.some(([path]) => path === 'workspace/recorders'));
 });
 
-test('the panel shows progress, delays and what the recorder dropped', async () => {
+test('the panel shows progress and delays', async () => {
   const {text} = await opened(() => [
     {path: 'line4/recorder.json', report: report({decode_pending: 3, decoded_through: 9,
-      condition: 'decoding', pending: {files: 2, bytes: 10, oldest_seconds: 130},
-      packets_dropped_by_recorder: {file: 't', packets: 1234}})},
+      condition: 'decoding', pending: {files: 2, bytes: 10, oldest_seconds: 130}})},
     {path: 'other.json', report: null}
   ]);
   for (const part of ['line-4 · run-1', 'Up to date · decoding Modbus', '2 · oldest 2 min',
-    'median 0.4 s · longest 3 min', '1,234 packets', 'other.json · starting']) {
+    'median 0.4 s · longest 3 min', 'Lost by the recorder itselfNot reported', 'other.json · starting']) {
     assert.ok(text().includes(part), part + ' in ' + text());
   }
+  for (const part of ['started again', 'without counts', 'trouble so far']) assert.ok(!text().includes(part), part);
+});
+
+test('what the recorder lost is shown for each interface and never added up', async () => {
+  const fell = {interface: 'eth1', counter: 'ifdrop', before: 30, after: 8};
+  const {text} = await opened(() => [{path: 'a', report: report({files_without_counts: 2,
+    packets_dropped_by_recorder: {packets: 1234, restarts: {count: 2, latest: [{place: 7, fell: [fell]}]},
+      interfaces: [{interface: 'eth1', ifdrop: 1204, osdrop: 0}, {interface: null, ifdrop: null, osdrop: null}]}})}]);
+  for (const part of ['At least 1,234 packets', 'eth1: 1,204 at the interface, 0 in the system',
+    'unnamed: not reported', 'Recorder started again2 × · last in file 7, where its count fell: eth1 30 to 8',
+    'Files without counts2']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+});
+
+test('trouble stays on the page after its file has gone', async () => {
+  const none = {count: 0, latest: []};
+  const history = {since: 1, refused: {count: 3, latest: [{file: 't5', error: 'truncated'}]},
+    changed: {count: 1, latest: [{file: 't1'}]}, crashed: none};
+  const {text} = await opened(() => [{path: 'a', report: report({history})},
+    {path: 'b', report: report({history: {since: 1, refused: none, changed: none, crashed: none}})}]);
+  assert.equal(text().split('Files with trouble so far').length, 2);
+  assert.ok(text().includes('3 refused (last t5) · 1 written again after the import (last t1)'), text());
 });
 
 test('an old report is not shown as if it were new', async () => {

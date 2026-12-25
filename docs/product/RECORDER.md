@@ -149,17 +149,45 @@ python3 -B -m tools.desktop.workspace --workspace workspace --capture-root captu
 | `decode_error` | What stops the decoding altogether. Files are imported meanwhile, and it is tried again. |
 | `pending` | Files that are finished and not yet imported, their size and how long the oldest has waited. |
 | `seconds_to_searchable` | How long the last 1,000 files took from when the follower first saw them. It looks every two seconds, and about every second while it decodes. |
-| `packets_dropped_by_recorder` | What the recorder says it lost, if the newest PCAPNG file has such counts. |
-| `packets_cut_by_snaplen` | Packets that the recorder shortened, so that their end is unknown. |
+| `files`, `packets` | The files of this recording in the workspace, and the packets in them. If you remove an input, its files no longer count. |
+| `packets_cut_by_snaplen` | Packets among these that the recorder shortened, so that their end is unknown. |
+| `files_without_counts` | Files that are in `files` but not in the packet counts or the losses, because an earlier version imported them. |
+| `packets_dropped_by_recorder` | What the recorder says it lost itself. `null` if no file says anything. See [below](#what-the-recorder-lost). |
 | `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
-| `changed_after_import` | Files that are different now from what was imported. |
+| `changed_after_import` | Files in the folder that are different now from what was imported. |
 | `too_late` | Files without a place: they come before the first imported one, or their input was removed. |
+| `history` | Files that were `refused`, `changed` after the import, or `crashed` a program, also if they have left the folder since. Each has a count and the latest 20, with the time of the first and the last try. |
 
-These are different problems with different causes. Packets that a recorder dropped are lost for
-good and no setting here brings them back. Files that wait are not lost, only not searchable yet.
+These are different problems with different causes. Packets that a recorder dropped never reached
+a file. The analyzer did not lose them, and no setting here brings them back. Files that wait are
+not lost, only not searchable yet.
+
+The counts of packets and losses are kept in the workspace with each file, so they are the same after
+a restart, and in a restored backup. The `history` and the waiting times are notes of the follower. If
+its file in `investigation/recorders/` is lost or damaged, they start again, and `since`
+in the `history` says when that was. A backup does not have them. The history counts one trouble with
+the same content of a file once, however often it is tried.
 
 Times are measured by the clock of this computer. The times of the files are not used,
 because a copied file can have any.
+
+### What the recorder lost
+
+A PCAPNG file can say for each interface how many packets were lost since the recorder was
+started. There are two counts: `ifdrop` for the interface and `osdrop` for the operating system.
+`interfaces` has the last ones that the recorder gave, and `place` says in which file.
+
+- `null` means that no file gave this count. That is not the same as 0.
+- The last file in the order of the recording counts, not the one that was imported last.
+- One lost packet can be in both counts, so they are not added. `packets` is what the
+  recorder lost **at least**: the larger of the two counts for each interface, added up over
+  the interfaces and over the runs of the recorder.
+- A count that is smaller than in an earlier file means that the recorder was started
+  again. `restarts` names the file and the counts before and after. The count before it
+  stays in `packets`. If the new count has already passed the old one, nothing shows the restart, and
+  `packets` is too low.
+- If you remove an old input, the runs of the recorder that were only in its files no
+  longer count.
 
 ## What to do when it stops
 
