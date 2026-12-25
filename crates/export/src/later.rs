@@ -1,13 +1,15 @@
 //! What the packets after a part say about the requests in it. A response can come long after
 //! its request. Without this, the part with the request would call it unanswered.
-use pcap_evidence_protocols::modbus::{continuity::Event, pairing::Key};
+use pcap_evidence_protocols::modbus::{
+    continuity::{after, Event},
+    pairing::Key,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The most requests that one part names.
 const MOST: usize = 256;
-/// How many requests with the same identifiers can wait at a time. After so many newer ones
-/// nobody expects a response to the first any more.
-const SAME: usize = 8;
+/// How many requests with the same identifiers can wait at a time.
+const SAME: usize = 1 << 16;
 
 /// Requests by the sequence number of their first byte, and whether each one was answered
 /// after the part (`true`) or nobody can tell (`false`).
@@ -72,11 +74,15 @@ struct Found {
     sure: bool,
 }
 
-/// Requests with the same identifiers that wait for a response.
+/// Requests with the same identifiers. A part never calls one of them unanswered if it shows a
+/// response that can be the one to it. So it is enough to know the first such response.
 #[derive(Default)]
 struct Waiting {
+    /// The sequence number and the packet of each one that no response can belong to so far, in
+    /// the order in which they were sent.
     asked: VecDeque<(u32, u64)>,
-    responses_due: usize,
+    /// How many responses to the others have not come. The next one can be such a response.
+    due: usize,
 }
 
 /// Follows the requests of a connection across its parts. Packets are counted from 1.
@@ -86,6 +92,8 @@ pub(crate) struct Requests {
     waiting: BTreeMap<Key, Waiting>,
     /// Identifiers with a response too many. Any other one can be that of another request.
     doubted: BTreeSet<Key>,
+    /// After a loss a response can belong to a request that the capture does not have.
+    lossy: bool,
     parts: Vec<Closed>,
     /// What concerns the part that is not closed yet.
     found: Vec<Found>,
@@ -108,23 +116,27 @@ impl Requests {
                 } => {
                     let waiting = self.waiting.entry(key).or_default();
                     waiting.asked.push_back((sequence, packet));
-                    waiting.responses_due += 1;
                     if waiting.asked.len() > SAME {
-                        waiting.asked.pop_front();
-                        waiting.responses_due -= 1;
+                        waiting.due += 1;
+                        let first = waiting.asked.pop_front();
+                        self.tell(first, u64::MAX, false);
                     }
                 }
-                Event::Answered(key) => {
+                Event::Answered { key, acknowledged } => {
                     let Some(waiting) = self.waiting.get_mut(&key) else {
                         continue;
                     };
-                    let sure = waiting.asked.len() == 1 && !self.doubted.contains(&key);
-                    let asked = waiting.asked.clone();
-                    waiting.responses_due -= 1;
-                    if waiting.responses_due == 0 {
+                    // Its sender had got these. It cannot answer those that came later.
+                    let sent = |request: &(u32, u64)| after(acknowledged, request.0);
+                    let count = waiting.asked.partition_point(sent);
+                    let before: Vec<_> = waiting.asked.drain(..count).collect();
+                    let sure = count == 1 && waiting.due == 0;
+                    waiting.due = (waiting.due + count).saturating_sub(1);
+                    if waiting.asked.is_empty() && waiting.due == 0 {
                         self.waiting.remove(&key);
                     }
-                    self.tell(asked, now, sure);
+                    let sure = sure && !self.lossy && !self.doubted.contains(&key);
+                    self.tell(before, now, sure);
                 }
                 Event::Unasked(key) => {
                     self.doubted.insert(key);
@@ -136,6 +148,7 @@ impl Requests {
                     sure: false,
                 }),
                 Event::Interrupted => {
+                    self.lossy = true;
                     for waiting in std::mem::take(&mut self.waiting).into_values() {
                         self.tell(waiting.asked, u64::MAX, false);
                     }
@@ -144,7 +157,7 @@ impl Requests {
         }
     }
 
-    fn tell(&mut self, asked: VecDeque<(u32, u64)>, since: u64, sure: bool) {
+    fn tell(&mut self, asked: impl IntoIterator<Item = (u32, u64)>, since: u64, sure: bool) {
         for (sequence, packet) in asked {
             self.add(Found {
                 packet,
@@ -244,8 +257,15 @@ mod tests {
         (packet, Event::Unasked(key(id)))
     }
 
+    /// A response to a request of a packet before `packet`.
     fn answered(packet: u64, id: u16) -> (u64, Event) {
-        (packet, Event::Answered(key(id)))
+        answered_before(packet, id, packet)
+    }
+
+    /// A response whose sender had got the packets before `got`.
+    fn answered_before(packet: u64, id: u16, got: u64) -> (u64, Event) {
+        let (key, acknowledged) = (key(id), got as u32 * 100);
+        (packet, Event::Answered { key, acknowledged })
     }
 
     #[test]
@@ -295,12 +315,12 @@ mod tests {
             [Ok("900".into()), Ok("1100".into()), none(), none()]
         );
         // The last events can come after all packets.
-        let end = [Event::Answered(key(4))];
+        let end = [answered(40, 4).1];
         assert_eq!(later(40, &told, &end)[0], Ok("900,1000".into()));
         // What shows the end of the connection needs nobody to tell it.
         let told = [asked(38, 1)];
         assert_eq!(
-            later(40, &told, &[Event::Answered(key(1))]),
+            later(40, &told, &[answered(40, 1).1]),
             [none(), none(), none(), none()]
         );
     }
@@ -325,6 +345,9 @@ mod tests {
             answered(26, 2),
         ];
         assert_eq!(later(30, &told, &[])[0], Ok("300,?400".into()));
+        // After it any response can be that to a request which the capture does not have.
+        let told = [(2, Event::Interrupted), asked(3, 1), answered(20, 1)];
+        assert_eq!(later(30, &told, &[])[0], Ok("?300".into()));
         // Nor is one with the identifiers of a response too many.
         let told = [
             unasked(2, 1),
@@ -334,15 +357,63 @@ mod tests {
             answered(21, 2),
         ];
         assert_eq!(later(30, &told, &[])[0], Ok("?300,400".into()));
-        // After eight newer ones nobody waits for a response.
-        let mut told = vec![asked(3, 1)];
-        told.extend((20..28).map(|packet| asked(packet, 1)));
-        told.push(answered(29, 1));
-        assert_eq!(later(40, &told, &[])[0], Ok("none".into()));
-        told.pop();
-        told.pop();
-        told.push(answered(29, 1));
-        assert_eq!(later(40, &told, &[])[0], Ok("?300".into()));
+        // However many newer ones wait, the response can be that to the first.
+        for newer in [1, 7, 8, 9] {
+            let mut told = vec![asked(3, 1), asked(4, 1)];
+            told.extend((20..20 + newer).map(|packet| asked(packet, 1)));
+            assert_eq!(later(40, &told, &[])[0], Ok("none".into()));
+            told.push(answered(30, 1));
+            assert_eq!(later(40, &told, &[])[0], Ok("?300,?400".into()));
+            // A loss leaves that open.
+            told.pop();
+            told.push((30, Event::Interrupted));
+            assert_eq!(later(40, &told, &[])[0], Ok("?300,?400".into()));
+        }
+        // One of the first two gets no response. So the next one can be a late one to them.
+        let told = [
+            asked(3, 1),
+            asked(4, 1),
+            answered(5, 1),
+            asked(6, 1),
+            answered(20, 1),
+            answered(21, 1),
+            asked(28, 1),
+            answered(36, 1),
+        ];
+        assert_eq!(later(50, &told[..5], &[])[0], Ok("?600".into()));
+        // After as many responses as requests the next one is sure again.
+        assert_eq!(
+            later(50, &told, &[])[..3],
+            [Ok("?600".into()), Ok("none".into()), Ok("2800".into())]
+        );
+    }
+
+    #[test]
+    fn a_response_belongs_to_a_request_that_its_sender_had_got() {
+        // The first response was sent before the second request, and the last one before any.
+        let told = [
+            asked(3, 1),
+            asked(6, 1),
+            answered_before(20, 1, 5),
+            asked(7, 2),
+            answered_before(21, 2, 7),
+        ];
+        assert_eq!(later(30, &told, &[])[0], Ok("300".into()));
+        // So the requests still wait for theirs.
+        let more = [answered(22, 1), answered(23, 2)];
+        let told = [&told[..], &more].concat();
+        assert_eq!(later(30, &told, &[])[0], Ok("300,600,700".into()));
+        // Both responses can belong to the first two requests, but none to the third.
+        let told = [
+            asked(3, 1),
+            asked(4, 1),
+            asked(6, 1),
+            answered_before(20, 1, 5),
+            answered_before(21, 1, 5),
+        ];
+        assert_eq!(later(30, &told, &[])[0], Ok("?300,?400".into()));
+        let told = [&told[..], &[answered(22, 1)]].concat();
+        assert_eq!(later(30, &told, &[])[0], Ok("?300,?400,600".into()));
     }
 
     #[test]

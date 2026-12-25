@@ -289,6 +289,44 @@ fn a_part_that_begins_inside_a_request_is_not_certain() {
     }
 }
 
+/// The capture lacks a request, and the device answers nothing for a while. The requests after the
+/// lost one are only read once it is clear that it stays lost. The answer that waited with them
+/// is not one to a request that was sent after it.
+#[test]
+fn an_answer_belongs_to_no_request_that_was_sent_after_it() {
+    let mut link = Link::new();
+    (1000..1010).for_each(|n| link.poll(n, n));
+    let mut polls = BTreeMap::new();
+    let id = |n| if n == 0 || n == 50 { 7 } else { 100 + n };
+    for n in 0..90 {
+        polls.insert(link.sequence[0], (n, true));
+        let lost: &[usize] = if n == 1 { &[0] } else { &[] };
+        link.send(0, &request(id(n), n), &[], lost);
+        if n == 1 {
+            link.send(1, &answer(id(0), 0), &[], &[]);
+        }
+    }
+    (1..90).for_each(|n| link.send(1, &answer(id(n), n), &[], &[]));
+    let capture = link.source.bytes();
+    let run = Run::new(&capture);
+    let asked = polls.iter().find(|(_, (n, _))| *n == 50);
+    let name = format!("?{}", asked.unwrap().0);
+    let connection = Connection { capture, polls };
+    for size in [30, 40, 50] {
+        let mut named = 0;
+        for part in run.parts(size, 1 << 20) {
+            let later = part.later.clone();
+            named += usize::from(
+                later
+                    .iter()
+                    .any(|all| all.split(',').any(|one| one == name)),
+            );
+            unanswered(&connection, &run.bundles(Some(part)), later.as_deref());
+        }
+        assert_eq!(named, 1, "{size}");
+    }
+}
+
 /// A device sends one answer twice. Only the polls with the same identifier are in doubt, because
 /// any of them could have the answer to an earlier one.
 #[test]
@@ -308,12 +346,19 @@ fn a_second_answer_casts_doubt_on_its_identifier_only() {
     assert_eq!(parts.concat(), others);
 }
 
-/// So many connections of each kind. A longer run is worth it after a change to the rules.
-const RUNS: usize = 3;
+/// So many connections of each kind. A longer run with another seed is worth it after a change
+/// to the rules: `TRUTH_RUNS=60 TRUTH_SEED=7 cargo test -p pcap-evidence-bundle a_certain_pair`
+const RUNS: u64 = 3;
+const SEED: u64 = 0x5bd1_e995_9e37_79b9;
+
+fn setting(name: &str, usual: u64) -> u64 {
+    std::env::var(name).map_or(usual, |text| text.parse().unwrap())
+}
 
 #[test]
 fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
-    let mut random = Random(0x5bd1_e995_9e37_79b9);
+    let runs = setting("TRUTH_RUNS", RUNS);
+    let mut random = Random(setting("TRUTH_SEED", SEED));
     let calm = Habits {
         identifiers: 1,
         depth: 1,
@@ -353,6 +398,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         identifiers: 40,
         twice: 5,
         split: 100,
+        swapped: 40,
         ..calm
     };
     // Of the polls so many of a hundred have to be certain: in the whole, and in parts. An
@@ -365,6 +411,14 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         ("silent", silent, [0, 0]),
         ("idle", Habits { kept: 100, ..calm }, [100, 100]),
         ("stalled", stalled, [0, 0]),
+        (
+            "stalled",
+            Habits {
+                identifiers: 1,
+                ..stalled
+            },
+            [0, 0],
+        ),
         ("twice", twice, [90, 85]),
         ("slow", Habits { slow: 60, ..silent }, [0, 0]),
         (
@@ -398,7 +452,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     for (name, habits, least) in kinds {
         let (mut all, mut whole, mut parts) = (0, 0, 0);
         let mut silent = [0, 0];
-        for _ in 0..RUNS {
+        for _ in 0..runs {
             let connection = connection(120, habits, &mut random);
             let run = Run::new(&connection.capture);
             all += 120;

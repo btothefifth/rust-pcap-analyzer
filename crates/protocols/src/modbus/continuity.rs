@@ -53,6 +53,7 @@ impl FromStr for Start {
 
 const LOST: &str = "missing_capture_bytes";
 const CUT: &str = "packet_not_complete";
+const RESTART: &str = "another_handshake";
 /// Whether a reason is a loss, which any decoder of these packets notices and can place.
 pub fn is_loss(reason: &str) -> bool {
     matches!(reason, LOST | CUT)
@@ -81,8 +82,9 @@ pub enum Event {
         sequence: u32,
         packet: u64,
     },
-    /// One of the requests with these identifiers got its response.
-    Answered(Key),
+    /// One of the requests with these identifiers got its response. Its sender had got
+    /// everything before the sequence number `acknowledged`, so it answers one of those.
+    Answered { key: Key, acknowledged: u32 },
     /// A response with these identifiers came although none of the requests waited.
     Unasked(Key),
     /// This packet can have a request that is not among these events.
@@ -121,7 +123,7 @@ struct Side {
 }
 
 /// Whether `a` comes after `b`. Half of all sequence numbers do.
-fn after(a: u32, b: u32) -> bool {
+pub fn after(a: u32, b: u32) -> bool {
     a.wrapping_sub(b) as i32 > 0
 }
 
@@ -129,8 +131,8 @@ pub struct Continuity {
     sides: [Side; 2],
     /// The direction of the responses.
     server: usize,
-    /// How many requests of each kind have no response yet.
-    open: BTreeMap<Key, usize>,
+    /// The sequence numbers of the requests of each kind that have no response yet.
+    open: BTreeMap<Key, VecDeque<u32>>,
     /// Those that got a response too many. One request of the kind counts as open from then on.
     doubted: BTreeSet<Key>,
     early: VecDeque<Early>,
@@ -194,6 +196,12 @@ impl Continuity {
         if let Err(reason) = self.read(at, header, payload) {
             self.stop(reason);
             // The connection can go on with this packet.
+            if reason == RESTART {
+                // What waited belongs to the connection before.
+                self.sides = Default::default();
+                self.early.clear();
+                self.events.push(Event::Interrupted);
+            }
             if self.read(at, header, payload).is_err() {
                 self.stop(reason);
                 self.unread(at, self.packets);
@@ -239,10 +247,14 @@ impl Continuity {
         }
     }
 
+    /// Nobody can tell which messages the bytes of this packet belong to.
     fn unread(&mut self, at: usize, packet: u64) {
-        if at != self.server {
-            self.events.push(Event::Unread { packet });
-        }
+        self.events.push(if at == self.server {
+            // They can answer any request that waits.
+            Event::Interrupted
+        } else {
+            Event::Unread { packet }
+        });
     }
 
     fn read(&mut self, at: usize, header: &TcpHeader, bytes: &[u8]) -> Result<(), &'static str> {
@@ -258,7 +270,7 @@ impl Continuity {
         }
         let side = &mut self.sides[at];
         if syn && *side.first.get_or_insert(sequence) != sequence {
-            return Err("another_handshake");
+            return Err(RESTART);
         }
         side.next = side.next.or(side.first);
         // It asks whether the other side is still there, with anything in place of a byte that
@@ -374,17 +386,18 @@ impl Continuity {
                         .parse()
                         .map_err(|()| "not_modbus")?;
                     let to = std::mem::replace(&mut side.acknowledged, acknowledged);
-                    let asked = Event::Asked {
-                        key,
-                        sequence: first.wrapping_add(start as u32),
-                        packet: std::mem::replace(&mut side.packet, packet),
-                    };
+                    let sequence = first.wrapping_add(start as u32);
+                    let packet = std::mem::replace(&mut side.packet, packet);
                     start += length;
                     if at == self.server {
                         self.response(key, to)?;
                     } else {
-                        self.events.push(asked);
-                        self.request(key)?;
+                        self.events.push(Event::Asked {
+                            key,
+                            sequence,
+                            packet,
+                        });
+                        self.request(key, sequence)?;
                     }
                 }
                 Framing::NeedMore { .. } => break,
@@ -404,9 +417,9 @@ impl Continuity {
         Ok(())
     }
 
-    fn request(&mut self, key: Key) -> Result<(), &'static str> {
+    fn request(&mut self, key: Key, sequence: u32) -> Result<(), &'static str> {
         if self.broken.is_none() {
-            *self.open.entry(key).or_default() += 1;
+            self.open.entry(key).or_default().push_back(sequence);
             self.moved.push((key, true));
         }
         if self.open.len() + self.doubted.len() > OPEN {
@@ -425,13 +438,15 @@ impl Continuity {
             if !known {
                 break;
             }
-            let key = early.key;
+            let Early { key, acknowledged } = *early;
             self.early.pop_front();
+            let answered = Event::Answered { key, acknowledged };
             if self.broken.is_some() {
-                self.events.push(Event::Answered(key));
+                self.events.push(answered);
                 continue;
             }
-            let Some(waiting) = self.open.get_mut(&key) else {
+            let sent = |all: &&mut VecDeque<_>| after(acknowledged, all[0]);
+            let Some(waiting) = self.open.get_mut(&key).filter(sent) else {
                 // All requests before it are here. So it is one answer too many, and each other
                 // one with these identifiers could be that of an earlier request.
                 self.events.push(Event::Unasked(key));
@@ -440,9 +455,9 @@ impl Continuity {
                 }
                 continue;
             };
-            self.events.push(Event::Answered(key));
-            *waiting -= 1;
-            if *waiting == 0 {
+            self.events.push(answered);
+            waiting.pop_front();
+            if waiting.is_empty() {
                 self.open.remove(&key);
             }
             self.moved.push((key, false));
@@ -481,7 +496,7 @@ impl Continuity {
 
     /// How many requests with these identifiers have no response yet.
     pub fn open(&self, key: &Key) -> usize {
-        let open = self.open.get(key).copied().unwrap_or_default();
+        let open = self.open.get(key).map_or(0, VecDeque::len);
         open + usize::from(self.doubted.contains(key))
     }
 
@@ -626,10 +641,22 @@ mod tests {
         assert_eq!(link.state(), Ok([61, 73]));
         assert_eq!([2, 3].map(|id| link.reader.open(&key(id))), [1, 1]);
         assert_eq!(link.reader.waiting().collect::<Vec<_>>(), [key(2), key(3)]);
+        // One that was sent before all requests that wait is such an answer too.
+        link.send(0, &message(4));
+        link.send(1, &message(4));
+        link.send(0, &message(4));
+        link.next[0] -= 12;
+        link.send(1, &message(4));
+        link.next[0] += 12;
+        assert_eq!(link.reader.events(), [Event::Unasked(key(4))]);
+        assert_eq!(link.reader.open(&key(4)), 2);
+        link.send(1, &message(4));
+        assert_eq!(link.reader.open(&key(4)), 1);
+        assert_eq!(link.state(), Ok([85, 109]));
         // The end of a direction, and a reset, change nothing.
         link.packet(0, ACK | 1, 0, &[]);
         link.packet(1, ACK | 4, 0, &[]);
-        assert_eq!(link.state(), Ok([61, 73]));
+        assert_eq!(link.state(), Ok([85, 109]));
     }
 
     #[test]
@@ -668,11 +695,15 @@ mod tests {
             sequence,
             packet,
         };
+        let answered = |id, acknowledged| Event::Answered {
+            key: key(id),
+            acknowledged,
+        };
         let mut link = Link::new();
         link.send(0, &message(1));
         assert_eq!(link.reader.events(), [asked(1, 1, 3)]);
         link.send(1, &message(1));
-        assert_eq!(link.reader.events(), [Event::Answered(key(1))]);
+        assert_eq!(link.reader.events(), [answered(1, 13)]);
         // A request in two halves came with the first one.
         link.send(0, &message(2)[..5]);
         assert_eq!(link.reader.events(), []);
@@ -702,11 +733,14 @@ mod tests {
         link.send(0, &message(2));
         assert_eq!(link.reader.events(), [asked(2, 13, 5)]);
         link.send(1, &message(2));
-        assert_eq!(link.reader.events(), [Event::Answered(key(2))]);
+        assert_eq!(link.reader.events(), [answered(2, 25)]);
         // Bytes in the middle of a message are no request that anybody knows.
         link.reader.skip("packet_not_readable");
         link.send(0, &message(3)[5..]);
         assert_eq!(link.reader.events(), [Event::Unread { packet: 8 }]);
+        // They can answer any request, though.
+        link.send(1, &message(3)[5..]);
+        assert_eq!(link.reader.events(), [Event::Interrupted]);
         link.reader.finish();
         assert_eq!(link.reader.events(), []);
         // Half a message at the end could have been a request.
@@ -719,6 +753,34 @@ mod tests {
             link.reader.events(),
             [Event::Interrupted, Event::Unread { packet: 5 }]
         );
+
+        // The capture lacks a request. What came after it is read when nobody can expect it any
+        // more. That the device had not got the last one shows whose response this is.
+        let mut link = Link::new();
+        link.next[0] += 12;
+        link.send(0, &message(1));
+        link.send(1, &message(1));
+        link.send(0, &message(1));
+        link.reader.finish();
+        assert_eq!(
+            link.reader.events(),
+            [
+                Event::Interrupted,
+                asked(1, 13, 3),
+                asked(1, 25, 5),
+                answered(1, 25)
+            ]
+        );
+        // After a new handshake nothing answers the requests before it.
+        let mut link = Link::new();
+        link.next[0] += 12;
+        link.send(1, &message(1));
+        link.next = [7000, 9000];
+        link.packet(0, SYN, 0, &[]);
+        assert_eq!(link.reader.events(), [Event::Interrupted; 2]);
+        link.next[0] += 1;
+        link.send(0, &message(1));
+        assert_eq!(link.reader.events(), [asked(1, 7001, 5)]);
 
         // Without a server there is nothing to tell.
         let mut none = Link::new();
