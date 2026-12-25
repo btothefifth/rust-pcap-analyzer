@@ -135,6 +135,15 @@ impl Pairing for ModbusPairing {
         })
     }
 
+    /// A client that sends one identifier with every request does so for all functions.
+    fn identifier(&self, key: &Key) -> Key {
+        Key {
+            unit: 0,
+            function: 0,
+            ..*key
+        }
+    }
+
     fn compatible(&self, request: &PairSummary, response: &PairSummary) -> bool {
         match (&request.summary, &response.summary) {
             (Some(request), Some(response)) => request.agrees(response),

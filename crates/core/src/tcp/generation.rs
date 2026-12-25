@@ -150,7 +150,13 @@ impl Acknowledgement {
 
 /// The gaps of a flow whose losses all have a place in its streams.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Missing([Vec<MissingRange>; 2]);
+pub struct Missing([MissingFrom; 2]);
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct MissingFrom {
+    ranges: Vec<MissingRange>,
+    /// Where the captured stream and its gaps end.
+    end: i64,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MissingRange {
     start: i64,
@@ -159,13 +165,20 @@ struct MissingRange {
     before: u64,
 }
 impl Missing {
-    /// How many bytes the capture lacks of the first `offset` bytes of a direction.
+    /// How many bytes the capture lacks of the first `offset` bytes of a direction. The
+    /// other side can have acknowledged bytes after the last captured one. Those are no gap
+    /// where the caller left out later packets, but the capture lacks them here. A single
+    /// one is the FIN.
     pub fn before(&self, direction: usize, offset: i64) -> u64 {
-        let ranges = self.0.get(direction).map_or(&[][..], Vec::as_slice);
+        let Some(MissingFrom { ranges, end }) = self.0.get(direction) else {
+            return 0;
+        };
         let last = ranges.partition_point(|range| range.start < offset);
-        ranges[..last].last().map_or(0, |range| {
+        let gaps = ranges[..last].last().map_or(0, |range| {
             range.before + range.end.min(offset).abs_diff(range.start)
-        })
+        });
+        let beyond = u64::try_from(offset.saturating_sub(*end)).unwrap_or(0);
+        gaps + if beyond > 1 { beyond } else { 0 }
     }
 }
 
@@ -188,7 +201,15 @@ impl FlowResult {
                 before += gap.end.abs_diff(gap.start);
                 range
             });
-            ranges.collect()
+            let held = stream.chunks.last();
+            let held = held.map(|chunk| chunk.offset + chunk.bytes.len() as i64);
+            let end = held
+                .into_iter()
+                .chain(stream.gaps.last().map(|gap| gap.end));
+            MissingFrom {
+                end: end.max().unwrap_or(0),
+                ranges: ranges.collect(),
+            }
         };
         placed.then(|| {
             let of = |stream: &Option<StreamResult>| stream.as_ref().map(ranges);

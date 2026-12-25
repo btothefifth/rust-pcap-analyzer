@@ -218,6 +218,18 @@ macro_rules! push {
     };
 }
 
+/// The reason of each transaction, window by window.
+pub(super) fn reasons(input: &[u8], config: &StreamConfig) -> Vec<String> {
+    let registry = Registry::builtins(config).expect("built-in registry");
+    let mut sink = Collect::default();
+    analyze_reader(input, config.clone(), &registry, &mut sink).expect("an analysis");
+    let transactions = sink.events.iter();
+    transactions
+        .filter(|event| event.kind() == EventKind::Transaction)
+        .map(|event| text(&event.data, "reason").to_owned())
+        .collect()
+}
+
 pub(super) fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
     let registry = Registry::builtins(config).expect("built-in registry");
     let mut sink = Collect::default();

@@ -411,6 +411,10 @@ pub trait Pairing {
     fn place(&self, _message: &Self::Message<'_>) -> Option<Place> {
         None
     }
+    /// What a client chooses of a key: the same for all keys with one identifier.
+    fn identifier(&self, key: &Self::Key) -> Self::Key {
+        key.clone()
+    }
     /// The least and the most bytes a message can have.
     fn sizes(&self, _side: Side) -> (u64, u64) {
         (1, u64::MAX)
@@ -992,7 +996,7 @@ struct Order {
     answers: Option<Answers>,
     /// The responses may have been one answer late from the start.
     late: bool,
-    /// Several requests or responses have one key.
+    /// Several requests or responses have one identifier.
     reused: bool,
 }
 impl Order {
@@ -1032,17 +1036,20 @@ fn orders<P: Pairing, R>(
     groups: &Groups<'_, P::Key, P::Summary, R>,
     unpaired: &Unpaired<'_, P::Key, R>,
 ) -> BTreeMap<([u8; 32], usize), Order> {
-    let mut flows: BTreeMap<_, (Vec<_>, bool)> = BTreeMap::new();
+    let mut flows: BTreeMap<_, (Vec<_>, BTreeMap<_, [usize; 2]>)> = BTreeMap::new();
     for ((capture, flow, key), group) in groups {
         // Every message of a flow says whether the flow lost bytes.
         if group.iter().any(|m| m.transport_loss) {
-            let (messages, reused) = flows.entry((*capture, *flow)).or_default();
+            let (messages, used) = flows.entry((*capture, *flow)).or_default();
             messages.extend(group.iter().map(|m| m.seen(key, Some(&m.summary))));
-            let requests = group.iter().filter(|m| m.side == Side::Request).count();
-            *reused |= requests > 1 || group.len() - requests > 1;
+            let used = used.entry(pairing.identifier(key)).or_default();
+            for m in group {
+                used[m.side as usize] += 1;
+            }
         }
     }
-    let order = |((capture, flow), (mut messages, reused)): (_, (Vec<_>, _))| {
+    type Used<K> = BTreeMap<K, [usize; 2]>;
+    let order = |((capture, flow), (mut messages, used)): (_, (Vec<_>, Used<P::Key>))| {
         let others = unpaired.get(&flow).into_iter().flatten();
         messages.extend(others.map(|(key, m)| m.as_ref()?.seen(key, None)));
         let messages: Option<Vec<_>> = messages.into_iter().collect();
@@ -1051,7 +1058,7 @@ fn orders<P: Pairing, R>(
         let order = Order {
             answers,
             late,
-            reused,
+            reused: used.values().flatten().any(|n| *n > 1),
         };
         ((capture, flow), order)
     };
@@ -1193,7 +1200,12 @@ fn verdict<P: Pairing, R>(
         ([request], [response]) => Some((request, response)),
         _ => None,
     };
-    let loss = requests.iter().chain(responses).any(|m| m.transport_loss);
+    // A window can end before the loss that a message shows is known as one.
+    let lacks = |m: &&Member<'_, P::Summary, R>| m.missing.is_some_and(|missing| missing != [0; 2]);
+    let loss = requests
+        .iter()
+        .chain(responses)
+        .any(|m| m.transport_loss || lacks(m));
     if competing {
         Verdict::Ambiguous(Ambiguity::CompetingObservation)
     } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {

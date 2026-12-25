@@ -327,8 +327,50 @@ fn a_repeated_identifier_does_not_pair_messages_of_two_exchanges() {
         true,
         &[("1>2", PAIR), ("3>8", REUSE), ("5+9+10>6+11+12", REUSE)],
     );
+    // One identifier for all functions, each of which the capture holds only once.
+    check(
+        "WAR(S)(R)S",
+        true,
+        &[("1>1", UNIQUE), ("3>", NO_RESPONSE), (">6", NO_REQUEST)],
+    );
     // No identifier is used twice here.
     check("RSr(RS)s", true, &[("1>2", UNIQUE), ("3>6", UNIQUE)]);
+}
+
+#[test]
+fn a_response_at_the_end_of_a_window_can_answer_a_request_that_the_capture_lacks() {
+    // The last response acknowledges the lost request too. The window ends before that
+    // proves a loss.
+    for (identifiers, reasons) in [
+        ([0, 0, 0], ["matched_by_order", "identifier_reuse"]),
+        (
+            [1, 2, 2],
+            [
+                "matching_identifiers_not_causality",
+                "candidate_unverified_boundary",
+            ],
+        ),
+    ] {
+        let mut connection = Connection::new(true);
+        let [a, b, c] = identifiers;
+        for (response, identifier, value, captured) in [
+            (false, a, 0, true),
+            (true, a, 0, true),
+            (false, b, 1, true),
+            (false, c, 2, false),
+            (true, c, 2, true),
+        ] {
+            connection.send(response, identifier, value, captured);
+        }
+        let mut config = stream_config(&config());
+        config.window_packets = connection.frames.len();
+        for value in 3..60 {
+            connection.send(false, value, value, true);
+            connection.send(true, value, value, true);
+        }
+        let found = stream::reasons(&capture(&connection.frames), &config);
+        assert_eq!(found[..2], reasons, "{identifiers:?}");
+    }
 }
 
 #[test]
