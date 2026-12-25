@@ -24,6 +24,8 @@ _BOTH = (
     "source_function",
     "outcome",
     "exception_code",
+    "association",
+    "framing",
     "pairing_status",
     "pairing_reason",
 )

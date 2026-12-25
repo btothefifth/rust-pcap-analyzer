@@ -42,6 +42,8 @@
     "response_reference",
     "outcome",
     "exception_code",
+    "association",
+    "framing",
     "pairing_status",
     "pairing_reason",
     "pairing_reference",
@@ -119,6 +121,14 @@
       ]
     },
     "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
+    "association": {
+      "description": "How sure it is that the reply belongs to the request. It is verified only if the start of the connection and all of its packets were captured.",
+      "enum": ["verified", "candidate", "ambiguous", "none"]
+    },
+    "framing": {
+      "description": "Whether it is certain where the message begins that holds this value.",
+      "enum": ["verified", "candidate"]
+    },
     "pairing_status": {"enum": ["paired", "unpaired", "ambiguous"]},
     "pairing_reason": {"type": "string", "minLength": 1},
     "pairing_reference": {"$ref": "#/$defs/hash"},
@@ -182,6 +192,14 @@
           "address_basis": {"type": "string"}
         }
       }
+    },
+    {
+      "if": {"properties": {"association": {"enum": ["verified", "candidate"]}}},
+      "then": {"properties": {"pairing_status": {"enum": ["paired"]}}}
+    },
+    {
+      "if": {"properties": {"association": {"enum": ["verified"]}}},
+      "then": {"properties": {"framing": {"enum": ["verified"]}}}
     },
     {
       "if": {"properties": {"address_basis": {"enum": ["pairing_read_mapping"]}}},

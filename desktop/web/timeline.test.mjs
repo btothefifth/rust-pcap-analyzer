@@ -95,6 +95,30 @@ test('mapped points, exact clocks, scope bands and history keep the exported row
   assert.match(ui.find(n => n.attrs['data-selected'] === change.id).textContent, /Previous report.*20 psi/);
 });
 
+test('values that are not verified are apart from the verified ones and say why', async () => {
+  const data = structuredClone(sample);
+  const [read] = data.series.filter(s => s.operation === 'read');
+  const row = {...data.rows.find(r => r.id === read.points[0]), id: 'possible', kind: 'value_candidate',
+    association: 'candidate', reason: 'reply_not_verified'};
+  data.rows.push(row);
+  data.interpretations.push({...data.interpretations.find(m => m.row_id === read.points[0]), row_id: row.id});
+  data.series.push({...read, id: 'candidates', operation: 'candidate_read', points: [row.id], bins: []});
+  const ui = setup(data);
+  ui.control('candidates', 'compare');
+  await ui.press('Show timeline');
+  assert.equal(ui.requests[0][1].candidates, true);
+  const shown = ui.find(n => n.attrs['data-operation'] === 'candidate_read');
+  assert.match(shown.textContent, /^Possibly reported.*each value could be from another address/);
+  assert.deepEqual(walk(shown).filter(n => n.tag === 'circle').map(n => n.attrs['data-point']), ['possible']);
+  assert.match(ui.root.textContent, /Values and replies that are not verified · 1value_candidate/);
+  await ui.click(ui.find(n => n.attrs['data-point'] === 'possible'));
+  assert.match(ui.find(n => n.attrs['data-selected'] === 'possible').textContent, /Reply matchcandidate.*Reasonreply_not_verified/);
+  // A verified series never takes a value that is not.
+  data.series.at(-1).operation = 'read';
+  await ui.press('Show timeline');
+  assert.match(ui.root.textContent, /Invalid timeline point/);
+});
+
 function evidence(row, model) {
   const span = {type: 'span', sha256: 'span', frame: '5', member: 0, packet_offset: 1, length: 2};
   return {snapshot, key: row.analysis_key, inputs: {session: row.session}, bundles: [{

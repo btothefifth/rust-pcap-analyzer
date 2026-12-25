@@ -151,7 +151,7 @@
       "sent": {
         "relation": "items",
         "selector": {},
-        "where": {"and": [{"operation": "write"}, {"pairing_verified": true}]}
+        "where": {"and": [{"operation": "write"}, {"association": "verified"}]}
       },
       "transactions": [2, 3, 6, 7, 7]
     }

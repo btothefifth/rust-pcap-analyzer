@@ -18,7 +18,12 @@ KINDS = (
     "raw_value",
     "undecoded",
     "change_observed",
+    # The reply may belong to another request, so all that rests on it is only possible.
+    "value_candidate",
+    "write_reply_candidate",
+    "change_candidate",
 )
+_DERIVED = ("change_observed", "change_candidate")
 
 
 def identity():
@@ -128,6 +133,8 @@ def _wire(row):
             "kind",
             "raw_words",
             "time",
+            "association",
+            "framing",
             "pairing_status",
             "pairing_reason",
         )
@@ -144,11 +151,13 @@ def build(
     filters=None,
     bin_ns=1_000_000_000,
     limits=None,
+    candidates=False,
     omitted=(),
 ):
     """Results are (input id, Replay.read_result(job)) pairs, one for each selected session or
     part of a long one. The parts of a session come in their order. `omitted` names long
-    sessions that were left out."""
+    sessions that were left out. `candidates` also compares values whose reply is not verified."""
+    _require(type(candidates) is bool, "candidates")
     pin = digest(snapshot)
     selector = {} if selector is None else selector
     filters = {} if filters is None else filters
@@ -157,7 +166,7 @@ def build(
     spec = identity()
     if snapshot["projections"]["derived"].get("timeline", spec) != spec:
         raise Problem("projection_mismatch", "timeline", "refresh")
-    request = dict(selector=selector, filters=filters, bin_ns=bin_ns)
+    request = dict(selector=selector, filters=filters, bin_ns=bin_ns, candidates=candidates)
     maximum = DEFAULTS | limits
     left = maximum.copy()
 
@@ -211,7 +220,7 @@ def build(
                 _limit("document_bytes", MAX_DOC)
             if _match(row, selector, window, {}):
                 observed.append(row)
-                if row["kind"] == "value_reported":
+                if row["kind"] in ("value_reported", "value_candidate"):
                     read_requests[row["id"]] = requested_at
                 if model is not None:
                     models[row["id"]] = model
@@ -230,7 +239,7 @@ def build(
     observed.sort(key=_sort)
     history = []
     changes = []
-    for item in timeline_series.derive(observed, models, bands, read_requests):
+    for item in timeline_series.derive(observed, models, bands, read_requests, candidates):
         remaining -= len(canonical(item))
         if remaining < 0:
             _limit("document_bytes", MAX_DOC)
@@ -264,7 +273,7 @@ def build(
         rows=rows,
         history=history,
         bands=bands,
-        wire=[_wire(r) for r in rows if r["kind"] != "change_observed"],
+        wire=[_wire(r) for r in rows if r["kind"] not in _DERIVED],
         interpretations=[models[r["id"]] for r in rows if r["id"] in models],
         series=timeline_series.series(rows, models, bin_ns, budget),
         unknown_time=[r["id"] for r in rows if r["time"]["unix_ns"] is None],

@@ -107,35 +107,67 @@ def gaps(told):
         yield from stream.lost()
 
 
+def outside(spans, told):
+    """What of `spans` lies in none of `told`."""
+    told, left = sorted(told), []
+    for start, end in spans:
+        for a, b in told:
+            if a >= end:
+                break
+            if a > start:
+                left.append((start, a))
+            start = max(start, b)
+        if start < end:
+            left.append((start, end))
+    return left
+
+
+class _Undecoded:
+    """The bytes of one flow that could not be decoded, over the parts that show it."""
+
+    def __init__(self):
+        self.positions = Positions()
+        self.bases, self.told, self.here = {}, {}, {}
+
+    def enter(self, flow):
+        for place, spans in self.here.items():
+            self.told.setdefault(place, []).extend(spans)
+        self.here = {}
+        self.bases = {
+            direction: self.positions.of(direction, int(stream["base_sequence"]))
+            for direction, stream in enumerate(flow["streams"])
+            if stream
+        }
+
+
 class Regions:
     """The bytes of a connection that its parts could not decode."""
 
     def __init__(self):
-        self.positions = Positions()
-        self.told, self.here = {}, {}
-        self.bases = {}
+        self.flows, self.through = {}, 0
 
     def enter(self, result):
         """Go on with the next part."""
-        for place, spans in self.here.items():
-            self.told.setdefault(place, []).extend(spans)
-        self.here, self.bases = {}, {}
-        for flow in result["replay"]["analysis"]["flows"]:
-            if not resumes(result["export"], flow):
-                self.positions, self.told = Positions(), {}
-            for direction, stream in enumerate(flow["streams"]):
-                if stream:
-                    at = self.positions.of(direction, int(stream["base_sequence"]))
-                    self.bases[flow["id"], direction] = at
+        part = result["inputs"].get("part", dict(first="1", last="0"))
+        flows = result["replay"]["analysis"]["flows"]
+        going_on = [flow["id"] for flow in flows if resumes(result["export"], flow)]
+        # They are the last ones of the part before, if that part was read.
+        before, skipped = {}, len(self.flows) - len(going_on)
+        if int(part["first"]) <= self.through + 1 and skipped >= 0:
+            before = dict(zip(going_on, [*self.flows.values()][skipped:], strict=True))
+        self.through = int(part["last"])
+        self.flows = {flow["id"]: before.get(flow["id"]) or _Undecoded() for flow in flows}
+        for flow in flows:
+            self.flows[flow["id"]].enter(flow)
 
     def new(self, bundle, region):
-        """Whether no part before this one showed any of these bytes."""
-        direction, reason = region["direction"], region["reason"]
+        """Whether a part before this one did not show some of these bytes."""
+        flow = self.flows[str(bundle["flow"])]
+        place = region["direction"], region["reason"]
         spans = []
         for index in region["ranges"]:
             seen = bundle["observations"][index]
-            start = self.bases[str(bundle["flow"]), direction] + int(seen["offset"])
+            start = flow.bases[region["direction"]] + int(seen["offset"])
             spans.append((start, start + int(seen["length"])))
-        self.here.setdefault((direction, reason), []).extend(spans)
-        told = self.told.get((direction, reason), ())
-        return not any(a < end and start < b for a, b in told for start, end in spans)
+        flow.here.setdefault(place, []).extend(spans)
+        return bool(outside(spans, flow.told.get(place, ())))
