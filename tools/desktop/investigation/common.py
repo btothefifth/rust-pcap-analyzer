@@ -91,6 +91,13 @@ def checked(value):
     return value
 
 
+def named(path):
+    """A relative path as a record of the workspace states it. It cannot leave its directory."""
+    if path.startswith("/") or "\\" in path or ":" in path or ".." in path.split("/"):
+        raise Problem("path_outside_root", "path", "restore_dependency")
+    return path
+
+
 def confined(root, name):
     try:
         return safe_file(root, name, must_exist=False)
@@ -127,7 +134,8 @@ def read(path, limit=None):
 
 
 def read_sealed(path):
-    """Read a document whose bytes a manifest pins. `seal` checked its structure."""
+    """Read a document whose bytes a manifest pins. It was `sealed` from what a program of
+    this workspace wrote, so only its size is limited."""
     return json.loads(path.read_bytes())
 
 
@@ -140,14 +148,17 @@ def sync(directory):
             os.close(fd)
 
 
-def seal(path, doc):
+def seal(path, doc, *, native=False):
+    """Publish a document. `native` says that `read_sealed` reads it and not `read`, which
+    refuses a structure that is too large. Checking that takes longer than all the rest."""
     raw = canonical(doc)
     limit = document_limit(path.name)
     if len(raw) > limit:
         raise Problem("document_bytes", path.name, "reduce_input", limit=limit)
     # Never publish a document a later invocation cannot read.
     try:
-        comparison._tree(doc, **_budget(limit))
+        if not native:
+            comparison._tree(doc, **_budget(limit))
     except ValueError:
         # Tuples and number keys become lists and strings.
         try:

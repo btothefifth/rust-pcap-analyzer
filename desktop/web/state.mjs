@@ -15,6 +15,7 @@ export const S = {
   captureRoot: '',
   bundleAvailable: false,
   registerMap: null, // capture point and file digest, supplied only by the launcher
+  recorders: false, // whether the server follows a recorder
   applyMap: false, // opt in separately for each selected run
   transactionMode: null, // 'fields' or 'events' after an explicit choice for this run
   transactionIndex: 0,

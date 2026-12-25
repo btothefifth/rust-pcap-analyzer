@@ -15,8 +15,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.desktop import storage
-from tools.desktop.investigation import integrity, recovery
-from tools.desktop.investigation.common import MIB, Native, Problem, digest, seal
+from tools.desktop.investigation import integrity, recovery, repository
+from tools.desktop.investigation.common import MIB, Native, Problem, seal
 from tools.desktop.server import Manager
 from tools.desktop.storage import OWNER, WorkspaceBusy, census, ownership, take
 from tools.tests import ROOT
@@ -199,7 +199,7 @@ class KilledOwner(unittest.TestCase):
         (self.repo.path / "tmpab12cd_9").mkdir()
         state = self.repo.load()
         descriptor = self.repo.path / "datasets" / min(state["inputs"].values()) / "descriptor.json"
-        manifest = self.repo.path / "manifests" / digest(state)
+        manifest = self.repo.path / "manifests" / repository.state_name(state)
         for path in (self.repo.pointer, manifest, descriptor):
             good = path.read_bytes()
             for bad in (b"", b"{", b"{}", b"[]", b"\0" * 9, good[: len(good) // 2]):

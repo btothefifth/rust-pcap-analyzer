@@ -22,7 +22,7 @@ from .repository import file_hash, versions
 MANIFEST = "analysis-manifest.json"
 NAMED = 50
 # Kept or rebuilt for convenience. Nothing cites them.
-UNCITED = {"session-views", "replay-work", "quarantine"}
+UNCITED = {"session-views", "replay-work", "quarantine", "recorders"}
 
 
 def datasets(repo, state):

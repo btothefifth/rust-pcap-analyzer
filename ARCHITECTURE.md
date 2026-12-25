@@ -46,7 +46,9 @@ The CLI and loopback server both call `tools/desktop/workspace.py`. The
 input versions and snapshots. The modules in `tools/desktop/investigation`
 coordinate native commands. All versions of a rotation share
 [one growing store](docs/adr/0006-rotation-store.md) and read it as it was at their
-own cursor. Ingest adds to the ledger and the search projection,
+own cursor. `investigation/follow.py` [keeps up with a recorder](docs/product/RECORDER.md)
+in bounded steps, and what is published is its only cursor. `investigation/decoding.py`
+decodes for it in advance. Ingest adds to the ledger and the search projection,
 views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.

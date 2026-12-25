@@ -160,7 +160,7 @@ class Replay:
             )
             checkpoint("export")
             result = drilldown.replay(native, out, key)
-            seal(stage / "replay.json", result)
+            seal(stage / "replay.json", result, native=True)
             indexes = case_writer.export_indexes(data, export)
             bundles = case_writer.build(
                 native,
@@ -171,7 +171,7 @@ class Replay:
                 options["payload_bytes_omitted"],
                 point if isinstance(point, str) else "local",
             )
-            seal(stage / "bundles.json", bundles)
+            seal(stage / "bundles.json", bundles, native=True)
             checkpoint("output")
             return dict(
                 boundaries=result["applied_boundaries"],

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.capture-survey.v1",
+  "title": "Capture survey, v1",
+  "$comment": "What pcap-index survey reads from one capture. The isb counters come from the last statistics block of an interface and count from the start of the recorder's run. They are null where the file reports none.",
+  "type": "object",
+  "required": [
+    "schema", "format", "bytes", "sha256", "packets", "packets_cut_by_snaplen",
+    "packets_without_timestamp", "first_timestamp_ns", "last_timestamp_ns", "interfaces"
+  ],
+  "properties": {
+    "schema": {"const": "pcap-evidence.capture-survey.v1"},
+    "format": {"enum": ["pcap", "pcapng", null]},
+    "bytes": {"$ref": "#/$defs/count"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "packets": {"$ref": "#/$defs/count"},
+    "packets_cut_by_snaplen": {"$ref": "#/$defs/count"},
+    "packets_without_timestamp": {"$ref": "#/$defs/count"},
+    "first_timestamp_ns": {"$ref": "#/$defs/time"},
+    "last_timestamp_ns": {"$ref": "#/$defs/time"},
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "section", "interface", "link_type", "name", "packets",
+          "isb_ifrecv", "isb_ifdrop", "isb_osdrop"
+        ],
+        "properties": {
+          "section": {"$ref": "#/$defs/u32"},
+          "interface": {"$ref": "#/$defs/u32"},
+          "link_type": {"type": "integer", "minimum": 0, "maximum": 65535},
+          "name": {"type": ["string", "null"]},
+          "packets": {"$ref": "#/$defs/count"},
+          "isb_ifrecv": {"$ref": "#/$defs/reported"},
+          "isb_ifdrop": {"$ref": "#/$defs/reported"},
+          "isb_osdrop": {"$ref": "#/$defs/reported"}
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "u32": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+    "count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "reported": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/count"}]},
+    "time": {"anyOf": [{"type": "null"}, {"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}]}
+  }
+}

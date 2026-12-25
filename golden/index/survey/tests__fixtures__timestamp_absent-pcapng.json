@@ -1,0 +1,5 @@
+{
+ "exit": 0,
+ "stderr": "",
+ "stdout": "{\"schema\":\"pcap-evidence.capture-survey.v1\",\"format\":\"pcapng\",\"bytes\":\"140\",\"sha256\":\"c241d6ab6216b1894cc156270b07815edb8660d46b78b1e4520ede4131fe062e\",\"packets\":\"1\",\"packets_cut_by_snaplen\":\"0\",\"packets_without_timestamp\":\"1\",\"first_timestamp_ns\":null,\"last_timestamp_ns\":null,\"interfaces\":[{\"section\":0,\"interface\":0,\"link_type\":1,\"name\":null,\"packets\":\"1\",\"isb_ifrecv\":null,\"isb_ifdrop\":null,\"isb_osdrop\":null}]}\n"
+}

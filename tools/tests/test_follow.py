@@ -1,0 +1,1700 @@
+"""Follow a recorder: what counts as a finished file, what is missing, refused or late, and
+how somebody else can use the workspace meanwhile."""
+
+import errno
+import hashlib
+import io
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from contextlib import closing, redirect_stderr
+from unittest.mock import patch
+
+from tools.desktop import backup
+from tools.desktop.follow import Loop, Teller
+from tools.desktop.investigation import (
+    decoding,
+    drilldown,
+    follow,
+    integrity,
+    parts,
+    recorder,
+    repository,
+    rotation,
+    semantic_search,
+    transaction_store,
+)
+from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.workspace import Workspace
+from tools.tests import ROOT
+from tools.tests.captures import Plant, Site, register_map
+from tools.tests.native import binary
+from tools.tests.test_rotation_store import declaration, recorded
+
+
+def described(**changed):
+    return (
+        dict(
+            schema=recorder.SCHEMA,
+            capture_point="tap",
+            recording="run-1",
+            files="trace_{n}.pcap",
+            sealed="renamed",
+        )
+        | changed
+    )
+
+
+class Following(unittest.TestCase):
+    count = 6
+
+    def setUp(self):
+        self.raw = recorded(self.count)
+        self.site = Site(self, {})
+        self.repo = self.site.workspace.repo
+        self.folder = self.site.sources / "line4"
+        self.folder.mkdir()
+        self.describe()
+
+    def describe(self, **changed):
+        (self.folder / "recorder.json").write_bytes(canonical(described(**changed)))
+
+    def write(self, *numbers, pattern="trace_{:05}.pcap", raw=None):
+        for n in numbers:
+            path = self.folder / (pattern.format(n) + ".part")
+            path.write_bytes(self.raw[n - 1] if raw is None else raw)
+            path.rename(self.folder / pattern.format(n))
+
+    def step(self, path="line4/recorder.json"):
+        return self.site.workspace.follow(dict(path=path))
+
+    def drain(self, limit=20):
+        done = []
+        for _ in range(limit):
+            report = self.step()
+            done += report["done"]
+            if not report["more"]:
+                return report, done
+        self.fail(report)
+
+    def status(self):
+        return self.site.call("follow-status", dict(path="line4/recorder.json"))
+
+    def sessions(self, pin):
+        return self.site.call("search-sessions", dict(snapshot=pin))
+
+    def through(self, report):
+        return tuple(report[k + "_through"] for k in ("sealed", "indexed", "searchable"))
+
+
+class Files(Following):
+    def test_each_finished_file_becomes_searchable_once(self):
+        report = self.step()
+        self.assertEqual((report["condition"], report["more"]), ("current", False))
+        self.assertIsNone(report["snapshot"])
+        self.write(1)
+        report = self.step()
+        self.assertEqual(self.through(report), (1, 1, 1))
+        self.assertEqual(report["done"], [dict(imported="trace_00001.pcap", packets="46")])
+        self.assertEqual(report["condition"], "current")
+        first = report["snapshot"]
+        packets = {row["session"]: int(row["frame_count"]) for row in self.rows(first)}
+
+        self.write(2, 3)
+        self.assertEqual(self.status()["pending"]["files"], 2)
+        report = self.step()
+        self.assertEqual(self.through(report), (3, 3, 3))
+        self.assertEqual((report["files"], report["packets"]), (3, 126))
+        self.assertEqual(report["seconds_to_searchable"]["files"], 3)
+        # The connections go on, and the earlier snapshot still shows what it showed.
+        grown = {row["session"]: int(row["frame_count"]) for row in self.rows(report["snapshot"])}
+        self.assertEqual(grown.keys(), packets.keys())
+        self.assertTrue(all(grown[key] > packets[key] for key in packets))
+        self.assertEqual(
+            {row["session"]: int(row["frame_count"]) for row in self.rows(first)}, packets
+        )
+        # Nothing to do leaves everything as it is.
+        revision = self.site.call("status", {})["revision"]
+        again = self.step()
+        self.assertEqual((again["done"], again["snapshot"]), ([], report["snapshot"]))
+        self.assertEqual(self.site.call("status", {})["revision"], revision)
+
+    def rows(self, pin):
+        return self.sessions(pin)["rows"]
+
+    def test_the_result_is_that_of_an_ordinary_import(self):
+        self.write(1, 2, 3, 4)
+        report, _ = self.drain()
+        (key,) = report["inputs"]
+        data = self.repo.dataset(self.repo.load()["inputs"][key])
+        other = Site(self, {})
+        for n in range(1, 5):
+            (other.sources / f"{n}.pcap").write_bytes(self.raw[n - 1])
+        (other.sources / "chain.json").write_bytes(canonical(data["declared"]))
+        other.call("import", dict(path="chain.json"))
+        pin = other.call("refresh", {})["snapshot"]
+        self.assertEqual(pin, report["snapshot"])
+        self.assertEqual(
+            canonical(other.call("search-sessions", dict(snapshot=pin))),
+            canonical(self.sessions(pin)),
+        )
+
+    def test_the_recorder_may_remove_what_was_imported(self):
+        self.write(1, 2)
+        self.step()
+        for path in self.folder.glob("*.pcap"):
+            path.unlink()
+        self.write(3)
+        report = self.step()
+        self.assertEqual(self.through(report), (3, 3, 3))
+        self.assertEqual(report["missing"]["count"], 0)
+        self.assertTrue(self.site.call("verify-workspace", {})["intact"])
+
+    def test_an_unfinished_file_is_left_alone(self):
+        for sealed, finished in (("next_file", 2), ("sha256", 1)):
+            with self.subTest(sealed):
+                self.describe(sealed=sealed, recording=sealed)
+                self.write(1, 2, 3)
+                text = hashlib.sha256(self.raw[0]).hexdigest() + "  trace_00001.pcap\n"
+                (self.folder / "trace_00001.pcap.sha256").write_text(text)
+                report = self.step()
+                self.assertEqual(self.through(report), (finished,) * 3)
+                self.assertEqual(report["being_written"], "trace_00003.pcap")
+
+    def test_a_wrong_checksum_refuses_the_file_until_it_comes_again(self):
+        self.describe(sealed="sha256")
+        self.write(1)
+        path = self.folder / "trace_00001.pcap.sha256"
+        for text, reason in (("0" * 64, "source_mismatch"), ("none", "invalid_checksum")):
+            path.write_text(text)
+            report = self.step()
+            (row,) = report["refused"]["first"]
+            self.assertEqual((row["error"], row["file"]), (reason, "trace_00001.pcap"))
+            self.assertEqual(report["condition"], "waiting")
+            self.assertEqual(report["stopped_by"]["reason"], "refused_file")
+        path.write_text(hashlib.sha256(self.raw[0]).hexdigest())
+        report = self.step()
+        self.assertEqual(self.through(report), (1, 1, 1))
+        self.assertEqual(report["refused"]["count"], 0)
+        (key,) = report["inputs"]
+        data = self.repo.dataset(self.repo.load()["inputs"][key])
+        self.assertEqual(
+            data["declared"]["members"][0]["expected_sha256"],
+            hashlib.sha256(self.raw[0]).hexdigest(),
+        )
+
+    def test_names_that_only_have_an_order(self):
+        self.describe(files="trace-*.pcap", missing_after=1)
+        self.write(1, 2, 4, pattern="trace-2026120{}T000000.pcap")
+        report = self.step()
+        self.assertEqual(report["searchable_through"], "trace-20261204T000000.pcap")
+        self.assertEqual((report["missing"]["count"], report["files"]), (0, 3))
+        # Nobody can tell that this one was missing, and its place is taken.
+        self.write(3, pattern="trace-2026120{}T000000.pcap")
+        report = self.step()
+        self.assertEqual(report["too_late"]["first"], ["trace-20261203T000000.pcap"])
+        self.assertEqual((report["files"], report["condition"]), (3, "current"))
+
+    def test_other_files_and_links_are_not_captures(self):
+        self.write(2)
+        outside = self.site.root / "outside.pcap"
+        outside.write_bytes(self.raw[0])
+        (self.folder / "trace_00001.pcap").symlink_to(outside)
+        (self.folder / "trace_00009.pcap").mkdir()
+        (self.folder / "notes.txt").write_text("nothing")
+        report = self.step()
+        self.assertEqual((self.through(report), report["files"]), ((2, 2, 2), 1))
+
+
+class Gaps(Following):
+    def test_a_missing_file_stops_the_rest_until_it_comes(self):
+        self.write(1, 3, 4)
+        report = self.step()
+        self.assertEqual(self.through(report), (4, 1, 1))
+        self.assertEqual(report["condition"], "waiting")
+        self.assertEqual(
+            report["stopped_by"],
+            dict(reason="missing_file", place=2, later_files=2, goes_on_after=None),
+        )
+        self.assertEqual(report["pending"]["files"], 2)
+        self.assertFalse(self.step()["done"])
+        self.write(2)
+        report = self.step()
+        self.assertEqual((self.through(report), report["condition"]), ((4, 4, 4), "current"))
+        self.assertEqual(report["missing"]["count"], 0)
+
+    def test_a_file_that_was_given_up_can_still_come(self):
+        self.describe(missing_after=2)
+        self.write(1, 3)
+        self.assertEqual(self.step()["condition"], "waiting")
+        self.write(4)
+        report = self.step()
+        self.assertEqual((self.through(report), report["files"]), ((4, 4, 4), 3))
+        self.assertEqual(report["missing"], dict(count=1, first=[2]))
+        self.assertIn(dict(given_up=2), report["done"])
+        cut = self.sessions(report["snapshot"])
+        self.assertEqual([gap["member"] for gap in cut["coverage"]["gaps"]], [2])
+
+        self.write(2)
+        report, _ = self.drain()
+        self.assertEqual((report["missing"]["count"], report["files"]), (0, 4))
+        whole = Site(self, {})
+        (whole.sources / "line4").mkdir()
+        for path in self.folder.iterdir():
+            (whole.sources / "line4" / path.name).write_bytes(path.read_bytes())
+        other = whole.workspace.follow(dict(path="line4/recorder.json"))
+        rows = [
+            {row["session"]: row["frame_count"] for row in site.call(
+                "search-sessions", dict(snapshot=pin))["rows"]}
+            for site, pin in ((self.site, report["snapshot"]), (whole, other["snapshot"]))
+        ]  # fmt: skip
+        self.assertEqual(*rows)
+
+    def test_a_late_file_outside_the_horizon_is_refused_once(self):
+        self.describe(missing_after=1)
+        self.write(1, 3)
+        self.step()
+        with patch.object(
+            follow.repository,
+            "add",
+            side_effect=Problem(
+                "late_member_outside_horizon", "member", "import_standalone", member=2
+            ),
+        ) as add:
+            self.write(2)
+            report = self.step()
+            self.assertEqual(report["refused"]["first"][0]["action"], "import_standalone")
+            self.assertEqual((report["condition"], report["more"]), ("current", False))
+            self.step()
+            add.assert_called_once()
+        self.write(4)
+        self.assertEqual(self.through(self.step()), (4, 4, 4))
+
+    def test_a_damaged_file_does_not_hold_up_the_rest_for_ever(self):
+        self.describe(missing_after=2)
+        self.write(1, 3)
+        self.write(2, raw=self.raw[1][:-7])
+        report, _ = self.drain()
+        self.assertEqual(report["stopped_by"]["reason"], "refused_file")
+        (row,) = report["refused"]["first"]
+        self.assertEqual((row["error"], row["file"]), ("truncated", "trace_00002.pcap"))
+        with patch.object(follow.Follower, "_survey", side_effect=AssertionError) as survey:
+            self.assertEqual(self.step()["condition"], "waiting")
+            survey.assert_not_called()
+        self.write(4)
+        report, _ = self.drain()
+        self.assertEqual((self.through(report), report["files"]), ((4, 4, 4), 3))
+        self.assertEqual(report["missing"]["first"], [2])
+        # The recorder sends it again, whole.
+        self.write(2)
+        report, _ = self.drain()
+        self.assertEqual((report["files"], report["refused"]["count"]), (4, 0))
+
+    def test_a_refused_file_can_come_again_under_another_name(self):
+        self.describe(files="trace_{n}_*.pcap", missing_after=1)
+        self.write(1, 3, pattern="trace_{}_a.pcap")
+        self.write(2, raw=self.raw[1][:-7], pattern="trace_{}_a.pcap")
+        report, _ = self.drain()
+        self.assertEqual((report["files"], report["missing"]["first"]), (2, [2]))
+        (self.folder / "trace_2_a.pcap").unlink()
+        self.write(2, pattern="trace_{}_repaired.pcap")
+        self.assertEqual(self.drain()[0]["files"], 3)
+        self.write(4, pattern="trace_{}_a.pcap")
+        report, _ = self.drain()
+        self.assertEqual((self.through(report), report["condition"]), ((4, 4, 4), "current"))
+
+    def test_two_files_with_one_number_are_not_put_in_an_order(self):
+        self.describe(files="trace_{n}_*.pcap", missing_after=1)
+        self.write(1, 2, 3, pattern="trace_{}_a.pcap")
+        self.write(2, pattern="trace_{}_b.pcap")
+        report = self.step()
+        self.assertEqual(self.through(report), (3, 1, 1))
+        self.assertEqual(
+            report["stopped_by"],
+            dict(
+                reason="two_files_one_number",
+                place=2,
+                files=["trace_2_a.pcap", "trace_2_b.pcap"],
+            ),
+        )
+
+    def claimed(self, place, *names):
+        report = self.step()
+        self.assertEqual(report["condition"], "waiting")
+        found = dict(reason="two_files_one_number", place=place, files=list(names))
+        self.assertEqual(report["stopped_by"], found)
+        return report
+
+    def test_a_recorder_that_was_started_again_is_noticed(self):
+        """Its numbers begin again, so the files after those in the workspace could be of either
+        run."""
+        first, again = "trace_{}_a.pcap", "trace_{}_b.pcap"
+        self.describe(files="trace_{n}_*.pcap", missing_after=1)
+        self.write(1, 3, pattern=first)
+        self.assertEqual(self.through(self.step()), (3, 3, 3))
+        for n in range(1, 5):
+            self.write(n, pattern=again)
+            report = self.claimed(1, "trace_1_a.pcap", "trace_1_b.pcap")
+            # Not even the gap takes a file of the other run.
+            self.assertEqual((report["indexed_through"], report["missing"]["first"]), (3, [2]))
+        # The recorder can also have removed its earlier files.
+        (self.folder / "trace_1_a.pcap").unlink()
+        self.claimed(1, "trace_1_a.pcap", "trace_1_b.pcap")
+        for n in range(1, 5):
+            (self.folder / again.format(n)).unlink()
+        self.write(4, pattern=first)
+        self.assertEqual(self.through(self.step()), (4, 4, 4))
+
+    def test_two_runs_in_the_folder_from_the_beginning(self):
+        self.describe(files="trace_{n}_*.pcap", missing_after=1)
+        self.write(1, 2, 3, 4, pattern="trace_{}_a.pcap")
+        self.write(1, 2, pattern="trace_{}_b.pcap")
+        report = self.claimed(1, "trace_1_a.pcap", "trace_1_b.pcap")
+        self.assertEqual(report["files"], 0)
+        # Whoever says where to begin knows about those before.
+        self.describe(files="trace_{n}_*.pcap", first=3)
+        self.assertEqual(self.through(self.step()), (4, 4, 4))
+
+    def test_a_long_run_of_missing_files(self):
+        """More are missing than one step or one input takes."""
+        first = "trace_{:05}.pcap"
+        cases = (
+            (dict(files_per_input=1), [1], 3, [2]),
+            (dict(files_per_input=2), [1, 2], 6, [3, 4, 5]),
+            (dict(first=1), [], 258, range(1, 258)),
+            (dict(first=1, files_per_input=100), [], 258, range(1, 258)),
+        )
+        for case, (options, before, last, missing) in enumerate(cases):
+            with self.subTest(options=options, last=last):
+                self.describe(recording=f"run-{case}", missing_after=1, **options)
+                for path in self.folder.glob("*.pcap"):
+                    path.unlink()
+                self.write(*before)
+                self.drain()
+                self.write(last, pattern=first, raw=self.raw[len(before)])
+                report, _ = self.drain()
+                self.assertEqual((report["condition"], report["stopped_by"]), ("current", None))
+                self.assertEqual(report["searchable_through"], last)
+                self.assertEqual(report["missing"]["count"], len(missing))
+                self.assertEqual(report["missing"]["first"], list(missing)[: follow.SHOWN])
+                self.assertGreater(len(self.sessions(report["snapshot"])["rows"]), 0)
+                self.assertTrue(self.site.call("verify-workspace", {})["intact"])
+
+    def test_a_jump_in_the_numbers_is_not_a_thousand_lost_files(self):
+        self.describe(missing_after=1)
+        self.write(1)
+        self.write(5000, raw=self.raw[1])
+        report = self.step()
+        self.assertEqual(report["stopped_by"], dict(reason="numbers_jump", place=2, next=5000))
+        self.assertEqual((report["condition"], report["indexed_through"]), ("waiting", 1))
+
+    def test_the_first_number(self):
+        self.write(3, 4)
+        self.describe(first=2)
+        report = self.step()
+        self.assertEqual((report["stopped_by"]["place"], report["files"]), (2, 0))
+        self.describe()
+        report = self.step()
+        self.assertEqual((self.through(report), report["condition"]), ((4, 4, 4), "current"))
+        self.write(2)
+        self.assertEqual(self.step()["too_late"]["first"], ["trace_00002.pcap"])
+
+
+class Inputs(Following):
+    def test_a_recording_continues_in_the_next_input(self):
+        self.describe(files_per_input=2, missing_after=1)
+        self.write(1, 2, 4, 5)
+        report, done = self.drain()
+        self.assertEqual((self.through(report), report["condition"]), ((5, 5, 5), "current"))
+        self.assertEqual(len(report["inputs"]), 3)
+        # The missing file starts the second input, so that it is on record.
+        self.assertEqual(report["missing"]["first"], [3])
+        self.assertIn(dict(given_up=3), done)
+        self.write(6)
+        report, _ = self.drain()
+        self.assertEqual((len(report["inputs"]), report["files"]), (3, 5))
+        self.write(3)
+        report, _ = self.drain()
+        self.assertEqual((report["missing"]["count"], report["files"]), (0, 6))
+
+    def test_too_many_connections_for_one_input(self):
+        add = repository.add
+        limit = 3
+
+        def crowded(repo, manifest, found, *rest):
+            if len(found.objects) > limit:
+                raise Problem("import_sessions", "source", "reduce_input", limit=1)
+            return add(repo, manifest, found, *rest)
+
+        with patch.object(follow.repository, "add", side_effect=crowded):
+            self.write(1, 2)
+            self.step()
+            self.write(3, 4, 5, 6)
+            report, _ = self.drain()
+            self.assertEqual((self.through(report), report["files"]), ((6, 6, 6), 6))
+            self.assertEqual(report["refused"]["count"], 0)
+            self.assertGreater(len(report["inputs"]), 1)
+            limit = 0
+            self.describe(recording="run-2")
+            report, _ = self.drain()
+            self.assertEqual(report["refused"]["first"][0]["error"], "import_sessions")
+            self.assertEqual(report["condition"], "waiting")
+
+    def test_a_late_file_with_too_many_connections_does_not_hold_up_the_rest(self):
+        add = repository.add
+
+        def crowded(repo, manifest, found, *rest):
+            if min(found.files) == 2:
+                raise Problem("import_sessions", "source", "reduce_input", limit=1)
+            return add(repo, manifest, found, *rest)
+
+        self.describe(missing_after=1)
+        self.write(1, 3)
+        self.assertEqual(self.drain()[0]["missing"]["first"], [2])
+        with patch.object(follow.repository, "add", side_effect=crowded):
+            self.write(2, 4)
+            report, _ = self.drain()
+        self.assertEqual(self.through(report), (4, 4, 4))
+        (row,) = report["refused"]["first"]
+        self.assertEqual((row["file"], row["error"]), ("trace_00002.pcap", "import_sessions"))
+
+    def test_a_new_interface_needs_a_new_input(self):
+        raw = bytearray(self.raw[1])
+        raw[20:24] = (101).to_bytes(4, "little")  # Raw IP. The packets make no sense then.
+        self.describe(missing_after=1)
+        self.write(1)
+        self.write(2, raw=bytes(raw))
+        self.write(3)
+        report, _ = self.drain()
+        self.assertEqual(report["searchable_through"], 3)
+        self.assertEqual(len(report["inputs"]), 3 if report["files"] == 3 else 1)
+
+    def test_two_recordings_may_use_the_same_names(self):
+        self.write(1, 2)
+        first, _ = self.drain()
+        self.describe(recording="run-2")
+        self.write(1, raw=self.raw[4])
+        self.write(2, raw=self.raw[5])
+        second, _ = self.drain()
+        self.assertEqual(self.through(second), (2, 2, 2))
+        self.assertNotEqual(first["inputs"], second["inputs"])
+        self.assertEqual(len(self.repo.load()["inputs"]), 2)
+
+    def test_a_changed_description_of_one_recording_is_refused(self):
+        self.write(1)
+        self.step()
+        for changed in (dict(files="other_{n}.pcap"), dict(capture_point="another tap")):
+            with self.subTest(changed):
+                self.describe(**changed)
+                with self.assertRaises(Problem) as caught:
+                    self.step()
+                self.assertEqual(caught.exception.code, "recorder_changed")
+
+    def test_a_changed_pattern_does_not_import_the_files_again(self):
+        names = ["trace_1_7.pcap", "trace_2_8.pcap", "trace_3_9.pcap"]
+        for name, raw in zip(names, self.raw, strict=False):
+            (self.folder / name).write_bytes(raw)
+        self.describe(files="trace_{n}_*.pcap")
+        self.assertEqual(self.step()["files"], 3)
+        for pattern in ("trace_*_{n}.pcap", "trace_*.pcap", "trace_{n}_7.pcap", "trace_{n}_?.pcap"):
+            with self.subTest(pattern=pattern):
+                self.describe(files=pattern)
+                with self.assertRaises(Problem) as caught:
+                    self.step()
+                self.assertEqual(caught.exception.code, "recorder_changed")
+        self.assertEqual(len(self.repo.load()["inputs"]), 1)
+
+    def test_an_import_by_hand_may_use_the_same_words(self):
+        folder = self.site.sources / "hand"
+        folder.mkdir()
+        (folder / "1.pcap").write_bytes(self.raw[5])
+        chain = declaration(1)
+        chain["header"]["capture_point"] = "tap"
+        chain["members"][0]["object"]["version"] = "run-1"
+        (folder / "chain.json").write_bytes(canonical(chain))
+        self.site.call("import", dict(path="hand/chain.json"))
+        self.write(1)
+        report = self.step()
+        self.assertEqual((report["files"], len(report["inputs"])), (1, 1))
+        self.assertEqual(len(self.repo.load()["inputs"]), 2)
+
+    def test_a_file_that_changes_after_its_import(self):
+        self.write(1, 2)
+        self.step()
+        os.utime(self.folder / "trace_00001.pcap", (1, 1))
+        with patch.object(
+            follow.repository, "inspect_file", wraps=repository.inspect_file
+        ) as inspect:
+            self.assertEqual(self.step()["changed_after_import"]["count"], 0)
+            self.step()
+            inspect.assert_called_once()
+            self.write(2, raw=self.raw[2])
+            for _ in range(2):
+                report = self.step()
+                self.assertEqual(report["changed_after_import"]["first"], ["trace_00002.pcap"])
+            self.assertEqual(inspect.call_count, 2)
+        # The next files do not depend on it.
+        self.write(3)
+        report = self.step()
+        self.assertEqual((self.through(report), report["condition"]), ((3, 3, 3), "current"))
+
+
+class Trouble(Following):
+    def test_a_full_workspace_is_reported_and_nothing_is_refused(self):
+        self.write(1)
+        denied = Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+        with patch.object(self.site.workspace, "admit", side_effect=denied):
+            report = self.step()
+        self.assertEqual((report["condition"], report["more"]), ("failing", False))
+        self.assertEqual(report["error"]["error"], "workspace_disk_budget")
+        self.assertEqual(report["refused"]["count"], 0)
+        self.assertEqual(self.through(self.step()), (1, 1, 1))
+
+    def test_a_file_that_kills_the_program_is_tried_three_times(self):
+        self.write(1, 2)
+        native = self.site.workspace.native
+        call = type(native).__call__
+
+        def dies(this, role, *args, **options):
+            if role == "pcap-index" and str(args[1]).endswith("trace_00002.pcap"):
+                raise Problem("native_failure", role, "reduce_input", signal=11)
+            return call(this, role, *args, **options)
+
+        with patch.object(type(native), "__call__", dies):
+            conditions = [self.step()["condition"] for _ in range(4)]
+        # The first step still imports the file before it.
+        self.assertEqual(conditions, ["importing", "failing", "waiting", "waiting"])
+        report = self.status()
+        self.assertEqual(report["refused"]["first"][0]["signal"], 11)
+        self.assertEqual(self.through(report), (2, 1, 1))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_file_holds_up_only_those_after_it(self):
+        self.write(1, 2, 3, 4)
+        path = self.folder / "trace_00003.pcap"
+        path.chmod(0)
+        report = self.step()
+        self.assertEqual((self.through(report), report["error"]), ((4, 2, 2), None))
+        for _ in range(2):
+            report = self.step()
+            self.assertEqual((report["condition"], report["indexed_through"]), ("waiting", 2))
+            (row,) = report["refused"]["first"]
+            self.assertEqual((row["file"], row["error"]), (path.name, "file_unreadable"))
+            self.assertEqual((row["errno"], row["action"]), ("EACCES", "allow_reading"))
+        # Something else than the file can be in the way, so it is tried again without a change.
+        with patch.object(follow, "UNREADABLE", 0):
+            report = self.step()
+            self.assertEqual((report["done"], report["refused"]["count"]), ([], 1))
+        self.describe(missing_after=1)
+        self.assertEqual(self.drain()[0]["missing"]["first"], [3])
+        # Now it is late, and those that come next go on.
+        with patch.object(follow, "UNREADABLE", 0):
+            for n in (5, 6):
+                self.write(n)
+                self.step()
+                report = self.step()
+            self.assertEqual(report["indexed_through"], 6)
+        path.chmod(0o600)
+        report = self.drain()[0]
+        self.assertEqual((report["missing"]["count"], report["refused"]["count"]), (0, 0))
+        self.assertEqual((report["files"], report["condition"]), (6, "current"))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root reads everything")
+    def test_an_unreadable_checksum_and_folder(self):
+        self.describe(sealed="sha256")
+        self.write(1)
+        name = self.folder / "trace_00001.pcap"
+        checksum = self.folder / (name.name + ".sha256")
+        checksum.write_text(hashlib.sha256(self.raw[0]).hexdigest() + "  x\n")
+        checksum.chmod(0)
+        report = self.drain()[0]
+        self.assertEqual(report["refused"]["first"][0]["error"], "file_unreadable")
+        self.assertEqual(report["refused"]["first"][0]["artifact"], "checksum")
+        checksum.chmod(0o600)
+        self.assertEqual(self.drain()[0]["searchable_through"], 1)
+        (self.site.sources / "recorder.json").write_bytes(
+            canonical(described(folder="line4", sealed="sha256"))
+        )
+        self.folder.chmod(0o300)
+        self.addCleanup(self.folder.chmod, 0o700)
+        with self.assertRaises(Problem) as caught:
+            self.step("recorder.json")
+        self.assertEqual(caught.exception.as_dict()["error"], "file_unreadable")
+        self.assertEqual(caught.exception.artifact, "folder")
+
+    @unittest.skipUnless(sys.platform == "linux", "other systems refuse such a name")
+    def test_a_name_that_no_document_can_hold(self):
+        self.describe(files="trace_{n}_*.pcap")
+        self.write(1, 3, pattern="trace_{}_a.pcap")
+        with open(os.fsencode(self.folder) + b"/trace_2_\xff.pcap", "wb") as stream:
+            stream.write(self.raw[1])
+        report = self.drain()[0]
+        self.assertEqual((report["indexed_through"], report["stopped_by"]["place"]), (1, 2))
+        (row,) = report["refused"]["first"]
+        self.assertEqual((row["file"], row["error"]), ("trace_2_\\xff.pcap", "file_name"))
+
+    def test_a_file_that_was_replaced_while_it_was_read_is_tried_again(self):
+        self.write(1)
+        (self.folder / "trace_00001.pcap").write_bytes(self.raw[2])
+        added = repository.add
+
+        def add(*args):
+            # The recorder writes it once more between the survey and the copy.
+            self.write(1)
+            return added(*args)
+
+        with patch.object(follow.repository, "add", add):
+            report = self.step()
+        name = "trace_00001.pcap"
+        self.assertEqual(report["done"], [dict(refused=name, reason="source_mismatch")])
+        report = self.step()
+        self.assertEqual((report["searchable_through"], report["refused"]["count"]), (1, 0))
+
+    def test_a_list_of_the_workspace_that_is_too_long_is_no_fault_of_a_file(self):
+        self.write(1)
+        sealed = repository.seal
+
+        def seal(path, doc, **options):
+            if path.parent.name == "manifests":
+                raise Problem("document_bytes", path.name, "reduce_input", limit=1)
+            sealed(path, doc, **options)
+
+        with patch.object(repository, "seal", seal):
+            report = self.step()
+        self.assertEqual((report["condition"], report["refused"]["count"]), ("failing", 0))
+        self.assertEqual(self.step()["searchable_through"], 1)
+
+    def test_a_step_that_was_killed_leaves_nothing_behind(self):
+        self.write(1, 2)
+        self.step()
+        for n, name in ((3, "commit"), (4, "publish_snapshot")):
+            self.write(n)
+            workspace = Workspace(self.site.root / "workspace", self.site.sources, binary().parent)
+            with (
+                patch.object(repository.Repository, name, side_effect=KeyboardInterrupt),
+                patch.object(repository.shutil, "rmtree"),
+                patch.object(repository.rotation, "rewind"),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                workspace.follow(dict(path="line4/recorder.json"))
+            report = self.step()
+            self.assertEqual((self.through(report), report["files"]), ((n, n, n), n))
+            self.assertTrue(self.site.call("verify-workspace", {})["intact"])
+
+    def test_the_notes_can_be_lost(self):
+        self.write(1, 2)
+        self.step()
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        for damage in (b"", b"{", b"[]", b'{"schema":"other"}'):
+            path.write_bytes(damage)
+            self.assertEqual(self.through(self.step()), (2, 2, 2))
+        path.unlink()
+        self.assertEqual(self.status()["condition"], "current")
+        self.assertFalse(path.exists())
+        self.assertIn(follow.FOLDER, integrity.UNCITED)
+        self.assertIn(follow.FOLDER, backup.SKIPPED)
+
+    def test_a_wrong_description_names_its_field(self):
+        wrong = (
+            ("schema", dict(schema="other")),
+            ("recorder", dict(extra=1)),
+            ("files", dict(files="trace.pcap")),
+            ("files", dict(files="a/{n}.pcap")),
+            ("files", dict(files="{n}*.pcap")),
+            ("files", dict(files="{n}{n}.pcap")),
+            ("files", dict(files="{n}.sha256")),
+            ("sealed", dict(sealed="quiet")),
+            ("first", dict(first=-1)),
+            ("first", dict(files="*.pcap", first=1)),
+            ("missing_after", dict(missing_after=0)),
+            ("files_per_input", dict(files_per_input=2000)),
+            ("decode", dict(decode=[0])),
+            ("capture_point", dict(capture_point="")),
+            ("recording", dict(recording="a\nb")),
+        )
+        for field, changed in wrong:
+            with self.subTest(changed), self.assertRaises(Problem) as caught:
+                self.describe(**changed)
+                self.step()
+            self.assertEqual(caught.exception.artifact, field)
+        self.describe(folder="../..")
+        with self.assertRaises(Problem) as caught:
+            self.step()
+        self.assertEqual(caught.exception.code, "path_outside_root")
+        self.describe(folder="elsewhere")
+        with self.assertRaises(Problem) as caught:
+            self.step()
+        self.assertEqual(caught.exception.code, "recorder_missing")
+
+    def test_the_description_may_lie_outside_the_folder(self):
+        self.write(1)
+        (self.site.sources / "line4.json").write_bytes(canonical(described(folder="line4")))
+        report = self.step("line4.json")
+        self.assertEqual(self.through(report), (1, 1, 1))
+        # Both descriptions say the same.
+        self.assertEqual(self.step()["done"], [])
+
+
+class Decoding(Following):
+    def ready(self, pin):
+        """Search everything in a snapshot without a replay."""
+        with patch("tools.desktop.investigation.jobs.Jobs.run", side_effect=AssertionError):
+            found = self.site.search(snapshot=pin, page_size=1)
+        # A gap in the files is no lack of decoding.
+        missing = bool(found["missing_members"])
+        self.assertEqual(found["coverage"], "incomplete" if missing else "complete")
+        counts = found["counts"]
+        self.assertEqual((counts["pending"], counts["unavailable"], found["exhausted"]), (0, 0, []))
+        return counts["matched"]
+
+    def begin(self):
+        """Import what there is and begin to decode it, without getting anywhere."""
+
+        def unready(workspace, pin, job, ports, failed, milliseconds):
+            return decoding.Progress(job["after"], failed)
+
+        with (
+            patch.object(follow, "DECODE_MS", 0),
+            patch.object(follow.decoding, "advance", unready),
+        ):
+            self.assertEqual(self.step()["condition"], "decoding")
+            return self.step()
+
+    def test_files_that_come_during_a_round_wait_for_the_next(self):
+        """Every file changes what an open connection decodes to. Following each of them would
+        never get to the end of any."""
+        self.describe(decode=[502])
+        self.write(1)
+        first = self.begin()["snapshot"]
+        self.write(2, 3)
+        report = self.begin()
+        self.assertEqual((report["searchable_through"], report["decoded_through"]), (3, None))
+        self.assertEqual((report["decode_pending"], report["decoded_snapshot"]), (3, None))
+        report = self.step()
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (1, 2))
+        self.assertEqual(report["decoded_snapshot"], first)
+        self.assertEqual(self.ready(first), 20)
+        # The rounds after the first take only what came since.
+        with patch.object(follow.decoding, "advance", wraps=decoding.advance) as advance:
+            report = self.step()
+        self.assertEqual([call.args[2]["since"] for call in advance.call_args_list], [2])
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (3, 0))
+        self.assertEqual(report["decoded_snapshot"], report["snapshot"])
+        self.assertEqual(self.ready(report["snapshot"]), 60)
+
+    def test_a_round_whose_snapshot_is_gone_begins_again(self):
+        self.describe(decode=[502])
+        self.write(1)
+        first = self.begin()["snapshot"]
+        self.write(2)
+        self.begin()
+        self.site.call("discard-snapshots", dict(snapshots=[first]))
+        self.assertEqual(self.status()["decode_pending"], 2)
+        report, done = self.drain()
+        self.assertEqual(done, [dict(decoded=2, files=2)])
+        self.assertEqual(self.ready(report["snapshot"]), 40)
+
+    def test_a_late_file_and_those_after_it_are_decoded(self):
+        self.describe(decode=[502], missing_after=1, first=1)
+        self.write(1, 3, 4)
+        report, _ = self.drain()
+        self.assertEqual((report["decoded_through"], report["missing"]["first"]), (4, [2]))
+        self.write(2)
+        report, _ = self.drain()
+        self.assertEqual((report["decoded_through"], report["missing"]["count"]), (4, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 80)
+
+    def test_a_decoded_file_is_searched_without_decoding_again(self):
+        self.describe(decode=[502])
+        self.write(1, 2)
+        # Whoever looks at the new files does not wait for their decoding.
+        report = self.step()
+        self.assertEqual((report["searchable_through"], report["decoded_through"]), (2, None))
+        self.assertEqual((report["condition"], report["more"]), ("decoding", True))
+        report = self.step()
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (2, 0))
+        self.assertEqual(report["condition"], "current")
+        self.assertEqual(self.ready(report["snapshot"]), 40)
+        self.write(3)
+        report, _ = self.drain()
+        self.assertEqual((report["searchable_through"], report["decoded_through"]), (3, 3))
+
+    def test_only_the_rows_stay_and_they_stay(self):
+        """A connection that ended long ago is not decoded again in a later snapshot. The rows
+        of one that goes on replace those of before."""
+        plant = Plant().connect("a").connect("b", client="192.0.2.9").read("b").close("b")
+        self.raw = []
+        for _ in range(6):
+            self.raw.append(plant.read("a", 100, 7).pcap())
+            plant.records = []
+        self.describe(decode=[502])
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            for n in range(1, 7):
+                self.write(n)
+                report, _ = self.drain()
+                self.assertEqual(report["decoded_through"], n)
+                for name in ("results", "replay-jobs", "replay-work"):
+                    self.assertEqual(list((self.repo.path / name).iterdir()), [])
+        with closing(sqlite3.connect(self.repo.path / "search.v1")) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM projections").fetchone(), (3,))
+        request = dict(snapshot=report["snapshot"], mode="complete")
+        with patch("tools.desktop.investigation.jobs.Jobs.run", side_effect=AssertionError):
+            found = self.site.call("search-transactions", request)
+        self.assertEqual((found["coverage"], len(found["rows"])), ("complete", 7))
+        # Opening one of them makes its result again and compares it.
+        row = found["rows"][0]
+        request = dict(key=row["analysis_key"], session=row["session"])
+        request |= dict(snapshot=report["snapshot"], bundle_sha256=row["bundle_sha256"])
+        self.site.call("open-job", request)
+        self.assertEqual(
+            [path.name for path in (self.repo.path / "results").iterdir()], [row["analysis_key"]]
+        )
+
+    def test_decoding_goes_on_where_it_stopped(self):
+        self.describe(decode=[502])
+        self.write(1, 2)
+        with patch.object(follow, "DECODE_MS", 0), patch.object(follow, "GLANCE_MS", 0):
+            for _ in range(2):
+                report = self.step()
+                self.assertEqual((report["condition"], report["more"]), ("decoding", True))
+                self.assertEqual((report["decoded_through"], report["decode_pending"]), (None, 2))
+        report, done = self.drain()
+        self.assertEqual(report["decoded_through"], 2)
+        self.assertEqual(done, [dict(decoded=2, files=2)])
+
+    def test_a_new_file_does_not_wait_for_the_decoding(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        glances = []
+
+        def glance(workspace, pin, job, ports, failed, milliseconds):
+            glances.append(milliseconds)
+            if len(glances) == 4:
+                self.write(2)
+            return decoding.Progress(job["after"], failed)
+
+        with patch.object(follow.decoding, "advance", glance):
+            report = self.step()
+        self.assertEqual(glances, 4 * [1000])
+        self.assertTrue(report["more"])
+        self.assertEqual(self.step()["searchable_through"], 2)
+        self.assertEqual(self.drain()[0]["decoded_through"], 2)
+
+    def test_decoding_reads_and_tries_nothing_twice(self):
+        self.describe(decode=[502])
+        self.write(1)
+        replayed, failed = drilldown.replay, []
+
+        def replay(*args):
+            # One of the two connections.
+            if not failed:
+                failed.append(Problem("limit_exceeded", "session", "reduce_input"))
+                raise failed[0]
+            return replayed(*args)
+
+        with patch("tools.desktop.investigation.drilldown.replay", replay):
+            report = self.drain()[0]
+        self.assertEqual(report["decoded_through"], 1)
+        self.assertEqual(report["not_decoded"]["count"], 1)
+        self.assertEqual(report["not_decoded"]["first"][0]["reason"], "replay_limit")
+        # A lost record leads to another look at everything.
+        (self.repo.path / "recorders").rename(self.site.root / "lost")
+        with (
+            patch("tools.desktop.investigation.jobs.Jobs.run", side_effect=AssertionError),
+            patch("tools.desktop.investigation.transaction_store._Batch.get", side_effect=OSError),
+        ):
+            again = self.drain()[0]
+        self.assertEqual((again["decoded_through"], again["condition"]), (1, "current"))
+        self.assertEqual(again["not_decoded"], report["not_decoded"])
+        # Somebody who asks for everything gets another attempt.
+        self.assertEqual(self.site.search(snapshot=report["snapshot"])["counts"]["evaluated"], 2)
+
+    def test_a_connection_that_becomes_too_long_is_decoded_from_its_beginning(self):
+        """Its parts are new results. Later each file also changes parts that end before it."""
+        plant = Plant().connect("a")
+        self.raw = []
+        for n in range(8):
+            for poll in range(10):
+                plant.at(10 * n + poll).read("a", poll, n)
+            self.raw.append(plant.pcap())
+            plant.records = []
+        self.describe(decode=[502])
+        size = ("--part-packets", "20", "--part-payload-bytes", "100000")
+        with patch.multiple(
+            parts, SIZE=size, fits=lambda row: sum(map(int, row["packets"].values())) <= 90
+        ):
+            for n in range(1, 9):
+                self.write(n)
+                report, _ = self.drain()
+                self.assertEqual(report["decoded_through"], n)
+                # Each file holds ten polls.
+                self.assertGreaterEqual(self.ready(report["snapshot"]), 10 * n)
+            found = self.site.search(snapshot=report["snapshot"])
+        self.assertEqual(found["counts"]["parts"], 9)
+
+    def test_decoding_one_connection_at_a_time_gets_to_the_end(self):
+        plant = Plant()
+        for n in range(9):
+            plant.connect(n, client=f"192.0.2.{n + 9}").read(n, n, n)
+        self.describe(decode=[502])
+        self.write(1, raw=plant.pcap())
+        self.step()
+        with (
+            patch.object(follow, "DECODE_MS", 0),
+            patch.object(follow, "GLANCE_MS", 0),
+            patch.object(drilldown, "replay", wraps=drilldown.replay) as replay,
+        ):
+            report, done = self.drain()
+        self.assertEqual((report["decoded_through"], done), (1, [dict(decoded=1, files=1)]))
+        self.assertEqual(replay.call_count, 9)
+        self.assertEqual(self.ready(report["snapshot"]), 9)
+
+    def test_a_full_store_of_results_stops_the_decoding_only(self):
+        self.describe(decode=[502])
+        self.write(1)
+        denied = Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+        full = decoding.Progress(None, {}, full=True)
+        for outcome in (dict(return_value=full), dict(side_effect=denied)):
+            with self.subTest(outcome=outcome):
+                with patch.object(follow.decoding, "advance", **outcome):
+                    report, _ = self.drain()
+                self.assertTrue(report["decode_storage_full"])
+                self.assertEqual((report["more"], report["searchable_through"]), (False, 1))
+                self.assertEqual((report["error"], report["decoded_through"]), (None, None))
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+    def test_too_little_space_for_decoding_is_no_failure_of_the_import(self):
+        self.describe(decode=[502])
+        self.site.workspace.limit = self.site.workspace.budget.limit = 300 << 20
+        for n in (1, 2):
+            self.write(n)
+            report = self.drain()[0]
+            self.assertEqual((report["condition"], report["error"]), ("current", None))
+            self.assertEqual((report["searchable_through"], report["decoded_through"]), (n, None))
+            self.assertTrue(report["decode_storage_full"])
+
+    def test_the_status_says_when_results_made_room_for_newer_ones(self):
+        plant = Plant()
+        for n in range(40):
+            plant.connect(n, client=f"192.0.2.{n + 9}").read(n, n, n)
+        self.raw = [plant.pcap()]
+        self.describe(decode=[502])
+        self.write(1)
+        limits = dict(MAX_BYTES=140_000, ROOM=40_000)
+        with (
+            patch.multiple("tools.desktop.investigation.transaction_store", **limits),
+            patch.object(follow, "GLANCE_MS", 0),
+        ):
+            report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], report["decoded_dropped"]), (1, True))
+        found = self.site.search(mode="available", snapshot=report["snapshot"])
+        self.assertGreater(found["counts"]["pending"], 0)
+        # The newest ones are there.
+        self.assertGreater(found["counts"]["evaluated"], 0)
+
+    def test_what_stops_the_decoding_does_not_hold_up_the_files(self):
+        self.describe(decode=[502])
+        self.write(1)
+        broken = Problem("invalid_projection", "search.v1", "rebuild")
+        with patch.object(follow.decoding, "advance", side_effect=broken):
+            self.step()
+            report = self.step()
+            self.assertEqual((report["condition"], report["more"]), ("failing", False))
+            self.assertEqual(report["decode_error"]["error"], "invalid_projection")
+            # An error of the import would make the next look wait longer each time.
+            self.assertIsNone(report["error"])
+            self.write(2)
+            self.assertEqual(self.step()["searchable_through"], 2)
+        report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], report["decode_error"]), (2, None))
+
+    def ended(self, count):
+        """A file with some connections that are still open, and files of another one."""
+        plant = Plant()
+        for n in range(count):
+            plant.connect(n, client=f"192.0.2.{n + 9}").read(n, n, n)
+        self.raw = [plant.pcap()]
+        for n in range(1, 6):
+            plant.records = []
+            plant.at(100 * n).connect(f"other {n}", client="192.0.2.8").read(f"other {n}", 9, n)
+            self.raw.append(plant.pcap())
+
+    def test_a_missing_file_changes_connections_that_were_silent(self):
+        self.ended(10)
+        self.describe(decode=[502], missing_after=1)
+        self.write(1)
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+        self.write(3)
+        report = self.drain()[0]
+        self.assertEqual((report["missing"]["first"], report["decode_pending"]), ([2], 0))
+        self.assertEqual(self.ready(report["snapshot"]), 11)
+        # And again when it comes after all.
+        self.write(2)
+        report = self.drain()[0]
+        self.assertEqual((report["missing"]["count"], report["decode_pending"]), (0, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 12)
+
+    def test_results_of_silent_connections_outlast_the_views(self):
+        """What the newest snapshot has must not make room for what an earlier one had."""
+        self.ended(3)
+        self.raw += self.raw[-1:] * 8
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            for late in (False, True):
+                with self.subTest(late=late):
+                    self.describe(decode=[502], missing_after=1, recording=f"late {late}")
+                    for path in self.folder.glob("*.pcap"):
+                        path.unlink()
+                    self.write(1)
+                    before = self.drain()[0]["snapshot"]
+                    for n in range(3, 10):
+                        self.write(n)
+                        report = self.drain()[0]
+                        if late and n == 3:
+                            self.write(2)
+                            self.drain()
+                        elif not late and n == 6:
+                            # Somebody looks at the snapshot in which they were open.
+                            self.site.search(snapshot=before)
+                    self.assertEqual((report["decode_pending"], report["error"]), (0, None))
+                    self.assertGreater(self.ready(report["snapshot"]), 3)
+
+    def long(self, files, polls, most):
+        """One connection over several files, which is divided once it has more packets."""
+        plant = Plant().connect("a")
+        self.raw = []
+        for n in range(files):
+            for poll in range(polls):
+                plant.at(10 * n + poll / 10).read("a", poll, n)
+            self.raw.append(plant.pcap())
+            plant.records = []
+        self.describe(decode=[502])
+        size = ("--part-packets", "20", "--part-payload-bytes", "100000")
+        divided = patch.multiple(
+            parts, SIZE=size, fits=lambda row: sum(map(int, row["packets"].values())) <= most
+        )
+        divided.start()
+        self.addCleanup(divided.stop)
+
+    def test_a_search_that_made_some_parts_leaves_the_rest_to_the_decoding(self):
+        self.long(3, 40, 90)
+        self.write(1)
+        self.drain()
+        self.write(2, 3)
+        report = self.step()
+        self.assertEqual((report["searchable_through"], report["decoded_through"]), (3, 1))
+        rows = self.sessions(report["snapshot"])["rows"]
+        end = int(rows[0]["last_ns"])
+        found = self.site.search(
+            snapshot=report["snapshot"], selector=dict(time_ns=[str(end - 10**9), str(end + 1)])
+        )
+        self.assertGreater(found["counts"]["evaluated"], 0)
+        report = self.drain()[0]
+        self.assertEqual(report["decoded_through"], 3)
+        self.assertGreater(self.ready(report["snapshot"]), 100)
+
+    def test_an_interruption_loses_neither_results_nor_failures(self):
+        self.long(1, 90, 90)
+        self.write(1)
+        self.step()
+        project, tried = semantic_search.project, []
+
+        def interrupted(service, tx, job, *rest):
+            tried.append(job["key"])
+            if len(tried) == 3:
+                return "unavailable", None, "replay_limit"
+            if len(tried) == 6:
+                self.site.workspace.native.flag.set()
+            return project(service, tx, job, *rest)
+
+        with patch.object(semantic_search, "project", interrupted):
+            with self.assertRaises(Problem) as caught:
+                self.step()
+            self.assertEqual(caught.exception.code, "import_cancelled")
+            # Four are done, one failed, and the last one was stopped.
+            self.assertEqual(self.status()["decoded_through"], None)
+            report = self.drain()[0]
+        self.assertLessEqual(len(tried), len(set(tried)) + 1)
+        self.assertEqual((report["decoded_through"], report["not_decoded"]["count"]), (1, 1))
+        found = self.site.search(mode="available", snapshot=report["snapshot"])
+        self.assertEqual(found["counts"]["pending"], 1)
+
+    def test_a_new_map_and_a_new_profile_need_new_results(self):
+        self.ended(3)
+        self.describe(decode=[502])
+        self.write(1)
+        self.drain()
+        (self.site.sources / "map.json").write_bytes(canonical(register_map()))
+        self.site.call("refresh", dict(register_map="map.json"))
+        self.assertEqual(self.status()["decode_pending"], 1)
+        self.write(2)
+        report = self.drain()[0]
+        self.assertEqual((report["decode_pending"], self.ready(report["snapshot"])), (0, 4))
+        with patch.dict("tools.desktop.workspace.PROFILE", name="another"):
+            self.assertIsNone(self.status()["decoded_through"])
+            report = self.drain()[0]
+            self.assertEqual((report["decode_pending"], self.ready(report["snapshot"])), (0, 4))
+
+    def test_other_content_under_the_same_names_is_decoded(self):
+        self.ended(4)
+        self.describe(decode=[502], files_per_input=1)
+        self.write(2, 3)
+        before = self.drain()[0]
+        self.site.call("remove-inputs", dict(inputs=before["inputs"][1:]))
+        self.site.call("refresh", {})
+        self.site.call("discard-snapshots", dict(snapshots=[before["snapshot"]]))
+        self.write(3, raw=self.raw[0])
+        report = self.drain()[0]
+        self.assertEqual(report["inputs"], before["inputs"])
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (3, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 5)
+
+    def test_the_status_stays_right_when_old_inputs_are_removed(self):
+        self.ended(2)
+        self.describe(decode=[502], files_per_input=1)
+        self.write(1, 2)
+        report = self.drain()[0]
+        old = report["snapshot"]
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][:1]))
+        self.site.call("refresh", {})
+        self.site.call("discard-snapshots", dict(snapshots=[old]))
+        report = self.status()
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (2, 0))
+        self.assertEqual(report["decoded_snapshot"], report["snapshot"])
+        self.assertEqual(self.ready(report["snapshot"]), 1)
+
+    def test_opening_a_connection_does_not_hide_its_rows(self):
+        self.ended(3)
+        self.describe(decode=[502])
+        self.write(1)
+        report = self.drain()[0]
+        row = self.site.search(snapshot=report["snapshot"])["rows"][0]
+        jobs = self.site.workspace.replays.jobs
+        link = dict(snapshot=report["snapshot"], session=row["session"], input=report["inputs"][0])
+        job = self.site.call("submit-job", dict(snapshot=report["snapshot"], link=link))
+        self.assertEqual(job["key"], row["analysis_key"])
+        self.site.call("cancel-job", dict(key=job["key"]))
+        self.assertIsNone(jobs.expected(job["key"]))
+        self.assertEqual(self.ready(report["snapshot"]), 3)
+
+    def test_what_was_not_decoded_before_is_not_forgotten(self):
+        """Whatever becomes of the record of the last round and of its results."""
+        self.ended(2)
+        self.write(1, 2)
+        self.drain()
+        self.describe(decode=[502])
+        # Decoding was asked for later.
+        self.assertEqual(self.status()["decode_pending"], 2)
+        self.write(3)
+        report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], self.ready(report["snapshot"])), (3, 4))
+
+        def lose_results():
+            (self.repo.path / "search.v1").unlink()
+
+        def lose_everything():
+            lose_results()
+            shutil.rmtree(self.repo.path / "recorders")
+
+        def ask_for_another_port():
+            self.describe(decode=[502, 503])
+
+        def update():
+            identity = dict(schema_version=1, builder_sha256="a" * 64)
+            changed = patch("tools.desktop.investigation.transaction_rows.identity")
+            changed.start().return_value = identity
+            self.addCleanup(changed.stop)
+
+        for lose in (lose_results, lose_everything, ask_for_another_port, update):
+            with self.subTest(lose=lose.__name__):
+                lose()
+                report = self.status()
+                self.assertEqual((report["decoded_through"], report["decode_pending"]), (None, 3))
+                self.assertTrue(report["more"])
+                report = self.drain()[0]
+                self.assertEqual((report["decoded_through"], report["decode_pending"]), (3, 0))
+                self.assertEqual(self.ready(report["snapshot"]), 4)
+
+    def test_a_step_that_was_killed_after_its_import_is_decoded(self):
+        self.ended(2)
+        self.describe(decode=[502])
+        self.write(1, 2)
+        saved = follow.Follower._save
+
+        def save(this):
+            # Nothing more runs in a program that was killed.
+            if this.done:
+                raise KeyboardInterrupt
+            saved(this)
+
+        with (
+            patch.object(follow.Follower, "_save", save),
+            patch.object(follow.Follower, "_publish", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.step()
+        self.assertEqual(len(self.repo.load()["inputs"]), 1)
+        self.write(3)
+        report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], self.ready(report["snapshot"])), (3, 4))
+        # The packets of the import that nobody reported count as well.
+        self.assertEqual(report["packets"], sum(int(d["packets"]) for d in self.counts()))
+
+    def counts(self):
+        native = self.site.workspace.native
+        return [native("pcap-index", "survey", path) for path in sorted(self.folder.glob("*.pcap"))]
+
+    def test_a_full_disk_is_not_the_end_of_a_connection(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        replayed, tries = drilldown.replay, []
+
+        def replay(*args):
+            tries.append(1)
+            if len(tries) == 2:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return replayed(*args)
+
+        with patch("tools.desktop.investigation.drilldown.replay", replay):
+            report = self.step()
+            self.assertEqual((report["decoded_through"], report["decode_pending"]), (None, 1))
+            self.assertTrue(report["decode_storage_full"])
+            report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], report["not_decoded"]["count"]), (1, 0))
+        # The first one was not made again.
+        self.assertEqual(len(tries), 3)
+        self.assertEqual(self.ready(report["snapshot"]), 20)
+
+    def test_a_stop_leaves_no_results_behind(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        native = self.site.workspace.native
+        replayed = drilldown.replay
+
+        def replay(*args):
+            if list((self.repo.path / "results").iterdir()):
+                native.flag.set()
+            return replayed(*args)
+
+        with (
+            patch("tools.desktop.investigation.drilldown.replay", replay),
+            self.assertRaises(Problem) as caught,
+        ):
+            self.step()
+        self.assertEqual(caught.exception.code, "import_cancelled")
+        for name in ("results", "replay-work"):
+            self.assertEqual(list((self.repo.path / name).iterdir()), [])
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+
+class Together(Following):
+    """Somebody works in the workspace while it follows a recorder."""
+
+    def hold(self, name):
+        """Run a step that stops in one of its phases until it is released."""
+        inside, go = threading.Event(), threading.Event()
+        original = getattr(follow.Follower, name)
+
+        def held(this, *args):
+            inside.set()
+            if name == "_decode":
+                # What a long replay does while it runs.
+                while not go.wait(0.01):
+                    follow.check_cancel(this.workspace.native.flag)
+            go.wait(20)
+            return original(this, *args)
+
+        found = []
+        patcher = patch.object(follow.Follower, name, held)
+        patcher.start()
+
+        def step():
+            try:
+                found.append(self.step())
+            except Problem as problem:
+                found.append(problem.code)
+
+        thread = threading.Thread(target=step)
+        thread.start()
+        self.assertTrue(inside.wait(20))
+
+        def release():
+            go.set()
+            thread.join(20)
+            patcher.stop()
+            return found[0]
+
+        self.addCleanup(patcher.stop)
+        self.addCleanup(go.set)
+        return release
+
+    def test_reading_goes_on_during_an_import(self):
+        self.write(1)
+        pin = self.step()["snapshot"]
+        before = canonical(self.sessions(pin))
+        self.write(2)
+        release = self.hold("_take")
+        self.assertEqual(canonical(self.sessions(pin)), before)
+        self.assertTrue(self.site.call("status", {})["initialized"])
+        self.assertEqual(self.status()["pending"]["files"], 1)
+        # The person has nothing running, and the step is none of their business.
+        self.assertEqual(self.site.call("cancel", {}), dict(requested=False))
+        self.assertEqual(release()["searchable_through"], 2)
+
+    def test_everything_else_waits_for_the_import(self):
+        self.write(1)
+        pin = self.step()["snapshot"]
+        self.write(2)
+        release = self.hold("_take")
+        found = []
+        waiting = threading.Thread(target=lambda: found.append(self.site.search(snapshot=pin)))
+        waiting.start()
+        deadline = time.monotonic() + 20
+        while not self.site.workspace.wanted and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(release()["searchable_through"], 2)
+        waiting.join(20)
+        self.assertEqual(found[0]["counts"]["matched"], 20)
+
+    def test_decoding_stops_for_anybody(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        release = self.hold("_decode")
+        pin = self.repo.load()["current_snapshot"]
+        # This would wait for the held step for ever if that did not give way.
+        self.assertEqual(self.site.search(snapshot=pin)["counts"]["matched"], 20)
+        report = release()
+        self.assertEqual((report["error"], report["condition"]), (None, "decoding"))
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+    def test_somebody_who_waits_can_give_up(self):
+        self.write(1)
+        pin = self.step()["snapshot"]
+        self.write(2)
+        release = self.hold("_take")
+        caught = []
+
+        def ask():
+            try:
+                self.site.search(snapshot=pin)
+            except Problem as problem:
+                caught.append(problem.code)
+
+        waiting = threading.Thread(target=ask)
+        waiting.start()
+        while not self.site.workspace.wanted:
+            time.sleep(0.01)
+        self.assertEqual(self.site.call("cancel", {}), dict(requested=True))
+        waiting.join(20)
+        self.assertEqual(caught, ["import_cancelled"])
+        # The step does not notice.
+        self.assertEqual(release()["searchable_through"], 2)
+        self.assertEqual(self.site.search(snapshot=pin)["counts"]["matched"], 20)
+
+    def test_two_recorders_take_turns(self):
+        other = self.site.sources / "line5"
+        other.mkdir()
+        (other / "recorder.json").write_bytes(canonical(described(recording="other")))
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        glances, asked = [], []
+
+        def glance(workspace, pin, job, ports, failed, milliseconds):
+            """Decoding that never ends by itself."""
+            glances.append(workspace.line[:])
+            if not asked:
+                asked.append(threading.Thread(target=self.step, args=("line5/recorder.json",)))
+                asked[0].start()
+            deadline = time.monotonic() + 20
+            while not workspace.line and time.monotonic() < deadline:
+                time.sleep(0.01)
+            return decoding.Progress(job["after"], failed)
+
+        with (
+            patch.object(follow.decoding, "advance", glance),
+            patch.object(follow, "DECODE_MS", 9e9),
+        ):
+            self.assertEqual(self.step()["condition"], "decoding")
+            asked[0].join(20)
+        self.assertEqual(glances, [[]])
+        self.assertFalse(asked[0].is_alive())
+        self.assertEqual(self.site.workspace.line, [])
+
+    def test_recorders_wait_in_line(self):
+        self.write(1)
+        workspace = self.site.workspace
+        release = self.hold("_take")
+        order, threads = [], []
+
+        def follows(name):
+            with workspace.control:
+                workspace._line_up()
+                order.append(name)
+
+        for name in "abc":
+            threads.append(threading.Thread(target=follows, args=name))
+            threads[-1].start()
+            while len(workspace.line) < len(threads):
+                time.sleep(0.01)
+        release()
+        for thread in threads:
+            thread.join(20)
+        self.assertEqual(order, ["a", "b", "c"])
+
+    def test_discarding_waits_for_a_reader(self):
+        self.write(1)
+        self.step()
+        release = self.hold("_take")
+        beside = self.site.workspace._beside()
+        with beside.control:
+            beside.active = True
+        release()
+        done = threading.Event()
+        thread = threading.Thread(
+            target=lambda: (self.site.call("snapshots", {}), done.set()), daemon=True
+        )
+        thread.start()
+        self.assertFalse(done.wait(0.3))
+        with beside.control:
+            beside.active = False
+            beside.control.notify_all()
+        self.assertTrue(done.wait(20))
+
+    def test_closing_ends_the_wait_and_the_step(self):
+        self.write(1)
+        release = self.hold("_take")
+        caught = []
+
+        def ask():
+            try:
+                self.site.call("refresh", {})
+            except Problem as problem:
+                caught.append(problem.code)
+
+        waiting = threading.Thread(target=ask)
+        waiting.start()
+        while not self.site.workspace.wanted:
+            time.sleep(0.01)
+        self.site.workspace.shutdown()
+        waiting.join(20)
+        self.assertEqual(caught, ["workspace_closing"])
+        self.assertEqual(release(), "import_cancelled")
+
+
+class Loops(Following):
+    def test_the_pause_after_each_outcome(self):
+        reports = []
+
+        def call(_):
+            report = reports.pop(0)
+            if isinstance(report, Exception):
+                raise report
+            return report
+
+        idle = dict(error=None, more=False, done=[], seconds={}, condition="current")
+        broken = idle | dict(error=dict(error="workspace_disk_budget"), condition="failing")
+        told = []
+        loop = Loop(call, "recorder.json", interval=1.0, tell=told.append)
+        loop.pause = 1.0
+        for report, pause in (
+            (idle, 1.0),
+            (idle | dict(more=True, done=[1]), 0.02),
+            (idle | dict(more=True), 1.0),
+            (idle | dict(more=True, seconds=dict(decode=1)), 0.02),
+            (Problem("workspace_busy", "operation", "retry"), 0.2),
+            (Problem("import_cancelled", "operation", "retry_import"), 0.2),
+            (broken, 2.0),
+            (Problem("recorder_missing", "recorder", "supply_description"), 4.0),
+            (broken, 8.0),
+            (idle, 1.0),
+        ):
+            reports.append(report)
+            self.assertEqual(loop.once(), pause, report)
+        self.assertEqual(len(told), 8)
+        loop.pause = 50.0
+        reports.append(broken)
+        self.assertEqual(loop.once(), 60.0)
+        # A defect must not end the thread without a word.
+        reports.append(RuntimeError("private words"))
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(loop.once(), 60.0)
+        self.assertEqual(told[-1]["error"]["error"], "internal_error")
+        self.assertNotIn("private", json.dumps(told[-1]))
+        reports.append(Problem("workspace_closing", "workspace", "reopen_workspace"))
+        loop.run()
+        self.assertTrue(loop.stopped.is_set())
+
+    def test_a_status_file_that_cannot_be_written_does_not_stop_the_work(self):
+        out, report = io.BytesIO(), self.step()
+        with redirect_stderr(io.StringIO()) as said:
+            Teller(self.site.root / "missing" / "status.json", out)(report)
+        self.assertIn("status file", said.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["condition"], "current")
+
+    def command(self, *options):
+        return [
+            *(sys.executable, "-B", "-m", "tools.desktop.follow"),
+            *("--workspace", self.site.root / "other", "--capture-root", self.site.sources),
+            *("--bin-dir", binary().parent, "--interval", "0.1", *options),
+            "line4/recorder.json",
+        ]
+
+    def test_the_command_runs_until_it_is_told_to_stop(self):
+        self.write(1, 2)
+        status = self.site.root / "status.json"
+        once = subprocess.run(
+            self.command("--once", "--status-file", status),
+            cwd=ROOT,
+            capture_output=True,
+            timeout=60,
+        )
+        self.assertEqual((once.returncode, once.stderr), (0, b""))
+        self.assertEqual(json.loads(status.read_bytes())["searchable_through"], 2)
+        lines = [json.loads(line) for line in once.stdout.splitlines()]
+        self.assertEqual(lines[-1]["condition"], "current")
+
+        child = subprocess.Popen(
+            self.command("--status-file", status), cwd=ROOT, stdout=subprocess.PIPE
+        )
+        try:
+            self.assertEqual(json.loads(child.stdout.readline())["condition"], "current")
+            self.write(3)
+            self.assertEqual(
+                json.loads(child.stdout.readline())["done"][0]["imported"], "trace_00003.pcap"
+            )
+            child.send_signal(signal.SIGTERM)
+            self.assertEqual(child.wait(20), 0)
+        finally:
+            child.kill()
+            child.stdout.close()
+            child.wait()
+        again = subprocess.run(self.command("--once"), cwd=ROOT, capture_output=True, timeout=60)
+        self.assertEqual(json.loads(again.stdout.splitlines()[0])["done"], [])
+
+    def test_a_stop_while_it_decodes_is_no_failure(self):
+        plant = Plant()
+        for n in range(400):
+            plant.connect(n, client=f"192.0.{2 + n // 200}.{1 + n % 200}").read(n, n, n)
+        self.write(1, raw=plant.pcap())
+        self.describe(decode=[502])
+        status = self.site.root / "status.json"
+        child = subprocess.Popen(
+            self.command("--status-file", status), cwd=ROOT, stdout=subprocess.PIPE
+        )
+        try:
+            self.assertEqual(json.loads(child.stdout.readline())["condition"], "decoding")
+            time.sleep(0.5)
+            child.send_signal(signal.SIGTERM)
+            self.assertEqual(child.wait(20), 0)
+        finally:
+            child.kill()
+            child.stdout.close()
+            child.wait()
+        report = json.loads(status.read_bytes())
+        self.assertEqual((report["condition"], report["error"]), ("decoding", None))
+        self.assertEqual(report["decode_pending"], 1)
+
+
+@unittest.skipUnless(shutil.which("dumpcap"), "needs dumpcap")
+class Dumpcap(Following):
+    count = 5
+
+    def test_the_files_of_a_real_recorder(self):
+        """It reads packets from a pipe, so this captures nothing and needs no rights."""
+        self.describe(files="trace_{n}_*.pcapng", sealed="next_file")
+        head, packets = self.raw[0][:24], [raw[24:] for raw in self.raw]
+        command = [
+            "dumpcap",
+            "-q",
+            "-i",
+            "-",
+            "-b",
+            "packets:30",
+            "-w",
+            self.folder / "trace.pcapng",
+        ]
+        child = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            child.stdin.write(head)
+            for rows in packets:
+                child.stdin.write(rows)
+                child.stdin.flush()
+                self.assertIsNone(self.step()["error"])
+            child.stdin.close()
+            self.assertEqual(child.wait(20), 0)
+        finally:
+            child.kill()
+            child.wait()
+        report, _ = self.drain()
+        last = max(p.name for p in self.folder.glob("*.pcapng"))
+        self.assertEqual(report["being_written"], last)
+        self.assertEqual(self.through(report), (report["files"],) * 3)
+        # The recorder has ended, so its last file is finished too.
+        self.describe(files="trace_{n}_*.pcapng", sealed="renamed")
+        report, _ = self.drain()
+        self.assertIsNone(report["being_written"])
+        self.assertEqual(report["missing"]["count"], 0)
+        # Following gives what one capture of everything would have given.
+        whole = Site(self, {("whole.pcap", None): head + b"".join(packets)})
+        found = []
+        for site, pin in ((self.site, report["snapshot"]), (whole, whole.pin)):
+            result = site.search(snapshot=pin)
+            self.assertEqual(result["coverage"], "complete")
+            facts = ("request_time_ns", "response_time_ns", "address", "value", "outcome")
+            found.append(sorted([str(row[k]) for k in facts] for row in result["rows"]))
+        self.assertEqual(len(found[0]), 100)
+        self.assertEqual(*found)
+
+
+class Pattern(unittest.TestCase):
+    def test_places(self):
+        names = recorder.Names("trace_{n}_*.pcapng")
+        self.assertEqual(names.place("trace_00012_20261224.pcapng"), 12)
+        self.assertEqual(names.place("trace_7_.pcapng"), 7)
+        for other in ("trace_a_1.pcapng", "xtrace_1_1.pcapng", "trace_1_1.pcapng.sha256"):
+            self.assertIsNone(names.place(other))
+        lost = names.name(3, "trace_00012_x.pcapng")
+        self.assertEqual((lost, names.place(lost)), ("trace_00003_*.pcapng", 3))
+        # A point in a name is a point.
+        self.assertIsNone(recorder.Names("t{n}.pcap").place("t1xpcap"))
+
+    def test_interfaces_keep_their_names(self):
+        def survey(*rows):
+            return dict(
+                interfaces=[
+                    dict(section=s, interface=i, link_type=link, name=name)
+                    for s, i, link, name in rows
+                ]
+            )
+
+        first = survey((0, 0, 1, "a"), (0, 1, 1, None), (0, 2, 1, None), (1, 0, 1, "a"))
+        header = recorder.header("tap", "e", first)
+        self.assertEqual(
+            [(row["id"], row["name"]) for row in header["interfaces"]],
+            [(0, "a"), (1, None), (2, None)],
+        )
+
+        def logical(*rows):
+            found = recorder.mappings(header, survey(*rows))
+            return found and [row["logical"] for row in found]
+
+        self.assertEqual(logical((0, 0, 1, None), (0, 1, 1, "a"), (0, 2, 1, None)), [1, 0, 2])
+        self.assertIsNone(logical((0, 0, 1, "b")))
+        self.assertIsNone(logical((0, 0, 101, "a")))
+        self.assertIsNone(logical((0, 0, 1, "a"), (0, 1, 1, "a")))
+        self.assertEqual(rotation.key(header), rotation.key(dict(header, interfaces=[])))
+
+
+if __name__ == "__main__":
+    unittest.main()

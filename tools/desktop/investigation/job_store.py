@@ -227,6 +227,12 @@ class Store:
         shutil.rmtree(trash)
         return dict(outcome="evicted", holders=[])
 
+    def forget(self, key):
+        """Drop a result and its record, unless somebody holds it. The rows made from it name its
+        digest, so they stay in use without it."""
+        if not self.evict(key)["holders"] and self._ended(key):
+            shutil.rmtree(self.directory(key), ignore_errors=True)
+
     def _oldest(self, directory):
         """The entries without a holder, oldest first."""
         found = sorted((path.stat().st_mtime_ns, path.name) for path in directory.iterdir())
@@ -251,7 +257,8 @@ class Store:
     def reclaim(self, size, entries, executables, keep=()):
         """Free bytes and files. Take the oldest results that can be made again, then the
         records of results that are gone. Without its record a result has to be made anew.
-        Take nothing if all of them would not free the bytes, and nothing from `keep`."""
+        Take nothing if all of them would not free the bytes, and nothing from `keep`. Return
+        whether they do."""
         old = []
         for key in self._oldest(self.results):
             if size <= 0 and entries <= 0:
@@ -262,14 +269,15 @@ class Store:
                 size -= tree.bytes
                 entries -= tree.entries + 1
         if size > 0:
-            return
+            return False
         for key in old:
             self.evict(key)
         if entries <= 0:
-            return
+            return True
         for key in self._oldest(self.jobs):
             if key not in keep and not (self.results / key).exists() and self._ended(key):
                 entries -= census(self.directory(key)).entries + 1
                 shutil.rmtree(self.directory(key))
                 if entries <= 0:
-                    return
+                    break
+        return True

@@ -134,6 +134,7 @@ build and run offline. Python is used for the local gate
 - [Correlate capture points](docs/product/SENSORS.md) and [check baselines](docs/product/BASELINES.md)
 - [Ask a bounded offline question](docs/product/QUESTIONS.md)
 - [Open a local investigation workspace](docs/product/INVESTIGATOR.md)
+- [Follow the files of a recorder](docs/product/RECORDER.md)
 - [Inspect protocol statistics, filter fields and locate bytes](docs/product/DISPLAY_FILTERS.md)
 - [Trace a session across two rotations](docs/product/ROTATED_SESSION.md)
 - [Modbus/TCP parser and operator register maps](docs/product/MODBUS_TCP.md)

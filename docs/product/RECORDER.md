@@ -1,0 +1,239 @@
+# Follow a recorder
+
+Many recorders write a new capture file every minute or every few megabytes. This guide
+is about keeping a [workspace](INVESTIGATOR.md) up to date with such a folder: each file is
+imported soon after it is finished, and people search and open sessions meanwhile.
+
+The follower reads the folder of a recorder. It never captures traffic, never changes or
+deletes a file there, and does not control the recorder. It works on the computer that has
+the workspace. It was tested on Linux with synthetic traffic, also with files that `dumpcap`
+wrote. No real network has been followed yet. [Status](../STATUS.md#following-a-recorder)
+lists what was measured.
+
+## Describe the recorder
+
+Put a description somewhere under the capture root, for example next to the files:
+
+```json
+{
+  "schema": "pcap-evidence.recorder.v1",
+  "capture_point": "line 4 tap",
+  "recording": "line4-a",
+  "files": "line4_{n}_*.pcapng",
+  "sealed": "next_file",
+  "missing_after": 20,
+  "decode": [502]
+}
+```
+
+This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
+`line4_00001_20300101120000.pcapng` and so on.
+
+| Field | Meaning |
+| --- | --- |
+| `capture_point` | Where the traffic was seen. Use one name for each place. |
+| `recording` | A name for this run of the recorder. Choose a new one when its numbers start again, or when the capture point, pattern or folder changes. |
+| `files` | How the files are called. `{n}` stands for the number and `*` for anything. |
+| `sealed` | How the recorder shows that a file is finished. See below. |
+| `folder` | Where the files are, under the capture root. Without it, the folder of the description. |
+| `first` | The first number to expect. Without it, the first file that is there. |
+| `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
+| `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
+| `decode` | TCP ports of Modbus servers to decode in advance, so that a search does not have to. See [below](#decode-in-advance). |
+
+**Say how a file is finished.** The follower does not guess this from the time or the
+size of a file, because a quiet network looks the same as a finished file. Choose what your
+recorder really does:
+
+| `sealed` | Use it when |
+| --- | --- |
+| `renamed` | The recorder writes under another name, such as `x.pcap.part`, and renames the finished file. The pattern must not match the first name. |
+| `next_file` | The recorder writes straight to the final name. Every file but the last is then finished. The last one waits, because nothing says that it is complete. When the recorder has stopped for good, change `next_file` to `renamed` to import it. |
+| `sha256` | The recorder writes `NAME.sha256` after `NAME`, in the format of `sha256sum`. The digest is checked too. |
+
+**Numbers show what is missing.** With `{n}` the follower knows that a file did not come. With
+names that have only a time in them, such as `site_*.pcap`, it takes the files in the order of
+their names and cannot know that one is missing.
+
+**A recorder that is started again** counts from the beginning. Nobody can tell then which file goes
+on from which. So the import stops as soon as two files have the same number, also if one of them is
+imported already and no longer in the folder. It cannot notice a new run whose numbers meet none
+of the earlier ones, for example if the follower did not run while the first files of the new run
+came and went. Give the new run its own `recording` name and a
+pattern or folder that finds only its files. This works only if the names differ in something
+else, such as the time. A recorder that writes the same names again replaces its files, and the
+follower lists them as `changed_after_import`.
+
+## Run it
+
+Either let the desktop follow while it is open. This needs the
+[setup](INVESTIGATOR.md#create-the-offline-workspace) of the Investigator, and
+`--follow` can be given several times:
+
+```bash
+python3 -B -m tools.desktop.server --capture-root captures --workspace workspace \
+  --engine target/release/pcap-product --follow line4/recorder.json
+```
+
+Or run it without the desktop, for example as a service that is started again when it
+ends:
+
+```bash
+python3 -B -m tools.desktop.follow --workspace workspace --capture-root captures \
+  --bin-dir target/release --status-file status.json line4/recorder.json
+```
+
+One program owns a workspace at a time, so use the first form if people work with it
+meanwhile. Both stop within a step when told to, and nothing half done is kept.
+Neither needs a cursor or a journal of its own. What the workspace has published says which
+files it has, so after a crash or a restart the next step goes on there. A file is
+imported once, also if the program was killed right after it.
+
+In the desktop, **Investigator** shows each recorder. A view that is open stays as it is. Choose **Show
+the newest files** to go on to the latest snapshot. Searching for sessions and reading the status
+go on during an import. Other work, such as opening a session or a search for
+transactions, waits for the import that is running, at most two minutes. Decoding stops
+at once for any of them.
+
+## Decode in advance
+
+A search for registers and transactions needs the messages in the traffic, not only the list of
+sessions. Without `decode`, the first search of new files decodes them, which can take long. With
+`decode`, the follower does it whenever there is nothing to import. If you add `decode` or a port
+later, the files that are there already are decoded too.
+
+A connection that stays open for hours has more packets in every new file, so what it decodes to
+changes with every file. The follower therefore takes one snapshot, decodes everything new in it, and
+then takes the latest one. Files that come meanwhile are imported at once and decoded in the
+next round. An open connection is decoded again from its beginning, or from the beginning of its last
+part or two once it has more than about 2,500 requests.
+`decoded_snapshot` in the status names the last snapshot that is finished: a search of it finds
+everything decoded. **Show the newest decoded files** in the desktop opens it. The latest snapshot
+can be some files ahead. A search of that one decodes the connections that went on since.
+
+This uses about one processor core for as long as there is something to decode. If the traffic
+has more requests than one core can decode, `decoded_through` falls behind and
+the files are still searchable by session. If several recorders are followed, they take turns.
+
+Some connections cannot be decoded, for example because one is too large for a replay. The status
+counts them in `not_decoded`. A search in the mode `complete` tries them again.
+
+A new [register map](INVESTIGATOR.md#compare-observations-in-the-desktop) or new programs decode to something else. Everything is then
+decoded once more.
+
+## Read its status
+
+The desktop shows a summary. The status file has the whole report and is written after every
+step, so if it is old, the follower does not run. While no other program has the workspace open, this
+command makes the same report:
+
+```bash
+python3 -B -m tools.desktop.workspace --workspace workspace --capture-root captures \
+  --bin-dir target/release follow-status '{"path":"line4/recorder.json"}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `sealed_through` | The last file that the recorder finished. |
+| `indexed_through` | The last file that is imported. |
+| `searchable_through` | The last file that a search of the current snapshot covers. |
+| `decoded_through`, `decoded_snapshot` | The last file and the snapshot up to which [everything new was decoded](#decode-in-advance). |
+| `decode_pending` | How many imported files are not decoded yet. All of them count again if the decoded results were deleted, or if a port or the programs changed. What is still there is then found quickly. |
+| `not_decoded` | Connections that could not be decoded, with the reason. At most 4,096 are kept. |
+| `decoded_dropped` | The store of decoded results was full, so the oldest had to go for newer ones. A search in the mode `complete` decodes them again. It stays set until the [store](#make-room) is made anew. |
+| `decode_error` | What stops the decoding altogether. Files are imported meanwhile, and it is tried again. |
+| `pending` | Files that are finished and not yet imported, their size and how long the oldest has waited. |
+| `seconds_to_searchable` | How long the last 1,000 files took from when the follower first saw them. It looks every two seconds, and about every second while it decodes. |
+| `packets_dropped_by_recorder` | What the recorder says it lost, if the newest PCAPNG file has such counts. |
+| `packets_cut_by_snaplen` | Packets that the recorder shortened, so that their end is unknown. |
+| `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
+| `changed_after_import` | Files that are different now from what was imported. |
+| `too_late` | Files without a place: they come before the first imported one, or their input was removed. |
+
+These are different problems with different causes. Packets that a recorder dropped are lost for
+good and no setting here brings them back. Files that wait are not lost, only not searchable yet.
+
+Times are measured by the clock of this computer. The times of the files are not used,
+because a copied file can have any.
+
+## What to do when it stops
+
+`condition` is `current`, `importing`, `decoding`, `waiting` or `failing`. The last two need
+a look.
+
+| Status | Cause | What to do |
+| --- | --- | --- |
+| `waiting`, `missing_file` | A number is missing and later ones are there. | Put the file into the folder. If it is lost, set `missing_after` to a small number. The gap stays visible in every result that it touches. |
+| `waiting`, `refused_file` | A file is damaged or its checksum is wrong. | Replace the file. It is tried again when it changes. Set `missing_after` to go on without it. |
+| `waiting`, `refused_file`, `file_unreadable` | The system does not let the follower read the file or its checksum. `errno` has the reason. | Allow it. The file is tried again when it changes, and once a minute. |
+| `waiting`, `missing_file`, and `file_name` under `refused` | A name has bytes that are not UTF-8, so no document can hold it. | Rename the file. |
+| `waiting`, `two_files_one_number` | Two names have one number. The recorder was probably [started again](#describe-the-recorder). | Move away the one that does not belong, or start a new `recording`. |
+| `waiting`, `numbers_jump` | More than 1,024 numbers are missing. | The recorder counts differently now. Start a new `recording`. |
+| `failing`, `recorder_missing` | The description or the folder is not there. | Check the path and whether the storage is mounted. |
+| `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
+| `failing`, `workspace_disk_budget`, `workspace_denied` | The workspace or the disk is full. | [Make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. |
+| `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
+| `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
+
+A file that arrives late takes its place if its gap is known and the files after it can
+still be matched with it. The files after it are then indexed again. If it cannot,
+it is listed under `refused` as `late_member_outside_horizon`. Import it as a
+single file with a capture point of its own if you need it.
+
+**A file that was written again.** The workspace keeps what it imported, because saved
+evidence names those bytes. The new content is not used. If you need it, import it
+separately. Find out why a recorder rewrites finished files: often `sealed` is wrong and
+the file was not finished.
+
+**The recorder is faster.** `pending` grows and `oldest_seconds` with it. Nothing is lost
+while the files stay in the folder. The follower then takes up to 32 files or 256 MiB at a
+time, which costs less for each file. If it does not catch up when the traffic is low, let
+the recorder make fewer and larger files, leave out `decode`, or use a faster disk. The recorder
+must have room for the files that wait. The follower cannot slow it down.
+
+**A stored file is damaged.** `verify-workspace` reads everything again and names it.
+Restore the workspace from a [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation).
+Files that are still in the recorder's folder are then imported again from where the
+backup ended.
+
+**Going back to an earlier version.** Stop the follower and make a backup before an
+update. After it, the follower makes a new snapshot with the new programs and tries refused files
+once more. To go back, restore that backup with the old programs.
+
+## Make room
+
+Each file takes about two to three times its size: the copy of the capture and its index. Small
+files take more. The recorder may delete a file once it is below `searchable_through`,
+unless you want to keep it for your own reasons. The workspace never deletes captures on
+its own. To give up old traffic, see
+[free space](INVESTIGATOR.md#free-space-from-old-snapshots). `inputs` in the status
+lists the inputs of a recording, the oldest first. Remove the oldest ones and discard the
+snapshots that still have them. The follower does not import those files again as long as a
+later input is there. A smaller `files_per_input` gives smaller pieces to remove.
+
+Cases, pins and saved results keep the snapshots that they cite.
+
+Decoding in advance keeps about 1.3 KB for each request, and the results of the last eight
+snapshots that were decoded or searched, in a store of at most 1 GiB. The oldest make room for new
+ones, and when the workspace itself is full the whole store goes first, because it can be
+decoded again. If `decode_storage_full` is set, there is no
+room for more results and decoding waits. It needs about 420 MB of the disk budget to be free, so
+that it never takes the space of the next import. To stop it, remove `decode` from the description. Searches
+then decode what they need.
+
+## Limits
+
+- A connection is cut where one input ends and the next begins. A request at the end of one
+  input and its response at the start of the next are not paired.
+- An input holds 1,024 files, 65,536 pairs of a connection and a file, and the workspace 64
+  inputs. A new input starts by itself when one of the first two is reached.
+- A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
+  of a recorder takes about 25 of them. That is about 10,000 files.
+- A new input also starts when the interfaces of a file differ from those before.
+- Only Modbus over TCP can be decoded in advance.
+- The follower needs a local workspace. A [shared one](SHARED.md) has its own workers.
+- It prints file names, counts and reasons, and never the content of packets.
+
+[`pcap-search follow`](ROTATION_REHEARSAL.md#follow-a-growing-directory) is a smaller native command for
+one ledger and catalog without a workspace. It expects files called `1.pcap`, `2.pcap` and
+so on, and a declaration that somebody else extends.

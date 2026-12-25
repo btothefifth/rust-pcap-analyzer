@@ -6,12 +6,19 @@ from collections import Counter
 from unittest.mock import patch
 
 from tools.desktop import workspace
-from tools.desktop.investigation import case_operations, ingest, quality, quality_headers
+from tools.desktop.investigation import (
+    case_operations,
+    ingest,
+    quality,
+    quality_headers,
+    transaction_store,
+)
 from tools.desktop.investigation.common import (
     MAX_BYTES,
     MAX_DOC,
     MAX_SOURCE,
     Problem,
+    canonical,
     digest,
     read,
 )
@@ -145,6 +152,21 @@ class Room(unittest.TestCase):
         self.assertEqual(self.kept(self.jobs), self.keys)
         opened = self.site.call("open-job", dict(snapshot=self.site.pin, key=self.keys[0]))
         self.assertEqual(opened["state"], "complete")
+
+    def test_the_rows_of_searches_go_last(self):
+        search = dict(snapshot=self.site.pin, mode="complete")
+        found = self.site.call("search-transactions", search)
+        rows = self.site.workspace.repo.path / transaction_store.NAME
+        results = census(self.results).bytes
+        self.make_room(size=results)
+        self.assertEqual((self.kept(), rows.exists()), ([], True))
+        # Nothing goes if even that does not help.
+        self.make_room(size=2 * rows.stat().st_size)
+        self.assertTrue(rows.exists())
+        self.make_room(size=rows.stat().st_size)
+        self.assertFalse(rows.exists())
+        again = self.site.call("search-transactions", search)
+        self.assertEqual(canonical(again["rows"]), canonical(found["rows"]))
 
     def test_records_without_a_result_go_when_files_are_short(self):
         files = sum(census(self.results / key).entries + 1 for key in self.keys)

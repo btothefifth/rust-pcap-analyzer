@@ -11,9 +11,10 @@ from unittest.mock import patch
 from scripts.product_fixtures import packet, pcap
 from tools.desktop import workspace
 from tools.desktop.investigation import repository
-from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.investigation.common import Problem, canonical, read
 from tools.desktop.storage import census
 from tools.desktop.workspace import IMPORT_PEAK, Workspace
+from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.native import binary
 
@@ -40,7 +41,7 @@ class Investigation(unittest.TestCase):
     def test_verified_noop_and_version_change(self):
         repo = self.service.repo
         sample = ROOT / "tools/tests/fixtures/schema_samples/workspace-manifest.v1.json"
-        self.assertEqual(canonical(repo.load()) + b"\n", sample.read_bytes())
+        self.assertEqual(canonical(repository.stored(repo.load())) + b"\n", sample.read_bytes())
         self.assertTrue(self.service.call("import", self.path)["changed"])
         before = repo.pointer.read_bytes()
         self.assertFalse(self.restart().call("import", self.path)["changed"])
@@ -49,6 +50,34 @@ class Investigation(unittest.TestCase):
         error = self.fails("source_mismatch", "import", self.path)
         self.assertEqual(error["field"], "object_version")
         self.assertEqual(repo.pointer.read_bytes(), before)
+
+    def test_a_state_names_only_what_a_snapshot_changes(self):
+        """A recorder with a thousand files adds a thousand snapshots of the same inputs."""
+
+        def sha(*name):
+            return hashlib.sha256(repr(name).encode()).hexdigest()
+
+        inputs, snapshots = {}, {}
+        for n in range(1000):
+            inputs = inputs | {sha("input", n // 20): sha("version", n)}
+            if n % 100 == 99:
+                del inputs[min(inputs)]
+            snapshots[sha("snapshot", n)] = inputs
+        state = dict(repository.initial(), inputs=inputs, snapshots=snapshots, revision=1)
+        state["current_snapshot"] = sha("snapshot", 999)
+        repo = self.service.repo
+        repo.commit(state)
+        self.assertEqual(repo.load(), state)
+        self.assertEqual(list(repo.load()["snapshots"]), list(snapshots))
+        path = repo.path / "manifests" / repository.state_name(state)
+        self.assertLess(path.stat().st_size, 300_000)
+        schema = read(ROOT / "docs/schemas/workspace-manifest.v1.schema.json")
+        self.assertEqual(Validator(schema).errors(read(path)), [])
+        # The order, which `digest` ignores elsewhere, is what the differences follow.
+        for pin in list(snapshots)[::3]:
+            del state["snapshots"][pin]
+        repo.commit(state)
+        self.assertEqual(repo.load(), state)
 
     def test_old_page_survives_repair_restart_and_refresh(self):
         call = self.service.call

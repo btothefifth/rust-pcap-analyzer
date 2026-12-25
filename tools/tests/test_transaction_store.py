@@ -433,7 +433,7 @@ class TransactionStore(unittest.TestCase):
                     tx.put(*session)
             with self.store.batch() as tx:
                 self.assertEqual(held(tx, sessions[0]), sessions[0][2])
-                with patch.object(transaction_store, "ROOM", 140 << 10):
+                with patch.object(transaction_store, "ROOM", 130 << 10):
                     self.assertFalse(tx.full())
                 gone = [n for n, session in enumerate(sessions) if held(tx, session) is None]
                 self.assertIn(gone, ([1], [1, 2]))
@@ -451,7 +451,10 @@ class TransactionStore(unittest.TestCase):
                     self.assertFalse(tx.full())
                     tx.put(*session)
             with self.store.batch() as tx:
-                self.assertEqual([held(tx, s) is None for s in sessions], [True] * 2 + [False] * 3)
+                keys = [row["key"] for row in tx.manifest()["inputs"][0]["results"]]
+                self.assertEqual(set(keys), {session[0]["key"] for session in sessions[2:]})
+                # The others are still there for a view that can take them.
+                self.assertTrue(all(held(tx, session) for session in sessions[:3]))
                 self.assertTrue(tx.full())
 
     def test_results_of_other_views_do_not_overfill_a_view(self):

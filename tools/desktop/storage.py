@@ -22,6 +22,7 @@ import threading
 from bisect import bisect_right, insort
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 try:
@@ -29,7 +30,8 @@ try:
 except ImportError:
     fcntl = None
 
-MAX_ENTRIES = 65536
+# A followed recording takes about 25 for each of its files.
+MAX_ENTRIES = 1 << 18
 # A mistyped limit, rather than a workspace that anyone has.
 _MAX_BUDGET = 1 << 44
 MAX_JOBS = 128
@@ -243,17 +245,30 @@ def private_files():
 
 @dataclass
 class Census:
-    files: dict
+    """What a directory holds. Most callers want sums, and a path object for each file takes
+    longer than looking at it."""
+
+    names: dict
     entries: int
+
+    @cached_property
+    def files(self):
+        return {Path(name): size for name, size in self.names.items()}
 
     @property
     def bytes(self):
-        return sum(self.files.values())
+        return sum(self.names.values())
+
+    def inside(self, path):
+        """The bytes of one file or directory."""
+        start = os.path.join(path, "")
+        whole = self.names.get(str(path), 0)
+        return whole + sum(n for name, n in self.names.items() if name.startswith(start))
 
 
 def census(directory, max_entries=MAX_ENTRIES):
     """Bounded recursive traversal; reject unsafe or unmeasurable retained state."""
-    root = Path(directory)
+    root = os.fspath(directory)
     files = {}
     entries = 0
     pending = [root]
@@ -276,13 +291,12 @@ def census(directory, max_entries=MAX_ENTRIES):
                     info = entry.stat(follow_symlinks=False)
                 except FileNotFoundError:
                     continue  # Atomic worker state staging may have just moved.
-                path = Path(entry.path)
                 if stat.S_ISLNK(info.st_mode):
                     raise StorageDenied("workspace symlink rejected")
                 if stat.S_ISDIR(info.st_mode):
-                    pending.append(path)
+                    pending.append(entry.path)
                 elif stat.S_ISREG(info.st_mode):
-                    files[path] = info.st_size
+                    files[entry.path] = info.st_size
                 else:
                     raise StorageDenied("workspace special file rejected")
     return Census(files, entries)
@@ -333,12 +347,7 @@ class WorkspaceBudget:
         charged = current.bytes
         entries = current.entries
         for claim in self.reservations:
-            inside = sum(
-                size
-                for path, size in current.files.items()
-                if path == claim.path or claim.path in path.parents
-            )
-            charged += max(0, claim.basis + claim.peak - inside)
+            charged += max(0, claim.basis + claim.peak - current.inside(claim.path))
             # Conservative: entry reservations remain charged while active.
             entries += claim.entries
         return current, charged, entries
@@ -388,10 +397,7 @@ class WorkspaceBudget:
                 )
             if count + entries > self.max_entries and not frees:
                 raise StorageDenied("workspace entry budget")
-            basis = sum(
-                size for item, size in current.files.items() if item == path or path in item.parents
-            )
-            claim = Reservation(self, path, peak, entries, basis)
+            claim = Reservation(self, path, peak, entries, current.inside(path))
             self.reservations.append(claim)
             return claim
 

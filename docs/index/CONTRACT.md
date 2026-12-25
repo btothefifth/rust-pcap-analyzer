@@ -14,6 +14,13 @@ The index decodes no application protocol and reassembles no stream. It walks
 the layers with `core::pipeline` (link, VLAN, tunnels, IP, fragments, transport
 header) and runs advisory probes after transport assignment.
 
+`pcap-index survey` reads a capture once without indexing it, and prints a
+[`capture-survey.v1`](../schemas/capture-survey.v1.schema.json): its SHA-256, its first and
+last time, the packets that were cut by the snapshot length, and its interfaces with
+their names, packets and the drop counts of the last PCAPNG statistics block. A program
+that [follows a recorder](../product/RECORDER.md) reads a file this way before it
+declares it.
+
 ## Inputs
 
 - **A versioned object.** `--object-store`, `--object-key` and

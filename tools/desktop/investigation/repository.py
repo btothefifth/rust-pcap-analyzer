@@ -27,6 +27,7 @@ from .common import (
     checked,
     confined,
     digest,
+    named,
     patience,
     read,
     seal,
@@ -40,6 +41,44 @@ _NO_LINK = getattr(os, "O_NOFOLLOW", 0)
 def initial():
     return dict(
         schema=SCHEMA, profile="offline", revision=0, inputs={}, snapshots={}, current_snapshot=None
+    )
+
+
+def stored(manifest):
+    """The form on disk. A new snapshot of a growing rotation has another version of one input,
+    so each names only what differs from the one before it."""
+    before, rows = {}, []
+    for pin, inputs in manifest["snapshots"].items():
+        changed = {key: version for key, version in inputs.items() if before.get(key) != version}
+        removed = sorted(before.keys() - inputs.keys())
+        rows.append(dict(snapshot=pin, changed=changed, removed=removed))
+        before = inputs
+    return dict(manifest, snapshots=rows)
+
+
+def _unpack(packed):
+    before, found = {}, {}
+    for row in packed["snapshots"]:
+        found[row["snapshot"]] = before = before | row["changed"]
+        for key in row["removed"]:
+            del before[key]
+    return dict(packed, snapshots=found)
+
+
+def state_name(manifest):
+    """What the file of a state is called."""
+    return digest(stored(manifest))
+
+
+def derived():
+    """The programs that make further views of a snapshot."""
+    from . import quality, timeline, topology_graph, transaction_rows
+
+    return dict(
+        transaction=transaction_rows.identity(),
+        quality=quality.identity(),
+        topology=topology_graph.identity(),
+        timeline=timeline.identity(),
     )
 
 
@@ -104,8 +143,19 @@ class Repository:
 
     def published(self):
         """What the pointer selects. None before the first commit."""
-        key = self._selected()
-        return None if key is None else self.record("manifests", key)
+        while True:
+            key = self._selected()
+            if key is None:
+                return None
+            try:
+                return self._state(key)
+            except Problem:
+                # Another thread that follows a recorder may have published twice since.
+                if self._selected() == key:
+                    raise
+
+    def _state(self, key):
+        return _unpack(self.record("manifests", key))
 
     def _selected(self):
         try:
@@ -128,7 +178,7 @@ class Repository:
 
         A later state means that the pointer is lost. To call that workspace empty would let
         the next cleanup take every capture in it for a leftover."""
-        found = {name: self.record("manifests", name) for name in self._sealed("manifests")}
+        found = {name: self._state(name) for name in self._sealed("manifests")}
         # A commit that failed took its new input away again.
         whole = {
             name: manifest
@@ -150,13 +200,14 @@ class Repository:
     def finish(self, manifest):
         """Publish a first state that a killed process had sealed."""
         if manifest["revision"] and not self.pointer.exists():
-            publish_state(self.pointer, dict(manifest=digest(manifest)))
+            publish_state(self.pointer, dict(manifest=state_name(manifest)))
 
     def commit(self, manifest):
         before = self._selected()
         manifest["revision"] += 1
-        key = digest(manifest)
-        seal(self.path / "manifests" / key, manifest)
+        packed = stored(manifest)
+        key = digest(packed)
+        seal(self.path / "manifests" / key, packed)
         self.before_publish()
         publish_state(self.pointer, dict(manifest=key))
         # Each state names every snapshot, so only the last two are worth their space.
@@ -287,7 +338,8 @@ class Repository:
                     missing.append(f"{name}/{source}")
             rotation.declare(data)
             for path, expected in data["dependencies"].items():
-                file = confined(data["directory"], path)
+                # The operation refused links in the workspace before it came here.
+                file = data["directory"] / named(path)
                 if not file.is_file():
                     missing.append(f"{name}/{path}")
                 elif self.file_hash(file) != expected:
@@ -326,18 +378,11 @@ class Repository:
         projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
         if any(p != projections[0] for p in projections):
             raise Problem("projection_mismatch", "session_search", "rebuild")
-        from . import quality, timeline, topology_graph, transaction_rows
-
         snapshot = snapshots.build(
             [d["entry"] for d in data],
             analysis,
             projections[0] if projections else None,
-            derived={
-                "transaction": transaction_rows.identity(),
-                "quality": quality.identity(),
-                "topology": topology_graph.identity(),
-                "timeline": timeline.identity(),
-            },
+            derived=derived(),
         )
         if annotations:
             snapshot["projections"]["derived"]["annotations"] = topology.binding(annotations)
@@ -619,6 +664,11 @@ def ingest_rotation(repo, manifest, found, previous, native, call):
 
 def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
     found = collect(root, request, native.flag, maximum, partial(rotation.imported, repo, manifest))
+    return add(repo, manifest, found, native, request.get("capture_point"))
+
+
+def add(repo, manifest, found, native, point=None):
+    """Import what was collected and publish it."""
     key = found.key
     previous = _check(manifest, repo, found)
     if key not in manifest["inputs"] and len(manifest["inputs"]) >= MAX_DATASETS:
@@ -649,9 +699,7 @@ def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
     total = sum(row["bytes"] for row in found.objects)
     call = producers.counted(partial(native, seconds=patience(total, len(found.objects))))
     if found.declaration is None:
-        data, undo = ingest_capture(
-            repo, manifest, found, request.get("capture_point"), native, call
-        )
+        data, undo = ingest_capture(repo, manifest, found, point, native, call)
     else:
         data, undo = ingest_rotation(repo, manifest, found, previous, native, call)
     result = _publish(repo, manifest, key, data, found.receipt, native.flag, undo)

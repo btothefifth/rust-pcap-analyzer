@@ -146,6 +146,15 @@ class Jobs:
         path = self.store.directory(key) / "analysis-sha256"
         return read(path, 1024)["sha256"] if path.is_file() else None
 
+    def agrees(self, key, sha256):
+        """Whether what was made from an earlier result still holds. It does if nothing is known
+        of that result any more, also while somebody makes it again."""
+        expected = self.expected(key)
+        if expected is None and (self.store.directory(key) / "state.json").exists():
+            # A finished job without its digest is damaged.
+            return self.state(key)["state"] != "complete"
+        return expected in (None, sha256)
+
     def submit(self, job):
         key, sha = checked(job["key"]), digest(job)
         with self.lock:
@@ -181,6 +190,12 @@ class Jobs:
             if checked(key) in self.pending:
                 raise Problem("job_busy", key, "retry")
             return self.store.evict(key)
+
+    def forget(self, key):
+        self._require_writer()
+        with self.lock:
+            if checked(key) not in self.pending:
+                self.store.forget(key)
 
     def load(self, job):
         self.validate(job)

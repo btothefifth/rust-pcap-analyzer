@@ -165,8 +165,9 @@ Use `"gaps":[1]` only when the first file really is missing. Import the
 declaration again after restoring it. A different file under an existing
 object version is refused.
 
-To follow a recorder, add each finished file to the declaration and import it
-again. The workspace keeps one store for each rotation. An import copies and
+To keep up with a recorder, [describe its folder](RECORDER.md) and let the workspace
+import each finished file. Or extend a declaration yourself and import it
+again. Either way the workspace keeps one store for each rotation. An import copies and
 indexes the new files only, and every earlier snapshot goes on reading the rotation
 as it was then. The recorder may delete a file after its import, because the store
 has its own copy. A file that is still there is read again only if its size, times
@@ -208,7 +209,7 @@ Disk admission
 counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
-A workspace may have 65,536 files and directories. One file of a rotation takes about 21
+A workspace may have 262,144 files and directories. One file of a rotation takes about 25
 of them. A workspace that is full by size or by number still lists and discards
 [snapshots](#free-space-from-old-snapshots) and removes inputs.
 After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).

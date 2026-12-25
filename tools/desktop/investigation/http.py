@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 
+from ..follow import Loop
 from ..storage import StorageDenied
 from ..workspace import Workspace
 from .common import BINARIES, Problem
@@ -76,8 +77,38 @@ class Endpoint:
         self.service = None
         self.active = 0
         self.idle = threading.Condition(manager.lock)
+        self.recorders = {}
+        self.loops = []
+
+    def follow(self, path):
+        """Keep up with a recorder for as long as the server runs."""
+        if path in self.recorders:
+            return
+        self.recorders[path] = None
+
+        def step(request):
+            return self._run("follow", request, background=True)
+
+        def tell(report):
+            self.recorders[path] = report
+
+        loop = Loop(step, path, tell=tell)
+        thread = threading.Thread(target=loop.run, name="follow", daemon=True)
+        self.loops.append((loop, thread))
+        thread.start()
+
+    def _following(self):
+        """The last report for each recorder, without the details of its last step."""
+        return dict(
+            recorders=[
+                dict(path=path, report=report and {k: v for k, v in report.items() if k != "done"})
+                for path, report in list(self.recorders.items())
+            ]
+        )
 
     def call(self, operation, request):
+        if operation == "recorders":
+            return self._following()
         if operation not in OPERATIONS:
             raise Problem("invalid_operation", "request", "check_request")
         if operation in ("baseline-run", "evidence-export"):
@@ -105,6 +136,9 @@ class Endpoint:
                 )
             ):
                 raise Problem("invalid_request", "case", "check_request")
+        return self._run(operation, request)
+
+    def _run(self, operation, request, **options):
         if self.bin_dir is None:
             raise Problem("workspace_unavailable", "engine", "configure_engine")
         with self.idle:
@@ -127,7 +161,7 @@ class Endpoint:
             self.active += 1
         # The service owns operation admission, including concurrent cancellation.
         try:
-            result = self.service.call(operation, request)
+            result = self.service.call(operation, request, **options)
             if operation in ("evidence-export", "case-export", "publish-sessions"):
                 return dict(result, snapshot=request["snapshot"])
             return result
@@ -139,6 +173,8 @@ class Endpoint:
     def close(self):
         # Manager.closing has already stopped admission. Do not release the
         # manager's owner marker while a service call can still publish data.
+        for loop, _ in self.loops:
+            loop.stopped.set()
         with self.idle:
             active = self.active
         if active:
@@ -146,5 +182,7 @@ class Endpoint:
         with self.idle:
             if not self.idle.wait_for(lambda: self.active == 0, timeout=10):
                 raise StorageDenied("workspace calls still active; owner marker retained")
-        if self.service and self.service.session_index is not None:
-            self.service.session_index.close()
+        for _, thread in self.loops:
+            thread.join(10)
+        if self.service:
+            self.service.close()

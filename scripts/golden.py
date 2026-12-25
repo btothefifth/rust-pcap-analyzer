@@ -530,6 +530,7 @@ def collect() -> dict[str, dict]:
                 root,
             )
             cases[f"index/build/{name}"] = built
+            cases[f"index/survey/{name}"] = run("pcap-index", ["survey", rel(capture)], scrub)
             if built["exit"] == 0:
                 (directory,) = (root / "runs").iterdir()
                 cases[f"index/inspect/{name}"] = run(

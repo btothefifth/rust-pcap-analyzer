@@ -140,8 +140,8 @@ def declare(data):
 
 def _mine(directory):
     """The size of every file of the store that is not made from the others."""
-    files = census(directory).files.items()
-    names = ((path.relative_to(directory).as_posix(), size) for path, size in files)
+    start = len(os.path.join(directory, ""))
+    names = ((name[start:].replace(os.sep, "/"), n) for name, n in census(directory).names.items())
     return {name: size for name, size in names if name.partition("/")[0] != CATALOG}
 
 
@@ -184,10 +184,12 @@ def rewind(data, extra=None):
         _forget(data)
     for path in extra:
         path.unlink()
-    for path in sorted(directory.rglob("*"), reverse=True):
-        inside = path.relative_to(directory).parts
-        if inside[0] != CATALOG and len(inside) > 1 and path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+    for top in directory.iterdir():
+        if top.name != CATALOG and top.is_dir():
+            for folder, _, files in os.walk(top, topdown=False):
+                # A folder inside may have gone just now, so look again.
+                if not files and folder != str(top) and not os.listdir(folder):
+                    os.rmdir(folder)
     for path in {path.parent for path in extra if path.parent.is_dir()}:
         sync(path)
     return len(extra), size

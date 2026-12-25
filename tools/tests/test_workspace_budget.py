@@ -119,7 +119,7 @@ class WorkspaceBudgetTests(unittest.TestCase):
         listed = os.scandir
 
         def scandir(path):
-            if path == self.root / "scratch":
+            if path == str(self.root / "scratch"):
                 shutil.rmtree(path)
             return listed(path)
 

@@ -208,7 +208,7 @@ def results(workspace, snapshot, data, sessions, *, kept=None, read=True):
         path = workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()
         found = kept.findings(job) if kept and not (read and present) else None
-        if found and jobs.expected(job["key"]) == found[0]:
+        if found and jobs.agrees(job["key"], found[0]):
             yield session, job, *found, None
         elif not present:
             yield session, job, None, None, None

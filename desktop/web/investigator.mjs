@@ -12,6 +12,7 @@ import {transactionPages} from './witnesses.mjs';
 import {qualityPanel} from './quality.mjs';
 import {devicePanel, topologyPanel} from './topology.mjs';
 import {registerPanel} from './register-search.mjs';
+import {recorderPanel} from './recorders.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
   const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
@@ -171,6 +172,21 @@ export async function investigator(main, binding) {
       return openSession({identity: link.session, input: link.input, link}, current);
     }
   }));
+
+  const recorders = recorderPanel({
+    current,
+    request: (op, args) => workspaceRequest(binding, op, args),
+    pinned: () => snapshot,
+    async adopt(digest) {
+      try {
+        showCatalog(await workspaceRequest(binding, 'status', {}));
+        await adopt(digest);
+      } catch (error) {
+        current();
+        message.replaceChildren(workspaceFailure(error));
+      }
+    }
+  });
 
   function clearSelection() {
     subject++;
@@ -511,7 +527,7 @@ export async function investigator(main, binding) {
     }
   });
   ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
-  workspace.append(panel('Local inputs', 'OFFLINE'),
+  workspace.append(recorders.root, panel('Local inputs', 'OFFLINE'),
     el('section', {class: 'ws-section'},
       el('div', {class: 'ws-grid'}, source.control, point.control, gaps.control, map.control),
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
@@ -527,6 +543,7 @@ export async function investigator(main, binding) {
     showCatalog(data);
     await adopt(data.snapshot);
     ingest.disabled = refresh.disabled = false;
+    await recorders.look();
   } catch (error) {
     current();
     message.replaceChildren(workspaceFailure(error));
