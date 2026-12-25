@@ -15,7 +15,7 @@ from tools.desktop.investigation.session_query import FIELDS, Plan, encode
 from tools.desktop.investigation.session_sql import compile_sql
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
-from tools.tests.captures import SECOND, START, Plant
+from tools.tests.captures import RST, SECOND, START, Plant
 from tools.tests.native import binary
 
 
@@ -175,6 +175,126 @@ class Sessions(unittest.TestCase):
         first = self.search(pin, time_ns=[str(START), str(START + 40 * SECOND)], limit=1)
         with self.assertRaises(Problem):
             self.search(pin, cursor=first["next_cursor"], limit=1)
+
+    def test_conditions_on_the_session_records(self):
+        tagged, plain = Plant(vlans=[7, 9]), Plant()
+        tagged.connect("poll").read("poll").close("poll")
+        tagged.connect("v6", client="2001:db8::1", server="2001:db8::2").read("v6")
+        plain.connect("reset", client="10.20.0.1", server="192.0.2.9", service=80)
+        plain.send("reset", 0, flags=RST)
+        plain.connect("late", client="10.20.255.3", server="192.0.2.8", handshake=False)
+        plain.read("late")
+        for name, plant in (("tagged", tagged), ("plain", plain)):
+            (self.src / f"{name}.pcap").write_bytes(plant.pcap())
+            self.call("import", dict(path=f"{name}.pcap", capture_point=name))
+        pin = self.call("refresh", {})["snapshot"]
+        # The two capture points count their connections from the same port.
+        names = {("tagged", 42000): "poll", ("tagged", 42001): "v6"}
+        names |= {("plain", 42000): "reset", ("plain", 42001): "late"}
+
+        def found(**within):
+            page = self.search(pin, within=within)
+            rows = [names[row["capture_point"], row["initiator_port"]] for row in page["rows"]]
+            self.assertEqual(page["coverage"]["sessions"], len(rows))
+            return sorted(rows)
+
+        self.assertEqual(found(capture_point="tagged"), ["poll", "v6"])
+        self.assertEqual(found(vlan=7), ["poll", "v6"])
+        self.assertEqual(found(vlan=9), ["poll", "v6"])
+        self.assertEqual(found(vlan=8), [])
+        self.assertEqual(found(vlan=None), ["late", "reset"])
+        self.assertEqual(found(networks=["10.20.0.0/16"]), ["late", "reset"])
+        self.assertEqual(found(networks=["10.20.0.0/24", "2001:db8::/32"]), ["reset", "v6"])
+        self.assertEqual(found(networks=["192.0.2.8"]), ["late"])
+        self.assertEqual(found(tunnel=True), [])
+        self.assertEqual(found(tunnel=False, interface=0), ["late", "poll", "reset", "v6"])
+        self.assertEqual(found(interface=1), [])
+        self.assertEqual(found(tcp=dict(reset_observed=True)), ["reset"])
+        self.assertEqual(found(tcp=dict(midstream=True)), ["late"])
+        self.assertEqual(found(tcp=dict(syn_observed=True, closed=False)), ["v6"])
+        self.assertEqual(found(application="modbus"), ["poll", "v6"])
+        self.assertEqual(found(application="dnp3"), [])
+        self.assertEqual(found(capture_point="plain", tcp=dict(syn_observed=True)), ["reset"])
+
+        (row,) = self.search(pin, within=dict(tcp=dict(reset_observed=True)))["rows"]
+        self.assertEqual(row["scope"]["vlans"], [])
+        self.assertEqual(row["application_candidates"], [])
+        self.assertEqual(row["tcp_signs"], ["syn_observed", "reset_observed", "closed"])
+        (row,) = self.search(pin, within=dict(tcp=dict(midstream=True)))["rows"]
+        self.assertTrue(self.call("open", dict(snapshot=pin, link=row["link"]))["bundles"])
+        # A condition that a session cannot meet or fail leaves it out both ways.
+        self.pin()
+        pin = self.call("refresh", {})["snapshot"]
+        for closed in (True, False):
+            page = self.search(pin, within=dict(tcp=dict(closed=closed)), group_by="transport")
+            self.assertEqual([row["value"] for row in page["rows"]], ["tcp"])
+
+        with patch.object(session_index, "MAX_ROWS", 3):
+            with self.assertRaisesRegex(Problem, "view_limit"):
+                self.search(pin)
+            self.assertEqual(found(vlan=7), ["poll", "v6"])
+        # Only the default index reads the session records again.
+        with patch.object(self.ws, "session_provider", "duckdb"):
+            with self.assertRaisesRegex(Problem, "provider_capability"):
+                self.search(pin, within=dict(vlan=8))
+        for wrong in (
+            {},
+            None,
+            dict(sensor="tagged"),
+            dict(capture_point="elsewhere"),
+            dict(capture_point=dict(store="local", key="elsewhere.pcap", version="v1")),
+            dict(capture_point={}),
+            dict(capture_point=None),
+            dict(networks=[]),
+            dict(networks="10.0.0.0/8"),
+            dict(networks=["10.0.0.0/33"]),
+            dict(networks=["fe80::1%eth0"]),
+            dict(networks=[7]),
+            dict(vlan=4096),
+            dict(vlan=True),
+            dict(interface=None),
+            dict(tunnel=0),
+            dict(tcp={}),
+            dict(tcp=dict(reset_observed="yes")),
+            dict(tcp=dict(anomalies=True)),
+            dict(application="http"),
+        ):
+            with self.assertRaises(Problem, msg=wrong) as refused:
+                self.search(pin, within=wrong)
+            self.assertEqual(refused.exception.code, "invalid_request", wrong)
+        first = self.search(pin, within=dict(vlan=7), limit=1)
+        with self.assertRaisesRegex(Problem, "invalid_cursor"):
+            self.search(pin, within=dict(vlan=9), limit=1, cursor=first["next_cursor"])
+        self.assertIsNone(
+            self.search(pin, within=dict(vlan=7), limit=1, cursor=first["next_cursor"])[
+                "next_cursor"
+            ]
+        )
+
+    def test_an_input_without_a_name_and_sessions_in_a_tunnel(self):
+        gre = ROOT / "crates/product/research/fixtures/gre.valid.pcap"
+        (self.src / "tunnel.pcap").write_bytes(gre.read_bytes())
+        self.call("import", dict(path="tunnel.pcap"))
+        plain = Plant().connect("a").read("a")
+        (self.src / "plain.pcap").write_bytes(plain.pcap())
+        self.call("import", dict(path="plain.pcap", capture_point="plain"))
+        pin = self.call("refresh", {})["snapshot"]
+
+        def found(**within):
+            page = self.search(pin, within=within)
+            self.assertEqual(page["coverage"]["sessions"], len(page["rows"]))
+            return page["rows"]
+
+        rows = found(tunnel=True)
+        self.assertGreater(len(rows), 0)
+        for row in rows:
+            self.assertNotEqual(row["scope"]["tunnel_path"], [])
+            self.assertEqual(row["capture_point"]["key"], "tunnel.pcap")
+        # A row gives what selects the sessions of its capture point.
+        self.assertEqual(found(tunnel=True, capture_point=rows[0]["capture_point"]), rows)
+        self.assertEqual(found(tunnel=True, capture_point="plain"), [])
+        (row,) = found(tunnel=False, capture_point="plain")
+        self.assertEqual(row["scope"]["tunnel_path"], [])
 
     def test_repair_preserves_old_counts_and_warm_query_rechecks_receipts(self):
         last = self.src / "2.pcap"

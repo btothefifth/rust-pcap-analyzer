@@ -326,14 +326,15 @@ export async function investigator(main, binding) {
         guard();
         return search({where: {and: [selectors.where, {[selectors.group_by]: value}]},
           limit: selectors.limit, sort: {field: 'first_ns', direction: 'desc'},
-          ...selectors.time_ns && {time_ns: selectors.time_ns}}, [],
+          ...selectors.time_ns && {time_ns: selectors.time_ns},
+          ...selectors.within && {within: selectors.within}}, [],
           {name, selectors, cursors});
       };
       if (indexed && !data.group_by) {
         for (const row of data.rows) verifyWorkspaceLink(row.link, snapshot, row.input, row.session);
       }
       const rows = indexed
-        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill, selectors.time_ns)
+        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill, selectors)
         : scopeRows(data.sessions, guard);
       const paging = el('div', {class: 'ws-actions'});
       if (parent) paging.append(button('← Back to groups', () => {
@@ -358,7 +359,7 @@ export async function investigator(main, binding) {
       if (!error.pendingProvider) {
         results.replaceChildren(workspaceFailure(error));
         if (error.message.endsWith('choose_period')) results.append(el('p', {class: 'empty'},
-          'There are too many sessions to list at once. Enter a shorter period.'));
+          'There are too many sessions to list at once. Enter a shorter period, or choose a capture point or network.'));
         return;
       }
       const publish = button('Publish session view', async () => {
@@ -407,11 +408,14 @@ export async function investigator(main, binding) {
       el('summary', {}, 'Imported inputs · ', data.inputs.length), jsonPreview(data.inputs)));
   }
 
-  async function adopt(digest) {
+  async function adopt(digest, held) {
     current();
     if (digest !== null && !workspaceDigest(digest)) throw Error('Invalid investigation snapshot');
     snapshot = digest;
-    for (const view of snapshotPanels) view.adopt(snapshot, catalogInputs);
+    // A new snapshot holds every input, and an older one can lack the last imports.
+    const inputs = held ? catalogInputs.filter(row => held.includes(row.input)) : catalogInputs;
+    for (const view of snapshotPanels) view.adopt(snapshot, inputs);
+    explorer.adopt(inputs);
     resetResults();
     unassigned.replaceChildren();
     pin.replaceChildren(snapshot ? el('code', {}, snapshot)
@@ -544,7 +548,7 @@ export async function investigator(main, binding) {
     const data = await workspaceRequest(binding, 'status', {});
     current();
     showCatalog(data);
-    await adopt(data.snapshot);
+    await adopt(data.snapshot, data.snapshot_inputs);
     ingest.disabled = refresh.disabled = false;
     await recorders.look();
   } catch (error) {

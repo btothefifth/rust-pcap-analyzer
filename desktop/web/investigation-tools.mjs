@@ -1,6 +1,6 @@
 import {utcPeriod} from './model.mjs';
 import {endpoint} from './packets.mjs';
-import {sessionWhen} from './session-explorer.mjs';
+import {pointName, sessionWhen} from './session-explorer.mjs';
 import {StaleResponse} from './state.mjs';
 import {button, el, facts, jsonPreview} from './ui.mjs';
 import {transactionPages} from './witnesses.mjs';
@@ -34,12 +34,10 @@ function taskJSON(field, fallback) {
   }
 }
 
-/** An input imported without a name has its stored object as its capture point. */
 // Only a name given at import can be stated in a comparison.
 const withNames = inputs => inputs.filter(row => typeof row.capture_point === 'string');
 const namingHint = (all, named) => named.length === all.length ? []
   : [taskHint((all.length - named.length) + ' without a capture point name cannot be compared. Give the name at import.')];
-const pointName = point => typeof point === 'string' ? point : 'Unnamed · ' + point.key;
 
 export function taskPanel({current, request, openSession}, id, name, build) {
   const root = el('details', {class: 'ws-section ws-tool', id}, el('summary', {}, name));

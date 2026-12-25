@@ -19,7 +19,9 @@ export function indexedPage({snapshot, link}) {
     rows: [{session: link.session, input: link.input, link, frame_count: '7', payload_bytes: '124',
       transport: 'tcp', initiator_ip: '192.0.2.1', initiator_port: 41000,
       responder_ip: '192.0.2.2', responder_port: 502,
-      first_ns: '1700000000000000001', last_ns: '1700000001000000001'}]};
+      first_ns: '1700000000000000001', last_ns: '1700000001000000001', capture_point: 'left',
+      scope: {section: 0, interface: 0, link_interface: null, vlans: [7, 9], tunnel_path: []},
+      application_candidates: ['modbus'], tcp_signs: ['midstream']}]};
 }
 
 export async function workspaceMarks(mode, data) {

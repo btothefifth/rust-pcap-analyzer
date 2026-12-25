@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The [session list](docs/search/SESSION_QUERIES.md#where-and-how-a-session-was-seen) can be limited to
+  a capture point, networks, an interface, a VLAN, tunnels, TCP signs such as a reset, or sessions that
+  look like Modbus, DNP3 or IEC 104. Each row says where it was captured.
 - [Is it ready for production?](docs/product/READINESS.md) has a decision for each use, what is done
   and what the owner of a network has to supply. `python3 -B -m scripts.qualify_recorder` follows a
   recorder, or makes traffic of seven kinds, and compares delays and completeness with

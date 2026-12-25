@@ -76,13 +76,13 @@ def measure(provider):
         yield dict(sample=sample, ordered=ordered, other=other)
 
 
-def trials(call, provider, exact, first, source, coverage):
+def trials(call, provider, exact, first, *source):
     # Use the real cursor and an independent reference for both pages, including coverage.
-    reference = session_reference.pages(first, source, coverage)
+    reference = session_reference.pages(first, *source)
     start = call("search-sessions", first)
     require(start == next(reference) and start["next_cursor"], "page", "first")
     continuation = dict(first, cursor=start["next_cursor"])
-    (hit,) = session_reference.pages(exact, source, coverage)
+    (hit,) = session_reference.pages(exact, *source)
     require(len(hit["rows"]) == 1, "fixture", "exact")
     cases = {"exact": (exact, hit), "continuation": (continuation, next(reference))}
     for name, (request, expected) in cases.items():
@@ -108,6 +108,7 @@ def run(root, binary, provider, scale):
     pin, rows, targets, workspace, data = bench_queries.prepare(root, binary, scale)
     workspace.session_index.close()
     source, coverage = session_reference.native_rows(data)
+    records = session_reference.records(data)
     exact = dict(snapshot=pin, where=dict(session=targets[0]["identity"]))
     first = dict(snapshot=pin, limit=100)
     service = qualify_sessions.SERVICES.get(provider)
@@ -117,7 +118,7 @@ def run(root, binary, provider, scale):
     ):
         manifest = call("publish-sessions", dict(snapshot=pin))
         require(manifest["identity"]["provider"] == provider, "session_provider", provider)
-        results = trials(call, provider, exact, first, source, coverage)
+        results = trials(call, provider, exact, first, source, coverage, records)
     return dict(
         schema="pcap-evidence.session-http-benchmark.v1",
         revision=subprocess.check_output(

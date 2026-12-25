@@ -492,6 +492,8 @@ class Workspace:
                     for key, version in sorted(manifest["inputs"].items())
                 ],
                 snapshot=manifest["current_snapshot"],
+                # An import comes into the next one.
+                snapshot_inputs=sorted(manifest["snapshots"].get(manifest["current_snapshot"], ())),
                 recovery=recovery.last(repo),
             )
         if op == "import":

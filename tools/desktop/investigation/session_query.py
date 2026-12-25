@@ -96,6 +96,99 @@ def project(input_id, row, encode_key=encode):
     )
 
 
+TCP_SIGNS = ("syn_observed", "fin_observed", "reset_observed", "closed", "midstream")
+APPLICATIONS = ("modbus", "dnp3", "iec104")
+
+
+def described(point, row):
+    """What a session record says about a session beyond the fields of a search."""
+    tcp = row["tcp"] or {}
+    return dict(
+        capture_point=point,
+        scope=row["scope"],
+        application_candidates=row["application_probe"]["candidates"],
+        tcp_signs=[k for k in TCP_SIGNS if _seen(tcp.get(k))],
+    )
+
+
+def _seen(sign):
+    # Some signs are counted for each direction.
+    return any(sign.values()) if isinstance(sign, dict) else bool(sign)
+
+
+class Within:
+    """Conditions on the session records themselves. The rest is not even read into the index."""
+
+    CHECKS = dict(
+        # An input that was imported without a name has its stored object instead.
+        capture_point=lambda v: (
+            isinstance(v, str) and 1 <= len(v) <= 1024 or isinstance(v, dict) and 1 <= len(v) <= 3
+        ),
+        networks=lambda v: isinstance(v, list) and 1 <= len(v) <= 16,
+        interface=lambda v: type(v) is int and 0 <= v < 2**32,
+        vlan=lambda v: v is None or type(v) is int and 0 <= v < 2**12,
+        tunnel=lambda v: type(v) is bool,
+        application=lambda v: v in APPLICATIONS,
+        tcp=lambda v: (
+            isinstance(v, dict)
+            and v
+            and not v.keys() - set(TCP_SIGNS)
+            and all(type(x) is bool for x in v.values())
+        ),
+    )
+
+    def __init__(self, request):
+        need(isinstance(request, dict) and request, "within")
+        need(not request.keys() - set(self.CHECKS), "within")
+        for name, value in request.items():
+            need(self.CHECKS[name](value), name)
+        self.wanted = request
+        self.key = digest(request)
+        self.networks = []
+        for text in request.get("networks", ()):
+            need(isinstance(text, str) and len(text) <= 64 and "%" not in text, "networks")
+            try:
+                self.networks.append(ipaddress.ip_network(text, strict=False))
+            except ValueError as exc:
+                raise Problem("invalid_request", "networks", "check_request") from exc
+
+    def __eq__(self, other):
+        return isinstance(other, Within) and self.key == other.key
+
+    __hash__ = None
+
+    def inputs(self, inputs):
+        point = self.wanted.get("capture_point")
+        if point is None:
+            return inputs
+        chosen = {k: d for k, d in inputs.items() if d["entry"]["capture_point"] == point}
+        need(chosen, "capture_point")
+        return chosen
+
+    def matches(self, row):
+        wanted, scope = self.wanted, row["scope"]
+        if "interface" in wanted and scope["interface"] != wanted["interface"]:
+            return False
+        if "vlan" in wanted:
+            tag, tags = wanted["vlan"], scope["vlans"]
+            if tags if tag is None else tag not in tags:
+                return False
+        if "tunnel" in wanted and bool(scope["tunnel_path"]) != wanted["tunnel"]:
+            return False
+        if "application" in wanted:
+            if wanted["application"] not in row["application_probe"]["candidates"]:
+                return False
+        if "tcp" in wanted:
+            # Only TCP has these signs, so nothing else has or lacks one.
+            tcp = row["tcp"]
+            if tcp is None or any(_seen(tcp[k]) != v for k, v in wanted["tcp"].items()):
+                return False
+        if self.networks:
+            ends = [ipaddress.ip_address(row[k]["address"]) for k in ("initiator", "responder")]
+            return any(end in network for end in ends for network in self.networks)
+        return True
+
+
 @dataclass(frozen=True)
 class Atom:
     field: str
@@ -133,16 +226,18 @@ class Plan:
     offset: int
     binding: str
     window: tuple[int, int] | None = None
+    within: Within | None = None
 
     @classmethod
     def parse(cls, request):
         need(
             not request.keys()
-            - {"snapshot", "time_ns", "where", "group_by", "sort", "limit", "cursor"},
+            - {"snapshot", "time_ns", "within", "where", "group_by", "sort", "limit", "cursor"},
             "search-sessions",
         )
         snapshot = checked(request["snapshot"])
         window = Filters({k: request[k] for k in ("time_ns",) if k in request}).window
+        within = Within(request["within"]) if "within" in request else None
         expr = predicate.compile_expression(
             request.get("where", {}), Atom.parse, Junction.combine, lambda x: Junction("not", (x,))
         )
@@ -181,7 +276,7 @@ class Plan:
                 or cursor["sha256"] != digest([binding, offset])
             ):
                 raise Problem("invalid_cursor", "cursor", "restart_query")
-        return cls(snapshot, expr, group, tuple(order), limit, offset, binding, window)
+        return cls(snapshot, expr, group, tuple(order), limit, offset, binding, window, within)
 
     def page(self, rows, coverage):
         results = []
