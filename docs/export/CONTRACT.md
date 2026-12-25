@@ -152,13 +152,17 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   run with `--resume DIR` goes on from there, and `--members` can then begin with the first new file. Its
   report and its own checkpoint are the same, byte by byte, as those of a run that reads all files.
   - A checkpoint is a shortcut and no evidence. It holds what the reader knew after the last packet:
-    the open part, the requests that wait, and up to 64 KiB of each direction. Without it the packets
-    are read again.
+    the open part, the requests that wait, a line for each earlier part, and of each direction up to
+    64 KiB of bytes and up to 64 segments that wait for a lost one. Usually that is a few hundred KB.
+    Without it the packets are read again.
+  - `--resume` needs a file for each session (`io` if one is missing). Divide the others in a run without it.
   - `parts` refuses one of another session, of other sizes, of a file that is not in the range, or with
     files missing in between (`planner_state`). It cannot see that the earlier files are other ones by
     now. The caller has to compare their receipts.
   - Its form can change with each version of the program. A state above 16 MiB is not written, and
-    neither is one after the first 32 MiB of a run.
+    neither is one after the first 32 MiB of a run. A request without a reply takes about 19 bytes, so a
+    capture that shows only one direction reaches that after about 800,000 requests. From then on its
+    packets are read from the start again.
 - An export of a part also shows the packets around it: at least 32 on either
   side, and up to 96 to end where nothing is under way. The times in the report
   include them. The manifest member `part` names the owned packets, both within the

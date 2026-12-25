@@ -80,7 +80,8 @@ never stopped, so no rule of the planner has to know about files.
 - A checkpoint belongs to the exact files before it, by the SHA-256 of their receipts, and to the
   program and the size of parts. With anything else it does not fit and is not used.
 - It is never evidence. Without one, the planner reads from the start. Both ways must give the same
-  parts, and a test compares them for every place where a file can end.
+  parts, and a test compares them for every place where a file can end. Whoever opens a message or saves
+  it gets parts that the open workspace has read from the first packet itself.
 - After a lost packet the next checkpoint says so. Nothing after it is certain, and the reason
   is kept.
 - A rotation is divided into inputs of limited length. A connection that crosses from one to the next is

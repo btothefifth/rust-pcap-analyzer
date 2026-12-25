@@ -4,13 +4,21 @@ store."""
 
 import random
 import sqlite3
+import zlib
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from tools.desktop import backup
-from tools.desktop.investigation import basis, drilldown, parts, plan_store, semantic_search
+from tools.desktop.investigation import (
+    basis,
+    drilldown,
+    job_key,
+    parts,
+    plan_store,
+    semantic_search,
+)
 from tools.desktop.investigation.common import Problem
 from tools.tests.captures import Plant
 from tools.tests.test_parts import small
@@ -132,18 +140,43 @@ class Growing(Plans):
         self.assertEqual(calls, [])
 
     def test_a_late_file_divides_what_follows_from_it_again(self):
-        self.raw = recorded(1, count=4)
-        self.supply(1, 3)
-        self.add(3, gaps=[2])
+        self.raw = recorded(2)
+        self.supply(1, 3, 4, 5)
+        self.add(5, gaps=[2])
         data = self.newest()
         sessions = [n for n, row in semantic_search.sessions(data).items() if not parts.fits(row)]
         self.assertTrue(sessions)
         self.planner.plan(data, sessions)
-        self.supply(2, 4)
-        self.add(4)
+        self.supply(2, 6)
+        self.add(6)
         data = self.newest()
-        sessions = [n for n, row in semantic_search.sessions(data).items() if not parts.fits(row)]
-        self.assertEqual(self.planner.plan(data, sessions), self.fresh(data, sessions))
+        rows = semantic_search.sessions(data)
+        old, sessions = sessions, [n for n, row in rows.items() if not parts.fits(row)]
+        expected = self.fresh(data, sessions)
+        self.assertEqual(self.restarted().plan(data, sessions), expected)
+        # The plans of before stand in the way of nothing.
+        with read() as calls:
+            self.assertEqual(self.restarted().plan(data, sessions), expected)
+        self.assertEqual(calls, [])
+        self.assertTrue(set(old) - set(sessions))
+        for _ in range(5):
+            found = self.site.call("verify-workspace", {})
+            self.assertEqual(found["plans_compared"], min(len(sessions), 4))
+
+    def test_what_this_process_read_itself_goes_on(self):
+        """The first time all files are read, and then only the new ones."""
+        *_, (old, some), (data, sessions) = [item for item in self.growing(4) if item[1]]
+        self.planner.store.drop()
+        self.restarted().plan(old, some)
+        planner = self.restarted()
+        for sure, firsts in ((False, set()), (True, {1}), (True, set())):
+            with read() as calls:
+                planner.plan(old, some, sure=sure)
+            self.assertEqual({first for first, _ in calls}, firsts)
+        with read() as calls:
+            found = planner.plan(data, some, sure=True)
+        self.assertEqual(found, self.fresh(data, some))
+        self.assertNotIn(1, [first for first, _ in calls])
 
     def test_a_search_decodes_the_same_with_and_without_a_store(self):
         self.raw = recorded(2)
@@ -212,12 +245,33 @@ class Damaged(Plans):
             "state_bytes=1",
             "state=NULL",
             "state=x'789c030000000001'",
+            # Other types than this module writes, and a text that nobody can read.
+            "program=x'00ff'",
+            "basis=1.5",
+            "through=1e999",
+            "sha256=x'00'",
+            "program=CAST(x'c3' AS TEXT)",
         ):
             with self.subTest(change):
                 self.prepare()
                 with closing(sqlite3.connect(self.path)) as db, db:
                     db.execute(f"UPDATE plans SET {change}")
                 self.assertEqual(self.check()[0][0], 1)
+
+    def test_parts_that_would_exhaust_the_reader_are_not_read(self):
+        self.prepare()
+        deep = zlib.compress(b"[" * 200_000)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE plans SET parts=?", (deep,))
+        self.assertEqual(self.check()[0][0], 1)
+
+    def test_only_who_may_write_removes_a_damaged_store(self):
+        self.prepare()
+        self.path.write_bytes(b"no database" * 100)
+        reader = self.restarted().reader()
+        self.assertEqual(reader.plan(self.data, self.sessions), self.expected)
+        self.assertEqual(self.path.read_bytes(), b"no database" * 100)
+        self.check()
 
     def test_a_state_that_the_planner_refuses_is_not_the_end(self):
         """It has the digest that it should have. That can be the state of a faulty program."""
@@ -231,7 +285,7 @@ class Damaged(Plans):
                     name: (plan_store.plan(*plan[:4], plan.parts, state), state)
                     for name, plan in plans.items()
                 }
-                store.put(chain, changed)
+                store.put(chain, changed, 99)
                 self.assertIn(1, [first for first, _ in self.check()])
 
     def test_a_file_that_cannot_be_read_is_reported_and_not_divided_again(self):
@@ -257,11 +311,70 @@ class Damaged(Plans):
         ((name, plan), *_) = store.get(chain, self.sessions).items()
         wrong = [dict(plan.parts[0], start="1,2"), *plan.parts[1:]]
         state = store.state(chain, name, plan)
-        store.put(chain, {name: (plan._replace(parts=wrong), state)})
+        store.put(chain, {name: (plan._replace(parts=wrong), state)}, 99)
         found = self.site.call("verify-workspace", {})
         self.assertEqual(
             found["items"], [dict(item=f"plans.v1/{name}", error="reproduction_mismatch")]
         )
+
+    def test_a_plan_without_a_state_is_not_a_wrong_one(self):
+        """A run writes a limited amount of states, so it depends on the others who has one."""
+        self.prepare()
+        chain = self.data["entry"]["header_sha256"]
+        store = self.planner.store
+        plans = {
+            name: (plan_store.plan(*plan[:4], plan.parts, None), None)
+            for name, plan in store.get(chain, self.sessions).items()
+        }
+        store.put(chain, plans, 99)
+        # The others go on in the last file, which needs a state.
+        ended = list(self.planner.stored(self.data))
+        self.assertTrue(ended)
+        found = self.site.call("verify-workspace", {})
+        self.assertEqual((found["intact"], found["plans_compared"]), (True, len(ended)))
+
+    def test_a_check_without_the_time_for_it_says_so(self):
+        self.prepare()
+        for code, intact in (("native_timeout", True), ("source_quarantined", False)):
+            failed = Problem(code, "pcap-session", "retry")
+            with self.subTest(code), patch.object(drilldown, "parts", side_effect=failed):
+                found = self.site.call("verify-workspace", {})
+                count = len(self.stored())
+                self.assertEqual(found["intact"], intact)
+                self.assertEqual(
+                    (found["plans_compared"], found["plans_skipped"]),
+                    (0, count) if intact else (count, 0),
+                )
+
+    def test_evidence_does_not_rest_on_the_store(self):
+        """Anybody who can write the file can give a wrong plan the right digest."""
+        self.prepare()
+        chain = self.data["entry"]["header_sha256"]
+        count = len(self.data["projection"]["members"])
+        store = self.planner.store
+        self.planner.plan(self.data, self.sessions)
+        ((name, plan), *_) = store.get(chain, self.sessions).items()
+        at = next(n for n, row in enumerate(plan.parts) if n and row["start"])
+        wrong = [*plan.parts]
+        wrong[at] = dict(wrong[at], start="1,2")
+        state = store.state(chain, name, plan)
+        store.put(chain, {name: (plan._replace(parts=wrong), state)}, count)
+        workspace = self.site.workspace
+        workspace.parts = self.restarted()
+        ((forged,),) = [workspace.parts.plan(self.data, [name])]
+        self.assertEqual(forged[at].start, "1,2")
+        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), self.site.pin)
+        (data,) = inputs.values()
+        job = job_key.envelope(snapshot, data, name, part=forged[at].inputs())
+        with self.assertRaisesRegex(Problem, "snapshot_mismatch"):
+            parts.vouch(workspace, data, job)
+        right = self.fresh(data, [name])[0][at]
+        job = job_key.envelope(snapshot, data, name, part=right.inputs())
+        with read() as calls:
+            parts.vouch(workspace, data, job)
+        # It has read them once. What it wrote then is as good as what it knows.
+        self.assertEqual(calls, [])
+        self.assertEqual(workspace.parts.plan(self.data, [name], sure=True)[0][at], right)
 
 
 class Space(Plans):
@@ -283,7 +396,7 @@ class Space(Plans):
             for n in range(60):
                 state = rng.randbytes(rng.randrange(60_000))
                 plan = plan_store.plan("p", "b", n, n, [n], state)
-                store.put("chain", {f"s{n}": (plan, state)})
+                store.put("chain", {f"s{n}": (plan, state)}, n)
                 self.assertEqual(store.get("chain", [f"s{n}"]), {f"s{n}": plan})
                 self.assertEqual(store.state("chain", f"s{n}", plan), state)
                 self.assertLessEqual(store.path.stat().st_size, 1 << 20)
@@ -293,7 +406,7 @@ class Space(Plans):
             self.assertGreater(len(found), 10)
             self.assertEqual(list(found), [f"s{n}" for n in range(first, 60)])
             # One that is too large for the whole store is not kept, and is no failure.
-            store.put("chain", {"large": (plan, rng.randbytes(2 << 20))})
+            store.put("chain", {"large": (plan, rng.randbytes(2 << 20))}, 60)
             self.assertEqual(store.get("chain", ["large"]), {})
 
     def test_a_store_in_use_is_left_out(self):
@@ -315,6 +428,16 @@ class Space(Plans):
         size, _ = workspace.short(0, 0)
         workspace._make_room(1 - size, 0, rows=False)
         self.assertEqual((plans.exists(), rows.exists()), (False, True))
+
+    def test_a_run_that_goes_on_counts_what_it_has_to_read(self):
+        *_, (old, some), (data, _) = self.growing(3)
+        self.planner.store.drop()
+        self.restarted().plan(old, some)
+        changed = [n for n in some if basis.packets(old, n) != basis.packets(data, n)]
+        self.assertGreater(len(changed), 1)
+        with patch.object(parts, "_READ", 1), read() as calls:
+            self.restarted().plan(data, some)
+        self.assertEqual(len(calls), len(changed))
 
     def test_runs_are_small_enough(self):
         batches = parts._batches

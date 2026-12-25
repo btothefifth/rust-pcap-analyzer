@@ -46,7 +46,8 @@ def inventory(repo):
     rows = []
     for path in sorted(census(repo.path).files):
         name = path.relative_to(repo.path)
-        if name.parts[0] in SKIPPED:
+        # A stopped program can leave the journal of a database that is not copied.
+        if name.parts[0].removesuffix("-journal") in SKIPPED:
             continue
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
             continue

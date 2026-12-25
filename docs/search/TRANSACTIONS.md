@@ -280,7 +280,7 @@ snapshot can have the same ones. Only those of a connection that has gone on sin
 dropped. A full database gives up its oldest entries. If the current
 search needs all that is left, it stops with `projection_bytes` in `exhausted`.
 If the workspace has no room for an operation even after it removed all replay results, it
-removes this file too.
+removes `investigation/plans.v1` (see below) and then this file too.
 Rebuilding decodes the captures again. A backup leaves the file out. Until a complete search has run
 again, the quality view counts the connections as `not_replayed`, and `available` searches find nothing. If
 the file is damaged, searches and these views stop with `invalid_projection`: delete it with the
@@ -300,6 +300,8 @@ To divide a [long connection](#long-connections), a program reads all its packet
 See the [measurements](../STATUS.md#dividing-a-long-connection-that-goes-on). This file is disposable too. It takes
 at most 64 MiB, and the connections that have not changed for the longest time go first. An entry counts only for the same files, by
 their receipts, and for the same native program. If it is missing or damaged, the packets are read again.
+Evidence does not rest on it: before the first message of a long connection is opened or saved in a case, the
+workspace reads all packets of that connection itself, once for as long as it is open.
 `verify-workspace` [divides some connections again](../product/DEPLOYMENT.md#check-a-workspace) from their
 first packet and compares.
 

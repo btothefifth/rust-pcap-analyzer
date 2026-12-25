@@ -64,7 +64,8 @@ Parts:   divides each session into runs of at most 4096 packets and 14000
          run reads only the files after that, and --members can leave out the
          others. The result is the same. Only the caller can know that the
          files of the earlier run did not change. A file that is too large for
-         its use, or the first after 32 MiB of them, is not written
+         its use, or the first after 32 MiB of them, is not written, and
+         --resume needs one for each session. Divide the others without it
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N

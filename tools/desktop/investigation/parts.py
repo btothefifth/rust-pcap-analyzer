@@ -120,16 +120,19 @@ class Plans:
     """The division of a session never changes, but finding it reads all its packets. For one
     that goes on in a new file, a store in the directory `root` tells where to go on."""
 
-    def __init__(self, native, root=None, *, known=None, writes=True):
+    def __init__(self, native, root=None, *, known=None, sure=None, writes=True):
         self.native = native
-        self.store = root and plan_store.Store(root)
+        self.store = root and plan_store.Store(root, writes=writes)
         self.root = root
         self.known = OrderedDict() if known is None else known
+        # Those that this process made from the packets alone, each with the digest of the state
+        # after it. What goes on from such a state is another one.
+        self.sure = OrderedDict() if sure is None else sure
         self.writes = writes
 
     def reader(self):
         """The same for whoever may not write."""
-        return Plans(self.native, self.root, known=self.known, writes=False)
+        return Plans(self.native, self.root, known=self.known, sure=self.sure, writes=False)
 
     def _program(self):
         path = self.native.paths["pcap-session"]
@@ -161,33 +164,53 @@ class Plans:
             plans[session] = plan
         return plans, whole
 
-    def _missing(self, data, sessions):
+    def _missing(self, data, sessions, sure=False):
         """Those of the sessions that the store does not know either."""
         keys = {
             session: _files(data, session, *basis.members(data, session)) for session in sessions
         }
-        missing = [session for session in sessions if keys[session] not in self.known]
+        missing = [
+            session
+            for session, key in keys.items()
+            if key not in self.known or sure and key not in self.sure
+        ]
         program = missing and self._program()
         plans, whole = self._kept(data, missing, program) if missing else ({}, set())
+        if sure:
+            plans = {name: plan for name, plan in plans.items() if self._sure(plan)}
+            whole &= plans.keys()
         for session in whole:
             self.known[keys[session]] = _parts(plans.pop(session).parts)
         return keys, [session for session in missing if session not in whole], plans, program
+
+    def _sure(self, plan):
+        """Whether this process made the plan and its state itself. The file can be another one by
+        now, but the digest tells."""
+        state = self.sure.get(plan.basis)
+        return state is not None and state == plan.state_sha256
 
     def known_of(self, data, sessions):
         """The parts of those sessions which are divided already."""
         keys = self._missing(data, sessions)[0]
         return {name: self.known[key] for name, key in keys.items() if key in self.known}
 
-    def plan(self, data, sessions):
-        """The parts of each session. Several at once share one check of the packet index."""
-        keys, missing, plans, program = self._missing(data, sessions)
+    def plan(self, data, sessions, *, sure=False):
+        """The parts of each session. Several at once share one check of the packet index. With
+        `sure` nothing in them comes from a file that anybody could have changed."""
+        keys, missing, plans, program = self._missing(data, sessions, sure)
 
         def divide(batch, going):
-            for session, rows in self._divide(data, batch, going, program).items():
+            for session, rows in self._divide(data, batch, going, program, keys).items():
                 self.known[keys[session]] = _parts(rows)
 
+        def weight(session):
+            """What a run that goes on reads and writes, as a share of what it may."""
+            plan = plans[session]
+            return max(_weight(plan), (packets(session) - plan.packets) / _READ)
+
+        packets = partial(basis.packets, data) if data["projection"] else lambda session: 0
         fresh = [session for session in missing if session not in plans]
-        for batch in _batches(list(plans), lambda session: _weight(plans[session])):
+        for batch in _batches(list(plans), weight):
             try:
                 divide(batch, {session: plans[session] for session in batch})
             except Problem as error:
@@ -195,34 +218,41 @@ class Plans:
                     raise
                 # Without what an earlier run left it can still work, or says what is wrong.
                 fresh += batch
-        packets = partial(basis.packets, data) if data["projection"] else lambda session: 0
         for batch in _batches(fresh, lambda session: packets(session) / _READ):
             divide(batch, {})
         for key in keys.values():
             self.known.move_to_end(key)
         found = [self.known[keys[session]] for session in sessions]
-        while len(self.known) > _PLANS:
-            self.known.popitem(last=False)
+        for held in (self.known, self.sure):
+            while len(held) > _PLANS:
+                held.popitem(last=False)
         return found
 
-    def compare(self, data, most):
-        """Divide some connections again from their first packet, chosen at random. Yield each one
-        and whether the store has the same."""
+    def stored(self, data):
+        """The connections of this snapshot that have a plan which fits, in no order."""
         program = self._program()
-        for session in self.store.some(_chain(data), most) if data["projection"] else ():
-            plans, _ = self._kept(data, [session], program)
-            if session in plans:
-                plan = plans[session]
-                first, _ = basis.members(data, session)
-                again = self._run(data, [session], {}, first, plan.through)[session]
-                names = plan.program, plan.basis
-                yield session, plan_store.plan(*names, *again) == plan
+        for session in self.store.sessions(_chain(data)):
+            # Files that came later can have given a connection another name.
+            if basis.packets(data, session) and session in self._kept(data, [session], program)[0]:
+                yield session
 
-    def _divide(self, data, sessions, going, program):
+    def same(self, data, session):
+        """Whether a connection divides as the store has it, read again from its first packet."""
+        plan = self._kept(data, [session], self._program())[0].get(session)
+        if plan is None:
+            return True  # Another process has replaced it since.
+        first = basis.members(data, session)[0] if data["projection"] else 0
+        again = self._run(data, [session], {}, first, plan.through)[session]
+        made = plan_store.plan(plan.program, plan.basis, *again)
+        if None in (made.state_sha256, plan.state_sha256):
+            # Whether a state is kept depends on the others in the same run.
+            made, plan = (p._replace(state_sha256=None, state_bytes=None) for p in (made, plan))
+        return made == plan
+
+    def _divide(self, data, sessions, going, program, keys):
         """The rows of each session. Those that go on read only the files after `through`."""
         if data["projection"] is None:
-            reports = drilldown.parts(self.native, data, sessions, *SIZE)
-            made = {row["session"]: (0, int(row["packets"]), row["parts"], None) for row in reports}
+            made = self._run(data, sessions, {}, 0, 0)
             firsts = dict.fromkeys(sessions, 0)
         else:
             needs = {session: basis.members(data, session) for session in sessions}
@@ -230,21 +260,25 @@ class Plans:
             first = min(going[s].through + 1 if s in going else firsts[s] for s in sessions)
             last = max(last for _, last in needs.values())
             made = self._run(data, sessions, going, first, last)
+        plans = {}
+        for session, row in made.items():
+            files = _files(data, session, firsts[session], row[0])
+            plans[session] = plan_store.plan(program, files, *row), row[-1]
+            if session not in going or self._sure(going[session]):
+                state = plans[session][0].state_sha256
+                self.sure |= {keys[session]: state, files: state}
         if self.store and self.writes and program:
-            plans = {}
-            for session, row in made.items():
-                files = _files(data, session, firsts[session], row[0])
-                plans[session] = plan_store.plan(program, files, *row), row[-1]
-            self.store.put(_chain(data), plans)
+            count = len(data["projection"]["members"]) if data["projection"] else 0
+            self.store.put(_chain(data), plans, count)
         return {session: rows for session, (_, _, rows, _) in made.items()}
 
     def _run(self, data, sessions, going, first, last):
         def run(*options):
-            members = first, last
+            members = (first, last) if data["projection"] else None
             reports = drilldown.parts(self.native, data, sessions, *SIZE, *options, members=members)
             return {row["session"]: (last, int(row["packets"]), row["parts"]) for row in reports}
 
-        if not self.store or not self.writes and not going:
+        if not data["projection"] or not self.store or not self.writes and not going:
             return {session: (*row, None) for session, row in run().items()}
         with TemporaryDirectory(dir=self.root) as folder:
             before, after = Path(folder) / "before", Path(folder) / "after"
@@ -270,6 +304,6 @@ def vouch(workspace, data, job):
     known = job_store.Store(workspace.repo.path, read_only=True).directory(job["key"])
     if (known / "state.json").is_file():
         return
-    (division,) = workspace.parts.plan(data, [job["inputs"]["session"]])
+    (division,) = workspace.parts.plan(data, [job["inputs"]["session"]], sure=True)
     if part not in [one.inputs() for one in division]:
         raise Problem("snapshot_mismatch", "part", "reopen_under_snapshot")

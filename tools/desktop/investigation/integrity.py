@@ -4,6 +4,8 @@ Each capture, index, map, label set, saved finding and pinned result is read onc
 report lists every damaged or missing item, so one run is enough to know what to restore.
 """
 
+import itertools
+import random
 import time
 
 from . import (
@@ -231,26 +233,30 @@ def _rows(workspace, audit, state):
 
 def _plans(workspace, audit, state):
     """Divide some long connections again from their first packet, and compare that with what
-    went on from file to file. Return how many that were."""
+    went on from file to file. Return how many that were, and how many could not be divided now."""
     pin = state["current_snapshot"]
     if not pin or max(workspace.short(RESULT_PEAK, 1024)) > 0:
-        return 0
+        return 0, 0
     _, inputs = workspace.repo.open_snapshot(state, pin)
-    end, compared = time.monotonic() + PLAN_SECONDS, 0
+    inputs = random.sample(list(inputs.values()), len(inputs))
+    end, compared, skipped = time.monotonic() + PLAN_SECONDS, 0, 0
     with workspace.reserve(RESULT_PEAK, 1024), workspace.native.until(end):
-        for data in inputs.values():
-            try:
-                for session, same in workspace.parts.compare(data, PLANS - compared):
-                    if not same:
-                        name = f"{plan_store.NAME}/{session}"
-                        audit.report(name, "reproduction_mismatch")
-                    compared += 1
-            except Problem:
-                # That says nothing about the plan. It can take longer than there is time.
-                check_cancel(workspace.native.flag)
-            if compared >= PLANS or time.monotonic() > end:
+        stored = ((data, name) for data in inputs for name in workspace.parts.stored(data))
+        for data, session in itertools.islice(stored, PLANS):
+            if time.monotonic() > end:
                 break
-    return compared
+            try:
+                if not workspace.parts.same(data, session):
+                    raise Problem("reproduction_mismatch", session, "inspect_worker")
+            except Problem as error:
+                check_cancel(workspace.native.flag)
+                if error.code in _UNABLE:
+                    # That says nothing about the plan. It can take longer than there is time.
+                    skipped += 1
+                    continue
+                audit.report(f"{plan_store.NAME}/{session}", error.code)
+            compared += 1
+    return compared, skipped
 
 
 def damage(repo, state=None):
@@ -270,11 +276,11 @@ def operate(workspace, request):
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
         found = _items(audit)
-    compared = skipped = divided = 0
+    compared = skipped = divided = undivided = 0
     if not found:
         # Only what can be made again, so a backup does without this.
         compared, skipped = _rows(workspace, audit, state)
-        divided = _plans(workspace, audit, state)
+        divided, undivided = _plans(workspace, audit, state)
         found = _items(audit)
         for data in repo.stores(state):
             if not views.staged(workspace.native, data):
@@ -291,6 +297,7 @@ def operate(workspace, request):
         rows_compared=compared,
         rows_skipped=skipped,
         plans_compared=divided,
+        plans_skipped=undivided,
     )
 
 

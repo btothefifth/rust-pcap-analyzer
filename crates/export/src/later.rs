@@ -4,7 +4,7 @@ use pcap_evidence_core::Result;
 use pcap_evidence_protocols::modbus::{
     continuity::{
         after,
-        state::{self, load_keys, save_count, save_key, Decoder, Encoder},
+        state::{self, load_keys, load_total, save_count, save_key, Decoder, Encoder},
         Event,
     },
     pairing::Key,
@@ -256,10 +256,10 @@ impl Requests {
 
     pub(crate) fn load(from: &mut Decoder<'_>) -> Result<Self> {
         let mut requests = Self {
-            packets: from.u64()?,
+            packets: load_total(from)?,
             lossy: from.boolean()?,
             waiting: load_keys(from, |from| {
-                let due = from.u64()? as usize;
+                let due = load_total(from)? as usize;
                 let mut asked = VecDeque::new();
                 for _ in 0..from.u32()? {
                     asked.push_back((from.u32()?, from.u64()?));

@@ -78,6 +78,15 @@ pub fn load_reason(from: &mut Decoder<'_>) -> Result<Option<&'static str>> {
     }
 }
 
+/// A number of packets, or of something of which each packet has at most a few. No recording has
+/// more than this, and one more never overflows.
+pub fn load_total(from: &mut Decoder<'_>) -> Result<u64> {
+    match from.u64()? {
+        total if total >> 48 == 0 => Ok(total),
+        _ => Err(malformed("too many packets")),
+    }
+}
+
 /// How many items follow. Each one takes at least a byte, so a wrong number ends the reading.
 pub fn save_count(out: &mut Encoder, count: usize) -> Result<()> {
     out.u32(u32::try_from(count).map_err(|_| Error::limit(State::BLOB))?);
@@ -233,7 +242,7 @@ impl Continuity {
 
     pub fn load(from: &mut Decoder<'_>) -> Result<Self> {
         let mut state = Self {
-            packets: from.u64()?,
+            packets: load_total(from)?,
             server: usize::from(from.boolean()?),
             broken: load_reason(from)?,
             sides: [Side::load(from)?, Side::load(from)?],

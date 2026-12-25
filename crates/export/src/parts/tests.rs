@@ -275,9 +275,15 @@ fn a_damaged_state_is_refused_or_harmless() {
         for _ in 0..40 {
             let mut state = state.clone();
             let at = random.below(state.len() as u64) as usize;
-            match random.below(4) {
+            match random.below(5) {
                 0 => state.truncate(at),
                 1 => state.push(0),
+                // The largest number, for example of packets, to which one more is added.
+                2 => state
+                    .iter_mut()
+                    .skip(at)
+                    .take(8)
+                    .for_each(|byte| *byte = 255),
                 _ => state[at] ^= 1 << random.below(8),
             }
             match Divider::load(&state, SESSION, size) {
@@ -290,6 +296,28 @@ fn a_damaged_state_is_refused_or_harmless() {
         }
     }
     assert!(refused > 1000, "{refused}");
+}
+
+/// One more must not end the program, wherever the largest number stands.
+#[test]
+fn the_largest_numbers_are_refused_or_harmless() {
+    let line = Line::new(5, 24, 100);
+    let size = Size {
+        packets: 4,
+        payload_bytes: 14_000,
+    };
+    let mut divider = Divider::new(size);
+    let (before, after) = line.packets.split_at(line.packets.len() / 2);
+    before.iter().for_each(|packet| divider.push(packet));
+    let whole = divider.save(SESSION, 7).unwrap();
+    for at in 0..whole.len() - 8 {
+        let mut state = whole.clone();
+        state[at..at + 8].fill(255);
+        if let Ok((mut divider, _)) = Divider::load(&state, SESSION, size) {
+            after.iter().for_each(|packet| divider.push(packet));
+            divider.document(SESSION);
+        }
+    }
 }
 
 #[test]

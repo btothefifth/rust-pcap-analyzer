@@ -423,7 +423,7 @@ impl Divider {
         let through = from.u32()?;
         let mut places = [0; 4];
         for place in &mut places {
-            *place = from.u64()? as usize;
+            *place = state::load_total(from)? as usize;
         }
         let [gone, start, shown, full] = places;
         let mut divider = Self {
@@ -434,7 +434,12 @@ impl Divider {
             payload: from.u64()?,
             ..Self::new(size)
         };
-        for _ in 0..from.u32()? {
+        // The open part and what lies around it. A longer one would have been closed.
+        let count = from.u32()?;
+        if u64::from(count) >= size.packets.saturating_add(2 * LOOK as u64) {
+            return Err(malformed("too many open packets"));
+        }
+        for _ in 0..count {
             divider.packets.push(Seen::load(from)?);
             divider.reader.steps.push(Step::load(from)?);
         }

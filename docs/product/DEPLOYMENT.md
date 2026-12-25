@@ -240,7 +240,8 @@ connections again that a search has the rows of, other ones each time, and compa
 kept with the evidence. `rows_compared` counts them, and `rows_skipped` those whose evidence could not
 be made now, for example because the programs are others by now. If both are 0, no row was checked. In the
 same way it divides up to 4 long connections again from their first packet, for at most 30 seconds, and
-compares that with what went on from file to file (`plans_compared`). If either is another one
+compares that with what went on from file to file (`plans_compared`, and `plans_skipped` for those without
+the time for it). If either is another one
 (`reproduction_mismatch`), the program has a fault. Please report it, and delete `investigation/plans.v1` and
 `investigation/search.v1` with the workspace closed. Both are made again. The command repairs nothing. Run it
 on a schedule that suits the storage, and before a backup replaces an older one. The

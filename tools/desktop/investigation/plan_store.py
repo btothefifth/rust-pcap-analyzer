@@ -8,9 +8,10 @@ import os
 import sqlite3
 import zlib
 from contextlib import closing
+from functools import partial
 from typing import NamedTuple
 
-from .common import MAX_DOC, MIB, digest
+from .common import MAX_DOC, MIB, Problem, digest
 
 NAME = "plans.v1"
 MAX_BYTES = 64 * MIB
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS plans(
 """
 _COLUMNS = "program,basis,through,packets,state_sha256,state_bytes,sha256,parts"
 _BROKEN = (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+# What a damaged row can cause, before its checksum tells that it is one.
+_DAMAGED = (TypeError, ValueError, OverflowError, RecursionError, zlib.error, Problem)
 
 
 class Plan(NamedTuple):
@@ -61,23 +64,26 @@ def _unpack(blob, limit):
 
 
 class Store:
-    def __init__(self, root, *, limit=MAX_BYTES):
+    def __init__(self, root, *, limit=MAX_BYTES, writes=True):
         self.path = root / NAME
         self.limit = limit
+        self.writes = writes
 
     def _connect(self, mode):
         uri = f"{self.path.absolute().as_uri()}?mode={mode}"
         db = sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None)
         db.execute("PRAGMA trusted_schema=OFF")
+        # A damaged name must not hide the other rows. Its checksum tells.
+        db.text_factory = partial(str, encoding="utf-8", errors="replace")
         return closing(db)
 
     def _failed(self, error):
-        """Another process can have the file at the moment. One that is damaged has to go. Return
-        whether it did."""
+        """Another process can have the file at the moment. One that is damaged has to go, once
+        somebody comes who may write. Return whether it did."""
         broken = getattr(error, "sqlite_errorcode", 0) & 0xFF in _BROKEN
-        if broken:
+        if broken and self.writes:
             self.drop()
-        return broken
+        return broken and self.writes
 
     def drop(self):
         for name in (self.path, self.path.with_name(NAME + "-journal")):
@@ -120,15 +126,15 @@ class Store:
         try:
             (raw,) = self._read(query) or (None,)
             state = _unpack(raw, MAX_STATE)
-        except (TypeError, ValueError, zlib.error):
+        except _DAMAGED:
             return None
         return state if hashlib.sha256(state).hexdigest() == plan.state_sha256 else None
 
-    def some(self, chain, most):
-        """Some of the connections that have a plan, chosen at random."""
-        query = "SELECT session FROM plans WHERE chain=? ORDER BY random() LIMIT ?"
-        rows = self._read(lambda db: db.execute(query, (chain, most)).fetchall())
-        return [session for (session,) in rows or ()]
+    def sessions(self, chain):
+        """The connections that have a plan, in no order."""
+        query = "SELECT session FROM plans WHERE chain=? ORDER BY random()"
+        rows = self._read(lambda db: db.execute(query, (chain,)).fetchall())
+        return [session for (session,) in rows or () if isinstance(session, str)]
 
     @staticmethod
     def _one(db, chain, session, after=-1):
@@ -141,14 +147,17 @@ class Store:
         *names, sha, parts = row
         try:
             raw = _unpack(parts, MAX_DOC)
-            found = Plan(*names, json.loads(raw))
-        except (TypeError, ValueError, zlib.error):
+            found = Plan(*names, ())
+            if found.digest(chain, session, raw) != sha:
+                return None
+            return found._replace(parts=json.loads(raw))
+        except _DAMAGED:
             return None
-        return found if found.digest(chain, session, raw) == sha else None
 
-    def put(self, chain, plans):
-        """Keep new plans, each with its state. An older snapshot does not replace what a newer
-        one had."""
+    def put(self, chain, plans, count):
+        """Keep new plans, each with its state, from a snapshot with `count` files. It does not
+        replace what one with more files had. Any other plan that was there is of files that have
+        changed, or the snapshot would have used it."""
         if self.path.is_symlink():
             return
         rows = []
@@ -158,9 +167,9 @@ class Store:
             names = new.digest(chain, session, raw), zlib.compress(raw, 1), state
             rows.append((chain, session, *new[:-1], *names))
         # A damaged file makes room for a new one.
-        self._put(rows) or self._put(rows)
+        self._put(rows, count) or self._put(rows, count)
 
-    def _put(self, rows):
+    def _put(self, rows, count):
         try:
             with self._connect("rwc") as db:
                 size = db.execute("PRAGMA page_size").fetchone()[0]
@@ -173,8 +182,8 @@ class Store:
                 insert = f"INSERT OR REPLACE INTO plans({columns}) VALUES ({marks})"
                 self._make_room(db, sum(len(row[-2]) + len(row[-1] or b"") for row in rows))
                 for row in rows:
-                    chain, session, program, _, through, *_ = row
-                    newer = self._one(db, chain, session, through)
+                    chain, session, program, *_ = row
+                    newer = self._one(db, chain, session, count)
                     if newer is None or newer.program != program:
                         db.execute(insert, row)
                 db.commit()

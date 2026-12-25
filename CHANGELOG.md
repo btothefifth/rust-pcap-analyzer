@@ -16,6 +16,7 @@
   again, so each file took longer than the one before. What is needed to go on is in the disposable file
   `investigation/plans.v1`. `pcap-session parts` has `--checkpoint` and `--resume` for it, and `verify-workspace`
   checks some divisions each time (`plans_compared`).
+- A backup no longer has the journal that a stopped program can leave of a file that a backup leaves out.
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with
