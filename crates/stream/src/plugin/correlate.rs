@@ -11,7 +11,7 @@ use crate::{
 };
 use pcap_evidence_core::Limits;
 use pcap_evidence_protocols::transaction::{
-    self, Admission, Admitted, Budget, Context, Input, Pairing, Side, Single,
+    self, Admission, Admitted, Budget, Competes, Context, Input, Pairing, Side, Single,
 };
 
 /// One transaction event. `requests` and `responses` are message event ids,
@@ -86,7 +86,11 @@ impl Pairing for RecordPairing {
             admitted,
             // Every packet of a run shares one namespace.
             capture: Some([0; 32]),
-            counterpart: true,
+            competes: match record.hint.role {
+                Role::Request => Competes::With(Side::Request),
+                Role::Response => Competes::With(Side::Response),
+                Role::Unknown => Competes::No,
+            },
         })
     }
     fn compatible(&self, request: &String, response: &String) -> bool {
@@ -121,6 +125,8 @@ impl TransactionCorrelator for IdentifierCorrelator {
                     missing: None,
                     transport_loss: record.transport_loss,
                     boundary_verified: record.boundary_verified,
+                    next_unseen: false,
+                    goes_on: record.goes_on,
                 },
                 message: record,
                 reference: record.event,

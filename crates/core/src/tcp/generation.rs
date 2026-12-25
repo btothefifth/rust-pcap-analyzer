@@ -149,14 +149,21 @@ pub struct Cut {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Acknowledgement {
     pub frame: u64,
-    /// The offset in that stream up to which its sender had all bytes.
-    pub to: i64,
+    /// The offset in that stream up to which its sender had all bytes. `None` if the
+    /// capture has no byte of that stream and not its start.
+    pub to: Option<i64>,
+    /// The capture does not show the start of that stream, and lacks the bytes right after
+    /// those that its sender had: the first captured one comes later.
+    pub skipped: bool,
+    /// Where the capture does not show the start of its own stream, the offset up to which
+    /// the packets before had acknowledged that. If the packet ends there, it was sent once more.
+    pub had: Option<i64>,
 }
 impl Acknowledgement {
-    /// How far the packet in `frame` acknowledged, if `list` holds it.
-    pub fn find(list: &[Self], frame: u64) -> Option<i64> {
+    /// What `list` says of the packet in `frame`.
+    pub fn find(list: &[Self], frame: u64) -> Option<&Self> {
         let found = list.binary_search_by_key(&frame, |a| a.frame);
-        found.ok().map(|index| list[index].to)
+        found.ok().map(|index| &list[index])
     }
 }
 
@@ -192,6 +199,33 @@ impl Missing {
         let beyond = u64::try_from(offset.saturating_sub(*end)).unwrap_or(0);
         gaps + if beyond > 1 { beyond } else { 0 }
     }
+    /// The same with ranges of a `direction` that the capture has and nobody could read.
+    /// What they held is as unknown as what was lost.
+    pub fn with_unread(mut self, direction: usize, unread: &[(i64, i64)]) -> Self {
+        if let Some(MissingFrom { ranges, .. }) = self.0.get_mut(direction) {
+            let gaps = ranges.iter().map(|range| (range.start, range.end));
+            *ranges = MissingRange::list(gaps.chain(unread.iter().copied()));
+        }
+        self
+    }
+}
+impl MissingRange {
+    /// `ranges` in their order, joined where they touch.
+    fn list(ranges: impl IntoIterator<Item = (i64, i64)>) -> Vec<Self> {
+        let mut ranges: Vec<_> = ranges.into_iter().collect();
+        ranges.sort_unstable();
+        let mut list: Vec<Self> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            match list.last_mut() {
+                Some(last) if start <= last.end => last.end = end.max(last.end),
+                last => {
+                    let before = last.map_or(0, |last| last.before + last.end.abs_diff(last.start));
+                    list.push(Self { start, end, before });
+                }
+            }
+        }
+        list
+    }
 }
 
 impl FlowResult {
@@ -203,16 +237,6 @@ impl FlowResult {
             && self.reconstruction_errors.is_empty()
             && streams().all(|stream| stream.conflicts.is_empty());
         let ranges = |stream: &StreamResult| {
-            let mut before = 0;
-            let ranges = stream.gaps.iter().map(|gap| {
-                let range = MissingRange {
-                    start: gap.start,
-                    end: gap.end,
-                    before,
-                };
-                before += gap.end.abs_diff(gap.start);
-                range
-            });
             let held = stream.chunks.last();
             let held = held.map(|chunk| chunk.offset + chunk.bytes.len() as i64);
             let end = held
@@ -220,7 +244,7 @@ impl FlowResult {
                 .chain(stream.gaps.last().map(|gap| gap.end));
             MissingFrom {
                 end: end.max().unwrap_or(0),
-                ranges: ranges.collect(),
+                ranges: MissingRange::list(stream.gaps.iter().map(|gap| (gap.start, gap.end))),
             }
         };
         placed.then(|| {
@@ -364,18 +388,59 @@ fn received(
     Some((if before(from, to) { from } else { to }, to))
 }
 
-/// How far the segments with payload acknowledged the other direction: the frames of
-/// each, its direction and the sequence number.
-fn acknowledgements(inputs: &[Input]) -> Vec<(u64, usize, u32)> {
-    let segments = inputs.iter().filter(|input| {
-        input.segment.ack() && !input.segment.rst() && !input.segment.payload.is_empty()
-    });
-    let each = |input: &Input| {
-        let (direction, to) = (input.direction, input.segment.acknowledgement);
-        let frames: Vec<_> = input.packets.iter().map(|packet| packet.frame).collect();
-        frames.into_iter().map(move |frame| (frame, direction, to))
-    };
-    segments.flat_map(each).collect()
+/// What a frame with payload says of what its sender had.
+struct Told {
+    frame: u64,
+    direction: usize,
+    /// How far it acknowledged the other direction.
+    to: u32,
+    /// How far its own direction was acknowledged before it.
+    had: Option<u32>,
+}
+impl Told {
+    /// The same by places in the `streams`.
+    fn placed(self, streams: &[Option<StreamResult>; 2]) -> Acknowledgement {
+        let [own, other] = [self.direction, 1 - self.direction].map(|side| streams[side].as_ref());
+        let to = other.and_then(|other| sequence_delta(self.to, other.base_sequence?).ok());
+        let begins = other.and_then(|other| {
+            let bytes = other.chunks.first().map(|chunk| chunk.offset);
+            let gap = other.gaps.first().map(|gap| gap.start);
+            bytes.into_iter().chain(gap).min()
+        });
+        let own = own.filter(|own| !own.anchored);
+        Acknowledgement {
+            frame: self.frame,
+            to,
+            skipped: begins.zip(to).is_some_and(|(begins, to)| begins > to),
+            had: own.and_then(|own| sequence_delta(self.had?, own.base_sequence?).ok()),
+        }
+    }
+}
+
+/// What each frame with payload tells.
+fn acknowledgements(inputs: &[Input]) -> Vec<Told> {
+    let mut told = Vec::new();
+    let mut got: [Option<u32>; 2] = [None; 2];
+    for input in inputs {
+        let segment = &input.segment;
+        if !segment.ack() || segment.rst() {
+            continue;
+        }
+        let (direction, to) = (input.direction, segment.acknowledgement);
+        if !segment.payload.is_empty() {
+            told.extend(input.packets.iter().map(|packet| Told {
+                frame: packet.frame,
+                direction,
+                to,
+                had: got[direction],
+            }));
+        }
+        let other = &mut got[1 - direction];
+        if other.is_none_or(|n| (to.wrapping_sub(n) as i32) > 0) {
+            *other = Some(to);
+        }
+    }
+    told
 }
 
 /// How far `sequence` lies past `origin`, or zero when it lies before it.
@@ -1162,14 +1227,9 @@ impl TcpTracker {
             flow.outside_syn_span.dedup();
             flow.state.anomalies.sort();
             flow.state.anomalies.dedup();
-            let base = [&first, &second].map(|s| s.as_ref().and_then(|s| s.base_sequence));
-            let mut acknowledgements: Vec<_> = told
-                .into_iter()
-                .filter_map(|(frame, direction, to)| {
-                    let to = sequence_delta(to, base[1 - direction]?).ok()?;
-                    Some(Acknowledgement { frame, to })
-                })
-                .collect();
+            let streams = [first, second];
+            let mut acknowledgements: Vec<_> =
+                told.into_iter().map(|told| told.placed(&streams)).collect();
             acknowledgements.sort_unstable_by_key(|a| a.frame);
             acknowledgements.dedup_by_key(|a| a.frame);
             output.push(FlowResult {
@@ -1183,7 +1243,7 @@ impl TcpTracker {
                 last_ns: flow.state.last_ns,
                 packets,
                 outside_syn_span: flow.outside_syn_span,
-                streams: [first, second],
+                streams,
                 reconstruction_errors,
                 anomalies: flow.state.anomalies,
                 uncertain_payload: flow.uncertain_payload,
@@ -1380,5 +1440,30 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         } else {
             O::Unassigned("sequence_outside_known_generations")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_nobody_could_read_counts_like_a_gap() {
+        let from = |ranges: &[(i64, i64)], end| MissingFrom {
+            ranges: MissingRange::list(ranges.iter().copied()),
+            end,
+        };
+        let gaps = Missing([from(&[(10, 20), (50, 60)], 100), from(&[], 40)]);
+        // One range before the gaps, one that goes on where a gap ends, and one inside a gap.
+        let missing = gaps
+            .with_unread(0, &[(70, 75), (20, 25), (2, 5), (55, 58)])
+            .with_unread(1, &[(0, 4)])
+            .with_unread(2, &[(0, 9)]);
+        let before = |at| missing.before(0, at);
+        assert_eq!(
+            [2, 5, 15, 30, 60, 75, 100].map(before),
+            [0, 3, 8, 18, 28, 33, 33]
+        );
+        assert_eq!([2, 40].map(|at| missing.before(1, at)), [2, 4]);
     }
 }

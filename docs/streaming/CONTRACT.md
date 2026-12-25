@@ -173,7 +173,7 @@ An unverified fragment's `protocol.issue` carries the decoder's error object.
 
 Transaction events and the snapshot report's `transaction_candidates` come from one
 correlator (`pcap_evidence_protocols::transaction`). Each protocol states its rules once:
-`Dnp3Pairing` and `ModbusPairing` in `protocols`, and `RecordPairing` in this crate for
+`Dnp3Pairing`, `ModbusPairing` and `Iec104Pairing` in `protocols`, and `RecordPairing` in this crate for
 the message records of other plugins. The stream engine runs the correlator when an
 analysis window closes; a flow is one session, window and TCP generation. The budgets are
 the configured `max_correlation_checks` and `max_protocol_messages`, one allowance per
@@ -208,6 +208,12 @@ rendered `transaction:unit:function` text.
   an unsolicited response, a confirmation, a request that suppresses its response, or
   one continuing a multi-fragment message (reported as an incomplete message instead)
   competes with nothing, and neither does one whose link frames span captures.
+- A competing observation with a place in the stream counts from there on. The exchanges of a
+  group that were complete before it stay as they are, which the acknowledgment numbers show. One
+  without a place, such as Modbus bytes, competes with the whole group.
+- A group that is listed in several transactions names with each at most 12 observations of
+  each direction, those around its messages. Observations without a place are named with all of
+  them. Where that would be out of proportion, the whole group is one transaction.
 - A decoder that fails on one direction (a limit or an invariant) in the snapshot engine
   leaves that direction's messages unknown: every transaction group of its flow is
   `ambiguous` (`competing_observation`), and a DNP3 failure makes the flow's confirmation
@@ -215,7 +221,11 @@ rendered `transaction:unit:function` text.
   with any other error mid-window (when the failed bytes span captures, the flow's
   context is ambiguous instead), and aborts the capture on a budget failure (below).
 - A DNP3 message whose function is outside the request/response model (class unknown,
-  such as Secure Authentication) has no role and is listed under `unclassified_messages`.
+  such as Secure Authentication) has no role and is listed under `unclassified_messages`. The highest bit
+  of the function says that it answers. So a request without another answer is
+  `competing_observation` and not unanswered if such a message with its number follows. An exchange that
+  is complete without that message stays as it is. An unknown function without the bit asks something. An
+  answer after it can belong to it.
 - An analyzer that exhausts a budget (a `LimitExceeded` error) aborts the capture. A
   budget failure is never a protocol issue, because the window's correlators would then
   judge the messages that decoded before it. Other analyzer errors remain protocol
@@ -236,7 +246,11 @@ rendered `transaction:unit:function` text.
   Such a pair has no verified boundary (`candidate_unverified_boundary`), because the lost
   bytes may hold another message with its identifiers. An unmatched request or response on
   such a flow is `incomplete` with `response_may_lie_in_transport_loss` or
-  `request_may_lie_in_transport_loss`, never unanswered or orphaned. Other ambiguity keeps
+  `request_may_lie_in_transport_loss`, never unanswered or orphaned. The same is said of a request
+  at the begin of a capture without the start of the connection in two cases. The first captured byte of the
+  other side comes later than the request acknowledges, so the capture lacks the bytes between them. Or
+  the other side had acknowledged the request before it was captured, so it was sent once more, and the
+  answer can have come before the capture. Other ambiguity keeps
   a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
   both engines, or more than one selected analyzer in the stream engine. A capture clock that
   ran backwards does so too, except for Modbus, whose unique identifiers pair without an order.
@@ -246,10 +260,13 @@ rendered `transaction:unit:function` text.
   listed with the reasons that apply to a message without its partner. Near the end of a
   window or an export, a response can acknowledge more than the captured requests, which is
   no gap there. It can answer a later request, so a pair with it is not a verified one, and
-  with a reused identifier it stays `identifier_reuse`. This and the next eight points cover
-  Modbus only.
-- Modbus messages which share a unit, transaction identifier and function are paired by
-  order (`matched_by_order`), because some clients send every request with one identifier.
+  with a reused identifier it stays `identifier_reuse`. This and the next points cover
+  Modbus, DNP3 and IEC 104, unless they name one of them.
+- Messages which share their identifiers are paired by order (`matched_by_order`). Some Modbus
+  clients send every request with one transaction identifier. DNP3 has 16 application sequence
+  numbers, so the 17th request between two stations has that of the first. In IEC 104 a second
+  command to the same object, with the same type and originator, cannot be told from the first by
+  any number, and a second test frame of a station cannot either.
   Requests are ordered by their place in the stream, and a response follows the last request
   that it acknowledges. An exchange counts when every earlier request with the same
   identifiers has its response, and the next such message is the response to this one.
@@ -267,8 +284,17 @@ rendered `transaction:unit:function` text.
   transactions of 8 to 12 messages. Where one ends says nothing about them: the partner of a
   message can be in the next one. The evidence for one transaction is bounded, and a
   connection can have any number of such messages.
-- Where the capture lacks bytes of the flow, messages are paired by order across the gap only
-  if everything captured of the connection, with all its identifiers, agrees with a client
+- Nothing is paired by order if a loss has no known place: conflicting or uncertain payload,
+  a reconstruction error, or Modbus bytes that could not be framed.
+- DNP3 bytes that belong to no message the decoder can name count like lost ones, at their
+  place: a damaged frame, bytes between frames, and fragments that fit no message. After a link header
+  that cannot be read, these are all bytes up to the next gap.
+- After a DNP3 loss with a known place, a request and the next response with its number are a pair
+  as after a request without a response, if nothing is missing between them. The other side of
+  any other message may lie in the lost bytes.
+- In Modbus nothing but the order tells which of several requests with one identifier a response
+  is to. So where the capture lacks bytes of the flow, Modbus messages are paired by order across
+  the gap only if everything captured of the connection, with all its identifiers, agrees with a client
   that waits for each response before its next request. The acknowledgment number of each
   message tells which missing bytes its sender had got before it. Those between two messages
   have to be as many responses as requests between a request and a response or the other way
@@ -279,17 +305,15 @@ rendered `transaction:unit:function` text.
 - How many messages the missing bytes can be follows from the sizes of the messages that the
   capture holds, and of the responses that its read requests ask for. If no number of these
   gives the missing bytes, any size that Modbus allows counts.
-- If one message contradicts a client that waits, the exchanges with a reused identifier are
+- If one Modbus message contradicts a client that waits, the exchanges with a reused identifier are
   paired by order up to the first missing byte. A later request and the next response are a pair
   as after a request without a response, if nothing is missing between them.
   If the contradiction is a response that does not fit its request, or one too many, all later ones
   are `identifier_reuse`, and without the start of the connection the earlier ones too. Then all
   responses may have been one behind from the start.
   A request too many, such as after a timeout, says nothing about the ones before it.
-- Nothing is paired by order if a loss has no known place: conflicting or uncertain payload,
-  a reconstruction error, or Modbus bytes that could not be framed.
-- On a flow with missing bytes and some transaction identifier that is used again, for any unit
-  or function, a request and a response that are the only ones of their unit, identifier and
+- On a flow with missing bytes and some Modbus transaction identifier that is used again, for any
+  unit or function, a request and a response that are the only ones of their unit, identifier and
   function are an exchange if they follow each other as above. If the
   client does not wait, they are `identifier_reuse` when a request may be missing between
   them, because the response can belong to that one.
@@ -301,11 +325,41 @@ rendered `transaction:unit:function` text.
   answers one behind looks the same as long as nothing contradicts it, and each value would then
   belong to the request before. Each [part of a long connection](../search/TRANSACTIONS.md#long-connections)
   and each window is judged by its own messages. A contradiction in another one does not count.
+- A window that ends within a connection does not show what comes next. A request without a
+  response in it is `response_may_lie_in_another_flow`, and in a later window a response without a request
+  is `request_may_lie_in_another_flow`. A window has at most 2,048 packets, or so many as `--window-packets` says.
+  With a larger number fewer exchanges are cut. The last window of a connection ends with the
+  capture, with the closing of the connection, or after 120 seconds without a packet. Such a
+  pause divides a connection in both engines. A request before it without a response is unanswered,
+  also if a response comes after it. A request in the last window can be one that was sent again
+  after its response. If nothing of the other side comes before it in that window, it is
+  `response_may_lie_in_another_flow` too.
 - Where a response has no acknowledgment number and was captured before the only request with
   its identifiers, it is not its answer if the start of the connection was not seen or the
   flow lost bytes.
-- IEC 104 and the message records of other plugins do not pair on such a flow. The
-  transaction reason is `transport_discontinuity`.
+- IEC 104 messages do not pair after lost bytes, because nothing in them shows that they are
+  whole. Those before the first lost byte do. The message records of other plugins do not pair
+  on such a flow at all. The transaction reason is `transport_discontinuity`.
+- An IEC 104 confirmation repeats the objects of its command: their number, addresses, values and
+  qualifiers. One that says something else is not its confirmation, and then none of the exchanges with
+  that key are paired. The content of the types 103 and 106 is not compared, because the station
+  answers with a time of its own.
+- An IEC 104 refusal (causes 44 to 47) says all of the refused message but its cause. A connection
+  can have refusals and requests to one object with other causes than activation, such as a
+  deactivation or a read. All requests to that object then share one key (`any`), and their order decides
+  which one was refused. A request that is no command, such as a read, is `function_or_role_not_supported`
+  and competes with the others. Without such requests, a refusal belongs to an activation.
+- An IEC 104 request to the common address 65535 goes to every station, and each confirms it with
+  its own address. It and the confirmations of its type and object compete with each other, because nothing says
+  which stations there are. So do those of them that do not decode. A confirmation from the address 65535
+  itself pairs.
+- IEC 104 bytes that cannot be read compete with every later exchange of the flow. If the messages
+  right before them did not decode, one of those can have a wrong length and hide others, so the
+  competition starts there. A message that does not decode and ends with whole other messages is no
+  message, but the issue `iec104_apdu_holds_others`. Each of them has to have the number that comes next, so
+  that the content of a file or of a private type is not taken for messages. If one of the others is
+  damaged as well, nothing shows that they are there, and a request can be called unanswered although
+  they have its answer.
 - A TCP keep-alive repeats the last byte that the other side has already acknowledged, and may have
   anything in its place. A single byte of this kind that differs is left out. It is no conflict. If
   the capture lacks the last byte, and it was sent in a packet of its own, nothing shows that the one in
@@ -325,11 +379,16 @@ rendered `transaction:unit:function` text.
   region (`modbus_bytes_skipped`) and count as transport loss of the flow. So does a run
   whose first bytes only look like a header: a cut ADU, or one that does not fit its
   function. They may be register data of a message that began before the run.
-- The stream engine selects protocols by content, and a chunk that starts or ends inside an
-  ADU has nothing to match. When another chunk of the connection in the same window matches
-  Modbus, those chunks are read as Modbus too, and their detection event names it in
-  `selected_from_connection`. A connection without any matching chunk needs
-  `--allow-port-hints`. Without it the stream engine makes no Modbus statement about it.
+- The stream engine selects protocols by content, and a chunk that starts inside a message, or with
+  a damaged one, has nothing to match. When another chunk of the connection in the same window matches
+  Modbus, DNP3 or IEC 104, those chunks are read as that protocol too, and their detection event names it in
+  `selected_from_connection`. So a damaged answer is reported, and its request is not called
+  unanswered. A connection without any matching chunk needs `--allow-port-hints`. Without it the
+  stream engine makes no statement about such messages.
+- With `--allow-port-hints`, a match on the configured port of a protocol decides for the whole
+  connection, as in the snapshot engine. The bytes after a gap can begin inside a message and
+  look like another protocol. A direction that begins with HTTP, TLS or SMB has named its protocol, and
+  a later chunk that looks like another one decides nothing for the connection.
 - Some Modbus requests also look like an IEC 104 message, those with a transaction
   identifier from 0x680A to 0x68FD. Four messages in a row usually settle it. Where they do
   not, the configured port decides, in the stream engine only with `--allow-port-hints`.
@@ -350,8 +409,8 @@ status and reason.
 |---|---|---|
 | pair | `candidate` | `matching_identifiers_not_causality` |
 | pair, unverified boundary | `candidate` | `candidate_unverified_boundary` |
-| pair by order (Modbus) | `candidate` | `matched_by_order` |
-| pair by order, unverified boundary (Modbus) | `candidate` | `matched_by_order_unverified_boundary` |
+| pair by order | `candidate` | `matched_by_order` |
+| pair by order, unverified boundary | `candidate` | `matched_by_order_unverified_boundary` |
 | inconsistent | `rejected` | `inconsistent_response` |
 | competing observation | `ambiguous` | `competing_observation` |
 | identifier reuse | `ambiguous` | `identifier_reuse` |
@@ -359,6 +418,7 @@ status and reason.
 | unanswered | `incomplete` | `response_not_observed` |
 | orphan | `incomplete` | `request_not_observed` |
 | missing side in transport loss | `incomplete` | `{response,request}_may_lie_in_transport_loss` |
+| missing side in another window | `incomplete` | `{response,request}_may_lie_in_another_flow` |
 | application fragments missing (DNP3) | `incomplete` | `application_fragments_missing` |
 | message incomplete | `incomplete` | `message_incomplete` |
 | no response expected | `observed` | `captured_function_explicitly_suppresses_response` |

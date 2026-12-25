@@ -26,6 +26,7 @@ use crate::provenance::PacketId;
 use crate::tcp::StreamResult;
 use crate::{Error, ErrorCode, Limits, Result};
 use app::Applications;
+use std::collections::BTreeSet;
 use transport::{Segment, Transport};
 
 #[derive(Clone, Debug)]
@@ -45,6 +46,7 @@ pub struct Dnp3Result {
     issues: Vec<ProtocolIssue>,
     rejected_link_ranges: Vec<RejectedLinkRange>,
     unfinished: Vec<UnfinishedFragment>,
+    unread: Vec<(i64, i64)>,
 }
 
 /// A transport fragment dropped before its final segment. It is not a message,
@@ -59,6 +61,8 @@ pub struct UnfinishedFragment {
     /// fragment is recorded under both orientations), and `sequence` is `*`
     /// when no application octet was observed.
     pub prefix: String,
+    /// The offset in the stream where its first link frame starts.
+    pub start: i64,
     /// Index of the issue that reported the drop in [`Dnp3Result::issues`].
     pub issue: usize,
 }
@@ -81,6 +85,18 @@ impl Dnp3Result {
     /// Transport fragments dropped before their final segment, in drop order.
     pub fn unfinished(&self) -> &[UnfinishedFragment] {
         &self.unfinished
+    }
+    /// The parts of the stream that may belong to a message which this result does not
+    /// name: damaged frames, bytes outside of frames, and frames that fit no message.
+    pub fn unread(&self) -> &[(i64, i64)] {
+        &self.unread
+    }
+    /// Counts the bytes of a frame as unread.
+    fn leave_unread(&mut self, frame: usize) {
+        if let Some(frame) = self.frames.get(frame) {
+            let start = frame.stream_offset();
+            self.unread.push((start, start + frame.raw().len() as i64));
+        }
     }
 }
 
@@ -125,6 +141,12 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
         let mut applications = Applications::default();
         let mut p = 0;
         let mut skipped = 0usize;
+        let (first_fragment, first_message) = (out.fragments.len(), out.messages.len());
+        // None of these passes the end of the chunk.
+        let unread = |range: std::ops::Range<usize>| {
+            let at = |p| chunk.offset + p as i64;
+            (at(range.start), at(range.end))
+        };
         while p < chunk.bytes.len() {
             if chunk.bytes.data().get(p..p + 2) != Some(&[0x05, 0x64][..]) {
                 skipped += 1;
@@ -186,6 +208,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                             chunk.offset + p as i64,
                             limits,
                         )?;
+                        out.unread.push(unread(p - skipped..p + rejected));
                         p += rejected;
                         skipped = 0;
                     } else {
@@ -198,6 +221,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                             chunk.offset + p as i64,
                             limits,
                         )?;
+                        out.unread.push(unread(p - skipped..chunk.bytes.len()));
                         break;
                     }
                     continue;
@@ -218,6 +242,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                     chunk.offset + (p - skipped) as i64,
                     limits,
                 )?;
+                out.unread.push(unread(p - skipped..p));
                 skipped = 0;
             }
             p += used;
@@ -262,6 +287,9 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
             if let Some((_, code)) = link_issue {
                 let index = out.issues.len();
                 issue(&mut out, code, link_packets, at, limits)?;
+                if !data.is_empty() {
+                    out.leave_unread(frame_id);
+                }
                 transport.abandon(&mut out, key, index)?;
                 applications.interrupt(&mut out, key, limits)?;
                 continue;
@@ -278,6 +306,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                     at,
                     limits,
                 )?;
+                out.leave_unread(frame_id);
                 transport.abandon(&mut out, key, index)?;
                 applications.interrupt(&mut out, key, limits)?;
                 continue;
@@ -310,6 +339,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
             else {
                 continue;
             };
+            let frames = complete.frames.clone();
             let frag =
                 match app::app_fragment(complete.bytes.clone(), key.0, key.1, complete.frames) {
                     Ok(frag) => frag,
@@ -321,6 +351,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                             at,
                             limits,
                         )?;
+                        frames.iter().for_each(|frame| out.leave_unread(*frame));
                         applications.interrupt(&mut out, key, limits)?;
                         continue;
                     }
@@ -335,9 +366,17 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                 chunk.offset + (p - skipped) as i64,
                 limits,
             )?;
+            out.unread.push(unread(p - skipped..p));
         }
         transport.finish(&mut out, chunk.offset + chunk.bytes.len() as i64, limits)?;
         applications.finish(&mut out, limits)?;
+        // The fragments that no message took.
+        let messages = out.messages[first_message..].iter();
+        let taken: BTreeSet<usize> = messages.flat_map(|m| m.fragments().to_vec()).collect();
+        for index in (first_fragment..out.fragments.len()).filter(|i| !taken.contains(i)) {
+            let frames = out.fragments[index].frames().to_vec();
+            frames.iter().for_each(|frame| out.leave_unread(*frame));
+        }
     }
     Ok(out)
 }

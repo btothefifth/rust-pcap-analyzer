@@ -100,8 +100,10 @@ struct Active {
     messages: Vec<MessageRecord>,
     retained: Vec<Retained>,
     remaining: usize,
-    /// An earlier window may hold packets of the same connection.
+    /// An earlier window may hold packets of the same connection right before these.
     resumes: bool,
+    /// The same, however long before.
+    follows: bool,
 }
 impl Active {
     fn payload(&self) -> usize {
@@ -208,6 +210,10 @@ struct Windows<'a> {
     next_window: u64,
     /// A window was closed while its connections went on.
     cut: bool,
+    /// A window was closed whose connections can go on at any later time.
+    left: bool,
+    /// The latest packet time so far.
+    now: Option<i128>,
     windows: u64,
     peak_active_keys: usize,
     peak_retained_tcp_payload: usize,
@@ -290,12 +296,11 @@ impl<'a> Emitter<'a> {
     fn flow_streams(
         &mut self,
         id: u64,
-        window: u64,
+        a: &mut Active,
         flow: &FlowResult,
-        messages: &mut Vec<MessageRecord>,
-        retained: &mut Vec<Retained>,
-        remaining: &mut usize,
+        goes_on: [bool; 2],
     ) -> Result<()> {
+        let window = a.window;
         if !flow.outside_syn_span.is_empty() {
             let mut event = Event::new(
                 EvidenceStatus::Observed,
@@ -412,23 +417,32 @@ impl<'a> Emitter<'a> {
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
                     && flow.reconstruction_errors.is_empty(),
+                anchored: stream.anchored && flow.reconstruction_errors.is_empty(),
                 transport_loss: flow.has_transport_loss(),
+                goes_on,
             };
             protocol_inputs.push((ctx, stream));
         }
         let mut output = RegistryOutput {
             sink: self.sink,
-            records: messages,
-            retained,
-            remaining,
+            records: &mut a.messages,
+            retained: &mut a.retained,
+            remaining: &mut a.remaining,
         };
         self.registry
             .streams(&protocol_inputs, self.c, &mut output)?;
         Ok(())
     }
     /// Publish a closed window: its flows, its UDP session, its correlations
-    /// and the boundary.
-    fn close(&mut self, mut a: Active, flows: Vec<FlowResult>, reason: &'static str) -> Result<()> {
+    /// and the boundary. If it is left `open`, the capture can have more packets of its
+    /// connections.
+    fn close(
+        &mut self,
+        mut a: Active,
+        flows: Vec<FlowResult>,
+        reason: &'static str,
+        open: bool,
+    ) -> Result<()> {
         for flow in flows {
             let id = if let Some(id) = a.flow_ids.get(&flow.id) {
                 *id
@@ -437,14 +451,8 @@ impl<'a> Emitter<'a> {
                 self.start_flow(&a, id, "unassigned_reconstruction_state")?;
                 id
             };
-            self.flow_streams(
-                id,
-                a.window,
-                &flow,
-                &mut a.messages,
-                &mut a.retained,
-                &mut a.remaining,
-            )?;
+            let goes_on = [a.follows && flow.midstream, open && !flow.closed];
+            self.flow_streams(id, &mut a, &flow, goes_on)?;
             let mut e = Event::new(
                 if flow.closed && flow.reconstruction_errors.is_empty() {
                     EvidenceStatus::Candidate
@@ -475,6 +483,11 @@ impl<'a> Emitter<'a> {
             );
             e.session = Some(id);
             self.sink.emit(&e)?;
+        }
+        if a.udp_id.is_some() {
+            for record in &mut a.messages {
+                record.goes_on = [a.follows, open];
+            }
         }
         // One transaction budget for the window, across every correlator.
         let mut spent = Spent::default();
@@ -641,6 +654,8 @@ impl<'a> Windows<'a> {
             retained: 0,
             next_window: 0,
             cut: false,
+            left: false,
+            now: None,
             windows: 0,
             peak_active_keys: 0,
             peak_retained_tcp_payload: 0,
@@ -679,6 +694,7 @@ impl<'a> Windows<'a> {
             retained: Vec::new(),
             remaining: self.c.max_plugin_events,
             resumes: self.cut,
+            follows: self.left,
         };
         if let Some(id) = udp_id {
             em.start_flow(&active, id, "udp_analysis_window")?;
@@ -749,6 +765,13 @@ impl<'a> Windows<'a> {
             "reconstruction_window_budget" | "tracker_admission_boundary" | "active_state_budget"
         );
         self.cut |= continues;
+        // Packets after a pause as long as the idle time are of another flow in both engines.
+        let idle = self
+            .now
+            .zip(a.last_ns)
+            .is_some_and(|(now, last)| now.saturating_sub(last) > self.c.base.idle_timeout_ns);
+        let open = !idle && !matches!(reason, "eof" | "idle_time_boundary");
+        self.left |= open;
         let cut = Cut {
             resumes: a.resumes,
             continues,
@@ -762,7 +785,7 @@ impl<'a> Windows<'a> {
             )?,
             None => Vec::new(),
         };
-        em.close(a, flows, reason)
+        em.close(a, flows, reason, open)
     }
     fn reassembly_event(
         &mut self,
@@ -860,6 +883,7 @@ impl<'a> Windows<'a> {
             input,
         }: Admission<'_>,
     ) -> Result<Active> {
+        self.now = self.now.max(time);
         self.expire_windows(em, frame)?;
         let (bytes, header) = match input {
             WindowInput::Header(h, _) => (0, Some(h)),
@@ -1127,7 +1151,9 @@ impl<'a> Windows<'a> {
                         acknowledgements: Arc::default(),
                         missing: None,
                         boundary_verified: true,
+                        anchored: true,
                         transport_loss: false,
+                        goes_on: [false; 2],
                     };
                     let mut output = RegistryOutput {
                         sink: em.sink,

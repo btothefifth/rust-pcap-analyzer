@@ -13,7 +13,9 @@
 //! render. A candidate is an identifier relation inside one flow, never proof
 //! of receipt, causality or an attack.
 use crate::{Error, Limits, Result};
+use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_core::status::EvidenceStatus;
+use pcap_evidence_core::tcp::{Acknowledgement, Missing};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which list of a transaction a message belongs to.
@@ -61,8 +63,8 @@ impl Single {
     /// the missing side of a group with its key: it was observed with that
     /// role, but its bytes, direction or context could not be relied on.
     /// Messages the protocol itself takes out of the request/response model
-    /// (no response expected, unsolicited, confirmations, unsupported or
-    /// unpairable shapes) cannot.
+    /// (no response expected, unsolicited, confirmations or unpairable shapes)
+    /// cannot. One with an unsupported function can, if the protocol knows its side.
     pub fn could_be_the_counterpart(self) -> bool {
         matches!(
             self,
@@ -72,6 +74,7 @@ impl Single {
                 | Self::TransportDiscontinuity
                 | Self::CaptureScopeInvalid
                 | Self::AmbiguousContext
+                | Self::UnsupportedFunctionOrRole
         )
     }
 }
@@ -114,6 +117,9 @@ pub enum Verdict {
     /// that lost or rejected transport bytes: the missing side (the [`Side`])
     /// may lie in the lost bytes, so its absence is not an observation.
     MissingInTransportLoss(Side),
+    /// The same at the edge of a flow whose connection goes on in another one: the missing
+    /// side may lie there.
+    MissingInOtherFlow(Side),
     /// One message that does not enter pairing.
     Single(Single),
 }
@@ -165,6 +171,12 @@ impl Verdict {
             }
             Self::MissingInTransportLoss(Side::Request) => {
                 (Incomplete, "request_may_lie_in_transport_loss")
+            }
+            Self::MissingInOtherFlow(Side::Response) => {
+                (Incomplete, "response_may_lie_in_another_flow")
+            }
+            Self::MissingInOtherFlow(Side::Request) => {
+                (Incomplete, "request_may_lie_in_another_flow")
             }
             Self::Single(single) => match single {
                 Single::Incomplete => (Incomplete, "application_fragments_missing"),
@@ -221,6 +233,46 @@ pub struct Context {
     /// The start boundary of the message's direction was verified (a SYN
     /// anchor and no gap, conflict or reconstruction error).
     pub boundary_verified: bool,
+    /// The capture did not see the start of the connection, and can lack what the other side
+    /// sent right after it had got the message. Its first captured byte comes later than the
+    /// message acknowledged, or it had acknowledged the message before that was captured. That can
+    /// also be if packets came before those of the flow, and the flow has none of the other side
+    /// before the message. The answer is then no more absent than after a loss.
+    pub next_unseen: bool,
+    /// The connection can have packets before and after those of the flow, which the driver
+    /// judges as another flow.
+    pub goes_on: [bool; 2],
+}
+
+impl Context {
+    /// The context of a message in a flow that the capture has from its start to its end.
+    pub fn whole(flow: usize, direction: usize) -> Self {
+        Self {
+            flow,
+            direction,
+            ambiguous: false,
+            order_uncertain: false,
+            acknowledged: None,
+            missing: None,
+            transport_loss: false,
+            boundary_verified: true,
+            next_unseen: false,
+            goes_on: [false; 2],
+        }
+    }
+}
+
+/// How a message that was kept out of pairing competes with the messages of its key.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Competes {
+    /// It belongs to no exchange of that key, or the protocol records it otherwise
+    /// ([`Pairing::competing`]).
+    No,
+    /// It can be the partner of each of them that is of the other side.
+    With(Side),
+    /// It can be the partner of one that has no other. An exchange that is complete without
+    /// it stays as it is.
+    WithoutPartner(Side),
 }
 
 /// What a protocol makes of one message.
@@ -235,12 +287,8 @@ pub struct Admission<K, S> {
     /// message kept out of pairing competes only with groups of that capture,
     /// or with every capture's when its capture is unknown.
     pub capture: Option<[u8; 32]>,
-    /// Whether the message, kept out of pairing, competes under its key with
-    /// that key's group. `false` when its role puts it in another identifier
-    /// space (a DNP3 unsolicited response or confirmation), or when the
-    /// protocol records its competition otherwise (a Modbus message with a
-    /// capture competes through its observed prefix, [`Pairing::competing`]).
-    pub counterpart: bool,
+    /// Unless its reason says otherwise ([`Single::could_be_the_counterpart`]).
+    pub competes: Competes,
 }
 
 /// A message that can enter pairing.
@@ -367,6 +415,9 @@ pub struct Competitor<W> {
     /// The capture the observation's bytes are bound to.
     pub capture: [u8; 32],
     pub prefix: String,
+    /// Its direction, and the offset of its first byte in that stream. It says nothing
+    /// about exchanges that were complete before it. `None` competes with all of them.
+    pub at: Option<(usize, i64)>,
     /// `None` competes with every group of the flow without a reference.
     pub witness: Option<W>,
 }
@@ -382,6 +433,73 @@ pub struct Place {
     pub start: i64,
     /// The offset in the stream after its last byte.
     pub end: i64,
+}
+
+impl Place {
+    /// The place of a message whose bytes `raw` begin at `start` in their stream.
+    pub fn of(raw: &EvidenceBytes, start: i64) -> Option<Self> {
+        let frames = || raw.spans().iter().map(|span| span.packet.frame);
+        Some(Self {
+            first: frames().min()?,
+            last: frames().max()?,
+            start,
+            end: start.checked_add_unsigned(raw.len() as u64)?,
+        })
+    }
+    /// The smallest place that holds all of `parts`.
+    pub fn around(parts: impl IntoIterator<Item = Option<Self>>) -> Option<Self> {
+        parts.into_iter().reduce(|a, b| {
+            let (a, b) = (a?, b?);
+            Some(Self {
+                first: a.first.min(b.first),
+                last: a.last.max(b.last),
+                start: a.start.min(b.start),
+                end: a.end.max(b.end),
+            })
+        })?
+    }
+}
+
+/// [`Context::acknowledged`] of a message that these packets carry, by what the packets of
+/// its flow acknowledge.
+pub fn acknowledged(
+    packets: impl IntoIterator<Item = PacketId>,
+    acknowledgements: &[Acknowledgement],
+) -> Option<i64> {
+    packets
+        .into_iter()
+        .filter_map(|packet| Acknowledgement::find(acknowledgements, packet.frame)?.to)
+        .min()
+}
+
+/// [`Context::missing`] of a message of one `direction` that ends at `end` in its stream, and
+/// that acknowledged the other stream up to `acknowledged`.
+pub fn missing(
+    missing: &Missing,
+    direction: usize,
+    end: i64,
+    acknowledged: Option<i64>,
+) -> Option<[u64; 2]> {
+    let other = 1usize.checked_sub(direction)?;
+    Some([
+        missing.before(direction, end),
+        missing.before(other, acknowledged?),
+    ])
+}
+
+/// [`Context::next_unseen`] of a message at `place` in its stream. `follows` says that packets
+/// of the connection came before those of the flow.
+pub fn next_unseen(
+    place: Option<Place>,
+    acknowledgements: &[Acknowledgement],
+    follows: bool,
+) -> bool {
+    place.is_some_and(|place| {
+        let packets = [place.first, place.last].into_iter();
+        packets
+            .filter_map(|frame| Acknowledgement::find(acknowledgements, frame))
+            .any(|told| told.skipped || told.had.map_or(follows, |had| had >= place.end))
+    })
 }
 
 /// What a protocol's identifiers mean to [`correlate`].
@@ -424,8 +542,20 @@ pub trait Pairing {
     fn partner_size(&self, _side: Side, _summary: &Self::Summary) -> Option<u64> {
         None
     }
-    /// Whether transport loss on the flow keeps this protocol's messages out of
-    /// pairing.
+    /// Whether nothing but the order of all messages tells which response is to which request,
+    /// so that a device can be one response behind and nobody sees it from the identifiers.
+    /// Where the capture lacks bytes, pairing then compares all messages of the flow with
+    /// a client that waits for each response.
+    fn order_decides(&self) -> bool {
+        false
+    }
+    /// The key of the requests to every station that are also requests of `key`. Each station
+    /// answers them under a key of its own.
+    fn to_every_station(&self, _key: &Self::Key) -> Option<Self::Key> {
+        None
+    }
+    /// Whether transport loss keeps this protocol's messages after it out of pairing, or
+    /// all of the flow where the loss has no place.
     fn loss_blocks_pairing(&self) -> bool {
         false
     }
@@ -484,7 +614,35 @@ struct Member<'a, S, R> {
     acknowledged: Option<i64>,
     /// [`Context::missing`]
     missing: Option<[u64; 2]>,
+    /// [`Context::next_unseen`]
+    next_unseen: bool,
+    /// [`Context::goes_on`]
+    goes_on: [bool; 2],
     reference: &'a R,
+}
+impl<'a, S, R> Member<'a, S, R> {
+    fn new(
+        side: Side,
+        summary: S,
+        input: &'a Context,
+        place: Option<Place>,
+        reference: &'a R,
+    ) -> Self {
+        Self {
+            side,
+            direction: input.direction,
+            summary,
+            boundary_verified: input.boundary_verified,
+            transport_loss: input.transport_loss,
+            order_uncertain: input.order_uncertain,
+            place,
+            acknowledged: input.acknowledged,
+            missing: input.missing,
+            next_unseen: input.next_unseen,
+            goes_on: input.goes_on,
+            reference,
+        }
+    }
 }
 impl<S, R> Member<'_, S, R> {
     /// Whether this response cannot answer `request`, because it was sent before the
@@ -535,6 +693,94 @@ impl<S, R> Member<'_, S, R> {
     }
 }
 
+/// A competing observation, and [`Competitor::at`].
+#[derive(Clone, Copy)]
+struct Rival<W> {
+    witness: W,
+    at: Option<(usize, i64)>,
+}
+
+/// A message that was kept out of pairing and competes with those of its key.
+struct Kept<W> {
+    capture: Option<[u8; 32]>,
+    competes: Competes,
+    rival: Rival<W>,
+    /// Where it ends in its stream, and [`Context::acknowledged`].
+    end: Option<i64>,
+    acknowledged: Option<i64>,
+}
+
+/// The messages that can be the partner of one that has none, by their place in the stream of
+/// the requests ([`Competes::WithoutPartner`]).
+struct Spare<W> {
+    requests: Vec<(i64, W)>,
+    responses: Vec<(i64, W)>,
+}
+impl<W> Default for Spare<W> {
+    fn default() -> Self {
+        Self {
+            requests: Vec::new(),
+            responses: Vec::new(),
+        }
+    }
+}
+impl<W: Copy> Spare<W> {
+    fn add(&mut self, side: Side, kept: &Kept<W>) {
+        let witness = kept.rival.witness;
+        // One without a place can be the partner of any message.
+        match side {
+            Side::Request => self.requests.push((kept.end.unwrap_or(i64::MIN), witness)),
+            Side::Response => {
+                let to = kept.acknowledged.unwrap_or(i64::MAX);
+                self.responses.push((to, witness));
+            }
+        }
+    }
+    fn sort(&mut self) {
+        self.requests.sort_by_key(|(end, _)| *end);
+        self.responses.sort_by_key(|(to, _)| *to);
+    }
+    /// The first one whose sender had got `request`.
+    fn answer<S, R>(&self, request: &Member<'_, S, R>) -> Option<W> {
+        let end = request.place.map_or(i64::MIN, |place| place.end);
+        let first = self.responses.partition_point(|(to, _)| *to < end);
+        self.responses.get(first).map(|(_, witness)| *witness)
+    }
+    /// The last one that the sender of `response` had got.
+    fn request<S, R>(&self, response: &Member<'_, S, R>) -> Option<W> {
+        let to = response.acknowledged.unwrap_or(i64::MAX);
+        let after = self.requests.partition_point(|(end, _)| *end <= to);
+        let last = self.requests[..after].last();
+        last.map(|(_, witness)| *witness)
+    }
+}
+
+/// The place in each stream from which on something competes with a group.
+struct Since([i64; 2]);
+impl Since {
+    /// `None` when one of the `rivals` has no place.
+    fn of<W>(rivals: &[Rival<W>]) -> Option<Self> {
+        let mut since = [i64::MAX; 2];
+        for rival in rivals {
+            let (direction, start) = rival.at?;
+            let first = since.get_mut(direction)?;
+            *first = start.min(*first);
+        }
+        Some(Self(since))
+    }
+    /// Whether it comes after a message: that one was sent before, by a sender that had got
+    /// nothing of it.
+    fn comes_after<S, R>(&self, m: &Member<'_, S, R>) -> bool {
+        let Self(since) = self;
+        let ends = |direction: usize, end: Option<i64>| {
+            let since = since.get(direction).copied().unwrap_or(i64::MIN);
+            since == i64::MAX || end.is_some_and(|end| end <= since)
+        };
+        ends(m.direction, m.place.map(|place| place.end))
+            && ends(1usize.wrapping_sub(m.direction), m.acknowledged)
+    }
+}
+
 /// The messages of each capture, flow and key that can pair.
 type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
 
@@ -555,17 +801,17 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     witness: impl Fn(&R) -> W,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Transaction<P::Key, R, W>>> {
-    type KeptOut<K, W> = BTreeMap<(usize, K), Vec<(Option<[u8; 32]>, Side, W)>>;
-    let mut evidence: BTreeMap<([u8; 32], usize), Evidence<W>> = BTreeMap::new();
+    let mut evidence: BTreeMap<([u8; 32], usize), Evidence<Rival<W>>> = BTreeMap::new();
     let mut blocked = BTreeSet::new();
     for competitor in competitors {
         match competitor.witness {
             Some(witness) => {
                 budget.competitor()?;
+                let at = competitor.at;
                 evidence
                     .entry((competitor.capture, competitor.flow))
                     .or_default()
-                    .record(competitor.prefix.clone(), witness);
+                    .record(competitor.prefix.clone(), Rival { witness, at });
             }
             None => {
                 blocked.insert((competitor.capture, competitor.flow));
@@ -576,14 +822,16 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     // Messages with a known role and key that were kept out of pairing, per
     // (flow, key), with their capture when known: a group with a member they
     // could answer has no support for an absence or for a unique pair.
-    let mut held: KeptOut<P::Key, W> = BTreeMap::new();
+    let mut held: BTreeMap<(usize, P::Key), Vec<Kept<W>>> = BTreeMap::new();
     let mut unpaired = Unpaired::default();
     let mut output = Vec::new();
     for input in inputs {
         budget.message()?;
         let context = &input.context;
         let admission = pairing.admit(&input.message, context, budget)?;
-        let single = if pairing.loss_blocks_pairing() && context.transport_loss {
+        // What came before the first loss is whole.
+        let after_loss = context.transport_loss && context.missing != Some([0; 2]);
+        let single = if pairing.loss_blocks_pairing() && after_loss {
             Err(Single::TransportDiscontinuity)
         } else if context.ambiguous {
             admission.admitted.and(Err(Single::AmbiguousContext))
@@ -596,50 +844,45 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                 .entry((admitted.capture, context.flow, admission.key))
                 .or_default()
                 .push(Member {
-                    side,
-                    direction: context.direction,
-                    summary: admitted.summary,
                     boundary_verified: admitted.boundary_verified,
-                    transport_loss: context.transport_loss,
-                    order_uncertain: context.order_uncertain,
-                    place,
-                    acknowledged: context.acknowledged,
-                    missing: context.missing,
-                    reference: &input.reference,
+                    ..Member::new(side, admitted.summary, context, place, &input.reference)
                 }),
             // A message whose role is unknown never pairs.
             (single, side) => {
                 if context.transport_loss {
+                    // It is not known here whether this one begins the connection.
                     let member = side.map(|side| Member {
-                        side,
-                        direction: context.direction,
-                        summary: (),
-                        // It is not known here whether this one begins the connection.
-                        boundary_verified: context.boundary_verified,
-                        transport_loss: true,
                         order_uncertain: context.order_uncertain || context.ambiguous,
-                        place,
-                        acknowledged: context.acknowledged,
-                        missing: context.missing,
-                        reference: &input.reference,
+                        ..Member::new(side, (), context, place, &input.reference)
                     });
                     let known = (admission.key.clone(), member);
                     unpaired.entry(context.flow).or_default().push(known);
                 }
                 let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
-                if let (Some(side), true) = (
-                    side,
-                    admission.counterpart && reason.could_be_the_counterpart(),
-                ) {
+                if admission.competes != Competes::No && reason.could_be_the_counterpart() {
+                    let known = place.filter(|_| admission.capture.is_some());
+                    let kept = Kept {
+                        capture: admission.capture,
+                        competes: admission.competes,
+                        rival: Rival {
+                            witness: witness(&input.reference),
+                            at: known.map(|place| (context.direction, place.start)),
+                        },
+                        end: place.map(|place| place.end),
+                        acknowledged: context.acknowledged,
+                    };
                     held.entry((context.flow, admission.key.clone()))
                         .or_default()
-                        .push((admission.capture, side, witness(&input.reference)));
+                        .push(kept);
                 }
                 if let Some((capture, prefix)) = pairing.competing_prefix(&input.message) {
-                    evidence
-                        .entry((capture, context.flow))
-                        .or_default()
-                        .record(prefix, witness(&input.reference));
+                    evidence.entry((capture, context.flow)).or_default().record(
+                        prefix,
+                        Rival {
+                            witness: witness(&input.reference),
+                            at: None,
+                        },
+                    );
                 }
                 let mut lists = [Vec::new(), Vec::new(), Vec::new()];
                 lists[match side {
@@ -667,11 +910,12 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         .saturating_sub(budget.work);
     let empty = Evidence::default();
     let orders = orders(pairing, &groups, &unpaired);
+    let every = every_station(pairing, &groups, &held, &witness);
     for ((capture, flow, key), group) in groups {
         let requests: Vec<_> = group.iter().filter(|m| m.side == Side::Request).collect();
         let responses: Vec<_> = group.iter().filter(|m| m.side == Side::Response).collect();
         let summaries: Vec<_> = responses.iter().map(|m| &m.summary).collect();
-        let mut competing = pairing.competing(
+        let mut rivals = pairing.competing(
             evidence.get(&(capture, flow)).unwrap_or(&empty),
             &key,
             requests.len(),
@@ -681,32 +925,45 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         // A kept-out message of one side competes with a group that has a
         // member of the other side: it could be that member's counterpart,
         // so the group's absence verdict or its unique pair is unsupported.
-        if let Some(kept_out) = held.get(&(flow, key.clone())) {
-            for (held_capture, side, witness) in kept_out {
-                remaining = remaining
-                    .checked_sub(1)
-                    .ok_or_else(|| Error::limit("correlation_checks"))?;
-                let answers = match side {
-                    Side::Request => !responses.is_empty(),
-                    Side::Response => !requests.is_empty(),
-                };
-                if answers && held_capture.is_none_or(|c| c == capture) {
-                    competing.push(*witness);
+        let answers = |side| match side {
+            Side::Request => !responses.is_empty(),
+            Side::Response => !requests.is_empty(),
+        };
+        let mut spare = Spare::default();
+        let kept_out = held.get(&(flow, key.clone())).into_iter().flatten();
+        for kept in kept_out {
+            remaining = remaining
+                .checked_sub(1)
+                .ok_or_else(|| Error::limit("correlation_checks"))?;
+            match kept.competes {
+                _ if kept.capture.is_some_and(|own| own != capture) => {}
+                Competes::With(side) if answers(side) => rivals.push(kept.rival),
+                Competes::WithoutPartner(side) if answers(side) => spare.add(side, kept),
+                _ => {}
+            }
+        }
+        spare.sort();
+        let mut blocked = blocked.contains(&(capture, flow));
+        if let Some(to_every) = pairing.to_every_station(&key) {
+            let own = to_every == key;
+            let side = [Side::Request, Side::Response][usize::from(own)];
+            let of = |capture| every.get(&(capture, flow, to_every.clone()));
+            let others = [of(Some(capture)), of(None)].into_iter().flatten();
+            let others: Vec<_> = others.flat_map(|sides| &sides[side as usize]).collect();
+            if answers(side) && !others.is_empty() {
+                // Many requests to many stations would take more than there is.
+                blocked |= others.len() > remaining / 4;
+                if !blocked {
+                    remaining -= others.len();
+                    rivals.extend(others);
                 }
             }
         }
-        let contested = !competing.is_empty() || blocked.contains(&(capture, flow));
+        let contested = blocked || !rivals.is_empty();
         let reused = requests.len() > 1 || responses.len() > 1;
         let divided = if contested {
-            // Each piece could belong to all of the competing evidence.
-            let pieces = in_order(&group).map(|all| cut(&all).collect::<Vec<_>>());
-            let pieces = pieces.filter(|pieces| pieces.len() > 1);
-            let copies = pieces.as_ref().map_or(0, |pieces| pieces.len() - 1);
-            remaining = copies
-                .checked_mul(competing.len())
-                .and_then(|work| remaining.checked_sub(work))
-                .ok_or_else(|| Error::limit("correlation_checks"))?;
-            pieces
+            let since = Since::of(&rivals).filter(|_| !blocked);
+            contest(pairing, &group, since.as_ref())
         } else if reused {
             let order = orders.get(&(capture, flow));
             order
@@ -719,45 +976,194 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     .separate(&requests, &responses)
             })
         };
-        if let Some(exchanges) = divided {
-            for exchange in exchanges {
-                let [requests, responses] = exchange.sides;
-                let verdict = match verdict(pairing, &requests, &responses, contested) {
-                    verdict if contested => verdict,
-                    _ if exchange.partners == Partners::Unknown => {
-                        Verdict::Ambiguous(Ambiguity::IdentifierReuse)
-                    }
-                    Verdict::Pair if exchange.partners == Partners::Known => Verdict::PairByOrder,
-                    Verdict::Pair | Verdict::PairUnverifiedBoundary => {
-                        Verdict::PairByOrderUnverifiedBoundary
-                    }
-                    other => other,
-                };
-                output.push(Transaction {
-                    flow,
-                    key: key.clone(),
-                    requests: requests.iter().map(|m| m.reference.clone()).collect(),
-                    responses: responses.iter().map(|m| m.reference.clone()).collect(),
-                    unclassified: Vec::new(),
-                    competing: competing.clone(),
-                    verdict,
-                });
-            }
-            continue;
-        }
-        let verdict = verdict(pairing, &requests, &responses, contested);
-        output.push(Transaction {
-            flow,
-            key,
-            requests: requests.iter().map(|m| m.reference.clone()).collect(),
-            responses: responses.iter().map(|m| m.reference.clone()).collect(),
-            unclassified: Vec::new(),
-            competing,
-            verdict,
+        // Each piece names competing observations. Where that would be out of proportion, the
+        // group stays whole.
+        let most = (NAMED * (group.len() + rivals.len())).min(remaining / 2);
+        let divided = divided.and_then(|exchanges| {
+            let named = rivals_of(&exchanges, &rivals, most)?;
+            remaining -= named.iter().map(Vec::len).sum::<usize>();
+            Some(exchanges.into_iter().zip(named).collect::<Vec<_>>())
         });
+        let exchanges = divided.unwrap_or_else(|| {
+            let partners = if contested {
+                Partners::Contested
+            } else {
+                Partners::Alone
+            };
+            let all: Vec<_> = group.iter().collect();
+            let rivals = rivals.iter().map(|rival| rival.witness).collect();
+            vec![(Exchange::of(&all, partners), rivals)]
+        });
+        for (exchange, competing) in exchanges {
+            let [requests, responses] = exchange.sides;
+            let verdict = match (verdict(pairing, &requests, &responses), exchange.partners) {
+                (_, Partners::Contested) => Verdict::Ambiguous(Ambiguity::CompetingObservation),
+                (_, Partners::Unknown) => Verdict::Ambiguous(Ambiguity::IdentifierReuse),
+                (Verdict::Pair, Partners::Known) => Verdict::PairByOrder,
+                (
+                    Verdict::Pair | Verdict::PairUnverifiedBoundary,
+                    Partners::Known | Partners::Possible,
+                ) => Verdict::PairByOrderUnverifiedBoundary,
+                (other, _) => other,
+            };
+            let partner = match verdict {
+                Verdict::Unanswered | Verdict::MissingInOtherFlow(Side::Response) => {
+                    requests.iter().find_map(|request| spare.answer(request))
+                }
+                Verdict::Orphan | Verdict::MissingInOtherFlow(Side::Request) => responses
+                    .iter()
+                    .find_map(|response| spare.request(response)),
+                _ => None,
+            };
+            let (verdict, competing) = match partner {
+                Some(partner) => (
+                    Verdict::Ambiguous(Ambiguity::CompetingObservation),
+                    vec![partner],
+                ),
+                None => (verdict, competing),
+            };
+            output.push(Transaction {
+                flow,
+                key: key.clone(),
+                requests: requests.iter().map(|m| m.reference.clone()).collect(),
+                responses: responses.iter().map(|m| m.reference.clone()).collect(),
+                unclassified: Vec::new(),
+                competing,
+                verdict,
+            });
+        }
     }
     budget.work = budget.limits.max_correlation_checks - remaining;
     Ok(output)
+}
+
+/// So many times as a group has messages and competing observations, its pieces may name one.
+const NAMED: usize = 32;
+
+/// Per capture and flow, the requests to every station and the responses of the stations, by
+/// [`Pairing::to_every_station`]. A message that was kept out of pairing can have no known capture.
+type EveryStation<K, W> = BTreeMap<(Option<[u8; 32]>, usize, K), [Vec<Rival<W>>; 2]>;
+
+fn every_station<P: Pairing, R, W: Copy>(
+    pairing: &P,
+    groups: &Groups<'_, P::Key, P::Summary, R>,
+    held: &BTreeMap<(usize, P::Key), Vec<Kept<W>>>,
+    witness: impl Fn(&R) -> W,
+) -> EveryStation<P::Key, W> {
+    let mut every = EveryStation::new();
+    // Only a group of requests to every station needs the responses of the stations.
+    let mut asked = BTreeSet::new();
+    for own in [true, false] {
+        let side = [Side::Response, Side::Request][usize::from(own)];
+        let wanted = |key: &P::Key| {
+            let to_every = pairing.to_every_station(key);
+            to_every.filter(|to_every| (to_every == key) == own)
+        };
+        for ((capture, flow, key), group) in groups {
+            let Some(to_every) = wanted(key) else {
+                continue;
+            };
+            let at = (*flow, to_every);
+            if own {
+                asked.insert(at.clone());
+            } else if !asked.contains(&at) {
+                continue;
+            }
+            let members = group.iter().filter(|m| m.side == side).map(|m| Rival {
+                witness: witness(m.reference),
+                at: m.place.map(|place| (m.direction, place.start)),
+            });
+            let sides: &mut [Vec<_>; 2] = every.entry((Some(*capture), at.0, at.1)).or_default();
+            sides[side as usize].extend(members);
+        }
+        for ((flow, key), kept) in held {
+            let Some(to_every) = wanted(key) else {
+                continue;
+            };
+            if !own && !asked.contains(&(*flow, to_every.clone())) {
+                continue;
+            }
+            for kept in kept.iter().filter(|k| k.competes == Competes::With(side)) {
+                let sides = every.entry((kept.capture, *flow, to_every.clone()));
+                sides.or_default()[side as usize].push(kept.rival);
+            }
+        }
+    }
+    every
+}
+
+/// Splits a group with which something competes, from the place `since` on or everywhere. The
+/// exchanges that were complete before it are as in [`exchanges`]. All others are [`cut`].
+fn contest<'g, 'a, P: Pairing, R>(
+    pairing: &P,
+    group: &'g [Member<'a, P::Summary, R>],
+    since: Option<&Since>,
+) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
+    let ordered = in_order(group)?;
+    let (mut output, rest) = match since {
+        Some(since) => {
+            let reading = Reading::new(pairing, &ordered, false, Some(since));
+            (reading.complete(), reading.rest)
+        }
+        None => (Vec::new(), ordered),
+    };
+    output.extend(cut(&rest).map(|piece| Exchange {
+        partners: Partners::Contested,
+        ..piece
+    }));
+    Some(output)
+}
+
+/// The competing observations to name with each of the `exchanges`: all of them if they
+/// compete with one only. Otherwise those with a place are named with the messages around
+/// them, and at most [`MOST`] each time. `None` if that makes more than `most`.
+fn rivals_of<S, R, W: Copy>(
+    exchanges: &[Exchange<'_, '_, S, R>],
+    rivals: &[Rival<W>],
+    most: usize,
+) -> Option<Vec<Vec<W>>> {
+    let contested = |exchange: &Exchange<'_, '_, S, R>| exchange.partners == Partners::Contested;
+    let copies = exchanges.iter().filter(|e| contested(e)).count();
+    // By direction, where each begins, in this order.
+    let mut placed = [Vec::new(), Vec::new()];
+    let mut everywhere = Vec::new();
+    for rival in rivals {
+        match rival.at {
+            Some((direction @ (0 | 1), start)) if copies > 1 => {
+                placed[direction].push((start, rival.witness));
+            }
+            _ => everywhere.push(rival.witness),
+        }
+    }
+    let each = everywhere.len() + placed.iter().map(|p| p.len().min(MOST)).sum::<usize>();
+    copies.checked_mul(each).filter(|all| *all <= most)?;
+    for placed in &mut placed {
+        placed.sort_by_key(|(start, _)| *start);
+    }
+    // How many of them lie before the messages.
+    let mut before = [0; 2];
+    let of = |exchange: &Exchange<'_, '_, S, R>| {
+        if !contested(exchange) {
+            return Vec::new();
+        }
+        let mut near = everywhere.clone();
+        for (direction, placed) in placed.iter().enumerate() {
+            let reached = exchange.sides.iter().flatten().filter_map(|m| {
+                let own = m.direction == direction;
+                own.then_some(m.place?.end).or(m.acknowledged)
+            });
+            let reached = reached.max().unwrap_or(i64::MAX);
+            let among = placed.partition_point(|(start, _)| *start < reached);
+            // Also the last one before, and the next one.
+            let first = before[direction].min(among).saturating_sub(1);
+            let last = placed.len().min(among + 1);
+            let first = first.max(last.saturating_sub(MOST));
+            near.extend(placed[first..last].iter().map(|(_, witness)| *witness));
+            before[direction] = among;
+        }
+        near
+    };
+    Some(exchanges.iter().map(of).collect())
 }
 
 /// What the order of messages says about those of an [`Exchange`].
@@ -770,6 +1176,10 @@ enum Partners {
     /// Which response answers which request is not known, even if there is one of each. The
     /// partner can also be in another such exchange.
     Unknown,
+    /// The partner of each can be one of the competing observations.
+    Contested,
+    /// No other message has their key, so that their order says nothing more.
+    Alone,
 }
 
 /// Messages which belong together as far as the capture tells.
@@ -1088,13 +1498,19 @@ fn orders<P: Pairing, R>(
             }
         }
     }
+    let answers = |messages: Vec<Option<_>>| {
+        let messages = messages.into_iter().collect::<Option<Vec<_>>>();
+        messages.map_or((None, true), |messages| answers(pairing, messages))
+    };
     type Used<K> = BTreeMap<K, [usize; 2]>;
     let order = |((capture, flow), (mut messages, used)): (_, (Vec<_>, Used<P::Key>))| {
         let others = unpaired.get(&flow).into_iter().flatten();
         messages.extend(others.map(|(key, m)| m.as_ref()?.seen(key, None)));
-        let messages: Option<Vec<_>> = messages.into_iter().collect();
-        let told = messages.map(|messages| answers(pairing, messages));
-        let (answers, late) = told.unwrap_or((None, true));
+        let (answers, late) = if pairing.order_decides() {
+            answers(messages)
+        } else {
+            (None, false)
+        };
         let order = Order {
             answers,
             late,
@@ -1193,19 +1609,13 @@ fn exchanges<'g, 'a, P: Pairing, R>(
     late: bool,
 ) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
     let ordered = in_order(group)?;
-    let reading = Reading::new(pairing, &ordered, late);
-    let mut output = Vec::new();
-    for exchange in reading.closed {
-        match exchange.as_slice() {
-            [(_, request), (_, response)] if request.side != response.side => {
-                output.push(Exchange::of(&[request, response], reading.partners));
-            }
-            [(_, response)] if !response.boundary_verified => {
-                output.push(Exchange::of(&[response], Partners::Known));
-            }
-            overlapping => output.extend(cut(overlapping)),
-        }
+    let single = |(_, m): &(_, &'g _)| Exchange::of(&[*m], Partners::Known);
+    if group.iter().all(|m| m.side == group[0].side) {
+        // Nothing in the capture can be the partner of one of them, whatever their order is.
+        return Some(ordered.iter().map(single).collect());
     }
+    let reading = Reading::new(pairing, &ordered, late, None);
+    let mut output = reading.complete();
     let rest = &reading.rest;
     let pairs = reading.pairs.then(|| possible(pairing, rest)).flatten();
     output.extend(pairs.unwrap_or_else(|| cut(rest).collect()));
@@ -1228,6 +1638,7 @@ impl<'g, 'a, S, R> Reading<'g, 'a, S, R> {
         pairing: &P,
         ordered: &[(Position, &'g Member<'a, S, R>)],
         late: bool,
+        since: Option<&Since>,
     ) -> Self {
         let unknown = || Self {
             closed: Vec::new(),
@@ -1235,8 +1646,10 @@ impl<'g, 'a, S, R> Reading<'g, 'a, S, R> {
             rest: ordered.to_vec(),
             pairs: false,
         };
-        let (mut rest, before): (Run<'g, 'a, S, R>, Run<'g, 'a, S, R>) =
-            ordered.iter().copied().partition(|(_, m)| m.after_loss());
+        let (mut rest, before): (Run<'g, 'a, S, R>, Run<'g, 'a, S, R>) = ordered
+            .iter()
+            .copied()
+            .partition(|(_, m)| m.after_loss() || since.is_some_and(|since| !since.comes_after(m)));
         if ordered.iter().any(|(_, m)| m.order_uncertain)
             || late && before.iter().any(|(_, m)| !m.boundary_verified)
         {
@@ -1289,6 +1702,22 @@ impl<'g, 'a, S, R> Reading<'g, 'a, S, R> {
         } else {
             unknown()
         }
+    }
+    /// The complete exchanges.
+    fn complete(&self) -> Vec<Exchange<'g, 'a, S, R>> {
+        let mut output = Vec::new();
+        for exchange in &self.closed {
+            match exchange.as_slice() {
+                [(_, request), (_, response)] if request.side != response.side => {
+                    output.push(Exchange::of(&[request, response], self.partners));
+                }
+                [(_, response)] if !response.boundary_verified => {
+                    output.push(Exchange::of(&[response], Partners::Known));
+                }
+                overlapping => output.extend(cut(overlapping)),
+            }
+        }
+        output
     }
 }
 
@@ -1384,7 +1813,6 @@ fn verdict<P: Pairing, R>(
     pairing: &P,
     requests: &[&Member<'_, P::Summary, R>],
     responses: &[&Member<'_, P::Summary, R>],
-    competing: bool,
 ) -> Verdict {
     let unique = match (requests, responses) {
         ([request], [response]) => Some((request, response)),
@@ -1395,9 +1823,7 @@ fn verdict<P: Pairing, R>(
         .iter()
         .chain(responses)
         .any(|m| m.transport_loss || m.after_loss());
-    if competing {
-        Verdict::Ambiguous(Ambiguity::CompetingObservation)
-    } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
+    if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
         Verdict::Ambiguous(Ambiguity::IdentifierReuse)
     } else if let Some((request, response)) = unique {
         if request.direction == response.direction {
@@ -1416,11 +1842,17 @@ fn verdict<P: Pairing, R>(
     } else if requests.is_empty() {
         if loss {
             Verdict::MissingInTransportLoss(Side::Request)
+        } else if responses.iter().any(|m| m.goes_on[0]) {
+            Verdict::MissingInOtherFlow(Side::Request)
         } else {
             Verdict::Orphan
         }
     } else if responses.is_empty() {
-        if loss {
+        let unseen = requests.iter().any(|m| m.next_unseen);
+        let [before, after] = [0, 1].map(|at| requests.iter().any(|m| m.goes_on[at]));
+        if !loss && (after || before && unseen) {
+            Verdict::MissingInOtherFlow(Side::Response)
+        } else if loss || unseen {
             Verdict::MissingInTransportLoss(Side::Response)
         } else {
             Verdict::Unanswered
@@ -1469,7 +1901,10 @@ mod tests {
                 }),
                 capture: message.capture,
                 // As Modbus: a message with prefix evidence competes by it.
-                counterpart: !message.competes,
+                competes: match message.side {
+                    Some(side) if !message.competes => Competes::With(side),
+                    _ => Competes::No,
+                },
             })
         }
         fn compatible(&self, request: &u8, response: &u8) -> bool {
@@ -1515,16 +1950,7 @@ mod tests {
         }
     }
     fn context(direction: usize) -> Context {
-        Context {
-            flow: 0,
-            direction,
-            ambiguous: false,
-            order_uncertain: false,
-            acknowledged: None,
-            missing: None,
-            transport_loss: false,
-            boundary_verified: true,
-        }
+        Context::whole(0, direction)
     }
     fn run_with(
         pairing: &Toy,
@@ -1645,6 +2071,7 @@ mod tests {
             flow: 0,
             capture,
             prefix: String::new(),
+            at: None,
             witness: None,
         };
         let verdict = |competitor| {

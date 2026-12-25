@@ -2,22 +2,8 @@
 //! pair that is called certain must be a true one, however the connection is divided.
 use crate::parts::{answer, is_sure, messages, request, Link, Run};
 use pcap_evidence_testkit::json::Value;
+use pcap_evidence_testkit::talk::{Network, Random, Wire, START};
 use std::collections::BTreeMap;
-
-/// A small deterministic generator (xorshift).
-struct Random(u64);
-impl Random {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-    /// `n` times in a thousand.
-    fn chance(&mut self, n: u64) -> bool {
-        self.below(1000) < n
-    }
-}
 
 /// How often something happens to a message or a packet, in a thousand times.
 #[derive(Clone, Copy, Debug, Default)]
@@ -35,60 +21,13 @@ struct Habits {
     twice: u64,
     /// The answer comes up to a hundred polls later.
     slow: u64,
-    /// A request or an answer comes in two segments, or two messages come in one.
-    split: [u64; 2],
-    joined: u64,
+    /// What the network and the capture do.
+    network: Network,
     /// The two sides send each other packets without data before the answer.
     pause: u64,
-    /// A segment is sent again later.
-    again: u64,
-    /// The capture has two packets in the wrong order, or lacks one.
-    swapped: u64,
-    lost: u64,
     /// A side that has nothing to say sends its last byte again to see whether the other one
     /// is still there, and puts anything into it.
     kept: u64,
-}
-
-/// One packet: its direction, its place in the stream, the acknowledgment and its bytes.
-#[derive(Clone)]
-struct Packet {
-    side: usize,
-    sequence: u32,
-    acknowledged: u32,
-    bytes: Vec<u8>,
-}
-
-#[derive(Default)]
-struct Wire {
-    next: [u32; 2],
-    packets: Vec<Packet>,
-}
-
-impl Wire {
-    fn send(&mut self, side: usize, bytes: &[u8]) {
-        self.packets.push(Packet {
-            side,
-            sequence: self.next[side],
-            acknowledged: self.next[1 - side],
-            bytes: bytes.to_vec(),
-        });
-        self.next[side] += bytes.len() as u32;
-    }
-
-    fn message(&mut self, side: usize, bytes: &[u8], habits: Habits, random: &mut Random) {
-        let last = self.packets.last_mut().filter(|p| p.side == side);
-        if let Some(last) = last.filter(|p| !p.bytes.is_empty() && random.chance(habits.joined)) {
-            last.bytes.extend_from_slice(bytes);
-            self.next[side] += bytes.len() as u32;
-        } else if random.chance(habits.split[side]) {
-            let cut = 1 + random.below(bytes.len() as u64 - 1) as usize;
-            self.send(side, &bytes[..cut]);
-            self.send(side, &bytes[cut..]);
-        } else {
-            self.send(side, bytes);
-        }
-    }
 }
 
 /// A connection as its capture has it, and as it was.
@@ -110,7 +49,7 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Connection {
         let id = n % habits.identifiers;
         let bytes = [request(id, n), answer(id, n)][side].clone();
         let from = wire.next[side];
-        wire.message(side, &bytes, habits, random);
+        wire.message(side, &bytes, habits.network, random);
         messages[side][usize::from(n)] = Some(from..wire.next[side]);
     };
     for n in 0..polls {
@@ -150,56 +89,21 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Connection {
         }
         if waiting.is_empty() && random.chance(habits.kept) {
             let side = random.below(2) as usize;
-            wire.send(1 - side, &[]);
-            wire.next[side] -= 1;
-            wire.send(side, &[random.below(256) as u8]);
-            wire.send(1 - side, &[]);
+            wire.keep_alive(side, random.below(256) as u8);
         }
     }
-    let mut packets: Vec<Packet> = Vec::new();
-    for (at, packet) in wire.packets.iter().enumerate() {
-        packets.push(packet.clone());
-        if random.chance(habits.again) {
-            // The sender has got more since it sent this one first.
-            let old = &wire.packets[at - random.below(12).min(at as u64) as usize];
-            let mut later = wire.packets[..=at].iter().rev();
-            let later = later.find(|p| p.side == old.side).unwrap_or(old);
-            packets.push(Packet {
-                acknowledged: later.acknowledged,
-                ..old.clone()
-            });
-        }
-    }
-    for at in 1..packets.len() {
-        if random.chance(habits.swapped) {
-            packets.swap(at - 1, at);
-        }
-    }
-    let mut link = Link::new();
-    let start = link.sequence;
-    let mut captured = vec![false; wire.next[1] as usize];
-    for packet in packets {
-        if !random.chance(habits.lost) {
-            if packet.side == 1 {
-                let from = packet.sequence as usize;
-                captured[from..from + packet.bytes.len()].fill(true);
-            }
-            link.sequence[packet.side] = start[packet.side] + packet.sequence;
-            link.sequence[1 - packet.side] = start[1 - packet.side] + packet.acknowledged;
-            link.packet(packet.side, 0x18, &packet.bytes);
-        }
-    }
+    let captured = wire.capture(502, 0, habits.network, random);
     let [asked, answered] = messages;
     let polls = (0..polls).zip(asked).zip(answered);
     let polls = polls.map(|((n, asked), answered)| {
         let whole = answered.is_some_and(|bytes: std::ops::Range<u32>| {
-            bytes.into_iter().all(|at| captured[at as usize])
+            bytes.into_iter().all(|at| captured.held[1][at as usize])
         });
-        (start[0] + asked.unwrap().start, (n, whole))
+        (START[0] + asked.unwrap().start, (n, whole))
     });
     Connection {
-        capture: link.source.bytes(),
         polls: polls.collect(),
+        capture: captured.bytes,
     }
 }
 
@@ -424,15 +328,21 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     let crowded = Habits {
         identifiers: 40,
         depth: 12,
-        split: [200, 200],
-        joined: 200,
+        network: Network {
+            split: [200, 200],
+            joined: 200,
+            ..Network::default()
+        },
         ..calm
     };
     let unruly = Habits {
-        split: [200, 200],
-        joined: 100,
-        again: 60,
-        swapped: 40,
+        network: Network {
+            split: [200, 200],
+            joined: 100,
+            again: 60,
+            swapped: 40,
+            lost: 0,
+        },
         ..calm
     };
     let silent = Habits {
@@ -442,7 +352,10 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     };
     let stalled = Habits {
         identifiers: 30,
-        split: [500, 500],
+        network: Network {
+            split: [500, 500],
+            ..Network::default()
+        },
         silent: 200,
         stalled: 50,
         ..calm
@@ -450,8 +363,11 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     let twice = Habits {
         identifiers: 40,
         twice: 5,
-        split: [100, 100],
-        swapped: 40,
+        network: Network {
+            split: [100, 100],
+            swapped: 40,
+            ..Network::default()
+        },
         ..calm
     };
     // Of the polls so many of a hundred have to be certain: in the whole, and in parts. An
@@ -474,7 +390,10 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         (
             "halves",
             Habits {
-                split: [0, 1000],
+                network: Network {
+                    split: [0, 1000],
+                    ..Network::default()
+                },
                 stalled: 30,
                 ..unique
             },
@@ -503,7 +422,13 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     ];
     let kinds = cases.into_iter().flat_map(|(name, habits, least)| {
         let disturbed = least[1] < 100;
-        let lossy = Habits { lost: 5, ..habits };
+        let lossy = |habits: Habits| Habits {
+            network: Network {
+                lost: 5,
+                ..habits.network
+            },
+            ..habits
+        };
         let many = Habits {
             identifiers: 7,
             depth: 3,
@@ -515,8 +440,8 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         [
             (name, habits, least),
             (name, many, if disturbed { [0, 0] } else { [100, 90] }),
-            (name, lossy, [0, 0]),
-            (name, Habits { lost: 5, ..many }, [0, 0]),
+            (name, lossy(habits), [0, 0]),
+            (name, lossy(many), [0, 0]),
         ]
     });
     for (name, habits, least) in kinds {
@@ -545,7 +470,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
             for two in found.windows(2) {
                 assert_ne!(two[0], two[1], "{name}");
             }
-            if habits.lost == 0 {
+            if habits.network.lost == 0 {
                 assert_eq!(found, expected, "{name}");
             }
             let polls = certain(&all_docs);

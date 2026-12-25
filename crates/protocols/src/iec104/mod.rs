@@ -296,8 +296,29 @@ impl Iec104Message {
 #[derive(Clone, Debug)]
 pub struct Iec104Issue {
     pub stream_offset: i64,
+    /// Where messages can be hidden from ([`Doubt::since`]).
+    pub since: i64,
     pub code: &'static str,
     pub raw: EvidenceBytes,
+}
+
+/// The first of the last APDUs that did not decode. The length of one of them can be wrong,
+/// and then other APDUs lie in them. So a range that cannot be read hides messages from there on.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Doubt(Option<i64>);
+impl Doubt {
+    /// Whether the APDU at `offset` decoded completely.
+    pub fn note(&mut self, offset: i64, complete: bool) {
+        if complete {
+            self.0 = None;
+        } else {
+            self.0.get_or_insert(offset);
+        }
+    }
+    /// Where the doubt begins if the APDU at `offset` cannot be read.
+    pub fn since(self, offset: i64) -> i64 {
+        self.0.unwrap_or(offset)
+    }
 }
 
 /// One direction's decoded IEC 104 messages and retained issues.
@@ -310,7 +331,28 @@ pub struct Iec104Result {
     pub unfinished: Vec<([u8; 32], usize)>,
 }
 
-/// Decode one complete APDU from `raw`, rejecting invalid APCI/control bytes.
+/// Whether the rest of an ASDU that does not decode is one whole APDU after the other. Then
+/// its length is wrong, and it swallowed them. Every APDU with an ASDU has the next number of
+/// its direction, which tells them from any content that looks like APDUs by chance.
+fn holds_others(apdu: &[u8], send: u16) -> bool {
+    let whole = |mut rest: &[u8]| {
+        let mut last = send;
+        while let Framing::Unit { length } = ApduFramer.frame(rest) {
+            match control(&rest[..length]) {
+                Ok(Control::I { send, .. }) if send != (last + 1) & 0x7fff => return false,
+                Ok(Control::I { send, .. }) => last = send,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+            rest = &rest[length..];
+        }
+        rest.is_empty()
+    };
+    (APCI_LEN + 6..apdu.len()).any(|at| whole(&apdu[at..]))
+}
+
+/// Decode one complete APDU from `raw`, rejecting invalid APCI/control bytes and an ASDU
+/// that has other APDUs in it.
 pub fn decode_apdu(
     raw: EvidenceBytes,
     stream_offset: i64,
@@ -381,6 +423,14 @@ pub fn decode_apdu(
         Control::I { .. } => semantic::asdu_complete(b),
         Control::S { .. } | Control::U { .. } => true,
     };
+    if matches!(ctrl, Control::I { send, .. } if !complete && holds_others(b, send)) {
+        return Err(Error::new(
+            ErrorCode::ProtocolFraming,
+            1,
+            "iec104_apdu_holds_others",
+            "the ASDU does not decode and ends with whole APDUs",
+        ));
+    }
     Ok(Iec104Message {
         stream_offset,
         boundary_verified,
@@ -401,6 +451,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
     let record_issue = |out: &mut Iec104Result,
                         emitted: &mut usize,
                         offset: i64,
+                        doubt: Doubt,
                         code: &'static str,
                         raw: EvidenceBytes|
      -> Result<()> {
@@ -414,6 +465,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
         }
         out.issues.push(Iec104Issue {
             stream_offset: offset,
+            since: doubt.since(offset),
             code,
             raw,
         });
@@ -429,6 +481,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
         // verified first boundary; a leading gap leaves it unknown.
         let boundary = stream.anchored && chunk_idx == 0 && chunk.offset == 0;
         let data = chunk.bytes.data();
+        let mut doubt = Doubt::default();
         let mut at = 0usize;
         while at < data.len() {
             let offset = chunk
@@ -442,6 +495,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
                         &mut out,
                         &mut emitted,
                         offset,
+                        doubt,
                         "truncated_iec104_apdu",
                         tail,
                     )?;
@@ -449,7 +503,14 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
                 }
                 Framing::Invalid(LostBoundary) => {
                     let tail = chunk.bytes.slice(at..data.len())?;
-                    record_issue(&mut out, &mut emitted, offset, "invalid_iec104_apci", tail)?;
+                    record_issue(
+                        &mut out,
+                        &mut emitted,
+                        offset,
+                        doubt,
+                        "invalid_iec104_apci",
+                        tail,
+                    )?;
                     break;
                 }
                 Framing::Unit { length } => {
@@ -460,11 +521,13 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
                                 .checked_add(1)
                                 .filter(|n| *n <= limits.max_protocol_messages)
                                 .ok_or_else(|| Error::limit("protocol_messages"))?;
+                            doubt.note(offset, msg.complete());
                             out.messages.push(msg);
                             at += length;
                         }
                         Err(err) => {
-                            record_issue(&mut out, &mut emitted, offset, err.field, raw)?;
+                            record_issue(&mut out, &mut emitted, offset, doubt, err.field, raw)?;
+                            doubt.note(offset, false);
                             at += length;
                         }
                     }
@@ -637,16 +700,7 @@ mod tests {
         )
         .unwrap();
 
-        let dir = |d: usize| Context {
-            flow: 0,
-            direction: d,
-            ambiguous: false,
-            order_uncertain: false,
-            acknowledged: None,
-            missing: None,
-            transport_loss: false,
-            boundary_verified: true,
-        };
+        let dir = |d: usize| Context::whole(0, d);
         let inputs = vec![
             Input {
                 context: dir(0),
@@ -676,8 +730,14 @@ mod tests {
         ];
         let limits = Limits::default();
         let mut budget = Budget::new(&limits);
-        let txs = transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
-            .expect("correlate");
+        let txs = transaction::correlate(
+            &Iec104Pairing::over(&inputs),
+            &inputs,
+            &[],
+            |r| *r,
+            &mut budget,
+        )
+        .expect("correlate");
         let pairs: Vec<_> = txs.iter().filter(|t| t.verdict == Verdict::Pair).collect();
         assert_eq!(pairs.len(), 2);
         assert!(txs
@@ -767,16 +827,7 @@ mod tests {
         .unwrap();
         assert!(!act.complete());
         assert!(actcon.complete());
-        let dir = |d: usize| Context {
-            flow: 0,
-            direction: d,
-            ambiguous: false,
-            order_uncertain: false,
-            acknowledged: None,
-            missing: None,
-            transport_loss: false,
-            boundary_verified: true,
-        };
+        let dir = |d: usize| Context::whole(0, d);
         let inputs = vec![
             Input {
                 context: dir(0),
@@ -792,8 +843,14 @@ mod tests {
         let limits = Limits::default();
         let correlate = |inputs: &[Input<'_, Iec104Pairing, usize>]| {
             let mut budget = Budget::new(&limits);
-            transaction::correlate(&Iec104Pairing, inputs, &[], |r| *r, &mut budget)
-                .expect("correlate")
+            transaction::correlate(
+                &Iec104Pairing::over(inputs),
+                inputs,
+                &[],
+                |r| *r,
+                &mut budget,
+            )
+            .expect("correlate")
         };
         let txs = correlate(&inputs);
         assert!(txs.iter().all(|t| t.verdict != Verdict::Pair));
@@ -828,6 +885,30 @@ mod tests {
         assert!(txs.iter().all(|t| t.verdict != Verdict::Pair), "{txs:?}");
     }
 
+    /// The count of its objects is wrong, so that nobody can read it. It can still be the
+    /// request of a station, and the answer to a request to all.
+    #[test]
+    fn a_damaged_message_competes_across_the_address_of_every_station() {
+        let message = |cause: u8, station: u16, count: u8| {
+            let [low, high] = station.to_le_bytes();
+            vec![
+                0x68, 0x0e, 0, 0, 0, 0, 100, count, cause, 0, low, high, 0, 0, 0, 20,
+            ]
+        };
+        let every = pairing::EVERY_STATION;
+        let reasons = |asked: &[u8], told: &[u8]| {
+            let found = correlated(&[(asked, 0), (told, 1)]);
+            found.into_iter().map(|(_, reason, ..)| reason).collect()
+        };
+        let both: Vec<_> = reasons(&message(6, every, 71), &message(7, 1, 1));
+        assert_eq!(both, ["message_incomplete", "competing_observation"]);
+        let both: Vec<_> = reasons(&message(6, every, 1), &message(7, 1, 71));
+        assert_eq!(both, ["message_incomplete", "competing_observation"]);
+        // A command to one station is no request to another.
+        let both: Vec<_> = reasons(&message(6, 2, 71), &message(7, 1, 1));
+        assert_eq!(both, ["message_incomplete", "request_not_observed"]);
+    }
+
     #[test]
     fn a_leading_gap_leaves_the_first_boundary_unverified() {
         let startdt_act = [0x68, 0x04, 0x07, 0x00, 0x00, 0x00];
@@ -857,44 +938,46 @@ mod tests {
     /// one flow, returning each transaction's key text, reason, requests and
     /// responses.
     fn correlated(apdus: &[(&[u8], usize)]) -> Vec<(String, &'static str, Vec<usize>, Vec<usize>)> {
+        let mut ends = [0; 2];
         let messages: Vec<_> = apdus
             .iter()
             .enumerate()
-            .map(|(index, (bytes, _))| decode_apdu(ev(bytes, index as u64 + 1), 0, true).unwrap())
+            .map(|(index, (bytes, direction))| {
+                let start = ends[*direction];
+                ends[*direction] += bytes.len() as i64;
+                decode_apdu(ev(bytes, index as u64 + 1), start, true).unwrap()
+            })
             .collect();
         let inputs: Vec<_> = messages
             .iter()
             .zip(apdus)
             .enumerate()
             .map(|(reference, (message, (_, direction)))| Input {
-                context: Context {
-                    flow: 0,
-                    direction: *direction,
-                    ambiguous: false,
-                    order_uncertain: false,
-                    acknowledged: None,
-                    missing: None,
-                    transport_loss: false,
-                    boundary_verified: true,
-                },
+                context: Context::whole(0, *direction),
                 message,
                 reference,
             })
             .collect();
         let limits = Limits::default();
         let mut budget = Budget::new(&limits);
-        transaction::correlate(&Iec104Pairing, &inputs, &[], |r| *r, &mut budget)
-            .expect("correlate")
-            .into_iter()
-            .map(|t| {
-                (
-                    t.key.to_string(),
-                    t.verdict.reason(),
-                    t.requests,
-                    t.responses,
-                )
-            })
-            .collect()
+        transaction::correlate(
+            &Iec104Pairing::over(&inputs),
+            &inputs,
+            &[],
+            |r| *r,
+            &mut budget,
+        )
+        .expect("correlate")
+        .into_iter()
+        .map(|t| {
+            (
+                t.key.to_string(),
+                t.verdict.reason(),
+                t.requests,
+                t.responses,
+            )
+        })
+        .collect()
     }
 
     /// M_SP_NA_1 (single point) with cause of transmission `cause`.
@@ -955,17 +1038,57 @@ mod tests {
     }
 
     #[test]
-    fn repeated_test_frame_exchanges_are_identifier_reuse() {
-        // U-format frames carry no identifier, so two TESTFR exchanges in one
-        // flow cannot be told apart on the wire.
+    fn exchanges_without_an_identifier_are_told_apart_by_their_order() {
+        const CERTAIN: &str = "matching_identifiers_not_causality";
         let act = [0x68, 0x04, 0x43, 0x00, 0x00, 0x00];
         let con = [0x68, 0x04, 0x83, 0x00, 0x00, 0x00];
-        let txs = correlated(&[(&act, 0), (&con, 1), (&act, 0), (&con, 1)]);
-        assert_eq!(txs.len(), 1);
-        assert_eq!(txs[0].0, "u:2");
-        assert_eq!(txs[0].1, "identifier_reuse");
-        // One exchange pairs.
-        let txs = correlated(&[(&act, 0), (&con, 1)]);
-        assert_eq!(txs[0].1, "matching_identifiers_not_causality");
+        let told = |apdus: &[(&[u8], usize)]| -> Vec<_> {
+            let txs = correlated(apdus).into_iter();
+            txs.map(|(_, reason, asked, answered)| (reason, asked, answered))
+                .collect()
+        };
+        assert_eq!(told(&[(&act, 0), (&con, 1)]), [(CERTAIN, vec![0], vec![1])]);
+        let twice: [(&[u8], usize); 4] = [(&act, 0), (&con, 1), (&act, 0), (&con, 1)];
+        assert!(correlated(&twice).iter().all(|(key, ..)| key == "u:2"));
+        assert_eq!(
+            told(&twice),
+            [
+                ("matched_by_order", vec![0], vec![1]),
+                ("matched_by_order", vec![2], vec![3]),
+            ]
+        );
+        // Two at once stay together.
+        assert_eq!(
+            told(&[(&act, 0), (&act, 0), (&con, 1), (&con, 1)]),
+            [("identifier_reuse", vec![0, 1], vec![2, 3])]
+        );
+        // Both stations can ask, also at the same time.
+        assert_eq!(
+            told(&[(&act, 0), (&act, 1), (&con, 0), (&con, 1)]),
+            [(CERTAIN, vec![0], vec![3]), (CERTAIN, vec![1], vec![2])]
+        );
+    }
+
+    #[test]
+    fn a_command_that_selects_is_not_confirmed_by_the_one_that_executes() {
+        // C_SC_NA_1 of object 5.
+        let command = |cause: u8, value: u8| -> Vec<u8> {
+            vec![
+                0x68, 0x0e, 0, 0, 0, 0, 45, 1, cause, 0, 1, 0, 5, 0, 0, value,
+            ]
+        };
+        let (select, selected) = (command(6, 0x81), command(7, 0x81));
+        let (execute, executed) = (command(6, 1), command(7, 1));
+        let reasons = |apdus: &[(&[u8], usize)]| -> Vec<_> {
+            correlated(apdus).into_iter().map(|t| t.1).collect()
+        };
+        assert_eq!(
+            reasons(&[(&select, 0), (&selected, 1), (&execute, 0), (&executed, 1)]),
+            ["matched_by_order"; 2]
+        );
+        assert_eq!(
+            reasons(&[(&select, 0), (&executed, 1)]),
+            ["inconsistent_response"]
+        );
     }
 }

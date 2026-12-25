@@ -70,21 +70,21 @@ fn record_unfinished(
     partial: &Assembly,
     issue: usize,
 ) -> Result<()> {
-    let mut captures = partial
-        .frames
-        .iter()
-        .map(|frame| out.frames.get(*frame).and_then(|f| f.raw().capture_scope()));
-    let Some(Some(capture)) = captures.next() else {
+    let scopes = |frame: &usize| out.frames.get(*frame).and_then(|f| f.raw().capture_scope());
+    let mut captures = partial.frames.iter().map(scopes);
+    let capture = captures.next().flatten();
+    let capture = capture.filter(|capture| captures.all(|other| other == Some(*capture)));
+    let unread = |out: &mut Dnp3Result| partial.frames.iter().for_each(|f| out.leave_unread(*f));
+    let Some(capture) = capture else {
+        unread(out);
         return Ok(());
     };
-    if !captures.all(|other| other == Some(capture)) {
-        return Ok(());
-    }
     let (source, destination) = key;
     let (orientations, sequence, side) = match partial.bytes.data() {
         [] => (2, None, Side::Unknown),
         [control, rest @ ..] => {
             if control & 0x80 == 0 {
+                unread(out);
                 return Ok(());
             }
             let sequence = Some(control & 0x0f);
@@ -110,6 +110,8 @@ fn record_unfinished(
         Side::Response => (destination, source),
         _ => (source, destination),
     };
+    let first = partial.frames.first().and_then(|&f| out.frames.get(f));
+    let start = first.map_or(0, |frame| frame.stream_offset());
     let mut pairs = vec![(controller, outstation)];
     if orientations == 2 && controller != outstation {
         pairs.push((outstation, controller));
@@ -118,6 +120,7 @@ fn record_unfinished(
         out.unfinished.push(UnfinishedFragment {
             capture,
             prefix: unfinished_prefix(controller, outstation, sequence, side),
+            start,
             issue,
         });
     }
@@ -272,6 +275,7 @@ impl Transport {
                 at,
                 limits,
             )?;
+            out.leave_unread(frame_id);
             interrupt(out)?;
             return Ok(None);
         }
@@ -312,6 +316,7 @@ impl Transport {
                         at,
                         limits,
                     )?;
+                    out.leave_unread(frame_id);
                     interrupt(out)?;
                     return Ok(None);
                 }
@@ -333,6 +338,7 @@ impl Transport {
                         at,
                         limits,
                     )?;
+                    out.leave_unread(frame_id);
                     interrupt(out)?;
                     return Ok(None);
                 }
