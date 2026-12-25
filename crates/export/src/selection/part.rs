@@ -42,6 +42,9 @@ pub(crate) struct Window {
     wanted: Range<u64>,
     /// How many packets of the session the scan has passed.
     pub(super) passed: u64,
+    /// The members of the first packet to read and of the one after the last, unless the
+    /// session starts or ends before that.
+    pub(super) members: (Option<u32>, Option<u32>),
     ends: Option<[(At, u64); 2]>,
 }
 
@@ -55,12 +58,36 @@ impl Window {
             part,
             wanted: (part.first - 1).saturating_sub(look)..part.last.saturating_add(look),
             passed: 0,
+            members: (None, None),
             ends: None,
         })
     }
 
+    /// Start the scan after some packets of the session, if the part needs none of them.
+    pub(super) fn skip(&mut self, before: u64) -> bool {
+        self.passed = before;
+        before <= self.wanted.start
+    }
+
+    /// Whether the part starts so late that it does not need the first packet of the session.
+    pub(super) fn later(&self) -> bool {
+        self.wanted.start > 0
+    }
+
+    /// Whether the first packet to read is still to come.
+    pub(super) fn ahead(&self) -> bool {
+        self.passed <= self.wanted.start
+    }
+
     /// Which of the next `count` packets to read, as offsets among them.
-    pub(super) fn next(&self, count: u64) -> Range<u64> {
+    pub(super) fn next(&mut self, member: u32, count: u64) -> Range<u64> {
+        let here = self.passed..self.passed.saturating_add(count);
+        if self.later() && here.contains(&self.wanted.start) {
+            self.members.0 = Some(member);
+        }
+        if here.contains(&self.wanted.end) {
+            self.members.1 = Some(member);
+        }
         let at = |n: u64| n.saturating_sub(self.passed).min(count);
         at(self.wanted.start)..at(self.wanted.end)
     }
@@ -76,7 +103,7 @@ impl Window {
         let Some([first, last]) = self.ends.filter(|_| self.part.last <= self.passed) else {
             return Err(bad("export_part"));
         };
-        let first = (self.wanted.start > 0).then_some(first);
+        let first = self.later().then_some(first);
         let last = (self.wanted.end < self.passed).then_some(last);
         let between = Between {
             first: first.map(|(at, _)| at),
@@ -90,7 +117,8 @@ impl Window {
 #[derive(Clone, Debug)]
 pub(crate) struct Owned {
     pub part: Part,
-    pub session_packets: u64,
+    /// Whether the session goes on after the packets shown.
+    pub continues: bool,
     pub first: At,
     pub last: At,
     /// The last packet that the previous part shows, and the first that the next shows.
@@ -121,7 +149,7 @@ impl Selection {
         let at = |i: usize| packets.get(i).copied().ok_or_else(|| bad("export_part"));
         let owned = Owned {
             part: window.part,
-            session_packets: window.passed,
+            continues: window.wanted.start + (shown.end as u64) < window.passed,
             first: at(start)?,
             last: at(end - 1)?,
             previous: match start {

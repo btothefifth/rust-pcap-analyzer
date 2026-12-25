@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ORACLE = ROOT / "fixtures/semantics/modbus_transaction_search.expected.json"
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
 JOB = SAMPLES / "replay-job.v1.json"
-EPOCH = digest("epoch A")
+ENTRY = dict(epoch=digest("epoch A"), revision="1")
 
 
 def job(name):
@@ -21,7 +21,6 @@ def job(name):
         key=digest(["job", name]),
         inputs=dict(
             session=digest(name),
-            revision="1",
             receipts=[dict(member=0, sha256=digest("source"))],
             gaps=[],
         ),
@@ -32,7 +31,7 @@ def golden():
     return predicate.coverage(
         json.loads(JOB.read_bytes()),
         "projected",
-        epoch=EPOCH,
+        entry=ENTRY,
         matched=2,
         unknown_predicate=1,
         time_unknown=True,
@@ -76,7 +75,7 @@ class Predicates(unittest.TestCase):
                 predicate.coverage(
                     job(name),
                     "projected",
-                    epoch=EPOCH,
+                    entry=ENTRY,
                     matched=results.count(True),
                     unknown_predicate=results.count(None),
                     undecoded=self.oracle["sessions"][name]["undecoded"],
@@ -241,7 +240,7 @@ class Coverage(unittest.TestCase):
         self.assertEqual([pin["member"] for pin in row["gaps"]], [2])
         for status in ("projected", "pending", "stale", "unavailable"):
             reason = "replay_failed" if status == "unavailable" else None
-            record = predicate.coverage(job("a"), status, reason=reason, epoch=EPOCH)
+            record = predicate.coverage(job("a"), status, reason=reason, entry=ENTRY)
             self.assertEqual(validator.errors(record), [])
         for change in (
             {"status": "stale"},
@@ -265,7 +264,7 @@ class Coverage(unittest.TestCase):
                     predicate.coverage(
                         job(n),
                         status,
-                        epoch=EPOCH,
+                        entry=ENTRY,
                         reason="budget_exhausted" if status == "unavailable" else None,
                         time_unknown=n == 0,
                         matched=int(n == 0),
@@ -306,14 +305,14 @@ class Coverage(unittest.TestCase):
         first = predicate.coverage(
             job("s"),
             "projected",
-            epoch=EPOCH,
+            entry=ENTRY,
             undecoded=["missing_capture_bytes", "missing_capture_bytes"],
             matched=4,
             unknown_predicate=2,
         )
-        second = predicate.coverage(job("s"), "stale", epoch=digest("epoch B"))
+        second = predicate.coverage(job("s"), "stale", entry=dict(ENTRY, epoch=digest("epoch B")))
         third = predicate.coverage(
-            job("q"), "unavailable", epoch=EPOCH, reason="source_quarantined"
+            job("q"), "unavailable", entry=ENTRY, reason="source_quarantined"
         )
         self.assertEqual(first["undecoded_count"], 2)
         result = predicate.summary([first, second, third])
@@ -333,4 +332,4 @@ class Coverage(unittest.TestCase):
             dict(status="novel"),
         ):
             with self.assertRaisesRegex(Problem, "invalid_projection"):
-                predicate.coverage(job("s"), epoch=EPOCH, **invalid)
+                predicate.coverage(job("s"), entry=ENTRY, **invalid)

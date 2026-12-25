@@ -173,7 +173,12 @@ def build(
     for name, result in results:
         snapshots.require_snapshot(pin, result["snapshot"], "timeline")
         _require(name in inputs and result["key"] not in jobs, "job")
-        expected = job_key.envelope(snapshot, inputs[name], result["inputs"]["session"])
+        expected = job_key.envelope(
+            snapshot,
+            inputs[name],
+            result["inputs"]["session"],
+            members=job_key.members(result["inputs"]),
+        )
         if result["key"] != expected["key"] or result["inputs"] != expected["inputs"]:
             raise Problem("snapshot_mismatch", "timeline", "select_default_job")
         jobs.add(result["key"])

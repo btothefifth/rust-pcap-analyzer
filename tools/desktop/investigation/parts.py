@@ -3,7 +3,7 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from . import drilldown
+from . import basis, drilldown
 from .common import MAX_REPLAY, digest
 
 PORT = 502
@@ -66,6 +66,15 @@ def _parts(report):
     ]
 
 
+def _key(data, session):
+    """The division follows from the files with packets of the session."""
+    if data["projection"] is None:
+        return digest([data["entry"], session])
+    first, last = basis.members(data, session)
+    receipts = [row["receipt_sha256"] for row in data["projection"]["members"][first - 1 : last]]
+    return digest([data["entry"]["header_sha256"], receipts, session])
+
+
 class Plans:
     """The division of a session never changes, but finding it reads all its packets."""
 
@@ -75,7 +84,7 @@ class Plans:
 
     def plan(self, data, sessions):
         """The parts of each session. Several at once share one check of the packet index."""
-        keys = {session: digest([data["entry"], session, [*SIZE]]) for session in sessions}
+        keys = {session: _key(data, session) for session in sessions}
         missing = [session for session, key in keys.items() if key not in self.known]
         for i in range(0, len(missing), _BATCH):
             batch = missing[i : i + _BATCH]

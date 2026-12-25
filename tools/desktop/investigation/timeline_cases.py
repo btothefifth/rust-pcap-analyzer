@@ -204,7 +204,7 @@ def export(workspace, snapshot, inputs, result):
     return case_operations._store(workspace, raw, identity, True, results)
 
 
-def _dataset(view, cursor):
+def _dataset(view):
     """Reconstruct only the #20 key inputs from portable, ordered receipt hashes."""
     entry = view["entry"]
     members = _receipts(view)
@@ -225,7 +225,6 @@ def _dataset(view, cursor):
             epoch=entry["epoch"],
             revision=entry["revision"],
             members=members,
-            cursor_sequence=cursor,
         )
     return dict(entry=entry, runs=runs, dependencies=dependencies, projection=projection)
 
@@ -273,8 +272,9 @@ def _verify_session(snapshot, view, name, item, primary, parts, prefix, report_s
     _check("bundle.json" in parts, "cited_records")
     model = _maps(snapshot, parts)
     manifest = document(parts, "manifest.json")
-    data = _dataset(view, manifest["pins"]["cursor_sequence"])
-    job = job_key.envelope(snapshot, data, item["session"])
+    data = _dataset(view)
+    read = [receipt["member"] for receipt in manifest["pins"]["receipts"]]
+    job = job_key.envelope(snapshot, data, item["session"], members=(min(read), max(read)))
     _check(key == job["key"], "analysis")
     link = dict(input=name, session=item["session"], snapshot=job["snapshot"])
     claims = [primary]

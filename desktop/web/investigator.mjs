@@ -252,7 +252,7 @@ export async function investigator(main, binding) {
 
   // Open the one transaction behind a search row or an answer. Its session may be too
   // large to show whole.
-  async function openTransaction({analysis_key, bundle_sha256, session}) {
+  async function openTransaction({analysis_key, bundle_sha256, session, part}) {
     current();
     clearSelection();
     const request = subject;
@@ -262,7 +262,8 @@ export async function investigator(main, binding) {
     };
     selected.textContent = 'Opening evidence…';
     try {
-      const data = await workspaceRequest(binding, 'open-job', {snapshot, key: analysis_key, bundle_sha256}, guard);
+      const data = await workspaceRequest(binding, 'open-job',
+        {snapshot, key: analysis_key, session, ...part && {part}, bundle_sha256}, guard);
       guard();
       const [bundle] = data.bundles ?? [];
       verifyWorkspaceLink(data.link, snapshot, data.link?.input, session);

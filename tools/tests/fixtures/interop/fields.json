@@ -111,6 +111,7 @@
       ],
       "csv_omitted": [
         "message",
+        "part",
         "request_clock",
         "response_clock",
         "scope",

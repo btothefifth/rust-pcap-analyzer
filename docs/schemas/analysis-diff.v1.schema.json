@@ -18,7 +18,7 @@
     "inputs": {
       "type": "array",
       "items": {"enum": [
-        "session", "revision", "header_sha256", "cursor_sequence", "receipts", "gaps",
+        "session", "header_sha256", "receipts", "gaps",
         "executables", "profile_sha256", "maps", "with_predecessors", "include_ambiguous",
         "payload_bytes_omitted"
       ]},

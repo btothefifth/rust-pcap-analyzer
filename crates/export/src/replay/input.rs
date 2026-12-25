@@ -152,10 +152,13 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
     let shown = frames.len() as u64;
     // The export frames count on without a gap from the packets of the session.
     let before = first.checked_sub(*owned.start());
-    let after = (shown.checked_sub(*owned.end()))
-        .and_then(|n| last.checked_add(n))
-        .and_then(|n| number("session_packets").ok()?.checked_sub(n));
+    let continues = match r.raw("part.continues")? {
+        "true" => true,
+        "false" => false,
+        _ => return Err(bad("manifest_part")),
+    };
     let fits = *owned.start() > 0
+        && *owned.end() <= shown
         && last.checked_sub(first) == owned.end().checked_sub(*owned.start())
         && if first == 1 {
             previous == 0
@@ -163,12 +166,12 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
             (*owned.start()..=shown).contains(&previous)
         };
     let fits = fits
-        && if after == Some(0) && shown == *owned.end() {
+        && if !continues && shown == *owned.end() {
             next == 0
         } else {
             (1..=*owned.end()).contains(&next)
         };
-    let (Some(before), Some(after), true) = (before, after, fits) else {
+    let (Some(before), true) = (before, fits) else {
         return Err(bad("manifest_part"));
     };
     if r.string("coverage")? != "partial" {
@@ -186,7 +189,7 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
         first.replay.resumes = before > 0;
     }
     if let Some(last) = frames.last_mut() {
-        last.replay.continues = after > 0;
+        last.replay.continues = continues;
     }
     Ok(Part {
         owned,

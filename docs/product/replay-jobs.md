@@ -2,17 +2,17 @@
 
 A job names a replay request from an investigation snapshot. Two snapshots
 can use one cached result when all inputs to that result agree. For example,
-importing another chain can change the investigation snapshot while leaving
-the selected session, its input receipts and the analysis settings unchanged.
+the next file of a rotation gives a new investigation snapshot. A session without
+packets in that file keeps its receipts and analysis settings, and so its result.
 The original and later requests each retain their own snapshot digest.
 
 ## Identity and stored files
 
 The [replay envelope](../schemas/replay-job.v1.schema.json) records the
 snapshot and the fail-only byte and time limits. These three values are
-outside the result key. The key covers the session and revision, committed
-receipts and gap records, the declaration header and cursor where applicable,
-the packets of the part if the job covers only a
+outside the result key. The key covers the session, the receipts and gap records of the
+[files that its export follows from](../export/CONTRACT.md), the declaration header where
+applicable, the packets of the part if the job covers only a
 [part of a long session](../search/TRANSACTIONS.md#long-connections), the export
 and analysis options, the profile, each engine role's executable
 digest, and the maps. The key uses the binary encoding in
@@ -21,6 +21,9 @@ checks that an envelope for that snapshot was submitted. The service uses
 the current job's envelope when it belongs to that snapshot. For another
 snapshot it selects the submitted envelope with the largest byte allowance.
 This keeps a rejected small request from blocking access to an earlier result.
+If the records are gone too, a request that adds the `session`, and the `part` if there
+is one, still finds the result. The service derives the key from the snapshot again and
+compares it. Every row of a search has these members.
 
 The service owns these directories under the investigation root.
 
@@ -111,7 +114,9 @@ and the trusted workspace state is outside their integrity guarantee.
 Results are large: about 50 KB for one poll of one register. When an operation
 needs room, the workspace removes the oldest results that the installed programs
 can make again. If it holds too many files, it also removes the records of results
-that are already gone, but not of jobs that are queued or interrupted. It keeps every
+that are already gone, but not of jobs that are queued or interrupted. Without the
+record, a result is made anew and there is no earlier digest to compare it with. The
+bundle digest in a search row still has to match. The workspace keeps every
 result that a case holds, and removes nothing if that would not free enough bytes.
 A snapshot pin keeps the captures and indexes of the snapshot, from which the results
 can be made again. It does not keep the results themselves. `open-job` makes a removed

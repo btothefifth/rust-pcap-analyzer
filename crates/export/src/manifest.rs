@@ -264,7 +264,7 @@ pub fn export_session(
             J::object([
                 ("first", J::int(owned.part.first)),
                 ("last", J::int(owned.part.last)),
-                ("session_packets", J::int(owned.session_packets)),
+                ("continues", owned.continues.into()),
                 ("first_frame", J::int(through(owned.first))),
                 ("last_frame", J::int(through(owned.last))),
                 ("previous_last_frame", J::int(previous)),

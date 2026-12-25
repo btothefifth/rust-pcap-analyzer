@@ -112,7 +112,7 @@ test('a point drills into its pinned job, highlights only the observed word and 
   await ui.press('Show timeline');
   await ui.click(ui.find(n => n.attrs['data-point'] === row.id));
   await ui.press('Show cited bytes');
-  assert.deepEqual(ui.requests.at(-1), ['open-job', {snapshot, key: row.analysis_key}]);
+  assert.deepEqual(ui.requests.at(-1), ['open-job', {snapshot, key: row.analysis_key, session: row.session}]);
   const marked = () => ui.nodes().filter(n => n.tag === 'mark').map(n => n.textContent);
   assert.deepEqual(marked(), ['07', 'd0']);
   result.bundles[0].snapshot_sha256 = snapshot;

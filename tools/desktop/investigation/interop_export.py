@@ -189,7 +189,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
             coverage = predicate.coverage(
                 job,
                 "projected" if projection else "pending",
-                epoch=data["entry"]["epoch"],
+                entry=data["entry"],
                 undecoded=projection["undecoded"] if projection else (),
                 time_unknown=bool(int(s["packets_without_timestamp"])),
                 matched=len(transactions),

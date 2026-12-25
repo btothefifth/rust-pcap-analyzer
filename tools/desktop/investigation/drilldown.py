@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import transactions
-from . import job_key, rotation, snapshots, views
+from . import basis, job_key, rotation, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
@@ -64,6 +64,10 @@ def _locate(data):
 def parts(call, data, sessions, *options):
     """Divide sessions that are too long for one export. Return a document for each."""
     run, source, flags = _locate(data)
+    if data["projection"] is not None:
+        found = [basis.members(data, session) for session in sessions]
+        first, last = min(a for a, _ in found), max(b for _, b in found)
+        flags = *flags, "--members", f"{first}-{last}"
     first, *others = sessions
     return call(
         "pcap-session",
@@ -82,18 +86,27 @@ def parts(call, data, sessions, *options):
     )
 
 
-def part_flags(part):
-    return ("--part", f"{part['first']}-{part['last']}") if part else ()
-
-
 def owned(manifest):
     """The part of the session which an export holds, or None for a whole session."""
     part = manifest.get("part")
     return part and dict(first=part["first"], last=part["last"])
 
 
-def export(call, data, session, pin, out, *, options=()):
+def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=False):
+    """Write the packets of a session, or of a part of it, and what its receipts prove."""
     run, source, flags = _locate(data)
+    options = []
+    if part:
+        options += "--part", f"{part['first']}-{part['last']}"
+    if linked:
+        options.append("--with-predecessors")
+    if ambiguous:
+        options.append("--include-ambiguous")
+    needed = None
+    if data["projection"] is not None:
+        first, last = basis.members(data, session, part=part, linked=linked)
+        options += "--members", f"{first}-{last}"
+        needed = data["projection"]["members"][first - 1 : last]
     manifest = call(
         "pcap-session",
         "export-session",
@@ -108,7 +121,14 @@ def export(call, data, session, pin, out, *, options=()):
         *options,
         *flags,
     )
-    if manifest["verification"] != "record_verified" or manifest["snapshot_sha256"] != pin:
+    read = [(row["member"], row["receipt_sha256"]) for row in manifest["pins"]["receipts"]]
+    if (
+        manifest["verification"] != "record_verified"
+        or manifest["snapshot_sha256"] != pin
+        # The export found the files that it follows from by itself.
+        or needed is not None
+        and read != [(row["member"], row["receipt_sha256"]) for row in needed]
+    ):
         raise Problem("identity_mismatch", "export", "reopen_under_snapshot")
     return manifest
 
@@ -165,9 +185,7 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
     with TemporaryDirectory(dir=scratch) as tmp:
         out = Path(tmp) / "session"
         out.mkdir()
-        manifest = export(
-            call, data, session, bundle_pin, out, options=part_flags(link.get("part"))
-        )
+        manifest = export(call, data, session, bundle_pin, out, part=link.get("part"))
         if operation == "replay":
             result = replay(call, out, pin)
         else:

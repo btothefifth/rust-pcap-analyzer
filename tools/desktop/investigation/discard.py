@@ -7,10 +7,11 @@ choice.
 
 import re
 import shutil
+from collections import defaultdict
 
 from ..storage import census
 from . import job_key, job_store, retention, rotation
-from .common import HEX, Problem, checked, digest, read, sync
+from .common import HEX, Problem, checked, read, sync
 from .repository import versions
 
 OPERATIONS = {"snapshots", "discard-snapshots", "remove-inputs"}
@@ -85,25 +86,35 @@ def listing(repo, state):
     )
 
 
-def _source(job):
-    """What a replay key holds besides the choice of a session."""
-    chosen = {"session", "part", *job_key.FLAGS}
-    return digest({k: v for k, v in job["inputs"].items() if k not in chosen})
+def _opens(snapshot, data, inputs):
+    """Whether a snapshot asks for the replay of a session with these inputs."""
+    options = {name: inputs[name] for name in ("part", *job_key.FLAGS) if name in inputs}
+    try:
+        job = job_key.envelope(snapshot, data, inputs["session"], **options)
+    except Problem as error:
+        if error.code != "invalid_request":
+            raise
+        return False  # The session began in a later file.
+    return job["inputs"] == inputs
 
 
 def _evict(repo, state):
     """Drop replay results that only discarded snapshots could open."""
     store = job_store.Store(repo.path)
-    kept = {
-        _source(job_key.envelope(repo.record("snapshots", pin), repo.dataset(version), "0" * 64))
-        for pin, inputs in state["snapshots"].items()
-        for version in inputs.values()
-    }
+    kept = defaultdict(list)
+    for pin, inputs in reversed(state["snapshots"].items()):
+        snapshot = repo.record("snapshots", pin)
+        for version in inputs.values():
+            data = repo.dataset(version)
+            kept[data["entry"]["header_sha256"]].append((snapshot, data))
     evicted = 0
     for directory in sorted(store.jobs.iterdir()):
         # The envelopes of one key differ only in their snapshot and limits.
         path = next((p for p in directory.glob("*.json") if HEX.fullmatch(p.stem)), None)
-        if path is not None and _source(read(path)) not in kept:
+        if path is None:
+            continue
+        inputs = read(path)["inputs"]
+        if not any(_opens(*source, inputs) for source in kept[inputs["header_sha256"]]):
             evicted += store.evict(directory.name)["outcome"] == "evicted"
     return evicted
 

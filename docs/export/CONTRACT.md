@@ -40,6 +40,16 @@ Add `--cursor-sequence N` to resolve a particular committed prefix. Without it,
 the reader pins the current prefix of the named active revision. To reproduce an
 older result, retain the pinned receipts, artifacts and cursor history.
 
+The manifest pins only the files that the export follows from (`pins.receipts`): from the
+file where the session starts, with a missing file directly before it, to the last file
+with its packets or with the break that ended it. A selected predecessor adds its files.
+A part needs only the files with its packets and with 128 more on either side. A file
+that joins the rotation later changes nothing in the export unless the session goes on
+there. `--members FIRST-LAST` reads only these files. It gives the same export if they
+include all that it follows from. If the export needs an earlier one, it fails with
+`export_members`. A later file that is left out cannot be noticed, so take the range from
+a manifest.
+
 Repeat `--session ID` for additional sessions in the same run or chain.
 `--with-predecessors` follows possible predecessor links through ledger cuts
 and gaps. It never asserts that two sessions are one connection.
@@ -142,7 +152,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   include them. The manifest member `part` names the owned packets, both within the
   session and as frames of the export. It also names the last frame that the part
   before shows (`previous_last_frame`) and the first that the next one shows
-  (`next_first_frame`), or 0 without such a part. `coverage` is `partial`.
+  (`next_first_frame`), or 0 without such a part. `continues` says whether the session has
+  packets after the ones shown. `coverage` is `partial`.
 - `part.protocols` names what the first bytes of the whole session look like, if the
   run holds them. A replay of a part decodes it as that protocol when there is exactly
   one, because the bytes in the middle of a connection can look like several.

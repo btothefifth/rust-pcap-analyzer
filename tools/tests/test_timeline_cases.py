@@ -210,7 +210,8 @@ class TimelineCases(unittest.TestCase):
         _, manifest, files = casefile.unpack(raw)
         member = "findings/0/manifest.json"
         export = json.loads(files[member])
-        export["pins"]["cursor_sequence"] = str(int(export["pins"]["cursor_sequence"]) + 1)
+        # Leave out a file that the replay needs.
+        export["pins"]["receipts"].pop(0)
         files[member] = canonical(export)
         _, forged = casefile.encode(manifest, files)
         with self.assertRaisesRegex(Problem, "closure_claim_unsupported") as issue:

@@ -62,7 +62,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         checked(link["session"]),
         pin,
         out,
-        options=drilldown.part_flags(part),
+        part=part,
     )
     files = {"manifest.json": _file(out / "manifest.json")}
     if data["projection"] is None:

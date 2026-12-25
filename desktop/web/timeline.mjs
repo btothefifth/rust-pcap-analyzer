@@ -244,7 +244,8 @@ function processDetail(row, model, ctx) {
     };
     bytesView.textContent = 'Checking the saved replay…';
     try {
-      const result = await ctx.request('open-job', {snapshot: ctx.data.snapshot, key: row.analysis_key}, guard);
+      const result = await ctx.request('open-job',
+        {snapshot: ctx.data.snapshot, key: row.analysis_key, session: row.session}, guard);
       guard();
       const bundle = result.bundles?.find(b => b.bundle_sha256 === row.bundle_sha256);
       if (result.snapshot !== ctx.data.snapshot || result.key !== row.analysis_key ||

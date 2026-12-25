@@ -327,7 +327,7 @@ def project(service, tx, job, data, budget, complete, retained):
     manifest, result = service.read_verified(job)
     projection = transaction_rows.build(result, data)
     coverage = predicate.coverage(
-        job, "projected", epoch=data["entry"]["epoch"], undecoded=projection["undecoded"]
+        job, "projected", entry=data["entry"], undecoded=projection["undecoded"]
     )
     tx.put(job, data, projection, coverage, digest(manifest))
     return "projected", projection, None
@@ -506,7 +506,7 @@ def search(workspace, request, *, read_only=False, observe=None):
             covered = predicate.coverage(
                 job,
                 status,
-                epoch=data["entry"]["epoch"],
+                entry=data["entry"],
                 reason=reason,
                 undecoded=projection["undecoded"] if projection else (),
                 time_unknown=unit.time_unknown,

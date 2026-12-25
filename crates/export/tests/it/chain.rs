@@ -448,8 +448,6 @@ fn cursor_pins_reproduce_an_earlier_prefix_and_replay_checks_the_snapshot() {
         let (manifest, _) = run.export(&dest, &selection);
         assert_eq!(manifest.str_at("pins.capture_point"), "north");
         assert_eq!(manifest.str_at("pins.epoch"), hex::encode(&[8; 32]));
-        assert_eq!(manifest.dec_at("pins.revision"), 1);
-        assert_eq!(manifest.dec_at("pins.cursor_sequence"), cursor);
         assert_eq!(
             manifest.array_at("packets").len(),
             if cursor == 1 { 4 } else { 7 }
