@@ -231,29 +231,36 @@ does a retry of that import.
 "${ws[@]}" storage '{}'
 ```
 
-`storage` reads no file and changes nothing, so it also works for a damaged workspace and while a
-recorder is followed. For each kind of data it gives the number of files, their `bytes`, and the
-`allocated_bytes` that the disk uses for them. The sums are those of the whole workspace.
+`storage` changes nothing. It goes by the names of the files, so it also works for a damaged workspace,
+and beside another program that uses the workspace, such as the desktop or a follower. Only a symbolic
+link or a special file inside the workspace makes it refuse, with `workspace_denied` and the reason. For
+each kind of data it gives the number of files, their `bytes`, and the `allocated_bytes` that the disk
+uses for them. The sums are those of the whole workspace.
 
 | Kind | What it is | Can be made again from | Goes |
 | --- | --- | --- | --- |
-| `captures` | Our copies of the capture files | The recorder's files, if they are still there | With the last [snapshot](#free-space-from-old-snapshots) that needs them |
-| `index`, `catalog` | Which packets belong to which connection | The captures | With them |
+| `captures` | Our copies of the capture files | The original files, if they are still there | With the last [snapshot](#free-space-from-old-snapshots) that needs them |
+| `index` | Which packets belong to which connection, the order of the files, and the gaps and counts of a recorder | Nothing. Only a [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation) has it | With the last snapshot that needs it |
+| `catalog` | The connections in a form that is quick to search | The index | With the last snapshot that needs it |
 | `rows` | What searches show, at most 1 GiB | The captures | When the room is needed |
 | `plans` | How [long connections](../search/TRANSACTIONS.md#storage-and-rebuilding) were divided, at most 64 MiB | The captures | When the room is needed |
-| `evidence` | Messages that somebody opened | The captures | First, when the room is needed, unless a pin holds it |
+| `evidence` | Messages that somebody opened | The captures | When the room is needed, before all others. What a pin holds stays |
+| `earlier_evidence` | The same, made by another version of the programs | Nothing. Only that version can make it | With the last snapshot that needs it |
 | `damaged` | Evidence that did not match its digest | The captures | When you delete `investigation/quarantine` |
-| `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | With the snapshots |
-| `cases` | Cases, pins, baselines and other saved findings | Nothing | When you remove them |
-| `scratch` | Files of the step that runs now | Nothing needs them | At the end of the step |
-| `jobs` | Runs of the desktop's own analyzer | The capture | When you delete them |
-| `other` | Files that these programs did not write | | |
+| `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | It stays, except for what only discarded snapshots needed |
+| `cases` | Cases, pins, baselines and other saved findings, and the imported and exported files of the packet inspector | Nothing | When you remove them |
+| `scratch` | Files of the step that runs now, and the mark of the program that uses the workspace | Nothing, and nothing needs them | At the end of the step |
+| `jobs` | Runs of the packet inspector | The original files, if they are still there | When you remove them |
+| `other` | Files that these programs did not write | Nothing | When you remove them |
 
 `highest_bytes` is the most that this program saw since it started, `budget_bytes` the limit, and
-`disk_free_bytes` what the disk has left. The files that a recorder brings leave a quarter of the
-space free, at most 400 MiB, and 2,048 files and directories. So when a recording has filled the workspace, you
-can still search it and save a case. The recorder's status then says `workspace_disk_budget`,
-and goes on when there is room.
+`disk_free_bytes` what the disk has left.
+
+The files that a recorder brings never take all of the space. A quarter of it stays free, at most
+400 MiB, and so do 2,048 files and directories. What goes by itself counts as free. So when a recording
+has filled the workspace, you can still search it and save a case. The follower then reports
+`workspace_disk_budget`, and goes on when there is room. This needs a workspace of at least 1 GiB. In a
+smaller one a recording can take all of the space, and saving a case can fail.
 
 ## Free space from old snapshots
 

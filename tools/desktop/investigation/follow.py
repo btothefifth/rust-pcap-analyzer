@@ -50,6 +50,7 @@ TROUBLES = 100
 _CRASHES = ("native_failure", "native_timeout")
 # Native programs name the file as the cause of every error, but these say nothing about it.
 _ELSEWHERE = ("io", "usage", "invalid_index", "output_exists", "invariant")
+FULL = "workspace_disk_budget"
 _TOO_LARGE = ("import_bytes", "document_bytes", "document_structure", "late_member_outside_horizon")
 
 
@@ -138,6 +139,8 @@ class Follower:
             decoded=None,
             lags=[],
             batch=FILES,
+            # Why the last step stopped, for those who only look.
+            error=None,
         )
         try:
             found = read(self.path, MAX_DOC) if self.path.is_file() else {}
@@ -464,7 +467,9 @@ class Follower:
                 self._add(group)
             except Problem as problem:
                 crowded = problem.code == "import_sessions"
-                if not (crowded or problem.code in _CRASHES or _at_fault(problem)) or not count:
+                full = problem.code == FULL
+                about = crowded or full or problem.code in _CRASHES or _at_fault(problem)
+                if not (about and count):
                     raise
                 if crowded and group.into:
                     # The connections of the files before it fill this input.
@@ -478,7 +483,8 @@ class Follower:
                     else:
                         self._blame(name, problem, signature)
                     return
-                # With fewer files either this passes or the one at fault is alone.
+                # With fewer files either this passes or the one at fault is alone. They also
+                # take less room.
                 self.state["batch"] = max(1, count // 2)
                 kept = [i for i, item in enumerate(items) if not item.lost][: self.state["batch"]]
                 items = items[: kept[-1] + 1]
@@ -774,7 +780,7 @@ class Follower:
         except Problem as problem:
             if problem.code == "import_cancelled":
                 raise
-            if problem.code == "workspace_disk_budget":
+            if problem.code == FULL:
                 self.full = True
             else:
                 self.undecodable = problem.as_dict()
@@ -783,16 +789,17 @@ class Follower:
         """Import and publish, or else decode, so that a report of new files does not wait for
         their decoding. A late file goes first, because it changes how those after it go on."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        error = None
+        self.state["error"] = None
         try:
             self._note_waits()
             self._recheck()
-            for place in self._late():
-                self._fill(place)
-                if self.done:
-                    break
-            else:
-                self._take(self._plan()[0])
+            try:
+                self._import()
+            except Problem as problem:
+                if problem.code != FULL:
+                    raise
+                # What is there can still be searched, and decoding may have the room it needs.
+                self.state["error"] = problem.as_dict()
             self._publish()
             self._note_waits()
             if not self.done:
@@ -800,10 +807,27 @@ class Follower:
         except Problem as problem:
             if problem.code == "import_cancelled":
                 raise
-            error = problem.as_dict()
+            self.state["error"] = self.state["error"] or problem.as_dict()
         finally:
             self._save()
-        return self.report(error)
+        return self.report()
+
+    def _import(self):
+        refused = None
+        for place in self._late():
+            try:
+                self._fill(place)
+            except Problem as problem:
+                if problem.code != FULL:
+                    raise
+                # It takes the room for all files after it. A new file takes less.
+                refused = problem
+            if self.done:
+                break
+        else:
+            self._take(self._plan()[0])
+        if refused:
+            raise refused
 
     def _save(self):
         # These say what to do with a file in the folder. The history keeps what is past.
@@ -827,8 +851,9 @@ class Follower:
         oldest = round(max(0.0, time.time() - min(since)), 3) if since else None
         return dict(files=len(names), bytes=size, oldest_seconds=oldest)
 
-    def report(self, error=None):
+    def report(self):
         items, stop = self._plan()
+        error = self.state["error"]
         pin = self.manifest["current_snapshot"]
         searchable = self._inputs(self.manifest["snapshots"][pin]) if pin else []
         jobs, undecoded = self._undecoded() if self.recorder.ports else ([], None)

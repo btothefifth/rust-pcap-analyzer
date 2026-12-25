@@ -20,6 +20,7 @@ from tools.desktop.investigation import case_operations, drilldown, recorder
 from tools.desktop.investigation import http as routes
 from tools.desktop.investigation.common import Problem
 from tools.desktop.server import Manager, Server
+from tools.desktop.storage import census
 from tools.desktop.workspace import Workspace
 from tools.research.contract import canonical
 from tools.tests.captures import Plant
@@ -474,6 +475,7 @@ class WorkspaceHttpTests(unittest.TestCase):
         outside.write_bytes(pcap([packet(b"control", "udp")]))
         (self.captures / "alias.pcap").symlink_to(outside)
         before = self.ok("status")
+        self.assertEqual(self.ok("storage")["bytes"], census(self.manager.workspace).bytes)
         for path in (str(outside), "../private.pcap", "alias.pcap"):
             problem = self.refused("import", {"path": path}, error="path_outside_root")
             self.assertEqual(problem["action"], "choose_path_inside_root")

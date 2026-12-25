@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -25,6 +25,7 @@ from .investigation import (
     repository,
     snapshots,
     transaction_store,
+    usage,
     views,
 )
 from .investigation.common import (
@@ -64,10 +65,11 @@ IMPORT_ENTRIES = 32
 # What the lines of the most connections add: in the index, its copy and sorting.
 SESSIONS_PEAK = 8 * MAX_LINES
 EXPORT_PEAK = 4 * MAX_DOC
-# What the files of a recorder leave free, at most: room to search and to save a case. In a small
-# workspace it is a quarter of the space.
+# What the files of a recorder leave free: room to search and to save a case, at most a quarter of
+# the space. A workspace below 1 GiB is too small for that beside the peak of an import.
 SPARE = case_operations.PEAK + RESULT_PEAK
 SPARE_ENTRIES = 2048
+SPARING = 1 << 30
 REQUEST_LIMIT = 8 * MIB
 # These read published files only, so they can run beside a step that follows a recorder.
 BESIDE = ("status", "storage", "search-sessions", "follow-status")
@@ -150,39 +152,51 @@ class Workspace:
         # The investigation may have only a share of the budget.
         return max(size, census(self.repo.path).bytes + peak - self.limit), entries
 
-    def _make_room(self, peak, entries, rows=True):
+    def _make_room(self, peak, entries, rows=True, spare=(0, 0)):
         """Drop old replay results rather than refuse the operation, and the `rows` of searches
-        if even that is not enough. All of it can be made again."""
-        if not (self.repo.path / "results").is_dir():
-            return
+        if even that is not enough. All of it can be made again, so what is left of it counts
+        as room to `spare`. Drop nothing if that is not enough, and return whether it is."""
+        if not self.repo.path.is_dir():
+            return True
         size, entries = self.short(peak, entries)
-        if max(size, entries) <= 0:
-            return
-        reclaim = job_store.Store(self.repo.path).reclaim
-        rest = snapshots.executable_hashes(self.native.paths), self.named
+        more, further = size + spare[0], entries + spare[1]
+        if max(more, further) <= 0:
+            return True
+        if not (self.repo.path / "results").is_dir():
+            return False
+        reclaim = partial(
+            job_store.Store(self.repo.path).reclaim,
+            executables=snapshots.executable_hashes(self.native.paths),
+            keep=self.named,
+        )
         # It is quicker to divide the long connections again than to decode everything.
-        spare = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
+        names = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
+        paths = [self.repo.path / name for name in names]
+        stores = [(p, p.stat().st_size) for p in paths if p.is_file() and not p.is_symlink()]
+        if any(spare):
+            most = sum(size for _, size in stores)
+            if not reclaim(more - most, further - len(stores), dry=True):
+                return False
+            if max(size, entries) <= 0:
+                return True
         dropped = []
-        while not reclaim(size, entries, *rest):
-            if not spare:
-                return
-            path = self.repo.path / spare.pop(0)
-            if path.is_file() and not path.is_symlink():
-                size -= path.stat().st_size
-                dropped.append(path)
+        while not reclaim(size, entries):
+            if not stores:
+                return False
+            path, freed = stores.pop(0)
+            size, entries = size - freed, entries - 1
+            dropped.append(path)
         for path in dropped:
             path.unlink()
+        return True
 
     @contextmanager
     def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0)):
         """Admit a writer. One that frees space is admitted even where there is none left. One
-        with bytes and entries to `spare` is admitted only if it leaves them free."""
+        with bytes and entries to `spare` is admitted only if they stay free, or can be freed."""
         try:
-            if not frees:
-                left = peak + spare[0], entries + spare[1]
-                self._make_room(*left, rows)
-                if any(spare) and self.repo.path.is_dir() and max(self.short(*left)) > 0:
-                    raise _denied()
+            if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
+                raise _denied()
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
             raise _denied() from error
@@ -230,7 +244,9 @@ class Workspace:
         # An index takes about as much space as its capture.
         peak = max(IMPORT_PEAK, 3 * work.added + 2 * work.again) + work.moved
         entries = max(2048, IMPORT_ENTRIES * work.files)
-        spare = (min(SPARE, self.limit // 4), SPARE_ENTRIES) if followed else (0, 0)
+        spare = (0, 0)
+        if followed and self.limit >= SPARING:
+            spare = min(SPARE, self.limit // 4), SPARE_ENTRIES
 
         def reserved(peak):
             with self.reserve(peak, entries, spare=spare):
@@ -498,6 +514,9 @@ class Workspace:
         repo = self.repo
         if repo.path.is_symlink():
             raise Problem("path_outside_root", "workspace", "inspect_workspace")
+        if op == "storage":
+            # Also if something in the workspace is damaged.
+            return usage.operate(self, request)
         # Reject links and nonregular dependencies before reading any workspace file.
         census(self.budget.root)
         # The results which the request names stay while others make room.
@@ -538,10 +557,8 @@ class Workspace:
             if self.shared is not None:
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
             return follow.operate(self, op, request)
-        from .investigation import discard, integrity, usage
+        from .investigation import discard, integrity
 
-        if op == "storage":
-            return usage.operate(self, request)
         if op == "verify-workspace":
             return integrity.operate(self, request)
         if op in discard.OPERATIONS:
@@ -754,8 +771,11 @@ def main():
         )
         interruptible()
         private_files()
-        with ownership(workspace.budget.root) as owner:
-            workspace.recover(owner)
+        # It only looks, so it does not need the workspace for itself.
+        looks = options.operation == "storage"
+        with nullcontext() if looks else ownership(workspace.budget.root) as owner:
+            if owner is not None:
+                workspace.recover(owner)
             try:
                 result = workspace.call(options.operation, request)
             finally:
