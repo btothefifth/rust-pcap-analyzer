@@ -13,6 +13,7 @@ from .common import MIB, Problem, sync
 MAX_PACKAGE = 128 * MIB  # Charge headers and both copies of every name.
 MAX_MEMBER = 64 * MIB
 MAX_MEMBERS = 512
+MAX_NESTED = 0xFFFF  # What the end of a ZIP32 directory can count.
 MAX_NAME = 1024
 
 # ZIP local file header, central directory entry and end of central directory.
@@ -58,8 +59,8 @@ def _end(count, length, offset):
     return _END.pack(b"PK\x05\x06", 0, 0, count, count, length, offset, 0)
 
 
-def encode(files: dict[str, bytes]) -> bytes:
-    _require(len(files) <= MAX_MEMBERS, "archive_member_count")
+def encode(files: dict[str, bytes], members=MAX_MEMBERS) -> bytes:
+    _require(len(files) <= members, "archive_member_count")
     seen = set()
     total = _END.size
     names = {}
@@ -81,12 +82,12 @@ def encode(files: dict[str, bytes]) -> bytes:
     return b"".join((*content, *directory, _end(len(files), sum(map(len, directory)), offset)))
 
 
-def _directory(raw):
+def _directory(raw, members):
     _require(len(raw) >= _END.size)
     end = len(raw) - _END.size
     _, _, _, _, count, length, start, _ = _END.unpack_from(raw, end)
     _require(start + length == end and raw.endswith(_end(count, length, start)))
-    _require(count <= MAX_MEMBERS, "archive_member_count")
+    _require(count <= members, "archive_member_count")
     seen = set()
     cursor = start
     rows = []
@@ -114,10 +115,10 @@ def _directory(raw):
     return start, rows
 
 
-def decode(raw: bytes) -> dict[str, bytes]:
+def decode(raw: bytes, members=MAX_MEMBERS) -> dict[str, bytes]:
     _require(isinstance(raw, bytes))
     _require(len(raw) <= MAX_PACKAGE, "archive_package_bytes")
-    start, rows = _directory(raw)
+    start, rows = _directory(raw, members)
     ranges = {}
     previous = ""
     cursor = 0

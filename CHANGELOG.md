@@ -2,6 +2,18 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The desktop [saves the open transaction as a case](docs/cases/PACKAGES.md#in-the-desktop), lists the
+  saved ones, checks them, changes their notes and takes in cases from others. The new operation
+  `case-list` does the first part on the command line.
+- A case can hold a connection of more than about 500 packets. Its records are then in one member,
+  `records.zip`. An index of packets for which the case has no room is left out, where the export
+  failed before.
+- A case from a capture without a capture point reads the register map with the point `local`, as the
+  open session does. Before, a map for `local` did not apply in the case. Such a case with a map that
+  was saved earlier no longer verifies.
+- The verifier refuses a note that is not UTF-8 or above 64 KiB, and unknown fields in a finding.
+- An import from a path that is not a regular file fails with `case_missing`, and no longer waits when
+  it is a pipe.
 - The [session list](docs/search/SESSION_QUERIES.md#where-and-how-a-session-was-seen) can be limited to
   a capture point, networks, an interface, a VLAN, tunnels, TCP signs such as a reset, or sessions that
   look like Modbus, DNP3 or IEC 104. Each row says where it was captured.

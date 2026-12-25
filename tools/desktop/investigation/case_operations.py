@@ -4,13 +4,40 @@ Only the workspace owner may publish, release pins or remove objects. Package
 verification reads stored members independently of the search projection.
 """
 
+import struct
+import zipfile
+import zlib
 from pathlib import Path
 
-from . import archive, case_reader, case_writer, casefile, retention, rotation
-from .common import MIB, Problem, check_cancel, checked, confined, digest
+from . import archive, case_reader, case_writer, casefile, closure, retention, rotation
+from .common import MAX_DOC, MIB, Problem, check_cancel, checked, confined, digest
 from .repository import file_hash
 
-OPERATIONS = {"case-export", "case-import", "case-revise", "case-verify", "pin", "release"}
+OPERATIONS = {
+    "case-export",
+    "case-import",
+    "case-list",
+    "case-revise",
+    "case-verify",
+    "pin",
+    "release",
+}
+LISTED = 50
+NOTE = 20000
+# What a damaged file or directory of files can raise.
+_UNREADABLE = (
+    Problem,
+    zipfile.BadZipFile,
+    zlib.error,
+    struct.error,
+    OSError,
+    EOFError,
+    RuntimeError,
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+)
 PEAK = archive.MAX_PACKAGE + 128 * MIB
 KINDS = {
     "range-index.bin": "range_index",
@@ -167,6 +194,15 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup, behind)
 
 
+def _held(repo):
+    """The pin in force of each case."""
+    return {
+        record["holder"]["sha256"]: pin_id
+        for pin_id, record in retention.active(repo.path)
+        if record["holder"]["kind"] == "case_revision"
+    }
+
+
 def _store(workspace, raw, identity, local, results=()):
     repo = workspace.repo
     directory = repo.path / "cases"
@@ -178,7 +214,11 @@ def _store(workspace, raw, identity, local, results=()):
     pin_id = None
     if local:
         _, manifest, files = casefile.unpack(raw, identity)
-        pin_id = _pin(repo, manifest["snapshot"], identity, files, manifest["findings"], results)
+        # The same case can come from a session and from a search. One pin is enough, and
+        # another one with other results would be refused.
+        pin_id = _held(repo).get(identity) or _pin(
+            repo, manifest["snapshot"], identity, files, manifest["findings"], results
+        )
     if not path.exists():
         try:
             check_cancel(workspace.native.flag)
@@ -196,6 +236,67 @@ def _store(workspace, raw, identity, local, results=()):
     )
 
 
+def _saved(path, kept):
+    """What a stored case says it holds. Only its manifest and note are read and checked."""
+    casefile.require(path.is_file(), path.name)
+    with zipfile.ZipFile(path) as package:
+        found = [package.getinfo(name) for name in (casefile.MANIFEST, "note.txt")]
+        casefile.require(
+            all(item.compress_type == 0 and item.file_size <= MAX_DOC for item in found), path.name
+        )
+        files = {item.filename: package.read(item) for item in found}
+    casefile.require(casefile.checksum(files[casefile.MANIFEST]) == path.stem, path.name)
+    manifest = casefile.document(files, casefile.MANIFEST)
+    casefile.check(manifest, files["note.txt"])
+    note = files["note.txt"].decode()
+    return dict(
+        previous=manifest["previous"],
+        snapshot=manifest["snapshot"],
+        snapshot_kept=manifest["snapshot"] in kept,
+        mode=manifest["mode"],
+        note=note[:NOTE],
+        note_cut=len(note) > NOTE,
+        findings=[
+            dict(
+                link=item["link"],
+                bundle_sha256=item["bundle_sha256"],
+                closure=item["closure"],
+                cites=sorted(closure.EXTENSIONS & item["extensions"].keys()),
+            )
+            for item in manifest["findings"]
+        ],
+    )
+
+
+def listed(workspace, request):
+    """The saved cases, the latest first. `case-verify` checks one of them."""
+    repo, offset = workspace.repo, request.get("offset", 0)
+    if request.keys() - {"offset"} or type(offset) is not int or offset < 0:
+        raise Problem("invalid_request", "case-list", "check_request")
+    found = [(p.stat().st_mtime_ns, p.name, p) for p in (repo.path / "cases").glob("*.zip")]
+    kept, pins = repo.load()["snapshots"], _held(repo)
+    rows = []
+    for saved, _, path in sorted(found, reverse=True)[offset : offset + LISTED]:
+        check_cancel(workspace.native.flag)
+        row = dict(
+            manifest_sha256=path.stem,
+            file=path.relative_to(repo.path.parent).as_posix(),
+            bytes=path.stat().st_size,
+            saved_ns=str(saved),
+            pin=pins.get(path.stem),
+        )
+        try:
+            row.update(_saved(path, kept))
+        except _UNREADABLE as exc:
+            # The others can still be used.
+            row["damaged"] = exc.code if isinstance(exc, Problem) else "invalid_case"
+        rows.append(row)
+    following = offset + len(rows)
+    return dict(
+        cases=rows, total=len(found), next_offset=following if following < len(found) else None
+    )
+
+
 def _sources(root, bindings):
     if not isinstance(bindings, dict) or len(bindings) > 64:
         raise Problem("invalid_request", "sources", "check_request")
@@ -210,9 +311,19 @@ def _sources(root, bindings):
     return resolve
 
 
+def searched(request):
+    """Whether an export is from a search. Its result can be gone, and then it is made again."""
+    items = request.get("selections")
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and "analysis_key" in item for item in items
+    )
+
+
 def operate(workspace, op, request, current=None):
     repo = workspace.repo
     repo.prepare()
+    if op == "case-list":
+        return listed(workspace, request)
     if op == "release":
         return retention.release(repo.path, request["pin"])
     if op == "pin":
@@ -226,27 +337,37 @@ def operate(workspace, op, request, current=None):
         for original in request["selections"]:
             item = dict(original)
             if "analysis_key" in item:
-                key = checked(item.pop("analysis_key"))
-                engine = replay.Replay(workspace)
-                job = engine.envelope(dict(key=key, snapshot=request["snapshot"]))
+                key, link = checked(item.pop("analysis_key")), item["link"]
+                if workspace.replays is None:
+                    workspace.replays = replay.Replay(workspace)
+                engine = workspace.replays
+                named = {k: link[k] for k in ("session", "part") if k in link}
+                job = engine.envelope(dict(named, key=key, snapshot=request["snapshot"]))
                 _, data = engine.selection(job)
-                link = item["link"]
                 if (
                     data != current[1].get(link["input"])
-                    or job["inputs"]["session"] != link["session"]
-                    or job["inputs"].get("part") != link.get("part")
                     or job["inputs"]["with_predecessors"]
                     or job["inputs"]["include_ambiguous"]
                 ):
                     raise Problem("snapshot_mismatch", "analysis_key", "check_request")
+                # The result can be gone since the search showed it. Then it is made again.
+                made = engine.jobs.run(job)
+                if made["state"] != "complete":
+                    raise Problem("case_selection", "analysis_key", "repeat_query", replay=made)
                 manifest = engine.jobs.load(job)
+                # The same transaction has another digest in a result than in the snapshot.
+                shown = engine.shown(job, item.get("bundle_sha256"))
+                if shown:
+                    del item["bundle_sha256"]
+                    item["transaction"] = shown
                 results.append(dict(kind="replay_result", key=key, sha256=digest(manifest)))
             selections.append(item)
         identity, raw = case_writer.create(
             workspace, *current, dict(request, selections=selections)
         )
-        case_reader.verify(raw, identity)
-        return _store(workspace, raw, identity, True, results)
+        findings = case_reader.verify(raw, identity)["findings"]
+        stored = _store(workspace, raw, identity, True, results)
+        return dict(stored, closures=[item["closure"] for item in findings])
     if op == "case-import":
         path = confined(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")
@@ -254,6 +375,8 @@ def operate(workspace, op, request, current=None):
         identity = checked(request["manifest_sha256"])
         path = repo.path / "cases" / (identity + ".zip")
         expected = identity
+    if not path.is_file():
+        raise Problem("case_missing", path.name, "check_request")
     raw = case_writer._file(path, archive.MAX_PACKAGE)
     external = _sources(workspace.capture_root, request.get("sources", {}))
     result = case_reader.verify(

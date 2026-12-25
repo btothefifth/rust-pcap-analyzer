@@ -1,5 +1,6 @@
 import {observationPanel, sensorPanel, baselinePanel} from './investigation-tools.mjs';
 import {questionPanel} from './questions.mjs';
+import {caseForm, casePanel} from './cases.mjs';
 import {explorerRows, sessionFilters} from './session-explorer.mjs';
 import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
@@ -161,7 +162,7 @@ export async function investigator(main, binding) {
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [registerPanel, questionPanel, devicePanel, qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel].map(create => create({
+  const snapshotPanels = [registerPanel, questionPanel, devicePanel, qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel, casePanel].map(create => create({
     current,
     adopt,
     openTransaction,
@@ -257,6 +258,11 @@ export async function investigator(main, binding) {
       payload_bytes_omitted: false, register_map_sha256: applied?.map_sha256
     }, {
       link, verification: data.verification, guard,
+      below: ({bundle_sha256}) => caseForm({snapshot, link, bundle_sha256, ...pins, send: async (op, args) => {
+        const saved = await workspaceRequest(binding, op, args, guard);
+        guard();
+        return saved;
+      }}),
       check: (inspection, body, checkGuard) =>
         workspaceRequest(inspection, 'evidence', {snapshot, link, ...pins, ...body}, () => {
           guard();

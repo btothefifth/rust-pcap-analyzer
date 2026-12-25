@@ -5,12 +5,16 @@ from tempfile import TemporaryDirectory
 
 from . import archive, casefile, closure, drilldown, job_key, records, snapshots, views
 from .casefile import checksum
-from .common import Problem, canonical, checked, confined, digest
+from .common import MIB, Problem, canonical, checked, confined, digest
 
 INDEX_LIMIT = 64 << 20
+_MARGIN = 4 * MIB  # The manifest, and a header for each member.
 
 
 def _file(path, limit=archive.MAX_MEMBER):
+    # To open a pipe would wait until somebody writes to it.
+    if not path.is_file():
+        raise Problem("file_missing", path.name, "check_request")
     with path.open("rb") as src:
         data = src.read(limit + 1)
     if len(data) > limit:
@@ -44,7 +48,17 @@ def build(call, out, pin, indexes, model=None, omit=False, point="local"):
     return drilldown.bundle(call, "build", out, pin, indexes, *flags)["bundles"]
 
 
-def _finding(workspace, snapshot, data, choice, request, folder):
+def _fitting(files, indexes, sizes, cited, limit, room):
+    """The packet indexes for which there is room, first those of the packets that are cited.
+    Without all of them the receiver needs the capture files to decode the packets again."""
+    room -= sum(map(len, files.values())) + _MARGIN
+    for n in sorted(indexes, key=lambda n: (n not in cited, n)):
+        if sizes[n] <= min(limit, room):
+            room -= sizes[n]
+            yield n
+
+
+def _finding(workspace, snapshot, data, choice, request, folder, room):
     pin = digest(snapshot)
     mode = request.get("mode", "self_contained")
     link = choice["link"]
@@ -80,22 +94,13 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         ]
     files["receipts.json"] = canonical(committed)
     indexes = {}
-    included = set()
     for receipt in manifest["pins"]["receipts"]:
         n = receipt["member"]
         run = data["directory"] / data["runs"][str(n)]
         files[f"receipts/{n}"] = _file(run / ("member.json" if n else "receipt.json"))
         if receipt["source_sha256"] is None:
             continue
-        index = run / "range-index.bin"
-        indexes[n] = index
-        if mode != "references_only" and index.stat().st_size <= request.get(
-            "index_limit", INDEX_LIMIT
-        ):
-            if sum(map(len, files.values())) + index.stat().st_size > archive.MAX_PACKAGE:
-                raise Problem("case_limit", "indexes", "reduce_input")
-            included.add(n)
-            files[f"indexes/{n}"] = _file(index)
+        indexes[n] = run / "range-index.bin"
         if request.get("full_sources"):
             files[f"sources/{n}"] = _file(data["directory"] / "sources" / f"{n}.pcap")
     model = None
@@ -115,7 +120,11 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         )
         map_hash = checksum(files["model.json"])
         model.write_bytes(files["model.json"])
-    point = manifest["pins"]["capture_point"]
+    # The point that the rows and the open session have. The export of a capture without one
+    # has a digest instead, which no register map can name.
+    point = data["entry"]["capture_point"]
+    if not isinstance(point, str):
+        point = "local"
     bundles = build(
         workspace.native,
         out,
@@ -123,7 +132,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         indexes,
         model,
         mode != "self_contained",
-        point if isinstance(point, str) else "local",
+        point,
     )
     if "bundle_sha256" in choice:
         displayed = (
@@ -133,7 +142,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
                 pin,
                 indexes,
                 model if snapshot["analysis"]["maps"] else None,
-                point=point if isinstance(point, str) else "local",
+                point=point,
             )
             if "register_map" in choice or mode != "self_contained"
             else bundles
@@ -143,6 +152,10 @@ def _finding(workspace, snapshot, data, choice, request, folder):
             for shown, b in zip(displayed, bundles, strict=True)
             if shown["bundle_sha256"] == choice["bundle_sha256"]
         ]
+    if "transaction" in choice:
+        bundles = [
+            b for b in bundles if {k: b[k] for k in choice["transaction"]} == choice["transaction"]
+        ]
     if len(bundles) != 1:
         raise Problem("case_selection", "bundle", "select_one_transaction")
     bundle = bundles[0]
@@ -150,8 +163,7 @@ def _finding(workspace, snapshot, data, choice, request, folder):
     ids = choice.get("citations")
     chosen = closure.cited_records(bundle, ids) if mode == "selected_records" else None
     originals = {} if mode == "references_only" else records.collect(data, manifest, chosen)
-    for (member, frame), raw in originals.items():
-        files[f"records/{member}/{frame}"] = raw
+    files.update(casefile.pack(originals))
     if mode == "self_contained":
         files["session.pcapng"] = _file(out / "session.pcapng")
         files["replay.json"] = canonical(drilldown.replay(workspace.native, out, pin))
@@ -203,6 +215,13 @@ def _finding(workspace, snapshot, data, choice, request, folder):
         sha = checksum(raw)
         extensions["coverage"] = [sha]
         files["attachments/" + sha] = raw
+    included = set()
+    if mode != "references_only":
+        cited = {member for member, _ in closure.cited_records(bundle, ids)}
+        sizes = {n: path.stat().st_size for n, path in indexes.items()}
+        limit = request.get("index_limit", INDEX_LIMIT)
+        included.update(_fitting(files, indexes, sizes, cited, limit, room))
+        files.update({f"indexes/{n}": _file(indexes[n]) for n in included})
     claim = closure.build(
         bundle,
         manifest,
@@ -278,6 +297,7 @@ def create(workspace, snapshot, inputs, request):
             "link",
             "query",
             "bundle_sha256",
+            "transaction",
             "register_map",
             "citations",
             "correlation",
@@ -298,9 +318,10 @@ def create(workspace, snapshot, inputs, request):
     files = {"snapshot.json": canonical(snapshot), "note.txt": notes}
     claims = []
     for i, item in enumerate(selections):
+        room = archive.MAX_PACKAGE - sum(map(len, files.values()))
         with TemporaryDirectory(dir=workspace.repo.path) as tmp:
             claim, parts = _finding(
-                workspace, snapshot, inputs[item["link"]["input"]], item, request, Path(tmp)
+                workspace, snapshot, inputs[item["link"]["input"]], item, request, Path(tmp), room
             )
         claims.append(claim)
         files.update({f"findings/{i}/{key}": raw for key, raw in parts.items()})

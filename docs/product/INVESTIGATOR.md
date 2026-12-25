@@ -146,8 +146,8 @@ The test starts an authenticated loopback server with a 512 MiB workspace
 budget. It drives a disposable headless profile on synthetic inputs, names a
 device, searches its registers, asks what was written to it, checks
 clock uncertainty and modeled time, opens the local evidence, compares
-baseline runs, saves and revises an alert case, and reads back an evidence
-export. It also checks the narrow layout for horizontal page overflow.
+baseline runs, saves and checks a case, saves and revises an alert case, and reads back
+an evidence export. It also checks the narrow layout for horizontal page overflow.
 The browser blocks page requests outside this server. No deployed backend
 or operator data is required.
 

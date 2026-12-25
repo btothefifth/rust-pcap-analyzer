@@ -30,6 +30,7 @@ READS = frozenset(
         "quality",
         "annotations",
         "verify-job",
+        "case-list",
         "case-verify",
     )
 )

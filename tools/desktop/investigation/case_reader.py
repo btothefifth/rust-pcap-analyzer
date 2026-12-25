@@ -132,16 +132,10 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
                     raise Problem("case_limit", "sources", "reduce_input")
                 sources[n] = raw
     if mode != "references_only":
-        for name, raw in files.items():
-            if name.startswith("records/"):
-                _, n, frame = name.split("/")
-                require(
-                    n.isascii() and n.isdigit() and str(int(n)) == n and int(n) in receipts,
-                    name,
-                    "records",
-                )
-                included[int(n), frame] = raw
-                allowed.add(name)
+        included = casefile.packed(files)
+        for n, frame in included:
+            require(n in receipts, f"records/{n}/{frame}", "records")
+        allowed.update(n for n in files if n.startswith("records/") or n == casefile.RECORDS)
     for name, raw in files.items():
         if name.startswith("attachments/"):
             sha = checksum(raw)
@@ -255,8 +249,8 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         mode=mode,
         session=files.get("session.pcapng"),
     )
-    # #20 uses the declared capture point, with "local" for a lone object.
-    selected = entry["capture_point"] if job else pins["capture_point"]
+    # The declared capture point, or "local" for a capture without one.
+    selected = entry["capture_point"]
     point = selected if isinstance(selected, str) else "local"
     derivations.verify(
         bundle, included, capture_point=point, map_sha256=map_sha, register_map=model
@@ -310,8 +304,9 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
                 ) from error
             for row in result["coordinates"]:
                 o = row["origin"]
-                member = prefix + f"records/{o['member']}/{o['frame']}"
-                row["member_path"] = member if member in files else None
+                path = casefile.record_path(parts, o["member"], o["frame"])
+                held = path in parts or casefile.RECORDS in parts
+                row["member_path"] = prefix + path if held else None
             findings.append(result)
         require(not remaining, "inventory", "inventory")
         return dict(
