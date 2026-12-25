@@ -83,9 +83,29 @@ class RegisterSearch(unittest.TestCase):
                 ("paired", "matching_identifiers_not_causality"),
             },
         )
-        # Lost bytes may hold a request or a response, so order says nothing.
-        lossy = Site(self, {("x.pcap", "local"): polls(lost=(1,))})
-        self.assertEqual(values(lossy.search(where={"address": 100})), [777])
+        # The client waits for each response, so a lost one leaves only its request without one.
+        lossy = Site(self, {("x.pcap", "local"): polls(lost=(1,))}).search(where={"address": 100})
+        self.assertEqual(values(lossy), [500, 777, 777, 777])
+        self.assertEqual(
+            {row["pairing_reason"] for row in lossy["rows"]},
+            {"matched_by_order_unverified_boundary", "candidate_unverified_boundary"},
+        )
+
+    def test_a_lost_packet_does_not_hide_a_long_connection_with_one_transaction_id(self):
+        plant = Plant().connect("a")
+        for n in range(200):
+            plant.read("a", 100, n, tid=0, lost=(n % 2,) if n in (30, 45) else ())
+        found = Site(self, {("x.pcap", "local"): plant.close("a")})
+        rows = [
+            row
+            for low in (0, 100)
+            for row in found.search(where=dict(address=100, value_ge=low, value_lt=low + 100))[
+                "rows"
+            ]
+        ]
+        self.assertEqual(
+            sorted(row["value"] for row in rows), [n for n in range(200) if n not in (30, 45)]
+        )
 
     def test_a_device_narrows_the_sessions_searched(self):
         def poll(server):

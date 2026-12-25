@@ -244,19 +244,45 @@ rendered `transaction:unit:function` text.
   a request cannot answer it, and one that does can, even if a capture that merges both
   directions holds the request later. A request and a response that are kept apart by this are
   listed with the reasons that apply to a message without its partner. This and the next
-  three points cover Modbus only.
+  eight points cover Modbus only.
 - Modbus messages which share a unit, transaction identifier and function are paired by
   order (`matched_by_order`), because some clients send every request with one identifier.
   Requests are ordered by their place in the stream, and a response follows the last request
   that it acknowledges. An exchange counts when every earlier request with the same
   identifiers has its response, and the next such message is the response to this one.
   Requests which overlap stay `identifier_reuse`, and so does everything after a request that
-  never gets a response. No message of the group is paired by order if the flow lost bytes or
-  its packet times reverse or are missing, or if the group has a response too many or one that
-  does not fit its request.
-- Without the start of the connection the reason is `matched_by_order_unverified_boundary`. A
-  device that acknowledges each request and still answers one behind looks the same, and
-  each value would then belong to the request before.
+  never gets a response. No message of the group is paired by order if packet times of the
+  flow reverse or are missing, or if the group has a response too many or one that does not
+  fit its request.
+- Where the capture lacks bytes of the flow, messages are paired by order across the gap only
+  if everything captured of the connection, with all its identifiers, agrees with a client
+  that waits for each response before its next request. The acknowledgment number of each
+  message tells which missing bytes its sender had got before it. Those between two messages
+  have to be as many responses as requests between a request and a response or the other way
+  round, one response more between two requests, and one less between two responses.
+  Messages that do not pair, such as those with an unsupported function, count too. A
+  request and the next response are an exchange when nothing is missing between them. The
+  partner of any other message may lie in the lost bytes.
+- How many messages the missing bytes can be follows from the sizes of the messages that the
+  capture holds, and of the responses that its read requests ask for. If no number of these
+  gives the missing bytes, any size that Modbus allows counts.
+- If one message contradicts a client that waits, the exchanges with a reused identifier are
+  paired by order up to the first missing byte, and all later ones together are
+  `identifier_reuse`. If the start of the connection was not seen and the contradiction is
+  a response that does not fit its request, or one too many, the earlier ones are not
+  paired by order either. Then all responses may have been one behind from the start.
+  A request too many, such as after a timeout, says nothing about the ones before it.
+- Nothing is paired by order if a loss has no known place: conflicting or uncertain payload,
+  a reconstruction error, or Modbus bytes that could not be framed.
+- On a flow with missing bytes and some reused identifier, a request and a response with an
+  identifier that only they have are an exchange if they follow each other as above. If the
+  client does not wait, they are `identifier_reuse` when a request may be missing between
+  them, because the response can belong to that one.
+- Without the start of the connection, or with missing bytes, the reason is
+  `matched_by_order_unverified_boundary`. A device that acknowledges each request and still
+  answers one behind looks the same as long as nothing contradicts it, and each value would then
+  belong to the request before. Each [part of a long connection](../search/TRANSACTIONS.md#long-connections)
+  and each window is judged by its own messages. A contradiction in another one does not count.
 - Where a response has no acknowledgment number and was captured before the only request with
   its identifiers, it is not its answer if the start of the connection was not seen or the
   flow lost bytes.

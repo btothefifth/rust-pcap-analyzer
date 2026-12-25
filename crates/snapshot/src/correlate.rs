@@ -316,6 +316,7 @@ pub(crate) fn transactions_with_flows(
             ambiguous: anomalous && (untimed || protocol != ProtocolId::Modbus),
             order_uncertain: anomalous,
             acknowledged: None,
+            missing: None,
             transport_loss,
             // The stream engine's rule: a SYN anchor and no gap, conflict or
             // reconstruction error. Modbus messages carry their own boundary.
@@ -351,12 +352,19 @@ pub(crate) fn transactions_with_flows(
                         witness: Some((ai, "issue", *index)),
                     });
                 }
-                let loss = loss || unread.contains(&application.flow);
+                let unread = unread.contains(&application.flow);
+                let loss = loss || unread;
                 let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
+                let missing = bound[ai].filter(|_| !unread).and_then(FlowResult::missing);
                 for (mi, message) in result.messages.iter().enumerate() {
+                    let acknowledged = message.acknowledged(told);
+                    let missing = missing.as_ref().and_then(|missing| {
+                        message.missing(missing, application.direction, acknowledged)
+                    });
                     modbus.push(Input {
                         context: Context {
-                            acknowledged: message.acknowledged(told),
+                            acknowledged,
+                            missing,
                             ..context(ProtocolId::Modbus, loss)
                         },
                         message,

@@ -348,6 +348,7 @@ impl<'a> Emitter<'a> {
         for anomaly in &flow.anomalies {
             self.diagnostic(anomaly, flow.packets.clone(), EvidenceStatus::Ambiguous)?;
         }
+        let missing = flow.missing().map(Arc::new);
         for direction in 0..2 {
             let Some(stream) = &flow.streams[direction] else {
                 continue;
@@ -406,6 +407,7 @@ impl<'a> Emitter<'a> {
                 competing_analyzers: false,
                 untimed: flow.has_untimed_packet(),
                 acknowledgements: Arc::clone(&flow.acknowledgements),
+                missing: missing.clone(),
                 boundary_verified: stream.anchored_by_syn
                     && stream.gaps.is_empty()
                     && stream.conflicts.is_empty()
@@ -1119,6 +1121,7 @@ impl<'a> Windows<'a> {
                         competing_analyzers: false,
                         untimed: false,
                         acknowledgements: Arc::default(),
+                        missing: None,
                         boundary_verified: true,
                         transport_loss: false,
                     };

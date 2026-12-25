@@ -56,8 +56,9 @@ Open **Investigator → Find register activity**. All fields are optional.
   messages share a transaction ID, and **Reply unknown** that packets are missing.
 - **Matched by order** marks a reply from a client that sends every request with
   one transaction ID. It is the first reply after its request, and nothing in
-  the connection, or in this part of a long one, contradicts that order. The [pairing rules](../streaming/CONTRACT.md#transactions)
-  say what this cannot rule out.
+  the connection, or in this part of a long one, contradicts that order. If packets are
+  missing, the other exchanges are still matched, provided that the client waits for each
+  reply. The [pairing rules](../streaming/CONTRACT.md#transactions) say what this cannot rule out.
 - **From** and **Until** are UTC times, written as the date and time in the empty
   fields show. The end is not included.
 

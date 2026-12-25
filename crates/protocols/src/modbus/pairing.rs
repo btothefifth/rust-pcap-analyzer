@@ -8,10 +8,11 @@
 //! observations compete with the groups whose key they could belong to.
 //! Several requests or responses under one key are told apart by their order
 //! where the capture leaves one reading, for a client which sends every request
-//! with the same identifier. Otherwise they are ambiguous before a missing
+//! with the same identifier. Where the capture lacks bytes, that takes a client
+//! which waits for each response. Otherwise they are ambiguous before a missing
 //! partner is reported.
 use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
-use crate::tcp::Acknowledgement;
+use crate::tcp::{Acknowledgement, Missing};
 use crate::transaction::{
     Admission, Admitted, Budget, Context, Evidence, Pairing, Place, Side, Single,
 };
@@ -30,6 +31,20 @@ impl ModbusMessage {
         frames
             .filter_map(|frame| Acknowledgement::find(acknowledgements, frame))
             .min()
+    }
+    /// [`Context::missing`] of this message of one `direction`, which acknowledged the
+    /// other one up to `acknowledged`.
+    pub fn missing(
+        &self,
+        missing: &Missing,
+        direction: usize,
+        acknowledged: Option<i64>,
+    ) -> Option<[u64; 2]> {
+        let other = 1usize.checked_sub(direction)?;
+        Some([
+            missing.before(direction, self.stream_end()?),
+            missing.before(other, acknowledged?),
+        ])
     }
 }
 
@@ -136,8 +151,19 @@ impl Pairing for ModbusPairing {
         Some(Place {
             first: frames().min()?,
             last: frames().max()?,
+            start: message.stream_offset,
             end: message.stream_end()?,
         })
+    }
+
+    fn sizes(&self, side: Side) -> (u64, u64) {
+        // The unit and transaction header takes 7 bytes. A function code follows, and in a
+        // response at least one byte more.
+        (if side == Side::Request { 8 } else { 9 }, 260)
+    }
+
+    fn partner_size(&self, side: Side, summary: &PairSummary) -> Option<u64> {
+        super::transaction::partner_size(side, summary.summary.as_ref()?)
     }
 
     fn competing_prefix(&self, message: &&ModbusMessage) -> Option<([u8; 32], String)> {

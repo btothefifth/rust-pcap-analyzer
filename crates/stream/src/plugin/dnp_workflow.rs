@@ -211,6 +211,7 @@ fn transactions(
                             .is_some_and(|captures| captures.contains(&None)),
                     order_uncertain: d.ambiguous_beyond_loss,
                     acknowledged: None,
+                    missing: None,
                     transport_loss: d.transport_loss,
                     boundary_verified: d.boundary_verified,
                 },
@@ -806,6 +807,7 @@ mod tests {
             competing_analyzers: false,
             untimed: false,
             acknowledgements: Default::default(),
+            missing: None,
             transport_loss: false,
             boundary_verified: true,
         };

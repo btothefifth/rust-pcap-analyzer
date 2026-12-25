@@ -147,8 +147,8 @@ MUTANTS = [
     ),
     (
         "crates/stream/src/plugin/builtin.rs",
-        "|| unread.contains(&flow_key(&unit.context))",
-        "",
+        "let unread = unread.contains(&flow_key(context));",
+        "let unread = false;",
         "pcap-evidence-stream",
         "semantic_pipeline",
         "both_engines_read_modbus_chunks_that_do_not_start_at_a_message",
@@ -160,6 +160,22 @@ MUTANTS = [
         "pcap-evidence-bundle",
         "scope",
         "unframed_bytes_that_share_a_packet_with_a_message_are_reported_apart",
+    ),
+    (
+        "crates/protocols/src/transaction.rs",
+        "if waits && !Counts::differ(&asked, &answered, wanted - open.0) {",
+        "if false {",
+        "pcap-evidence-stream",
+        "parity::lossy",
+        "after_a_loss_only_a_client_that_waits_for_each_response_pairs_by_order",
+    ),
+    (
+        "crates/protocols/src/transaction.rs",
+        "if late && group.iter().any(|m| !m.boundary_verified) {",
+        "if false {",
+        "pcap-evidence-stream",
+        "parity::lossy",
+        "a_contradiction_leaves_nothing_paired_by_order_if_the_start_was_not_captured",
     ),
     (
         "crates/protocols/src/transaction.rs",
@@ -450,8 +466,10 @@ def main() -> int:
             ),
         )
         # Search compiles its template and tests its indexed field coverage
-        # against the three session schemas. Keep those inputs with the code.
+        # against the three session schemas. The engines agree except for what the
+        # streaming contract lists. Keep those inputs with the code.
         for file in [
+            "streaming/CONTRACT.md",
             "search/session-template.v1.json",
             *(
                 f"schemas/session-{kind}.v1.schema.json"

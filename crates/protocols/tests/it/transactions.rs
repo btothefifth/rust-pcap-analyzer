@@ -35,6 +35,7 @@ fn context(direction: usize) -> Context {
         ambiguous: false,
         order_uncertain: false,
         acknowledged: None,
+        missing: None,
         transport_loss: false,
         boundary_verified: true,
     }
