@@ -99,7 +99,8 @@ pub enum Verdict {
     /// identifier.
     PairByOrder,
     /// As [`Verdict::PairByOrder`], but the start of the connection was not
-    /// seen. A device that was already one answer behind looks the same.
+    /// seen, or the capture lacks bytes of it. A device that was already one
+    /// answer behind looks the same.
     PairByOrderUnverifiedBoundary,
     /// A unique request and response whose summaries disagree.
     Inconsistent,
@@ -209,6 +210,10 @@ pub struct Context {
     /// message: the lowest offset that one of its packets acknowledged. It could not
     /// answer anything after that, whatever the order of the capture says.
     pub acknowledged: Option<i64>,
+    /// How many bytes the capture lacks of what the sender had sent before the message,
+    /// and of what it had got by then. `None` when that is not known, or when a loss of
+    /// the flow has no place.
+    pub missing: Option<[u64; 2]>,
     /// The flow lost or rejected transport bytes (a gap, a rejected overlap,
     /// uncertain payload or a reconstruction error).
     pub transport_loss: bool,
@@ -372,6 +377,8 @@ pub struct Place {
     pub first: u64,
     /// Its last packet.
     pub last: u64,
+    /// The offset of its first byte in the stream.
+    pub start: i64,
     /// The offset in the stream after its last byte.
     pub end: i64,
 }
@@ -402,6 +409,18 @@ pub trait Pairing {
     /// Where a message lies, for a protocol whose exchanges under one key can be
     /// told apart by their order in the capture.
     fn place(&self, _message: &Self::Message<'_>) -> Option<Place> {
+        None
+    }
+    /// What a client chooses of a key: the same for all keys with one identifier.
+    fn identifier(&self, key: &Self::Key) -> Self::Key {
+        key.clone()
+    }
+    /// The least and the most bytes a message can have.
+    fn sizes(&self, _side: Side) -> (u64, u64) {
+        (1, u64::MAX)
+    }
+    /// The size that a message of one side gives its partner, if it tells.
+    fn partner_size(&self, _side: Side, _summary: &Self::Summary) -> Option<u64> {
         None
     }
     /// Whether transport loss on the flow keeps this protocol's messages out of
@@ -462,6 +481,8 @@ struct Member<'a, S, R> {
     place: Option<Place>,
     /// [`Context::acknowledged`]
     acknowledged: Option<i64>,
+    /// [`Context::missing`]
+    missing: Option<[u64; 2]>,
     reference: &'a R,
 }
 impl<S, R> Member<'_, S, R> {
@@ -471,12 +492,40 @@ impl<S, R> Member<'_, S, R> {
     fn precedes(&self, request: &Self) -> Option<bool> {
         Some(self.acknowledged? < request.place?.end)
     }
+    /// The message as [`answers`] looks at it. `None` when that is not known of it.
+    fn seen<'m, K, T>(&self, key: &'m K, summary: Option<&'m T>) -> Option<Seen<'m, K, T>> {
+        let place = self.place?;
+        let mut reached = [place.end, self.acknowledged?];
+        let mut missing = self.missing.filter(|_| !self.order_uncertain)?;
+        // The stream of the requests comes first.
+        if self.side == Side::Response {
+            reached.reverse();
+            missing.reverse();
+        }
+        Some(Seen {
+            key,
+            side: self.side,
+            direction: self.direction,
+            summary,
+            reached,
+            size: place.end.abs_diff(place.start),
+            missing,
+            boundary_verified: self.boundary_verified,
+        })
+    }
     /// Whether this response was captured before `request`.
     fn captured_before(&self, request: &Self) -> bool {
         let places = self.place.zip(request.place);
         places.is_some_and(|(response, request)| response.first < request.last)
     }
 }
+
+/// The messages of each capture, flow and key that can pair.
+type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
+
+/// The messages of each flow with loss that cannot pair, with their keys. A message without a
+/// known role is `None`.
+type Unpaired<'a, K, R> = BTreeMap<usize, Vec<(K, Option<Member<'a, (), R>>)>>;
 
 /// Correlates `inputs` under `pairing`. Single-message transactions come first,
 /// in input order, then the (capture, flow, key) groups in that order. A group
@@ -491,7 +540,6 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     witness: impl Fn(&R) -> W,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<Transaction<P::Key, R, W>>> {
-    type Groups<'a, K, S, R> = BTreeMap<([u8; 32], usize, K), Vec<Member<'a, S, R>>>;
     type KeptOut<K, W> = BTreeMap<(usize, K), Vec<(Option<[u8; 32]>, Side, W)>>;
     let mut evidence: BTreeMap<([u8; 32], usize), Evidence<W>> = BTreeMap::new();
     let mut blocked = BTreeSet::new();
@@ -514,6 +562,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     // (flow, key), with their capture when known: a group with a member they
     // could answer has no support for an absence or for a unique pair.
     let mut held: KeptOut<P::Key, W> = BTreeMap::new();
+    let mut unpaired = Unpaired::default();
     let mut output = Vec::new();
     for input in inputs {
         budget.message()?;
@@ -526,6 +575,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         } else {
             admission.admitted
         };
+        let place = pairing.place(&input.message);
         match (single, admission.side) {
             (Ok(admitted), Some(side)) => groups
                 .entry((admitted.capture, context.flow, admission.key))
@@ -537,12 +587,30 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     boundary_verified: admitted.boundary_verified,
                     transport_loss: context.transport_loss,
                     order_uncertain: context.order_uncertain,
-                    place: pairing.place(&input.message),
+                    place,
                     acknowledged: context.acknowledged,
+                    missing: context.missing,
                     reference: &input.reference,
                 }),
             // A message whose role is unknown never pairs.
             (single, side) => {
+                if context.transport_loss {
+                    let member = side.map(|side| Member {
+                        side,
+                        direction: context.direction,
+                        summary: (),
+                        // It is not known here whether this one begins the connection.
+                        boundary_verified: context.boundary_verified,
+                        transport_loss: true,
+                        order_uncertain: context.order_uncertain || context.ambiguous,
+                        place,
+                        acknowledged: context.acknowledged,
+                        missing: context.missing,
+                        reference: &input.reference,
+                    });
+                    let known = (admission.key.clone(), member);
+                    unpaired.entry(context.flow).or_default().push(known);
+                }
                 let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
                 if let (Some(side), true) = (
                     side,
@@ -583,6 +651,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         .max_correlation_checks
         .saturating_sub(budget.work);
     let empty = Evidence::default();
+    let orders = orders(pairing, &groups, &unpaired);
     for ((capture, flow, key), group) in groups {
         let requests: Vec<_> = group.iter().filter(|m| m.side == Side::Request).collect();
         let responses: Vec<_> = group.iter().filter(|m| m.side == Side::Response).collect();
@@ -616,13 +685,24 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         let divided = if contested {
             None
         } else if reused {
-            exchanges(pairing, &group)
+            let order = orders.get(&(capture, flow));
+            order
+                .and_then(|order| by_answer(&group, order.answers.as_ref()?))
+                .or_else(|| exchanges(pairing, &group, order.is_some_and(|order| order.late)))
         } else {
-            answered_earlier(&requests, &responses)
+            answered_earlier(&requests, &responses).or_else(|| {
+                orders
+                    .get(&(capture, flow))?
+                    .separate(&requests, &responses)
+            })
         };
         if let Some(exchanges) = divided {
-            for [requests, responses] in exchanges {
+            for exchange in exchanges {
+                let [requests, responses] = exchange.sides;
                 let verdict = match verdict(pairing, &requests, &responses, false) {
+                    _ if exchange.open && !requests.is_empty() && !responses.is_empty() => {
+                        Verdict::Ambiguous(Ambiguity::IdentifierReuse)
+                    }
                     Verdict::Pair => Verdict::PairByOrder,
                     Verdict::PairUnverifiedBoundary => Verdict::PairByOrderUnverifiedBoundary,
                     other => other,
@@ -654,8 +734,21 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     Ok(output)
 }
 
-/// The requests and responses of one exchange.
-type Exchange<'g, 'a, S, R> = [Vec<&'g Member<'a, S, R>>; 2];
+/// Messages which belong together as far as the capture tells.
+struct Exchange<'g, 'a, S, R> {
+    /// The requests, then the responses.
+    sides: [Vec<&'g Member<'a, S, R>>; 2],
+    /// Which response answers which request is not known, even if there is one of each.
+    open: bool,
+}
+impl<S, R> Default for Exchange<'_, '_, S, R> {
+    fn default() -> Self {
+        Self {
+            sides: Default::default(),
+            open: false,
+        }
+    }
+}
 
 /// Separates a response from the only request with its key when it was sent before
 /// that request arrived. The response answers an earlier request then, which the
@@ -673,7 +766,324 @@ fn answered_earlier<'g, 'a, S, R>(
     let earlier = response.precedes(request).unwrap_or_else(|| {
         !(whole(request) && whole(response)) && response.captured_before(request)
     });
-    earlier.then(|| vec![[vec![], vec![*response]], [vec![*request], vec![]]])
+    earlier.then(|| apart(request, response))
+}
+/// A request and a response that are not of one exchange.
+fn apart<'g, 'a, S, R>(
+    request: &'g Member<'a, S, R>,
+    response: &'g Member<'a, S, R>,
+) -> Vec<Exchange<'g, 'a, S, R>> {
+    let sides = [[vec![], vec![response]], [vec![request], vec![]]];
+    let exchange = |sides| Exchange { sides, open: false };
+    sides.map(exchange).into()
+}
+
+/// The request which each response answers, by the ends of both in their streams.
+type Answers = BTreeMap<i64, i64>;
+
+/// A message of a flow that lost bytes, whether it can pair or not.
+struct Seen<'a, K, S> {
+    key: &'a K,
+    side: Side,
+    direction: usize,
+    /// `None` for a message that was kept out of pairing.
+    summary: Option<&'a S>,
+    /// Where the message ends in the stream of the requests and in that of the responses:
+    /// its own end in one, and what its sender had got in the other.
+    reached: [i64; 2],
+    size: u64,
+    /// [`Context::missing`], of the requests and of the responses.
+    missing: [u64; 2],
+    boundary_verified: bool,
+}
+
+/// How many messages some missing bytes can be.
+enum Counts {
+    /// Any of these, in their order.
+    These(Vec<i128>),
+    /// Any number from the first to the second.
+    Between(i128, i128),
+}
+impl Counts {
+    fn holds(&self, n: i128) -> bool {
+        match self {
+            Self::These(list) => list.binary_search(&n).is_ok(),
+            Self::Between(least, most) => (*least..=*most).contains(&n),
+        }
+    }
+    fn ends(&self) -> (i128, i128) {
+        match self {
+            Self::These(list) => (list[0], list[list.len() - 1]),
+            Self::Between(least, most) => (*least, *most),
+        }
+    }
+    /// Whether there can be `more` requests than responses.
+    fn differ(requests: &Self, responses: &Self, more: i128) -> bool {
+        match (requests, responses) {
+            (Self::These(list), _) => list.iter().any(|n| responses.holds(n - more)),
+            (_, Self::These(list)) => list.iter().any(|n| requests.holds(n + more)),
+            (Self::Between(a, b), Self::Between(c, d)) => a - more <= *d && *c <= b - more,
+        }
+    }
+}
+
+/// How many messages of the given sizes can have so many bytes together. For each number of
+/// bytes, the bit `n` says that `n` messages can.
+struct Sums {
+    sizes: BTreeSet<u64>,
+    counts: Vec<[u64; 4]>,
+}
+impl Sums {
+    /// Up to this many messages are counted one by one, and this many sizes are tried. So a
+    /// flow takes little work for each of its messages.
+    const MOST: u64 = 255;
+    const SIZES: usize = 64;
+    fn new(sizes: BTreeSet<u64>) -> Self {
+        let counts = vec![[1, 0, 0, 0]];
+        Self { sizes, counts }
+    }
+    fn of(&mut self, bytes: usize) -> Vec<i128> {
+        while self.counts.len() <= bytes {
+            let mut found = [0; 4];
+            for size in &self.sizes {
+                let rest = (self.counts.len() as u64).checked_sub(*size);
+                let mut carry = 0;
+                for (to, from) in found
+                    .iter_mut()
+                    .zip(rest.map_or([0; 4], |n| self.counts[n as usize]))
+                {
+                    *to |= (from << 1) | carry;
+                    carry = from >> 63;
+                }
+            }
+            self.counts.push(found);
+        }
+        let counts = self.counts[bytes];
+        let holds = |n: &i128| (counts[*n as usize / 64] >> (n % 64)) & 1 == 1;
+        (0..=i128::from(Self::MOST)).filter(holds).collect()
+    }
+}
+
+/// How many messages of one side the bytes between captured messages can be.
+struct Sizes {
+    least: u64,
+    most: u64,
+    /// The sizes known from the capture, and then also the smallest.
+    known: [Sums; 2],
+}
+impl Sizes {
+    fn new(limits: (u64, u64), mut known: BTreeSet<u64>) -> Self {
+        if known.len() > Sums::SIZES {
+            known.clear();
+        }
+        let mut all = known.clone();
+        all.insert(limits.0);
+        Self {
+            least: limits.0.max(1),
+            most: limits.1.max(1),
+            known: [known, all].map(Sums::new),
+        }
+    }
+    fn count(&mut self, bytes: u64) -> Counts {
+        if bytes <= Sums::MOST * self.least {
+            for known in &mut self.known {
+                let list = known.of(bytes as usize);
+                if !list.is_empty() {
+                    return Counts::These(list);
+                }
+            }
+        }
+        // Too many to count, or one of them has a size that the capture does not show.
+        let (least, most) = (bytes.div_ceil(self.most), bytes / self.least);
+        Counts::Between(least.into(), most.into())
+    }
+}
+
+/// Which request each response of a flow answers, if everything that the capture holds
+/// of it agrees with a client that waits for each response before its next request,
+/// whatever their keys are. Counting is not enough here, since any number of messages
+/// can be missing with the bytes. But requests and responses of such a client alternate,
+/// and the bytes between two messages that no other message has must be what this takes:
+/// as many responses as requests between a request and a response or the other way round,
+/// one more between two requests, and one less between two responses. A response answers
+/// the request before it if nothing lies between them.
+///
+/// A message that was sent before its sender had got the one before it contradicts this,
+/// and so does a response that does not fit its request. There are no answers then, because
+/// each response could be one answer late. The second result says whether that holds for
+/// those before the first contradiction too, if the capture does not show the start: a
+/// response does not fit, or comes although no request can be open. A request without a
+/// response is no such sign.
+fn answers<P: Pairing>(
+    pairing: &P,
+    mut messages: Vec<Seen<'_, P::Key, P::Summary>>,
+) -> (Option<Answers>, bool) {
+    let mut known = [BTreeSet::new(), BTreeSet::new()];
+    for m in &messages {
+        let [own, other] = [m.side as usize, 1 - m.side as usize];
+        known[own].insert(m.size);
+        known[other].extend(m.summary.and_then(|s| pairing.partner_size(m.side, s)));
+    }
+    let [requests, responses] = known;
+    let mut requests = Sizes::new(pairing.sizes(Side::Request), requests);
+    let mut responses = Sizes::new(pairing.sizes(Side::Response), responses);
+    messages.sort_by_key(|m| (m.reached[0], m.side, m.reached[1]));
+    let mut answers = Some(Answers::new());
+    let mut directions = [None; 2];
+    // How many requests have no response yet, at least and at most.
+    let mut open = (0, 0);
+    let mut last: Option<Seen<'_, P::Key, P::Summary>> = None;
+    for message in messages {
+        let side = message.side as usize;
+        if *directions[side].get_or_insert(message.direction) != message.direction {
+            return (None, true);
+        }
+        // The bytes since the last message, without those of this one.
+        let mut lost = message.missing;
+        if let Some(last) = &last {
+            for (i, lost) in lost.iter_mut().enumerate() {
+                let own = if i == side { message.size as i64 } else { 0 };
+                let bytes = message.reached[i].saturating_sub(last.reached[i]);
+                *lost = u64::try_from(bytes.saturating_sub(own)).unwrap_or_else(|_| {
+                    // The two were under way at the same time.
+                    answers = None;
+                    0
+                });
+            }
+        }
+        let request = last.as_ref().filter(|m| m.side == Side::Request);
+        if let (Some(answers), Some(request), Side::Response, [0, 0]) =
+            (&mut answers, request, message.side, lost)
+        {
+            let agree = match (request.summary, message.summary) {
+                (Some(request), Some(response)) => pairing.compatible(request, response),
+                _ => true,
+            };
+            if request.key != message.key || request.direction == message.direction || !agree {
+                return (None, true);
+            }
+            answers.insert(message.reached[1], request.reached[0]);
+        }
+        let asked = requests.count(lost[0]);
+        let answered = responses.count(lost[1]);
+        // The request to the first response can have come before the capture did.
+        let before = last.is_none() && !message.boundary_verified && lost == [0, 0];
+        // Without a request that waits for its response, there is one before each response.
+        let wanted = i128::from(message.side == Side::Response && !before);
+        let waits = answers.is_some();
+        if waits && !Counts::differ(&asked, &answered, wanted - open.0) {
+            answers = None;
+        }
+        let ((a, b), (c, d)) = (asked.ends(), answered.ends());
+        let (least, most) = (open.0 + a - d, open.1 + b - c);
+        if answers.is_none() && (most < wanted || waits && least < wanted) {
+            return (None, true);
+        }
+        let after = i128::from(message.side == Side::Request);
+        open = if answers.is_some() {
+            (after, after)
+        } else {
+            let one = 2 * after - 1;
+            ((least + one).max(after), (most + one).max(after))
+        };
+        last = Some(message);
+    }
+    (answers, false)
+}
+
+/// What the messages of a flow that lost bytes tell about their order.
+struct Order {
+    answers: Option<Answers>,
+    /// The responses may have been one answer late from the start.
+    late: bool,
+    /// Several requests or responses have one identifier.
+    reused: bool,
+}
+impl Order {
+    /// Separates the only request and the only response with a key if they are of different
+    /// exchanges, or can be. A client that uses its identifiers again can have sent another
+    /// such request, which the capture lacks, after the first got no response.
+    fn separate<'g, 'a, S, R>(
+        &self,
+        requests: &[&'g Member<'a, S, R>],
+        responses: &[&'g Member<'a, S, R>],
+    ) -> Option<Vec<Exchange<'g, 'a, S, R>>> {
+        let ([request], [response]) = (requests, responses) else {
+            return None;
+        };
+        if !self.reused {
+            return None;
+        }
+        if let Some(answers) = &self.answers {
+            let answered = answers.get(&response.place?.end) == Some(&request.place?.end);
+            return (!answered).then(|| apart(request, response));
+        }
+        let hidden = match (request.missing, response.missing) {
+            (Some([before, _]), Some([_, by_then])) => by_then > before,
+            // It had got more than this request. That can be another one.
+            _ => response.acknowledged != Some(request.place?.end),
+        };
+        hidden.then(|| {
+            let sides = [vec![*request], vec![*response]];
+            vec![Exchange { sides, open: true }]
+        })
+    }
+}
+
+/// [`Order`] of every flow that lost bytes.
+fn orders<P: Pairing, R>(
+    pairing: &P,
+    groups: &Groups<'_, P::Key, P::Summary, R>,
+    unpaired: &Unpaired<'_, P::Key, R>,
+) -> BTreeMap<([u8; 32], usize), Order> {
+    let mut flows: BTreeMap<_, (Vec<_>, BTreeMap<_, [usize; 2]>)> = BTreeMap::new();
+    for ((capture, flow, key), group) in groups {
+        // Every message of a flow says whether the flow lost bytes.
+        if group.iter().any(|m| m.transport_loss) {
+            let (messages, used) = flows.entry((*capture, *flow)).or_default();
+            messages.extend(group.iter().map(|m| m.seen(key, Some(&m.summary))));
+            let used = used.entry(pairing.identifier(key)).or_default();
+            for m in group {
+                used[m.side as usize] += 1;
+            }
+        }
+    }
+    type Used<K> = BTreeMap<K, [usize; 2]>;
+    let order = |((capture, flow), (mut messages, used)): (_, (Vec<_>, Used<P::Key>))| {
+        let others = unpaired.get(&flow).into_iter().flatten();
+        messages.extend(others.map(|(key, m)| m.as_ref()?.seen(key, None)));
+        let messages: Option<Vec<_>> = messages.into_iter().collect();
+        let told = messages.map(|messages| answers(pairing, messages));
+        let (answers, late) = told.unwrap_or((None, true));
+        let order = Order {
+            answers,
+            late,
+            reused: used.values().flatten().any(|n| *n > 1),
+        };
+        ((capture, flow), order)
+    };
+    flows.into_iter().map(order).collect()
+}
+
+/// Splits a group by the request that each response answers.
+fn by_answer<'g, 'a, S, R>(
+    group: &'g [Member<'a, S, R>],
+    answers: &Answers,
+) -> Option<Vec<Exchange<'g, 'a, S, R>>> {
+    let mut exchanges: BTreeMap<_, Exchange<'g, 'a, S, R>> = BTreeMap::new();
+    for member in group {
+        let end = member.place?.end;
+        let at = match member.side {
+            Side::Request => (end, None),
+            Side::Response => match answers.get(&end) {
+                Some(request) => (*request, None),
+                None => (member.acknowledged?, Some(end)),
+            },
+        };
+        let exchange = exchanges.entry(at).or_default();
+        exchange.sides[member.side as usize].push(member);
+    }
+    Some(exchanges.into_values().collect())
 }
 
 /// Splits a group with a reused key where its messages leave only one reading.
@@ -681,20 +1091,28 @@ fn answered_earlier<'g, 'a, S, R>(
 /// every request in it has its response. So a request and the next response form an
 /// exchange of their own only if everything before them was answered. Requests that
 /// overlap stay together, as does everything after a request which never gets a
-/// response.
+/// response, or after the first byte that the capture lacks.
 ///
 /// Requests follow each other as in their stream. A response comes after every request
 /// that it acknowledges and before all others, or without that number after every
 /// request captured before it.
 ///
-/// `None` when the messages contradict that reading: lost bytes, an unknown
+/// `None` when the messages contradict that reading: a loss without a place, an unknown
 /// order, a response too many, or one that does not fit its request. All pairs of
-/// the group are then in doubt, because each could be one answer late.
+/// the group are then in doubt, because each could be one answer late. If `late` says so of
+/// the flow ([`answers`]), the start of the connection must have been seen.
 fn exchanges<'g, 'a, P: Pairing, R>(
     pairing: &P,
     group: &'g [Member<'a, P::Summary, R>],
+    late: bool,
 ) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
-    if group.iter().any(|m| m.transport_loss || m.order_uncertain) {
+    let unplaced = |m: &Member<'_, P::Summary, R>| m.transport_loss && m.missing.is_none();
+    if group.iter().any(|m| m.order_uncertain || unplaced(m)) {
+        return None;
+    }
+    let whole = |m: &&Member<'_, P::Summary, R>| m.missing.unwrap_or_default() == [0; 2];
+    let (group, after_loss): (Vec<_>, Vec<_>) = group.iter().partition(whole);
+    if late && group.iter().any(|m| !m.boundary_verified) {
         return None;
     }
     // Per last packet of a request, the end of the latest request captured by then.
@@ -714,7 +1132,7 @@ fn exchanges<'g, 'a, P: Pairing, R>(
         earlier.map_or(i64::MIN, |(_, end)| *end)
     };
     let mut ordered = group
-        .iter()
+        .into_iter()
         .map(|m| {
             let place = m.place?;
             let position = match (m.side, m.acknowledged) {
@@ -746,13 +1164,24 @@ fn exchanges<'g, 'a, P: Pairing, R>(
             Side::Response => return None,
         }
         open += usize::from(member.side == Side::Request);
-        output.last_mut()?[side].push(member);
+        output.last_mut()?.sides[side].push(member);
     }
-    let fits = |[requests, responses]: &Exchange<'g, 'a, P::Summary, R>| match (
-        requests.as_slice(),
-        responses.as_slice(),
+    if !after_loss.is_empty() {
+        let mut rest = Exchange::default();
+        if open > 0 {
+            rest = output.pop()?;
+        }
+        rest.open = true;
+        for member in after_loss {
+            rest.sides[member.side as usize].push(member);
+        }
+        output.push(rest);
+    }
+    let fits = |Exchange { sides, open }: &Exchange<'g, 'a, P::Summary, R>| match (
+        sides[0].as_slice(),
+        sides[1].as_slice(),
     ) {
-        ([request], [response]) => {
+        ([request], [response]) if !open => {
             request.direction != response.direction
                 && pairing.compatible(&request.summary, &response.summary)
         }
@@ -771,7 +1200,12 @@ fn verdict<P: Pairing, R>(
         ([request], [response]) => Some((request, response)),
         _ => None,
     };
-    let loss = requests.iter().chain(responses).any(|m| m.transport_loss);
+    // A window can end before the loss that a message shows is known as one.
+    let lacks = |m: &&Member<'_, P::Summary, R>| m.missing.is_some_and(|missing| missing != [0; 2]);
+    let loss = requests
+        .iter()
+        .chain(responses)
+        .any(|m| m.transport_loss || lacks(m));
     if competing {
         Verdict::Ambiguous(Ambiguity::CompetingObservation)
     } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
@@ -895,6 +1329,7 @@ mod tests {
             ambiguous: false,
             order_uncertain: false,
             acknowledged: None,
+            missing: None,
             transport_loss: false,
             boundary_verified: true,
         }

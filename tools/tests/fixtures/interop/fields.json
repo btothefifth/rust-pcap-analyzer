@@ -130,7 +130,8 @@
         "status",
         "time_unknown",
         "undecoded_count",
-        "unknown_predicate"
+        "unknown_predicate",
+        "unverified_pairs"
       ],
       "csv_omitted": [
         "gaps",

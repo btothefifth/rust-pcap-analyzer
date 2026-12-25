@@ -145,6 +145,15 @@
         }
       },
       "transactions": [2, 3, 4, 5]
+    },
+    {
+      "form": {"match": "verified", "activity": "write"},
+      "sent": {
+        "relation": "items",
+        "selector": {},
+        "where": {"and": [{"operation": "write"}, {"pairing_verified": true}]}
+      },
+      "transactions": [2, 3, 6, 7, 7]
     }
   ]
 }

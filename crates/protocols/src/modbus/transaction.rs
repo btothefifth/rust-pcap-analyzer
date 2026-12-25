@@ -10,7 +10,7 @@ use super::{
     pdu::{self, Pdu},
     Role,
 };
-use crate::{json::Json, sha256};
+use crate::{json::Json, sha256, transaction::Side};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Summary {
@@ -32,6 +32,35 @@ pub enum Summary {
     DevicePage(u8, Vec<u8>),
     Fifo,
     Exception,
+}
+
+/// The bytes of the request or response that belongs to a message of one `side`, with its
+/// header, where the message says how long that is. A device can refuse any request instead.
+pub(super) fn partner_size(side: Side, summary: &Summary) -> Option<u64> {
+    let bits = |count: u16| u64::from(count.div_ceil(8));
+    Some(match (side, summary) {
+        (
+            Side::Request,
+            Summary::Read {
+                function, count, ..
+            },
+        ) => match function {
+            1 | 2 => 9 + bits(*count),
+            _ => 9 + 2 * u64::from(*count),
+        },
+        (
+            Side::Response,
+            Summary::Data {
+                function: 1..=4, ..
+            },
+        ) => 12,
+        (Side::Response, Summary::Write(15, _, count)) => 13 + bits(*count),
+        (Side::Response, Summary::Write(16, _, count)) => 13 + 2 * u64::from(*count),
+        (_, Summary::Write(..)) => 12,
+        (_, Summary::Mask(..)) => 14,
+        (Side::Response, Summary::DevicePage(..)) => 11,
+        _ => return None,
+    })
 }
 
 impl Summary {

@@ -159,7 +159,17 @@
   leave out without qualifying the missing side.
 - Modbus clients that send every request with one transaction identifier now get
   pairs. Where each response came before the next request, the two are matched
-  by order, with the reason `matched_by_order`. Register search shows it.
+  by order, with the reason `matched_by_order`. Register search shows it. A lost packet
+  does not change that for the [other exchanges](docs/streaming/CONTRACT.md#transactions) of
+  a client that waits for each response. They have the reason
+  `matched_by_order_unverified_boundary`.
+- After a lost packet, a Modbus request and a response with the same identifiers are no
+  longer paired if a client that repeats its identifiers may have sent another such request
+  in the lost bytes. The value of one request could be shown for another before.
+- A register search says how many replies were matched although packets or the start of the
+  connection are missing, marks each and [can leave them out](docs/search/TRANSACTIONS.md). A
+  `process_range` [baseline](docs/product/BASELINES.md) counts them and leaves them out with
+  `"verified_pairs": true`.
 - A capture clock that ran backwards no longer unpairs a whole Modbus connection.
 - Transaction bundles report Modbus bytes that belong to no message even when
   their packet also carries one. Baselines and searches count them as undecoded.

@@ -281,6 +281,7 @@ class Coverage(unittest.TestCase):
                     parts=0,
                     evaluated=2,
                     matched=1,
+                    unverified_pairs=0,
                     pending=3,
                     unavailable=0,
                     stale_excluded=0,

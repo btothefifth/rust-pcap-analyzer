@@ -77,6 +77,10 @@
         },
         "minimum_coverage": {
           "$ref": "#/$defs/fraction"
+        },
+        "verified_pairs": {
+          "description": "process_range uses only values whose response was matched with nothing missing.",
+          "const": true
         }
       },
       "required": [
@@ -599,12 +603,18 @@
             "readings": {
               "type": "integer",
               "minimum": 1
+            },
+            "unverified_pairs": {
+              "description": "The readings whose response was matched although the start of the connection or some of its packets are missing.",
+              "type": "integer",
+              "minimum": 0
             }
           },
           "required": [
             "minimum",
             "maximum",
-            "readings"
+            "readings",
+            "unverified_pairs"
           ],
           "additionalProperties": false
         }

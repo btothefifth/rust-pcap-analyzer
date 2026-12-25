@@ -20,7 +20,7 @@ use builtin::{Builtin, Kind};
 use pcap_evidence_core::{
     json::Json,
     provenance::EvidenceBytes,
-    tcp::{Acknowledgement, StreamResult},
+    tcp::{Acknowledgement, Missing, StreamResult},
     wire::Endpoint,
     Limits,
 };
@@ -111,6 +111,8 @@ pub struct Context {
     pub untimed: bool,
     /// [`FlowResult::acknowledgements`](pcap_evidence_core::tcp::FlowResult) of the flow.
     pub acknowledgements: Arc<[Acknowledgement]>,
+    /// [`FlowResult::missing`](pcap_evidence_core::tcp::FlowResult::missing) of the flow.
+    pub missing: Option<Arc<Missing>>,
     pub boundary_verified: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.

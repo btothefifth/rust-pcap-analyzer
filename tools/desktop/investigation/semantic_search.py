@@ -587,6 +587,7 @@ def search(workspace, request, *, read_only=False, observe=None):
                 undecoded=projection["undecoded"] if projection else (),
                 time_unknown=unit.time_unknown,
                 matched=len(found),
+                unverified_pairs=sum(predicate.unverified_pair(row) for row, _ in found),
                 unknown_predicate=unknown,
             )
             summary.add(covered)

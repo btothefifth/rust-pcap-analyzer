@@ -148,6 +148,7 @@ fn try_run(
         competing_analyzers: false,
         untimed: false,
         acknowledgements: Default::default(),
+        missing: None,
         transport_loss: false,
         boundary_verified: true,
     };

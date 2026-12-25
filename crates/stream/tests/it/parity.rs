@@ -36,6 +36,7 @@
 //! same DNP3 confirmation correlator under the configured `limits`.
 mod allowlist;
 mod diff;
+mod lossy;
 mod snapshot;
 mod stream;
 mod view;

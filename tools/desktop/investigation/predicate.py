@@ -86,6 +86,17 @@ _ITEM |= {"map_conversion", "map_status"}
 _EXCHANGE = {"client", "client_port", "covers"}
 
 
+def verified_pair(row):
+    """Whether a reply was matched to its request with the start of the connection and all of its
+    packets there. Otherwise the reply could belong to another request."""
+    reason = row["pairing_reason"]
+    return row["pairing_status"] == "paired" and not reason.endswith("unverified_boundary")
+
+
+def unverified_pair(row):
+    return row["pairing_status"] == "paired" and not verified_pair(row)
+
+
 def _need(ok, code="invalid_query"):
     if not ok:
         raise Problem(code, "predicate", "check_request")
@@ -149,6 +160,8 @@ def _literal(field, value):
         return n
     elif field in _ENUM:
         _need(value in _ENUM[field])
+    elif field == "pairing_verified":
+        _need(type(value) is bool)
     elif field in _TEXT:
         _text(value)
     elif field in _DIGEST:
@@ -226,6 +239,8 @@ def _compare(field, op, literal):
             value = model[field if field in ("map_id", "map_sha256") else field[4:]]
         elif field == "device":
             value = {k: row[k] for k in target}
+        elif field == "pairing_verified":
+            value = verified_pair(row)
         elif field == "covers":
             spans = [span for span in (row["read"], row["write"]) if span]
             if not spans and row["space"]:
@@ -333,6 +348,7 @@ def coverage(
     undecoded=(),
     time_unknown=False,
     matched=0,
+    unverified_pairs=0,
     unknown_predicate=0,
 ):
     """One candidate in this query, retaining receipt pins and every region reason."""
@@ -340,7 +356,8 @@ def coverage(
         status not in ("projected", "pending", "stale", "unavailable")
         or (reason not in _UNAVAILABLE if status == "unavailable" else reason is not None)
         or type(time_unknown) is not bool
-        or any(type(n) is not int or n < 0 for n in (matched, unknown_predicate))
+        or any(type(n) is not int or n < 0 for n in (matched, unverified_pairs, unknown_predicate))
+        or unverified_pairs > matched
         or not isinstance(undecoded, (list, tuple))
         or any(not isinstance(s, str) or not s for s in undecoded)
         or status != "projected"
@@ -365,12 +382,13 @@ def coverage(
         undecoded=list(undecoded),
         time_unknown=time_unknown,
         matched=matched,
+        unverified_pairs=unverified_pairs,
         unknown_predicate=unknown_predicate,
     )
 
 
 class Summary:
-    """Count each session or part once. Matched and unknown predicate counts refer to wire items."""
+    """Count each session or part once. Matched, unverified and unknown counts refer to items."""
 
     def __init__(self):
         self.counts = dict(
@@ -378,6 +396,7 @@ class Summary:
             parts=0,
             evaluated=0,
             matched=0,
+            unverified_pairs=0,
             pending=0,
             unavailable=0,
             stale_excluded=0,
@@ -401,6 +420,7 @@ class Summary:
         if status == "projected":
             counts["evaluated"] += 1
             counts["matched"] += record["matched"]
+            counts["unverified_pairs"] += record["unverified_pairs"]
             counts["unknown_predicate"] += record["unknown_predicate"]
             if record["undecoded"]:
                 counts["evaluated_with_undecoded_regions"] += 1

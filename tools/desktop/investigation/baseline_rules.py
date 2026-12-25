@@ -93,6 +93,7 @@ def validate(rules):
             ),
             "threshold",
         )
+        need(feature == "process_range" or "verified_pairs" not in rule, "verified_pairs")
         if "minimum_coverage" in rule:
             need(fraction(rule["minimum_coverage"]) <= 1, "minimum_coverage")
         width = rule["bin_ns"]
@@ -240,9 +241,12 @@ def _group(rule, point, budget):
     for row in point.readings if feature == "process_range" else point.requests:
         if outside(row["at"]) or feature == "write_rate" and not row["write"]:
             continue
-        if feature == "process_range" and row["value"] is None:
-            skipped[row["reason"]] += 1
-            loss = Loss(row["reason"], row["at"], row["at"], readings=True)
+        reason = row.get("reason")
+        if rule.get("verified_pairs") and row["value"] is not None and not row["verified"]:
+            reason = "pairing_not_verified"
+        if reason:
+            skipped[reason] += 1
+            loss = Loss(reason, row["at"], row["at"], readings=True)
             unread[_register(row)].append(loss)
             continue
         key = dict(
@@ -274,7 +278,13 @@ def _statistics(feature, bins):
         values = [Fraction(row["value"]) for rows in bins for row in rows]
         if not values:
             return None
-        return dict(minimum=str(min(values)), maximum=str(max(values)), readings=len(values))
+        unverified = sum(not row["verified"] for rows in bins for row in rows)
+        return dict(
+            minimum=str(min(values)),
+            maximum=str(max(values)),
+            readings=len(values),
+            unverified_pairs=unverified,
+        )
     sizes = [len(rows) for rows in bins]
     return max(sizes, default=0) if feature == "write_rate" else sum(sizes)
 

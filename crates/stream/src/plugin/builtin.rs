@@ -253,21 +253,29 @@ fn modbus_close_window(
     }
     let inputs: Vec<Input<'_, ModbusPairing, u64>> = units
         .iter()
-        .map(|(unit, event)| Input {
-            context: transaction::Context {
-                flow: flows[&flow_key(&unit.context)],
-                direction: usize::from(unit.context.direction),
-                // Transport loss qualifies a pair instead of preventing it. A
-                // clock that ran backwards only leaves the message order open.
-                ambiguous: unit.context.competing_analyzers || unit.context.untimed,
-                order_uncertain: unit.context.ambiguous_beyond_loss,
-                acknowledged: unit.message.acknowledged(&unit.context.acknowledgements),
-                transport_loss: unit.context.transport_loss
-                    || unread.contains(&flow_key(&unit.context)),
-                boundary_verified: unit.context.boundary_verified,
-            },
-            message: &unit.message,
-            reference: *event,
+        .map(|(unit, event)| {
+            let (context, message) = (&unit.context, &unit.message);
+            let unread = unread.contains(&flow_key(context));
+            let direction = usize::from(context.direction);
+            let acknowledged = message.acknowledged(&context.acknowledgements);
+            let missing = context.missing.as_ref().filter(|_| !unread);
+            Input {
+                context: transaction::Context {
+                    flow: flows[&flow_key(context)],
+                    direction,
+                    // Transport loss qualifies a pair instead of preventing it. A
+                    // clock that ran backwards only leaves the message order open.
+                    ambiguous: context.competing_analyzers || context.untimed,
+                    order_uncertain: context.ambiguous_beyond_loss,
+                    acknowledged,
+                    missing: missing
+                        .and_then(|missing| message.missing(missing, direction, acknowledged)),
+                    transport_loss: context.transport_loss || unread,
+                    boundary_verified: context.boundary_verified,
+                },
+                message,
+                reference: *event,
+            }
         })
         .collect();
     // An issue without capture-bound bytes marks a gap, which transport loss
@@ -1118,6 +1126,7 @@ fn iec104_close_window(
                 ambiguous: unit.context.ambiguous,
                 order_uncertain: unit.context.ambiguous_beyond_loss,
                 acknowledged: None,
+                missing: None,
                 transport_loss: unit.context.transport_loss,
                 boundary_verified: unit.context.boundary_verified,
             },

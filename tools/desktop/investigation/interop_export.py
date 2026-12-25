@@ -49,7 +49,7 @@ CSV_FIELDS = {
     "coverage": frozenset(
         """
         schema session epoch revision analysis_key status reason undecoded_count
-        time_unknown matched unknown_predicate
+        time_unknown matched unverified_pairs unknown_predicate
     """.split()
     ),
     "quality": frozenset(
@@ -193,6 +193,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 undecoded=projection["undecoded"] if projection else (),
                 time_unknown=bool(int(s["packets_without_timestamp"])),
                 matched=len(transactions),
+                unverified_pairs=sum(map(predicate.unverified_pair, transactions)),
             )
             add("coverage", key, coverage, link=token)
             if decoding:

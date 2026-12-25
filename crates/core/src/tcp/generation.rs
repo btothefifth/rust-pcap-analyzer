@@ -148,7 +148,74 @@ impl Acknowledgement {
     }
 }
 
+/// The gaps of a flow whose losses all have a place in its streams.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Missing([MissingFrom; 2]);
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct MissingFrom {
+    ranges: Vec<MissingRange>,
+    /// Where the captured stream and its gaps end.
+    end: i64,
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct MissingRange {
+    start: i64,
+    end: i64,
+    /// How many bytes the ranges before this one hold.
+    before: u64,
+}
+impl Missing {
+    /// How many bytes the capture lacks of the first `offset` bytes of a direction. The
+    /// other side can have acknowledged bytes after the last captured one. Those are no gap
+    /// where the caller left out later packets, but the capture lacks them here. A single
+    /// one is the FIN.
+    pub fn before(&self, direction: usize, offset: i64) -> u64 {
+        let Some(MissingFrom { ranges, end }) = self.0.get(direction) else {
+            return 0;
+        };
+        let last = ranges.partition_point(|range| range.start < offset);
+        let gaps = ranges[..last].last().map_or(0, |range| {
+            range.before + range.end.min(offset).abs_diff(range.start)
+        });
+        let beyond = u64::try_from(offset.saturating_sub(*end)).unwrap_or(0);
+        gaps + if beyond > 1 { beyond } else { 0 }
+    }
+}
+
 impl FlowResult {
+    /// What the capture lacks of both streams. `None` when the flow lost something that
+    /// has no place, or holds bytes that contradict each other.
+    pub fn missing(&self) -> Option<Missing> {
+        let streams = || self.streams.iter().flatten();
+        let placed = self.uncertain_payload.is_none()
+            && self.reconstruction_errors.is_empty()
+            && streams().all(|stream| stream.conflicts.is_empty());
+        let ranges = |stream: &StreamResult| {
+            let mut before = 0;
+            let ranges = stream.gaps.iter().map(|gap| {
+                let range = MissingRange {
+                    start: gap.start,
+                    end: gap.end,
+                    before,
+                };
+                before += gap.end.abs_diff(gap.start);
+                range
+            });
+            let held = stream.chunks.last();
+            let held = held.map(|chunk| chunk.offset + chunk.bytes.len() as i64);
+            let end = held
+                .into_iter()
+                .chain(stream.gaps.last().map(|gap| gap.end));
+            MissingFrom {
+                end: end.max().unwrap_or(0),
+                ranges: ranges.collect(),
+            }
+        };
+        placed.then(|| {
+            let of = |stream: &Option<StreamResult>| stream.as_ref().map(ranges);
+            Missing([0, 1].map(|direction| of(&self.streams[direction]).unwrap_or_default()))
+        })
+    }
     /// True when any direction has a gap, a conflict, a reconstruction error or an
     /// unattributed payload.
     pub fn has_transport_loss(&self) -> bool {

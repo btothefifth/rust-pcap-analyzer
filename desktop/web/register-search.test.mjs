@@ -21,7 +21,7 @@ function row(n, changes = {}) {
 function result(rows, changes = {}) {
   const {counts, ...rest} = changes;
   return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
-    ...rest, counts: {candidates: 2, evaluated: 2, matched: rows.length, pending: 0, unavailable: 0,
+    ...rest, counts: {candidates: 2, evaluated: 2, matched: rows.length, unverified_pairs: 0, pending: 0, unavailable: 0,
       stale_excluded: 0, time_unknown: 0, evaluated_with_undecoded_regions: 0, unknown_predicate: 0, ...counts}};
 }
 
@@ -49,17 +49,18 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
     read: {start: 100, quantity: 1}, write: {start: 101, quantity: 2}, outcome: 'unanswered'});
   delete request.value;
   const answer = row(4, {operation: 'read', request_time_ns: null, response_time_ns: '1700000001000000000',
-    pairing_reason: 'matched_by_order_unverified_boundary'});
+    pairing_status: 'paired', pairing_reason: 'matched_by_order_unverified_boundary'});
   const ui = form(() => result([row(1), rejected, request, answer], {maps: [
-    {row_id: row(1).id, status: 'interpreted', name: 'setpoint', value: '25', unit: 'psi'}]}));
+    {row_id: row(1).id, status: 'interpreted', name: 'setpoint', value: '25', unit: 'psi'}],
+  counts: {unverified_pairs: 1}}));
   await ui.press('Search');
   const text = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
   assert.match(text[0], /^2023-11-14 22:13:20\.005000001 UTCWrite 2500 to holding register 100setpoint 25 psi192\.0\.2\.2 · Unit 1 · Function 6Accepted/);
   assert.match(text[1], /Rejected · code 2/);
   assert.match(text[2], /Read holding register 100 and write holding registers 101 to 102192\.0\.2\.1 → 192\.0\.2\.2.*No reply captured/);
-  assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 from holding register 100.*Matched by orderAnswered/);
-  assert.doesNotMatch(text.slice(0, 3).join(), /Matched by order/);
-  assert.match(ui.text(), /1 to 4 of 4, oldest first.*2 sessions searched in full/);
+  assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 from holding register 100.*Matched by order · Reply not verifiedAnswered/);
+  assert.doesNotMatch(text.slice(0, 3).join(), /Matched by order|not verified/);
+  assert.match(ui.text(), /1 to 4 of 4, oldest first.*2 sessions searched in full.*1 of 4 with a reply that is not verified/);
   await ui.press('Show evidence', 1);
   assert.deepEqual(ui.opened, [rejected]);
 });

@@ -167,6 +167,7 @@ function registerQuery(fields, directory) {
     terms.push({['value_' + read.compare]: wholeNumber(read.value, 'Value', 65535)});
   }
   if (read.outcome) terms.push({outcome: read.outcome});
+  if (read.match) terms.push({pairing_verified: true});
   const {start, end, time_ns} = utcPeriod(read.from, read.until);
   if (start) terms.push({request_time_ns_ge: start});
   if (end) terms.push({request_time_ns_lt: end});
@@ -197,6 +198,7 @@ function registerRow(row, reading, open) {
   const outcome = accepted && row.operation === 'read' ? 'Answered' : OUTCOME_WORDS[row.outcome];
   const asked = row.client ? row.client.address + ' → ' : '';
   const byOrder = row.pairing_reason?.startsWith('matched_by_order');
+  const unverified = row.pairing_status === 'paired' && row.pairing_reason.endsWith('unverified_boundary');
   return el('div', {class: 'register-row', 'data-row': row.id},
     el('time', {}, utcText(row.request_time_ns ?? row.response_time_ns)),
     el('div', {}, el('strong', {}, registerAction(row)),
@@ -204,7 +206,9 @@ function registerRow(row, reading, open) {
         [reading.name, reading.value, reading.unit].filter(Boolean).join(' ')) : null,
       el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function,
         byOrder ? el('span', {title: 'The client reuses one transaction ID. The reply is the next one after the request.'},
-          ' · Matched by order') : '')),
+          ' · Matched by order') : '',
+        unverified ? el('span', {title: 'The start of the connection or some of its packets are missing. The reply could belong to another request.'},
+          ' · Reply not verified') : '')),
     el('span', {class: 'badge ' + (accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete')},
       outcome, row.exception_code == null ? '' : ' · code ' + row.exception_code),
     button('Show evidence', () => open(row)));
@@ -226,6 +230,7 @@ export function registerPanel(context) {
         ['gt', 'above'], ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']]}),
       value: input('value', 'Value · raw', {placeholder: 'Any'}),
       outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, 6)]}),
+      match: input('match', 'Reply match', {choices: [['', 'Any'], ['verified', 'Verified only']]}),
       from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
       until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'})
     };
@@ -248,6 +253,7 @@ export function registerPanel(context) {
             : counts.candidates ? 'Nothing decoded yet.' : 'No TCP session involves this device and time.'),
           notes.length ? el('ul', {}, notes.map(text => el('li', {}, text)))
             : el('small', {}, quantity(counts.evaluated, counts.parts ? 'session part' : 'session'), ' searched in full.'),
+          counts.unverified_pairs ? el('small', {}, `${counts.unverified_pairs} of ${counts.matched} with a reply that is not verified.`) : null,
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
         ...data.rows.map(row => registerRow(row, readings.get(row.id), context.openTransaction)),
