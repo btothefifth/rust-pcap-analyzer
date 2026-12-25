@@ -199,6 +199,14 @@ fn statements(docs: Vec<Value>) -> Vec<Statement> {
     all
 }
 
+/// The messages that the bundles report, with the packets of each.
+pub(crate) fn messages(docs: Vec<Value>) -> Vec<String> {
+    statements(docs)
+        .into_iter()
+        .map(|(message, ..)| message)
+        .collect()
+}
+
 fn exactly(statement: Statement) -> Statement {
     statement
 }

@@ -3,10 +3,12 @@ one replay say the same as for one that is not."""
 
 import json
 import random
+import struct
 import unittest
 from collections import Counter
 from unittest.mock import patch
 
+from scripts.fixture_builder import modbus_adu
 from tools.desktop.investigation import (
     case_reader,
     casefile,
@@ -18,7 +20,7 @@ from tools.desktop.investigation import (
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import SECOND, START, Plant, Site, register, register_map
+from tools.tests.captures import ACK, SECOND, START, Plant, Site, register, register_map
 from tools.tests.test_parts import late, small
 
 LOST = (10, 33, 34)
@@ -40,11 +42,15 @@ def schema(name):
     return Validator(read(ROOT / f"docs/schemas/{name}.v1.schema.json"))
 
 
-def damaged(seed):
-    """A connection with bursts of lost packets, which may have begun before the capture."""
+def damaged(seed, quiet=0):
+    """A connection with bursts of lost packets, which may have begun before the capture. In the
+    middle of it the two sides can only tell each other so many times that they are there."""
     rng = random.Random(seed)
     built, burst = Plant().connect("a"), 0
     for n in range(120):
+        if n == 60:
+            for side in range(quiet):
+                built.send("a", side % 2, flags=ACK)
         if rng.random() < 0.06:
             burst = rng.choice([1, 1, 2, 5, 25, 45])
         lost = rng.choice([[0], [1], [0, 1]]) if burst else []
@@ -150,11 +156,11 @@ class Views(unittest.TestCase):
         def packets(row):
             return {(link.get("member"), link.get("frame")) for link in row["links"]}
 
-        for seed in range(6):
+        for seed, quiet in (*((seed, 0) for seed in range(6)), (0, 200), (3, 200)):
             told = []
             for size in (10_000, 40, 70):
                 with small(size):
-                    site = Site(self, {("x.pcap", "local"): damaged(seed)})
+                    site = Site(self, {("x.pcap", "local"): damaged(seed, quiet)})
                     self.request = dict(snapshot=site.pin)
                     site.search()
                     _, rows = self.quality(site)
@@ -180,7 +186,7 @@ class Views(unittest.TestCase):
                         ),
                     )
                 )
-            with self.subTest(seed=seed):
+            with self.subTest(seed=seed, quiet=quiet):
                 self.assertGreater(len(told[0][0]), 0)
                 self.assertEqual(told[1], told[0])
                 self.assertEqual(told[2], told[0])
@@ -212,6 +218,30 @@ class Views(unittest.TestCase):
             unconfirmed = [("requested", None), ("unconfirmed", "response_in_a_later_part")]
             with self.subTest(by=by):
                 self.assertEqual(parts, whole | dict.fromkeys(distant, unconfirmed))
+
+    def test_it_does_not_say_that_a_write_has_no_reply_if_nobody_can_know(self):
+        """Two writes in two parts have one number, and get their replies in a later part. A
+        third gets none."""
+        writes = [modbus_adu(struct.pack(">BHH", 6, 900 + n, n), 7 + n // 2) for n in range(3)]
+        built = Plant().connect("a")
+        for n in range(150):
+            built.at(1 + n)
+            if n in (10, 50, 90):
+                built.send("a", 0, writes[n // 40])
+            if n == 130:
+                for write in writes[:2]:
+                    built.send("a", 1, write)
+            built.read("a", n, n, tid=100 + n)
+        with small(33):
+            site = Site(self, {("x.pcap", "local"): built.close("a")})
+            timeline = site.call("timeline", dict(snapshot=site.pin))
+        reasons = {
+            row["address"]: row["reason"]
+            for row in timeline["rows"]
+            if row["kind"] == "write_unconfirmed"
+        }
+        unknown = "response_may_be_in_a_later_part"
+        self.assertEqual(reasons, {900: unknown, 901: unknown, 902: "response_not_observed"})
 
     def test_one_session_with_too_much_to_say_costs_no_other(self):
         site = self.site()

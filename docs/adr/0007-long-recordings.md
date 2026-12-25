@@ -35,6 +35,9 @@ stored as documents, and nothing says how long each kind of data is kept.
 | Value | Its message and its place in it | As for the message |
 | Pair of a request and its reply | The request, or the reply if there is no request | As for the message. How sure the pair is can change when missing files come |
 
+- A file that was missing can come later than the ones after it. What was two connections because of
+  the hole is then one, so the connection after it, its messages and their pairs get other names.
+  Earlier snapshots keep theirs. Nothing else changes a name.
 - A row names what was seen and not the run that found it. The run is a property of the row.
 - Each message has exactly one row in a snapshot. If its partner lies in another part, the row says so
   and does not say that there is none.

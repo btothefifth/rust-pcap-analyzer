@@ -53,7 +53,8 @@ Open **Investigator → Find register activity**. All fields are optional.
   hexadecimal, such as `0x1f4`.
 - **Outcome** tells apart requests that were accepted, rejected with an exception
   code or left without a captured reply. **Reply uncertain** means that several
-  messages share a transaction ID, and **Reply unknown** that packets are missing.
+  messages share a transaction ID. **Reply unknown** means that packets are missing, or that
+  several requests with one transaction ID waited for a reply that came much later.
 - **Matched by order** marks a reply from a client that sends every request with
   one transaction ID. It is the first reply after its request, and nothing in
   the connection, or in this part of a long one, contradicts that order. If packets are
@@ -163,8 +164,10 @@ service. Provide a snapshot and optionally these inputs.
 - `order` sorts all matches before paging. `session` (default) follows capture
   point, epoch, revision, session, first frame, item ordinal and row ID. A row ID names
   the message by the packet and the place of its first byte. It stays the same when later files
-  come, when the connection is divided in another way and when a later version decodes it. `time`
-  puts the oldest request first and `latest` the newest. A row without a
+  come, when the connection is divided in another way and when a later version decodes it. Only a
+  missing file that comes after its followers changes the IDs behind it, because the
+  connection does not begin again there any more. `time` puts the oldest request first and
+  `latest` the newest. A row without a
   request time uses its response time, and rows without either come last.
 
 The cursor binds the available sessions, including changes after eviction.

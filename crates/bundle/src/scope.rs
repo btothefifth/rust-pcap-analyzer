@@ -86,7 +86,8 @@ pub(super) fn reported(
         }
     }
     // How far each direction got up to a frame. Only what both parts show counts, since
-    // each has to find out what the other one knows.
+    // each has to find out what the other one knows. A direction without any bytes is still
+    // where its stream begins.
     let reached = |frame: u64| {
         [0, 1].map(|direction| {
             let chunks = flow.streams[direction].iter().flat_map(|s| &s.chunks);
@@ -96,7 +97,7 @@ pub(super) fn reported(
                     .filter(|span| span.packet.frame <= frame)
                     .map(|span| chunk.offset + span.end as i64)
             });
-            ends.max()
+            ends.max().unwrap_or(0)
         })
     };
     let (here, previously) = (reached(u64::MAX), reached(part.previous));
@@ -110,9 +111,9 @@ pub(super) fn reported(
         let told = modbus(r).and_then(|m| m.acknowledged(&flow.acknowledgements));
         // Whether the requests up to a place in their stream do not suffice, since the
         // response acknowledges more.
-        let beyond = |reached: [Option<i64>; 2]| {
+        let beyond = |reached: [i64; 2]| {
             let asking = 1 - a.applications()[r.application].direction;
-            told.is_some_and(|to| reached[asking].is_none_or(|end| to > end))
+            told.is_some_and(|to| to > reached[asking])
         };
         let key = key(ordinal, t, &raw);
         let request = match told {

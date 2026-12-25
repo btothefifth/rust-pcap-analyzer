@@ -29,6 +29,11 @@ def _row(base, kind, time, references, *, reason=None, **extra):
     )
 
 
+_LATER = dict(
+    answered_later="response_in_a_later_part", unresolved="response_may_be_in_a_later_part"
+)
+
+
 def _events(base, row, bundle, asked=True):
     """What the capture shows of a register word. A reply that may belong to another request
     gives candidates only: an address that it may have, or an answer that a write may have got.
@@ -47,8 +52,10 @@ def _events(base, row, bundle, asked=True):
     if asked:
         yield _row(base, "write_requested", _clock(row, "request"), references)
     if row["pairing_status"] != "paired":
-        later = row["outcome"] == "answered_later"
-        reason = "response_in_a_later_part" if later else row["pairing_reason"]
+        reason = row["pairing_reason"]
+        if reason == "response_not_observed":
+            # This is what one part shows. The outcome counts the parts after it too.
+            reason = _LATER.get(row["outcome"], reason)
         yield _row(base, "write_unconfirmed", _clock(row, "request"), references, reason=reason)
         return
     fields = [f for f in bundle["fields"] if f["role"] == "response"]

@@ -101,8 +101,9 @@ def gaps(told):
             if direction not in open_ones:
                 open_ones[direction] = _Stream(direction)
                 streams.append(open_ones[direction])
-            at = positions.of(direction, int(item["base"]))
-            open_ones[direction].add(key, at, item)
+            if item["base"] is not None:  # A part can hold packets without data only.
+                at = positions.of(direction, int(item["base"]))
+                open_ones[direction].add(key, at, item)
     for stream in streams:
         yield from stream.lost()
 
@@ -136,7 +137,7 @@ class _Undecoded:
         self.bases = {
             direction: self.positions.of(direction, int(stream["base_sequence"]))
             for direction, stream in enumerate(flow["streams"])
-            if stream
+            if stream and stream["base_sequence"] is not None
         }
 
 

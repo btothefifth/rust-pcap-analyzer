@@ -244,7 +244,7 @@ def association(pair):
 
 def _id(schema, base, msg, ordinal=None):
     """The name of what was seen: the message that begins with this byte of this packet, or an
-    item of it. It stays the same with more files, another division and a newer decoder."""
+    item of it. It stays the same with later files, another division and a newer decoder."""
     seen = {k: base[k] for k in ("capture_point", "epoch", "session")}
     return digest(dict(seen, schema=schema, role=msg["role"], ordinal=ordinal, **msg["place"]))
 

@@ -166,7 +166,7 @@ class _Observations:
                 flow=fid,
                 direction=direction,
                 resumes=part_streams.resumes(self.export, flow),
-                base=str(stream["base_sequence"]),
+                base=stream["base_sequence"],
                 gaps=gaps,
                 held=_held(stream, starts, ends),
             )

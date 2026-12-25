@@ -57,8 +57,9 @@ appear as exchanges only.
 
 A write row repeats the request. Its `outcome` says whether the device
 answered, rejected it with `exception_code`, or was never seen to respond.
-`unresolved` means a gap or conflict leaves that open. `answered_later` means that the
-reply came so long after the request that it has a row of its own.
+`answered_later` means that the reply came so long after the request that it has a row
+of its own. `unresolved` means that nobody can say: there is a gap or a conflict, or
+several requests with the same number waited for such a late reply.
 
 `server` is a literal IP address. `vlan` matches a single VLAN tag exactly.
 Use `vlans` for the full ordered tag stack and `tunnel_path` for the ordered

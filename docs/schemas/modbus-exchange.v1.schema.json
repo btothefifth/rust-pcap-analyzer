@@ -197,7 +197,7 @@
       "maximum": 255
     },
     "outcome": {
-      "description": "answered_later: a response came so long after the request that it has a row of its own. asked_earlier: the row of such a response, if its request is not shown. unresolved: missing packets leave it open.",
+      "description": "answered_later: a response came so long after the request that it has a row of its own. asked_earlier: the row of such a response, if its request is not shown. unresolved: missing packets, or several requests with one number that waited, leave it open.",
       "enum": [
         "answered",
         "exception",

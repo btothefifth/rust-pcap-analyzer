@@ -166,7 +166,8 @@ class Questions(unittest.TestCase):
             replies,
             [
                 "The device replied that it accepted the request.",
-                "Missing or undecoded packets leave its reply unknown.",
+                "Its reply is unknown, because packets are missing or could not be decoded, or "
+                "because several requests with its transaction ID waited at the same time.",
                 "A matching reply accepts it" + unsure,
                 "A matching reply rejects it with exception 2 (illegal data address)" + unsure,
             ],

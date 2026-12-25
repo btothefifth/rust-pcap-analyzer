@@ -1,6 +1,6 @@
 //! Random connections with everything that disturbs a decoder, and the truth about them. A
 //! pair that is called certain must be a true one, however the connection is divided.
-use crate::parts::{answer, is_sure, request, Link, Run};
+use crate::parts::{answer, is_sure, messages, request, Link, Run};
 use pcap_evidence_testkit::json::Value;
 use std::collections::BTreeMap;
 
@@ -35,9 +35,11 @@ struct Habits {
     twice: u64,
     /// The answer comes up to a hundred polls later.
     slow: u64,
-    /// A message comes in two segments, or two messages in one.
-    split: u64,
+    /// A request or an answer comes in two segments, or two messages come in one.
+    split: [u64; 2],
     joined: u64,
+    /// The two sides send each other packets without data before the answer.
+    pause: u64,
     /// A segment is sent again later.
     again: u64,
     /// The capture has two packets in the wrong order, or lacks one.
@@ -79,7 +81,7 @@ impl Wire {
         if let Some(last) = last.filter(|p| !p.bytes.is_empty() && random.chance(habits.joined)) {
             last.bytes.extend_from_slice(bytes);
             self.next[side] += bytes.len() as u32;
-        } else if random.chance(habits.split) {
+        } else if random.chance(habits.split[side]) {
             let cut = 1 + random.below(bytes.len() as u64 - 1) as usize;
             self.send(side, &bytes[..cut]);
             self.send(side, &bytes[cut..]);
@@ -133,6 +135,10 @@ fn connection(polls: u16, habits: Habits, random: &mut Random) -> Connection {
         let due = |(due, _): &(u16, u16)| *due <= n || n + 1 == polls;
         let late = slow.iter().filter(|s| due(s)).map(|(_, n)| *n);
         let ready: Vec<_> = waiting.drain(..ready).chain(late).collect();
+        if random.chance(habits.pause) {
+            let packets = 60 + random.below(200) as usize;
+            (0..packets).for_each(|at| wire.send(at % 2, &[]));
+        }
         slow.retain(|s| !due(s));
         for n in ready {
             for _ in 0..=u8::from(random.chance(habits.twice)) {
@@ -327,6 +333,27 @@ fn an_answer_belongs_to_no_request_that_was_sent_after_it() {
     }
 }
 
+/// While a device thinks, both sides only tell each other that they are there. The packets before
+/// a part then have no data of the client, which must not let two parts report one answer.
+#[test]
+fn an_answer_after_packets_without_data_is_reported_once() {
+    for (quiet, size) in [(20, 30), (70, 40), (110, 40), (130, 80)] {
+        let mut link = Link::new();
+        (0..15).for_each(|n| link.poll(n, n));
+        link.send(0, &request(500, 500), &[], &[]);
+        (0..quiet).for_each(|n| link.packet(n % 2, 0x10, &[]));
+        link.send(1, &answer(500, 500), &[], &[]);
+        (15..30).for_each(|n| link.poll(n, n));
+        let run = Run::new(&link.source.bytes());
+        let parts = run.parts(size, 1 << 20).into_iter();
+        let mut found: Vec<_> = parts
+            .flat_map(|part| messages(run.bundles(Some(part))))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, messages(run.bundles(None)), "{quiet} {size}");
+    }
+}
+
 /// A device sends one answer twice. Only the polls with the same identifier are in doubt, because
 /// any of them could have the answer to an earlier one.
 #[test]
@@ -371,12 +398,12 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     let crowded = Habits {
         identifiers: 40,
         depth: 12,
-        split: 200,
+        split: [200, 200],
         joined: 200,
         ..calm
     };
     let unruly = Habits {
-        split: 200,
+        split: [200, 200],
         joined: 100,
         again: 60,
         swapped: 40,
@@ -389,7 +416,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     };
     let stalled = Habits {
         identifiers: 30,
-        split: 500,
+        split: [500, 500],
         silent: 200,
         stalled: 50,
         ..calm
@@ -397,7 +424,7 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     let twice = Habits {
         identifiers: 40,
         twice: 5,
-        split: 100,
+        split: [100, 100],
         swapped: 40,
         ..calm
     };
@@ -410,6 +437,23 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         ("unruly", unruly, [100, 85]),
         ("silent", silent, [0, 0]),
         ("idle", Habits { kept: 100, ..calm }, [100, 100]),
+        (
+            "paused",
+            Habits {
+                pause: 20,
+                ..silent
+            },
+            [0, 0],
+        ),
+        (
+            "halves",
+            Habits {
+                split: [0, 1000],
+                stalled: 30,
+                ..unique
+            },
+            [0, 0],
+        ),
         ("stalled", stalled, [0, 0]),
         (
             "stalled",
@@ -466,6 +510,17 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
                 let docs = run.bundles(Some(part));
                 silent[1] += unanswered(&connection, &docs, later.as_deref());
                 all_docs.extend(docs);
+            }
+            // Every message is reported once, by one of the parts.
+            let mut found = messages(all_docs.clone());
+            let mut expected = messages(docs);
+            found.sort_unstable();
+            expected.sort_unstable();
+            for two in found.windows(2) {
+                assert_ne!(two[0], two[1], "{name}");
+            }
+            if habits.lost == 0 {
+                assert_eq!(found, expected, "{name}");
             }
             let polls = certain(&all_docs);
             assert!(polls.windows(2).all(|two| two[0] != two[1]), "{name}");
