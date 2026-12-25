@@ -245,7 +245,12 @@ snapshots that still have it:
 ```
 
 Removing deletes nothing by itself. If you import the same files again while a
-snapshot still has them, nothing is copied. Files cannot be dropped from the start
+snapshot still has them, nothing is copied. Another capture under the name of a
+removed one is refused with `source_mismatch`, because a snapshot or a case may still
+cite that name. The name becomes free when you discard the last snapshot that
+has it, unless a saved case still cites it. If no snapshot ever had it, discard with
+an empty list. `freed_names` counts the names that a discard gave up.
+[ADR 0006](../adr/0006-rotation-store.md#one-name-one-content) has the exact rule. Files cannot be dropped from the start
 of a rotation, so begin a new rotation, for example each day, for the period that
 you want to keep or give up as a whole.
 

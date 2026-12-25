@@ -104,6 +104,7 @@ def expand(data, known):
             for row in rows
         ],
         runs={str(row["entry"]["member"]): _run(row["entry"]) for row in rows},
+        figures={row["entry"]["member"]: row["figures"] for row in rows if "figures" in row},
         dependencies=files,
         projection=dict(
             view, members=[row["entry"] for row in rows], indices=[row["index"] for row in rows]
@@ -297,8 +298,10 @@ def _rows(data):
     """What a step records of each member, in order."""
     view = data["projection"]
     parts = data["declared"]["members"], view["members"], view["indices"], data["objects"]
+    figures = data.get("figures", {})
     return [
         dict(declared=row, entry=entry, index=index, bytes=item["bytes"], sha256=item["sha256"])
+        | (dict(figures=figures[item["member"]]) if item["member"] in figures else {})
         for row, entry, index, item in zip(*parts, strict=True)
     ]
 
@@ -344,12 +347,13 @@ def _create(directory, previous, native):
     return expand(dict(version, directory=directory), {})
 
 
-def extend(repo, rotation, decl, objects, files, previous, native, call):
+def extend(repo, found, previous, native, call):
     """Add the new files to the store. Return the next version, which nothing names yet."""
     from . import ingest, snapshots
     from .repository import file_hash
 
-    directory = place(repo, rotation)
+    decl, objects, files = found.declaration, found.objects, found.files
+    directory = place(repo, found.key)
     if previous is None or "step" not in previous:
         previous = _create(directory, previous, native)
     (directory / CATALOG).mkdir(exist_ok=True)
@@ -364,7 +368,8 @@ def extend(repo, rotation, decl, objects, files, previous, native, call):
     proposed = directory / PROPOSED
     publish_state(proposed, decl, maximum=_DECLARATION)
     result = ingest.advance(call, directory, proposed, objects, previous)
-    data = dict(declared=decl, objects=objects, projection=result["manifest"])
+    figures = (previous or {}).get("figures", {}) | (found.figures or {})
+    data = dict(declared=decl, objects=objects, projection=result["manifest"], figures=figures)
     rows = _rows(data)
     before = _rows(previous) if previous else []
     changed = [row for n, row in enumerate(rows) if row not in before[n : n + 1]]
