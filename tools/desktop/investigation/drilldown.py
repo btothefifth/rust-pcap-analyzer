@@ -87,9 +87,10 @@ def parts(call, data, sessions, *options):
 
 
 def owned(manifest):
-    """The part of the session which an export holds, or None for a whole session."""
+    """The part of the session which an export holds, or None for a whole session. Exports of an
+    earlier version, which saved cases have, do not say what the packets before the part show."""
     part = manifest.get("part")
-    return part and {k: part[k] for k in ("first", "last", "start") if part[k] is not None}
+    return part and {k: part[k] for k in ("first", "last", "start") if part.get(k) is not None}
 
 
 def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=False):

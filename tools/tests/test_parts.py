@@ -482,6 +482,15 @@ class Parts(unittest.TestCase):
                     bundle["reported"].keys(), {"requests", "responses", "unclassified"}
                 )
 
+    def test_an_export_from_before_says_nothing_of_the_packets_before_its_part(self):
+        part = dict(first="5", last="9", first_frame="1", last_frame="5")
+        named = dict(first="5", last="9")
+        self.assertEqual(drilldown.owned(dict(part=part)), named)
+        self.assertEqual(drilldown.owned(dict(part=dict(part, start=None))), named)
+        known = dict(part, start="1,2")
+        self.assertEqual(drilldown.owned(dict(part=known)), dict(named, start="1,2"))
+        self.assertIsNone(drilldown.owned({}))
+
     def test_a_part_takes_one_session_alone(self):
         site = Site(self, {("x.pcap", "local"): plant(5)})
         session = site.search()["sessions"][0]["session"]
