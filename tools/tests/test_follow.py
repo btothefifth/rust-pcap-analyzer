@@ -18,6 +18,7 @@ from contextlib import closing, redirect_stderr
 from unittest.mock import patch
 
 from tools.desktop import backup
+from tools.desktop import workspace as workspace_module
 from tools.desktop.follow import Loop, Teller
 from tools.desktop.investigation import (
     decoding,
@@ -54,10 +55,11 @@ def described(**changed):
 
 class Following(unittest.TestCase):
     count = 6
+    decoders = 1
 
     def setUp(self):
         self.raw = recorded(self.count)
-        self.site = Site(self, {})
+        self.site = Site(self, {}, max_bytes=self.decoders << 30, decoders=self.decoders)
         self.repo = self.site.workspace.repo
         self.folder = self.site.sources / "line4"
         self.folder.mkdir()
@@ -72,7 +74,8 @@ class Following(unittest.TestCase):
             path.write_bytes(self.raw[n - 1] if raw is None else raw)
             path.rename(self.folder / pattern.format(n))
 
-    def step(self, path="line4/recorder.json"):
+    def step(self, path=None):
+        path = path or f"{self.folder.name}/recorder.json"
         return self.site.workspace.follow(dict(path=path))
 
     def drain(self, limit=20):
@@ -85,7 +88,7 @@ class Following(unittest.TestCase):
         self.fail(report)
 
     def status(self):
-        return self.site.call("follow-status", dict(path="line4/recorder.json"))
+        return self.site.call("follow-status", dict(path=f"{self.folder.name}/recorder.json"))
 
     def sessions(self, pin):
         return self.site.call("search-sessions", dict(snapshot=pin))
@@ -742,6 +745,70 @@ class Trouble(Following):
         self.assertEqual(self.step()["done"], [])
 
 
+class Removed(Following):
+    """Somebody removes an input, while an older snapshot still has it."""
+
+    def setUp(self):
+        super().setUp()
+        # Without any other input there could be no newer snapshot.
+        (self.site.sources / "other.pcap").write_bytes(Plant().connect("a").pcap())
+        self.site.call("import", dict(path="other.pcap", capture_point="roof"))
+
+    def remove(self):
+        self.site.call("remove-inputs", dict(inputs=self.status()["inputs"]))
+        self.site.call("refresh", {})
+        self.assertIsNone(self.status()["indexed_through"])
+
+    def test_the_recorder_goes_on_where_it_was(self):
+        self.write(1)
+        before = self.drain()[0]
+        self.remove()
+        # The same file and a new one.
+        self.write(2)
+        report, done = self.drain()
+        self.assertEqual(self.through(report), (2, 2, 2))
+        self.assertEqual((report["inputs"], report["error"]), (before["inputs"], None))
+        self.assertEqual(done[0], dict(returned=before["inputs"][0]))
+        self.assertEqual([row.get("imported") for row in done[1:]], ["trace_00002.pcap"])
+        self.assertEqual(len(list((self.repo.path / "work").iterdir())), 2)
+
+    def test_it_had_more_files_than_one_step_takes(self):
+        with patch.object(follow, "FILES", 2):
+            self.write(1, 2, 3, 4, 5)
+            before = self.drain()[0]
+            self.remove()
+            report, done = self.drain()
+            self.assertEqual(done, [dict(returned=before["inputs"][0])])
+            self.write(6)
+            report = self.drain()[0]
+        self.assertEqual(self.through(report), (6, 6, 6))
+        self.assertEqual((report["refused"]["count"], report["files"]), (0, 6))
+
+    def test_another_file_under_the_same_name_is_refused(self):
+        self.write(1, 2)
+        self.drain()
+        self.remove()
+        self.write(1, raw=self.raw[2])
+        report = self.drain()[0]
+        self.assertEqual(report["stopped_by"]["reason"], "refused_file")
+        self.assertEqual(report["stopped_by"]["file"]["error"], "source_mismatch")
+        self.write(1)
+        report = self.drain()[0]
+        self.assertEqual((self.through(report), report["refused"]["count"]), ((2, 2, 2), 0))
+
+    def test_a_file_that_came_late_may_have_another_name(self):
+        """Its gap got a name that was made up from the names of the others."""
+        self.describe(first=9, missing_after=1)
+        self.write(10, pattern="trace_{}.pcap", raw=self.raw[1])
+        self.assertEqual(self.drain()[0]["missing"]["first"], [9])
+        self.write(9, pattern="trace_{}.pcap", raw=self.raw[0])
+        self.assertEqual(self.drain()[0]["missing"]["count"], 0)
+        self.remove()
+        report, done = self.drain()
+        self.assertEqual((len(done), report["refused"]["count"]), (1, 0))
+        self.assertEqual(self.through(report), (10, 10, 10))
+
+
 class Decoding(Following):
     def ready(self, pin):
         """Search everything in a snapshot without a replay."""
@@ -757,8 +824,8 @@ class Decoding(Following):
     def begin(self):
         """Import what there is and begin to decode it, without getting anywhere."""
 
-        def unready(workspace, pin, job, ports, failed, milliseconds):
-            return decoding.Progress(job["after"], failed)
+        def unready(workspace, now, finished, ports, milliseconds):
+            return decoding.Progress(now["jobs"][0]["after"], now["failed"])
 
         with (
             patch.object(follow, "DECODE_MS", 0),
@@ -782,9 +849,16 @@ class Decoding(Following):
         self.assertEqual(report["decoded_snapshot"], first)
         self.assertEqual(self.ready(first), 20)
         # The rounds after the first take only what came since.
-        with patch.object(follow.decoding, "advance", wraps=decoding.advance) as advance:
+        since = []
+
+        def advance(workspace, now, *rest):
+            since.append(now["jobs"][0]["since"])
+            return advanced(workspace, now, *rest)
+
+        advanced = decoding.advance
+        with patch.object(follow.decoding, "advance", advance):
             report = self.step()
-        self.assertEqual([call.args[2]["since"] for call in advance.call_args_list], [2])
+        self.assertEqual(since, [2])
         self.assertEqual((report["decoded_through"], report["decode_pending"]), (3, 0))
         self.assertEqual(report["decoded_snapshot"], report["snapshot"])
         self.assertEqual(self.ready(report["snapshot"]), 60)
@@ -875,11 +949,11 @@ class Decoding(Following):
         self.step()
         glances = []
 
-        def glance(workspace, pin, job, ports, failed, milliseconds):
+        def glance(workspace, now, finished, ports, milliseconds):
             glances.append(milliseconds)
             if len(glances) == 4:
                 self.write(2)
-            return decoding.Progress(job["after"], failed)
+            return decoding.Progress(now["jobs"][0]["after"], now["failed"])
 
         with patch.object(follow.decoding, "advance", glance):
             report = self.step()
@@ -891,14 +965,14 @@ class Decoding(Following):
     def test_decoding_reads_and_tries_nothing_twice(self):
         self.describe(decode=[502])
         self.write(1)
-        replayed, failed = drilldown.replay, []
+        replayed, tried = drilldown.replay, []
 
-        def replay(*args):
-            # One of the two connections.
-            if not failed:
-                failed.append(Problem("limit_exceeded", "session", "reduce_input"))
-                raise failed[0]
-            return replayed(*args)
+        def replay(call, out, key):
+            # One of the two connections fails whenever it is tried.
+            tried.append(key)
+            if key == tried[0]:
+                raise Problem("limit_exceeded", "session", "reduce_input")
+            return replayed(call, out, key)
 
         with patch("tools.desktop.investigation.drilldown.replay", replay):
             report = self.drain()[0]
@@ -1066,6 +1140,147 @@ class Decoding(Following):
                     self.assertEqual((report["decode_pending"], report["error"]), (0, None))
                     self.assertGreater(self.ready(report["snapshot"]), 3)
 
+    def little(self):
+        """Steps that get only a little further in a round."""
+        return patch.multiple(follow, DECODE_MS=0, GLANCE_MS=0)
+
+    def test_a_map_that_did_not_last_takes_no_results_away(self):
+        """The round for it has put its results in the place of the others."""
+        self.ended(5)
+        self.describe(decode=[502])
+        (self.site.sources / "map.json").write_bytes(canonical(register_map()))
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            for n in range(1, 7):
+                self.write(n)
+                self.drain()
+            self.site.call("refresh", dict(register_map="map.json"))
+            with self.little():
+                self.step()
+                self.step()
+            self.site.call("refresh", dict(register_map=None))
+            self.assertEqual(self.status()["decode_pending"], 6)
+            report = self.drain()[0]
+            self.assertEqual((report["decoded_through"], report["decode_pending"]), (6, 0))
+            self.assertEqual(self.ready(report["snapshot"]), 10)
+
+    def test_a_round_that_begins_takes_nothing_from_the_one_before(self):
+        """The status names the snapshot of the last finished round until the next one is."""
+        plant = Plant()
+        for n in range(5):
+            plant.connect(n, client=f"192.0.2.{n + 9}").read(n, n, n)
+        self.raw = [plant.pcap()]
+        for n in range(1, 6):
+            plant.records = []
+            plant.at(10 * n).connect(f"other {n}", client="192.0.2.8").read(f"other {n}", 9, n)
+            if n == 5:
+                for name in range(5):
+                    plant.read(name, name, 77)
+            self.raw.append(plant.pcap())
+        self.describe(decode=[502])
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            for n in range(1, 6):
+                self.write(n)
+                self.drain()
+            self.write(6)
+            with self.little():
+                for _ in range(4):
+                    report = self.step()
+            self.assertEqual((report["decoded_through"], report["decode_pending"]), (5, 1))
+            self.assertNotEqual(report["decoded_snapshot"], report["snapshot"])
+            self.assertEqual(self.ready(report["decoded_snapshot"]), 9)
+            report = self.drain()[0]
+            self.assertEqual(self.ready(report["snapshot"]), 15)
+
+    def test_a_round_takes_nothing_from_another_recorder(self):
+        """Its snapshot can be older than all that the other one imported."""
+        self.ended(4)
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        with self.little():
+            self.assertIsNone(self.step()["decoded_through"])
+        mine, self.folder = self.folder, self.site.sources / "line5"
+        self.folder.mkdir()
+        self.describe(decode=[502], capture_point="roof")
+        plant = Plant()
+        raw = []
+        for turn in range(6):
+            for n in range(5):
+                if turn == 0:
+                    plant.connect(n, client=f"192.0.2.{n + 9}")
+                if turn < 2:
+                    plant.at(turn).read(n, n, n)
+            plant.at(100 * turn + 2).connect(turn + 9, client="192.0.2.8").read(turn + 9, 9, turn)
+            raw.append(plant.pcap())
+            plant.records = []
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            self.write(1, raw=raw[0])
+            first = self.drain()[0]["snapshot"]
+            self.write(2, raw=raw[1])
+            self.drain()
+            self.folder, other = mine, self.folder
+            self.drain()
+            # Somebody looks at the first snapshot, so its results are newer than the others.
+            selector = dict(capture_point="roof")
+            self.site.search(snapshot=first, selector=selector)
+            self.folder = other
+            for n in range(3, 7):
+                self.write(n, raw=raw[n - 1])
+                report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (6, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 16 + 4)
+
+    def test_an_input_that_comes_back_has_its_results(self):
+        self.describe(decode=[502])
+        self.write(1)
+        before = self.drain()[0]
+        mine, self.folder = self.folder, self.site.sources / "line5"
+        self.folder.mkdir()
+        self.describe(decode=[502], capture_point="roof")
+        with patch.object(transaction_store, "MAX_VIEWS", 2):
+            self.site.call("remove-inputs", dict(inputs=before["inputs"]))
+            for n in range(1, 4):
+                self.write(n)
+                self.drain()
+            self.folder = mine
+            self.write(2)
+            # The first of these brings the input back.
+            self.assertEqual(self.step()["done"], [dict(returned=before["inputs"][0])])
+            with self.little():
+                for _ in range(2):
+                    report = self.step()
+            self.assertEqual((report["decoded_through"], report["decode_pending"]), (1, 1))
+            self.assertEqual(report["decoded_snapshot"], before["snapshot"])
+            self.assertEqual(self.ready(before["snapshot"]), 20)
+
+    def test_decoding_gets_on_although_somebody_always_asks(self):
+        self.ended(4)
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        workspace, project = self.site.workspace, semantic_search.project
+
+        def asked(*args):
+            """Somebody comes at the beginning of every replay."""
+            with workspace.control:
+                workspace.wanted = 1
+                if workspace.yields:
+                    workspace._interrupt()
+            return project(*args)
+
+        steps = 0
+        with patch.object(semantic_search, "project", asked):
+            while (report := self.step())["decoded_through"] is None and steps < 40:
+                workspace.wanted = 0
+                self.assertIsNone(report["decode_error"])
+                steps += 1
+        workspace.wanted = 0
+        self.assertEqual(report["decoded_through"], 1)
+        # Each of the four connections needs one step after those that got nowhere.
+        self.assertGreaterEqual(steps, workspace_module.FRUITLESS)
+        self.assertLessEqual(steps, 4 * (workspace_module.FRUITLESS + 1))
+        self.assertEqual(self.ready(report["snapshot"]), 4)
+
     def long(self, files, polls, most):
         """One connection over several files, which is divided once it has more packets."""
         plant = Plant().connect("a")
@@ -1109,6 +1324,7 @@ class Decoding(Following):
         def interrupted(service, tx, job, *rest):
             tried.append(job["key"])
             if len(tried) == 3:
+                service.ahead.forget(job)
                 return "unavailable", None, "replay_limit"
             if len(tried) == 6:
                 self.site.workspace.native.flag.set()
@@ -1259,7 +1475,8 @@ class Decoding(Following):
 
         def replay(*args):
             tries.append(1)
-            if len(tries) == 2:
+            # Once in advance, and once more to find out what is wrong.
+            if len(tries) in (2, 3):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return replayed(*args)
 
@@ -1270,7 +1487,7 @@ class Decoding(Following):
             report = self.drain()[0]
         self.assertEqual((report["decoded_through"], report["not_decoded"]["count"]), (1, 0))
         # The first one was not made again.
-        self.assertEqual(len(tries), 3)
+        self.assertEqual(len(tries), 4)
         self.assertEqual(self.ready(report["snapshot"]), 20)
 
     def test_a_stop_leaves_no_results_behind(self):
@@ -1278,22 +1495,59 @@ class Decoding(Following):
         self.write(1)
         self.step()
         native = self.site.workspace.native
-        replayed = drilldown.replay
+        project, projected = semantic_search.project, []
 
-        def replay(*args):
-            if list((self.repo.path / "results").iterdir()):
+        def stopped(*args):
+            projected.append(1)
+            if len(projected) == 2:
                 native.flag.set()
-            return replayed(*args)
+            return project(*args)
 
         with (
-            patch("tools.desktop.investigation.drilldown.replay", replay),
+            patch.object(semantic_search, "project", stopped),
             self.assertRaises(Problem) as caught,
         ):
             self.step()
         self.assertEqual(caught.exception.code, "import_cancelled")
         for name in ("results", "replay-work"):
-            self.assertEqual(list((self.repo.path / name).iterdir()), [])
+            self.assertEqual(list((self.repo.path / name).glob("*")), [])
         self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+
+class DecodingWithHelpers(Decoding):
+    """The same, with several programs that decode."""
+
+    decoders = 3
+    # What fails there succeeds in a helper.
+    test_decoding_reads_and_tries_nothing_twice = None
+    test_a_full_disk_is_not_the_end_of_a_connection = None
+
+    def test_what_helpers_have_finished_outlasts_an_interruption(self):
+        self.ended(6)
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        workspace, project = self.site.workspace, semantic_search.project
+
+        def asked(service, *rest):
+            works = list(service.ahead.works.values())
+            for work in works:
+                self.assertTrue(work.done.wait(20))
+            self.assertGreater(len(works), 1)
+            workspace.native.flag.set()
+            return project(service, *rest)
+
+        with (
+            patch.object(semantic_search, "project", asked),
+            self.assertRaises(Problem) as caught,
+        ):
+            self.step()
+        self.assertEqual(caught.exception.code, "import_cancelled")
+        self.assertEqual(list((self.repo.path / "replay-work").iterdir()), [])
+        with patch.object(semantic_search, "project", wraps=project) as projected:
+            report = self.drain()[0]
+        self.assertLess(projected.call_count, 6)
+        self.assertEqual(self.ready(report["snapshot"]), 6)
 
 
 class Together(Following):
@@ -1410,7 +1664,7 @@ class Together(Following):
         self.step()
         glances, asked = [], []
 
-        def glance(workspace, pin, job, ports, failed, milliseconds):
+        def glance(workspace, now, finished, ports, milliseconds):
             """Decoding that never ends by itself."""
             glances.append(workspace.line[:])
             if not asked:
@@ -1419,7 +1673,7 @@ class Together(Following):
             deadline = time.monotonic() + 20
             while not workspace.line and time.monotonic() < deadline:
                 time.sleep(0.01)
-            return decoding.Progress(job["after"], failed)
+            return decoding.Progress(now["jobs"][0]["after"], now["failed"])
 
         with (
             patch.object(follow.decoding, "advance", glance),

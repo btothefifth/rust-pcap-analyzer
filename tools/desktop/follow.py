@@ -7,6 +7,7 @@ import threading
 import traceback
 from pathlib import Path
 
+from .investigation import helpers
 from .investigation.common import Problem, canonical
 from .resources import publish_state
 from .storage import DISK_BUDGET, StorageDenied, WorkspaceBusy, ownership, private_files
@@ -93,6 +94,7 @@ def main():
     parser.add_argument("--disk-bytes", type=int, default=DISK_BUDGET)
     parser.add_argument("--interval", type=float, default=INTERVAL, help="seconds between looks")
     parser.add_argument("--status-file", type=Path, help="keep the last report here")
+    helpers.option(parser)
     parser.add_argument("--once", action="store_true", help="stop when nothing is left to do")
     parser.add_argument("recorder", help="the description, relative to the capture root")
     options = parser.parse_args()
@@ -104,6 +106,7 @@ def main():
             options.capture_root,
             options.bin_dir,
             max_bytes=options.disk_bytes,
+            decoders=options.decoders,
         )
         private_files()
         with ownership(workspace.budget.root) as owner:

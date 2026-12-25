@@ -33,6 +33,7 @@ from tools.research.contract import (
 )
 
 from . import event_archive, frames, providers, quick, store, transactions
+from .investigation import helpers
 from .investigation.common import Problem
 from .investigation.common import canonical as workspace_json
 from .investigation.http import HTTP_BYTES, Endpoint
@@ -159,7 +160,9 @@ class Manager:
         session_provider="sqlite",
         shared=None,
         event_layout="legacy",
+        decoders=1,
     ):
+        self.decoders = decoders
         self.session_provider = session_provider
         self.shared = shared
         self.event_layout = event_layout
@@ -1067,6 +1070,7 @@ def main():
         metavar="DESCRIPTION",
         help="import what a recorder writes, as described in this file below the capture root",
     )
+    helpers.option(p)
     a = p.parse_args()
     if not 0 <= a.port <= 65535 or a.disk_budget < 1024 * 1024:
         raise ValueError("invalid port/budget")
@@ -1081,6 +1085,7 @@ def main():
         bundle_engine=a.bundle_engine,
         register_map=a.register_map,
         capture_point=a.capture_point,
+        decoders=a.decoders,
         **providers.load(a.profile),
     )
     server = Server(("127.0.0.1", a.port), m)

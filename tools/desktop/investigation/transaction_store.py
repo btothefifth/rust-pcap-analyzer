@@ -38,8 +38,10 @@ CREATE TABLE IF NOT EXISTS projections(
 );
 CREATE INDEX IF NOT EXISTS previous ON projections(chain_id, session, part);
 CREATE TABLE IF NOT EXISTS latest(
-    chain_id TEXT, session TEXT, analysis_key TEXT, PRIMARY KEY(chain_id, session, analysis_key)
+    chain_id TEXT, session TEXT, round TEXT, analysis_key TEXT,
+    PRIMARY KEY(chain_id, session, round, analysis_key)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS rounds ON latest(round);
 CREATE TABLE IF NOT EXISTS coverage(
     view_id TEXT, analysis_key TEXT, builder TEXT NOT NULL, entry TEXT NOT NULL,
     PRIMARY KEY(view_id, analysis_key),
@@ -55,9 +57,9 @@ CREATE TABLE IF NOT EXISTS findings(
 
 # A connection that goes on in the next file has a new result, and so has the last part of a
 # long one. Nobody needs the shorter result once no view has it. Any other stays, because a
-# later view can have the same one. Decoding in advance says which results the newest
-# snapshot has. Without that it is the last one that was made for a part that begins at the
-# same packet.
+# later view can have the same one. Decoding in advance says which results its last round had,
+# with '' for the round, and which ones the round has that is under way. Without that it is
+# the last one that was made for a part that begins at the same packet.
 _UNSEEN = """NOT EXISTS (
     SELECT 1 FROM coverage c
     WHERE c.analysis_key=projections.analysis_key AND c.builder=projections.builder
@@ -271,7 +273,7 @@ class _Batch:
         self.store = store
         self.view = store.view
         self.dirty = False
-        self.settled = False
+        self.round = None
         self.used = set()
         self.oldest = None
         row = db.execute("SELECT document FROM manifests WHERE view_id=?", (self.view,)).fetchone()
@@ -333,8 +335,13 @@ class _Batch:
         if not self._cramped():
             return self.covered >= MAX_RESULTS
         self.store._prune(self.db, 0)
+        # What the round under way has replaced goes before what is the newest still.
+        replaced = f"""EXISTS ({_LATEST} AND n.round=?1) AND NOT EXISTS (
+            {_LATEST} AND n.round=?1 AND n.analysis_key=projections.analysis_key)"""
         old = self.db.execute(
-            f"SELECT rowid,analysis_key,{_NEWEST} AS newest FROM projections ORDER BY newest,rowid"
+            f"SELECT rowid,analysis_key,{_NEWEST} AS newest FROM projections "
+            f"ORDER BY newest,newest AND NOT ({replaced}),rowid",
+            (self.round,),
         ).fetchall()
         for rowid, key, newest in old:
             if not self._cramped():
@@ -418,23 +425,42 @@ class _Batch:
             self._covered(key) or self.db.execute(query, (key, self.store.builder)).fetchone()
         )
 
+    def begin(self, round, finished, inputs, mine):
+        """Decode in advance for a round. What the round before had stays until this one has
+        finished, because the status names its snapshot until then. The `finished` one is on
+        record. `inputs` are those of the workspace, and `mine` those of the recorder. The key
+        of a rotation is that of its chain."""
+        self.round = round
+        # Nothing is the newest of an input that is gone.
+        marks = ",".join("?" for _ in inputs)
+        self.db.execute(f"DELETE FROM latest WHERE chain_id NOT IN ({marks})", [*inputs])
+        if finished is None:
+            return
+        if self.db.execute("SELECT 1 FROM latest WHERE round=? LIMIT 1", (finished,)).fetchone():
+            self.db.execute(
+                "DELETE FROM latest WHERE round='' AND EXISTS (SELECT 1 FROM latest n WHERE "
+                "n.chain_id=latest.chain_id AND n.session=latest.session AND n.round=?)",
+                (finished,),
+            )
+            self.db.execute("UPDATE latest SET round='' WHERE round=?", (finished,))
+        # A round that was given up, because the maps or the programs changed.
+        marks = ",".join("?" for _ in mine)
+        self.db.execute(
+            f"DELETE FROM latest WHERE round NOT IN ('',?) AND chain_id IN ({marks})",
+            [round, *mine],
+        )
+
     def settle(self, data, session, keys):
-        """Say which results a session has in the newest snapshot, whether they are there or
-        not. Earlier ones of the session are of no use, unless a view has them."""
-        if not self.settled:
-            # Nothing is the newest of an input that is gone.
-            chains = [_chain(entry) for entry in self.store.snapshot["inputs"]]
-            marks = ",".join("?" for _ in chains)
-            self.db.execute(f"DELETE FROM latest WHERE chain_id NOT IN ({marks})", chains)
-            self.settled = True
-        place = _chain(data["entry"]), checked(session)
+        """Say which results a session has in this round, whether they are there or not. Once
+        it has finished, earlier ones of the session are of no use, unless a view has them."""
+        place = _chain(data["entry"]), checked(session), self.round
         known = self.db.execute(
-            "SELECT analysis_key FROM latest WHERE chain_id=? AND session=?", place
+            "SELECT analysis_key FROM latest WHERE chain_id=? AND session=? AND round=?", place
         ).fetchall()
         if {key for (key,) in known} != set(keys):
-            self.db.execute("DELETE FROM latest WHERE chain_id=? AND session=?", place)
+            self.db.execute("DELETE FROM latest WHERE chain_id=? AND session=? AND round=?", place)
             self.db.executemany(
-                "INSERT INTO latest VALUES (?,?,?)", [(*place, checked(key)) for key in keys]
+                "INSERT INTO latest VALUES (?,?,?,?)", [(*place, checked(key)) for key in keys]
             )
 
     def source(self, job):

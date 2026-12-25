@@ -111,11 +111,16 @@ def budget(size, job):
 
 
 def finish(stage, job, details):
-    """Validate worker output, then seal the deterministic manifest last."""
-    manifest = _manifest(stage, job["key"], details, sealed=False)
+    """Validate worker output, then seal the deterministic manifest last. A helper has done so
+    in its own process. Then only the bytes have to be those that it validated."""
+    done = (stage / MANIFEST).exists()
+    manifest = _manifest(stage, job["key"], details, sealed=done)
     budget(manifest_size(manifest), job)
-    sync(stage / "export")
-    seal(stage / MANIFEST, manifest)
+    if done:
+        _require((stage / MANIFEST).read_bytes() == canonical(manifest))
+    else:
+        sync(stage / "export")
+        seal(stage / MANIFEST, manifest)
     return manifest
 
 

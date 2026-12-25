@@ -81,7 +81,9 @@ The predicate evaluator keeps map interpretations separate from wire words.
 [Replay jobs](docs/product/replay-jobs.md) bind an immutable request to its
 snapshot. The cache key covers the session, input history and producers.
 Publication verifies the complete result directory. The comparison reader
-joins fields by the evidence behind the original observation.
+joins fields by the evidence behind the original observation. A search has
+[helper programs](docs/search/TRANSACTIONS.md#several-at-a-time) make and check the next
+results. It alone publishes them, in its own order.
 
 [Portable cases](docs/cases/PACKAGES.md) use a separate stored ZIP format.
 The reader checks inventory, original records, evidence references and

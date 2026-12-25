@@ -109,6 +109,7 @@ class WorkspaceHttpTests(unittest.TestCase):
                 budget=self.manager.budget,
                 session_provider="sqlite",
                 shared=None,
+                decoders=1,
             )
         # A small budget has nothing to share.
         small = Manager(self.captures, self.root / "small", engine=self.engine, disk_budget=1 << 30)

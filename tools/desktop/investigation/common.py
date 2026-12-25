@@ -215,7 +215,7 @@ class _Output(threading.Thread):
                     return
 
 
-def _confine(pid):
+def confine(pid):
     """Ask the system to stop a child that takes far more memory than any limit here allows."""
     if resource is not None and hasattr(resource, "prlimit"):
         try:
@@ -286,7 +286,7 @@ class Native:
             stderr=subprocess.PIPE,
             **inherited(),
         ) as child:
-            _confine(child.pid)
+            confine(child.pid)
             out = _Output(child.stdout, limit)
             err = _Output(child.stderr, MAX_ERROR, drain=True)
             try:

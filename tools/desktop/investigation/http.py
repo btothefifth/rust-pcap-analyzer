@@ -155,6 +155,7 @@ class Endpoint:
                     budget=self.manager.budget,
                     session_provider=self.manager.session_provider,
                     shared=self.manager.shared,
+                    decoders=self.manager.decoders,
                 )
                 service.recover(self.manager.owner)
                 self.service = service

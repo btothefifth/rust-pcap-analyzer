@@ -534,6 +534,25 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
   time. The captures were in the page cache of the host, so reading from a slow disk was
   not measured.
 
+### Several replays at a time
+
+A search [decodes with helper programs](search/TRANSACTIONS.md#several-at-a-time). These runs
+decoded synthetic Modbus polls for the first time, on the same host with release binaries
+(`python3 -B -m scripts.bench_decoders --bin target/release --scratch PATH`). The numbers
+are polls a second, from the middle one of three runs:
+
+| Helpers | 20 connections of 500 polls | 4 connections of 3,000 polls, in parts | 20 connections of 300 polls of 10 registers | Memory of the helpers |
+|---:|---:|---:|---:|---:|
+| 1, no other program | 385 | 382 | 260 | |
+| 2 | 905 | 850 | 548 | 0.4 GB |
+| 4, the default | 1,637 | 1,575 | 977 | 0.8 GB |
+| 8 | 2,554 | 2,481 | 1,405 | 1.5 GB |
+
+- All answers of one column were the same bytes.
+- The search itself takes in the results one after the other, which is why eight are less than
+  twice as fast as four.
+- The runs in the section above were made with one program.
+
 ### Following a recorder
 
 These runs used the [follower](product/RECORDER.md) with release binaries on the same host.
@@ -550,11 +569,14 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 | Memory of the follower | 39 MB | 263 MB |
 
 - A new file is seen after at most two seconds, which comes on top of the time above.
-- **Decoding in advance is slower than a busy network.** One processor core decodes about 400 polls
-  a second. An open connection is decoded again from its beginning after each file, or from its
-  last part once it has more than about 2,500 polls. In the run above up to 11 files waited
-  for it, and it took another 158 s after the last file. They can be searched by session
-  meanwhile.
+- **Decoding in advance is slower than a busy network.** The run above used one program for it.
+  Up to 11 files waited, and it took another 158 s after the last one. With
+  [four helpers](#several-replays-at-a-time) up to 3 files waited, and it took 48 s. Files that wait
+  can be searched by session.
+- An open connection is decoded again from its beginning after each file, or from its last part
+  once it has more than about 2,500 polls. So the same traffic takes more time than in one
+  file. With four helpers and 500 polls a second on 50 connections, 11 of 29 files waited
+  after five minutes.
 - The rows for register searches take most of the space of the second run. They are kept up to
   1 GiB for all recorders together.
 - 3,000 files of 34 KB with 200 polls each: a person with a full folder waits 386 s for all of
@@ -565,9 +587,6 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 ## Not done
 
-- Decoding a long connection in [parts](search/TRANSACTIONS.md#long-connections)
-  runs one part at a time. More than half of that time goes to copying out the packets
-  and building the evidence, which could run in parallel.
 - One replay holds about 2,500 single-register polls. Transaction search, questions
   and baselines divide a longer connection into parts. The process timeline, the
   replay half of the quality view, the Modbus check of the topology and evidence

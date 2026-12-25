@@ -157,6 +157,27 @@ decodes only the parts that can overlap that time.
     without a match. So can a request that a merged capture holds more than 32 packets
     after its answer.
 
+## Several at a time
+
+A search in the mode `complete`, a [baseline](../product/BASELINES.md) and
+[decoding in advance](../product/RECORDER.md#decode-in-advance) use one helper program for
+each processor core, and at most four. The desktop, `tools.desktop.workspace` and
+`tools.desktop.follow` take another number with `--decoders N`, from 1 to 16. With 1
+everything runs in the program itself.
+
+- The answer is the same with any number. A helper only decodes and checks what the search needs
+  next, in a scratch directory. The search takes the results in its own order and publishes them.
+  If a helper fails, or if it runs another version of the program because the files were
+  updated meanwhile, the search decodes that session or part itself.
+- The default counts the cores that the program may run on. It does not know a limit on processor
+  time, such as a container can have. Set the number there.
+- Each helper takes 100 to 300 MB of memory for usual traffic, and up to a few GiB for the largest
+  replays. It ends one minute after the last work, and at once when the search is cancelled
+  or the program that started it ends.
+- Each result made ahead needs 144 MiB of the disk budget while the search runs. If there
+  is less, fewer are made ahead or none. Old results make room for them, but rows do not.
+- See the [measurements](../STATUS.md#several-replays-at-a-time).
+
 ## Storage and rebuilding
 
 The local SQLite file `investigation/search.v1` is disposable. Each view

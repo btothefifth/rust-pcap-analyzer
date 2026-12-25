@@ -6,6 +6,10 @@
   Each finished file is imported, becomes searchable and can be decoded in advance. The
   status says which file is searchable, how long that takes, and which files are missing, damaged,
   late or changed. Searching for sessions goes on during an import.
+- A transaction search, a baseline and decoding in advance make up to
+  [four replays at a time](docs/search/TRANSACTIONS.md#several-at-a-time), each in a program of its
+  own, and are about four times as fast with four. `--decoders` changes the number. Decoding in
+  advance no longer writes a record of each replay that it drops again.
 - `pcap-index survey` reads what a capture holds without indexing it.
 - The state of a workspace names for each snapshot only what differs from the one before, so
   10,000 snapshots of a recorder take 2 MB instead of up to 35 MB, which was over the limit. A

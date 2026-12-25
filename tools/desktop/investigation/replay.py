@@ -99,6 +99,8 @@ class Replay:
     def __init__(self, workspace, *, read_only=False):
         self.workspace = workspace
         self.opening_proofs = {}
+        # What helpers make for the search that is running.
+        self.ahead = None
         self.repo = workspace.repo
         self.jobs = jobs.Jobs(self.repo.path, self._worker, read_only=read_only)
 
@@ -121,7 +123,7 @@ class Replay:
                 return snapshot, data
         raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
 
-    def _worker(self, job, stage, checkpoint):
+    def make(self, job, stage, checkpoint):
         native = self.workspace.native
         options = job["inputs"]
         for role, sha in options["executables"].items():
@@ -180,12 +182,16 @@ class Replay:
         finally:
             native.check_space = before
 
+    def _worker(self, job, stage, checkpoint):
+        made = self.ahead.fetch(job, stage) if self.ahead else None
+        return made or self.make(job, stage, checkpoint)
+
     def read_result(self, job):
         return self.read_verified(job)[1]
 
     def read_verified(self, job):
         manifest = self.jobs.load(job)
-        return manifest, self._contents(job, self.jobs.results / job["key"])
+        return manifest, self.contents(job, self.jobs.results / job["key"])
 
     def reopen(self, job, manifest=None):
         """Read a result. Make it again in a scratch directory if it is gone by now. Without
@@ -205,12 +211,12 @@ class Replay:
         with TemporaryDirectory(dir=self.repo.path) as tmp:
             stage = Path(tmp) / "result"
             stage.mkdir()
-            made = job_store.finish(stage, job, self._worker(job, stage, checkpoint))
+            made = job_store.finish(stage, job, self.make(job, stage, checkpoint))
             if digest(made) != manifest:
                 raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
-            return self._contents(job, stage)
+            return self.contents(job, stage)
 
-    def _contents(self, job, path):
+    def contents(self, job, path):
         snapshot, data = self.selection(job)
         export = read(path / "export/manifest.json")
         origins = records.collect(data, export)

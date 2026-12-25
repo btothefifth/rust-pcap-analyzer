@@ -354,8 +354,9 @@ def extend(repo, rotation, decl, objects, files, previous, native, call):
         previous = _create(directory, previous, native)
     (directory / CATALOG).mkdir(exist_ok=True)
     for n, path in files.items():
-        row = objects[n - 1]
-        if not _copy(path, directory / f"sources/{n}.pcap", native, row):
+        row, target = objects[n - 1], directory / f"sources/{n}.pcap"
+        # What a published version has stays.
+        if target.exists() or not _copy(path, target, native, row):
             raise Problem("source_mismatch", "member", "replace_member", member=n)
     sync(directory / "sources")
     native.check_space()
