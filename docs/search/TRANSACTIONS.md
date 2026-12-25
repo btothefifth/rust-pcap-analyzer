@@ -200,6 +200,16 @@ search needs all that is left, it stops with `projection_bytes` in `exhausted`.
 If the workspace has no room for an operation even after it removed all replay results, it
 removes this file too.
 Rebuilding uses the original replay results, or makes them again.
+
+The file also keeps a short outline of the rows of each session or part: which devices,
+addresses, functions and outcomes they have, and between which numbers their values and times
+are. If that shows that no row can match, a search does not read the rows. The answer and its
+counts are the same. So a rare event is found much faster than something that every part has.
+See the [measurements](../STATUS.md#searching-decoded-traffic-again).
+An outline has its own checksum and names the rows that it is of. If it is missing or does not
+fit, the search reads the rows and makes it again. Rows that a search leaves out are not
+checked for damage by it. The next search that reads them does that.
+
 With the workspace closed, deleting the projection leaves the receipts,
 cases and results intact. Rerun the same selection to rebuild from those
 inputs. A cursor remains valid when the rebuilt manifest and coverage match.

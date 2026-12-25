@@ -129,7 +129,7 @@ class SemanticSearch(unittest.TestCase):
 
     def test_admission_is_inclusive_and_cancel_rolls_back(self):
         with patch.object(
-            search, "_match", side_effect=lambda *args: (self.ws.native.flag.set() or [], 0)
+            search.Filter, "hits", side_effect=lambda *args: (self.ws.native.flag.set() or [], 0)
         ):
             with self.assertRaises(Problem):
                 self.query("complete", selector=self.selector)

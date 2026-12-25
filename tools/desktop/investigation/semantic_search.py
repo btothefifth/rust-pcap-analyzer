@@ -305,6 +305,36 @@ class Retained:
         (self.parts if "part" in job["inputs"] else self.whole).append((job["key"], size))
 
 
+class Filter:
+    """The conditions of `where` on the rows of a result."""
+
+    def __init__(self, where, relation):
+        self.match = predicate.compile_query(where, relation)
+        self.options = predicate.compile_options(where)
+        self.relation = relation
+
+    def nothing(self, service, tx, job, data):
+        """A projection without its rows, if none can match and none has an unknown answer.
+        That is known without reading them."""
+        found = tx.without_match(job, data, self.relation, self.options)
+        if found is None or not service.jobs.agrees(job["key"], found[0]):
+            return None
+        return dict(rows=[], exchanges=[], maps=[], gaps=[], undecoded=found[1])
+
+    def hits(self, projection):
+        models = {item["row_id"]: item for item in projection["maps"]}
+        hits = []
+        unknown = 0
+        for row in projection["rows" if self.relation == "items" else "exchanges"]:
+            interpretation = models.get(row["id"])
+            outcome = self.match(row, interpretation)
+            if outcome is True:
+                hits.append((row, interpretation))
+            elif outcome is None:
+                unknown += 1
+        return hits, unknown
+
+
 def _cached(service, tx, job, data):
     """The projection of a result, unless a later result could differ from that one."""
     found = tx.get(job, data)
@@ -313,7 +343,8 @@ def _cached(service, tx, job, data):
     return found[0]
 
 
-def project(service, tx, job, data, budget, complete, retained):
+def project(service, tx, job, data, budget, complete, retained, where=None):
+    """With `where` the projection can lack its rows, if that filter leaves out all of them."""
     key = job["key"]
     made = None
     if budget.patient:
@@ -321,6 +352,8 @@ def project(service, tx, job, data, budget, complete, retained):
             return "projected", None, None
         if refused := given_up(service, key):
             return "unavailable", None, refused
+    if where and (nothing := where.nothing(service, tx, job, data)):
+        return "projected", nothing, None
     cached = _cached(service, tx, job, data)
     current = (service.jobs.results / key).is_dir()
     if current:
@@ -332,6 +365,7 @@ def project(service, tx, job, data, budget, complete, retained):
                 raise
             current = False
     if cached is not None:
+        tx.sum_up_again(job, cached)
         return "projected", cached, None
     if not current and not complete:
         refused = given_up(service, key)
@@ -383,11 +417,12 @@ def project(service, tx, job, data, budget, complete, retained):
 
 def keep(tx, job, data, source, rows):
     """Put into the store what was read from the result with the digest `source`."""
-    projection, findings = rows
+    projection, findings, outline = rows
     coverage = predicate.coverage(
         job, "projected", entry=data["entry"], undecoded=projection["undecoded"]
     )
     tx.put(job, data, projection, coverage, source)
+    tx.sum_up(job, outline)
     if findings is not None:
         tx.keep(job, source, findings)
     return projection
@@ -403,20 +438,6 @@ def missing(service, tx, unit, budget):
         and "projection_bytes" not in budget.exhausted
         and given_up(service, key) is None
     )
-
-
-def _match(projection, match, relation):
-    models = {item["row_id"]: item for item in projection["maps"]}
-    hits = []
-    unknown = 0
-    for row in projection["rows" if relation == "items" else "exchanges"]:
-        interpretation = models.get(row["id"])
-        outcome = match(row, interpretation)
-        if outcome is True:
-            hits.append((row, interpretation))
-        elif outcome is None:
-            unknown += 1
-    return hits, unknown
 
 
 def _by_time(row, sign=1):
@@ -464,9 +485,11 @@ def _page(hits, limit, pin, manifest, query, cursor):
     )
 
 
-def _committed(workspace, tx, data, job, manifests):
+def _committed(workspace, tx, data, job, manifests, where):
     """Read or rebuild a projection without writing one or submitting a job."""
-    cached = _cached(workspace.replays, tx, job, data) if tx else None
+    cached = where and tx and where.nothing(workspace.replays, tx, job, data)
+    if not cached:
+        cached = _cached(workspace.replays, tx, job, data) if tx else None
     if cached is not None:
         manifests.append((job["key"], tx.source(job)))
         return "projected", cached, None
@@ -518,7 +541,9 @@ def search(workspace, request, *, read_only=False, observe=None):
     _need(order in ("session", "time", "latest"), "order")
     listed = request.get("include_sessions", True)
     _need(type(listed) is bool, "include_sessions")
-    match = predicate.compile_query(where, relation)
+    wanted = Filter(where, relation)
+    # Who observes the search sees the rows that the filter leaves out as well.
+    seen = None if observe else wanted
     query = digest(
         dict(
             selector=selector,
@@ -570,16 +595,23 @@ def search(workspace, request, *, read_only=False, observe=None):
                 if unit.reason:
                     status, reason = "unavailable", unit.reason
                 elif read_only:
-                    status, projection, reason = _committed(workspace, tx, data, job, manifests)
+                    status, projection, reason = _committed(
+                        workspace, tx, data, job, manifests, seen
+                    )
                 else:
                     status, projection, reason = project(
-                        workspace.replays, tx, job, data, budget, mode == "complete", retained
+                        workspace.replays,
+                        tx,
+                        job,
+                        data,
+                        budget,
+                        mode == "complete",
+                        retained,
+                        seen,
                     )
             if observe:
                 observe(unit, status, reason, projection)
-            found, unknown = (
-                _match(projection, match, relation) if projection is not None else ([], 0)
-            )
+            found, unknown = wanted.hits(projection) if projection is not None else ([], 0)
             budget.charge("rows", len(found))
             hits += found
             if len(hits) > 2 * keep:

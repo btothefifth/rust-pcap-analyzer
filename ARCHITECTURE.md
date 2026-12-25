@@ -76,7 +76,9 @@ The replay reader supplies observations for sessions with verified results.
 [Register search](docs/search/TRANSACTIONS.md) selects TCP sessions from
 immutable index records. The workspace verifies their replay manifests and
 publishes register observations with coverage in a disposable SQLite file.
-The predicate evaluator keeps map interpretations separate from wire words.
+The predicate evaluator keeps map interpretations separate from wire words. It also says what a
+condition can give for an outline of many rows (`investigation/row_outline.py`), so that a search
+leaves out results without reading them.
 
 [Replay jobs](docs/product/replay-jobs.md) bind an immutable request to its
 snapshot. The cache key covers the session, input history and producers.
