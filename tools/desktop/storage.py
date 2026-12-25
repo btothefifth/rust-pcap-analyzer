@@ -267,8 +267,9 @@ class Census:
         return whole + sum(n for name, n in self.names.items() if name.startswith(start))
 
 
-def census(directory, max_entries=MAX_ENTRIES):
-    """Bounded recursive traversal; reject unsafe or unmeasurable retained state."""
+def census(directory, max_entries=MAX_ENTRIES, note=None):
+    """Bounded recursive traversal; reject unsafe or unmeasurable retained state. It tells
+    `note` each file and directory with what the system says about it."""
     root = os.fspath(directory)
     files = {}
     entries = 0
@@ -300,6 +301,8 @@ def census(directory, max_entries=MAX_ENTRIES):
                     files[entry.path] = info.st_size
                 else:
                     raise StorageDenied("workspace special file rejected")
+                if note is not None:
+                    note(entry.path, info)
     return Census(files, entries)
 
 
@@ -329,6 +332,8 @@ class WorkspaceBudget:
         self.lock = threading.RLock()
         self.reservations = []
         self.research = {}
+        # The most bytes that were there whenever this program looked.
+        self.highest = 0
         initial = census(self.root, max_entries)
         # Legacy over-budget evidence stays readable. New writes are denied.
         for path in initial.files:
@@ -345,6 +350,7 @@ class WorkspaceBudget:
 
     def _usage(self):
         current = census(self.root, self.max_entries)
+        self.highest = max(self.highest, current.bytes)
         charged = current.bytes
         entries = current.entries
         for claim in self.reservations:

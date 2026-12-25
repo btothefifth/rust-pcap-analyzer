@@ -225,6 +225,36 @@ After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an
 The next command after a killed one removes what an unfinished import left. So
 does a retry of that import.
 
+## See what takes the space
+
+```bash
+"${ws[@]}" storage '{}'
+```
+
+`storage` reads no file and changes nothing, so it also works for a damaged workspace and while a
+recorder is followed. For each kind of data it gives the number of files, their `bytes`, and the
+`allocated_bytes` that the disk uses for them. The sums are those of the whole workspace.
+
+| Kind | What it is | Can be made again from | Goes |
+| --- | --- | --- | --- |
+| `captures` | Our copies of the capture files | The recorder's files, if they are still there | With the last [snapshot](#free-space-from-old-snapshots) that needs them |
+| `index`, `catalog` | Which packets belong to which connection | The captures | With them |
+| `rows` | What searches show, at most 1 GiB | The captures | When the room is needed |
+| `plans` | How [long connections](../search/TRANSACTIONS.md#storage-and-rebuilding) were divided, at most 64 MiB | The captures | When the room is needed |
+| `evidence` | Messages that somebody opened | The captures | First, when the room is needed, unless a pin holds it |
+| `damaged` | Evidence that did not match its digest | The captures | When you delete `investigation/quarantine` |
+| `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | With the snapshots |
+| `cases` | Cases, pins, baselines and other saved findings | Nothing | When you remove them |
+| `scratch` | Files of the step that runs now | Nothing needs them | At the end of the step |
+| `jobs` | Runs of the desktop's own analyzer | The capture | When you delete them |
+| `other` | Files that these programs did not write | | |
+
+`highest_bytes` is the most that this program saw since it started, `budget_bytes` the limit, and
+`disk_free_bytes` what the disk has left. The files that a recorder brings leave a quarter of the
+space free, at most 400 MiB, and 2,048 files and directories. So when a recording has filled the workspace, you
+can still search it and save a case. The recorder's status then says `workspace_disk_budget`,
+and goes on when there is room.
+
 ## Free space from old snapshots
 
 Every import, refresh with a change and label edit adds a snapshot. The

@@ -64,9 +64,13 @@ IMPORT_ENTRIES = 32
 # What the lines of the most connections add: in the index, its copy and sorting.
 SESSIONS_PEAK = 8 * MAX_LINES
 EXPORT_PEAK = 4 * MAX_DOC
+# What the files of a recorder leave free, at most: room to search and to save a case. In a small
+# workspace it is a quarter of the space.
+SPARE = case_operations.PEAK + RESULT_PEAK
+SPARE_ENTRIES = 2048
 REQUEST_LIMIT = 8 * MIB
 # These read published files only, so they can run beside a step that follows a recorder.
-BESIDE = ("status", "search-sessions", "follow-status")
+BESIDE = ("status", "storage", "search-sessions", "follow-status")
 # Everything else waits for the step to end: at worst for the import of one large file.
 PATIENCE = 120
 # How long a person waits behind other people, and how many can wait. The server takes 12 requests
@@ -170,11 +174,15 @@ class Workspace:
             path.unlink()
 
     @contextmanager
-    def reserve(self, peak, entries=2048, *, frees=False, rows=True):
-        """Admit a writer. One that frees space is admitted even where there is none left."""
+    def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0)):
+        """Admit a writer. One that frees space is admitted even where there is none left. One
+        with bytes and entries to `spare` is admitted only if it leaves them free."""
         try:
             if not frees:
-                self._make_room(peak, entries, rows)
+                left = peak + spare[0], entries + spare[1]
+                self._make_room(*left, rows)
+                if any(spare) and self.repo.path.is_dir() and max(self.short(*left)) > 0:
+                    raise _denied()
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
             raise _denied() from error
@@ -183,6 +191,7 @@ class Workspace:
             check_cancel(self.native.flag)
             if self.repo.path.exists():
                 now = census(self.repo.path)
+                self.budget.highest = max(self.budget.highest, now.bytes)
                 if now.bytes > claim.basis + peak - 256:
                     raise _denied()
 
@@ -215,14 +224,16 @@ class Workspace:
     def recover(self, owner):
         recovery.after(owner, self.repo)
 
-    def admit(self, work, ingest):
-        """Run an import with the space that it takes."""
+    def admit(self, work, ingest, *, followed=False):
+        """Run an import with the space that it takes. The files that a recorder brings never
+        take the last of it, or nobody could look at what was recorded."""
         # An index takes about as much space as its capture.
         peak = max(IMPORT_PEAK, 3 * work.added + 2 * work.again) + work.moved
         entries = max(2048, IMPORT_ENTRIES * work.files)
+        spare = (min(SPARE, self.limit // 4), SPARE_ENTRIES) if followed else (0, 0)
 
         def reserved(peak):
-            with self.reserve(peak, entries):
+            with self.reserve(peak, entries, spare=spare):
                 self.repo.prepare()
                 return ingest()
 
@@ -388,6 +399,7 @@ class Workspace:
         if self.shared is not None:
             read = operation in {
                 "status",
+                "storage",
                 "search-sessions",
                 "query",
                 "open",
@@ -526,8 +538,10 @@ class Workspace:
             if self.shared is not None:
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
             return follow.operate(self, op, request)
-        from .investigation import discard, integrity
+        from .investigation import discard, integrity, usage
 
+        if op == "storage":
+            return usage.operate(self, request)
         if op == "verify-workspace":
             return integrity.operate(self, request)
         if op in discard.OPERATIONS:

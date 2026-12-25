@@ -544,6 +544,7 @@ class Follower:
         workspace.admit(
             work,
             lambda: repository.add(self.repo, self.repo.load(), found, workspace.native),
+            followed=True,
         )
         self.took["import"] = self.took.get("import", 0) + time.monotonic() - started
         for name in names.values():
