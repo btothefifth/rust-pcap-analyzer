@@ -306,7 +306,7 @@ fn a_past_ambiguity_does_not_create_segments_in_an_empty_member() {
     let root = scratch!("rotation-ambiguous");
     let chain = chain(&root, 2, config("v"));
     let mut frames = connection(C, S, 1000, 3);
-    frames.extend(connection(C, S, 900_000, 2));
+    frames.extend(connection(C, S, 1_001, 2));
     let first = commit(&chain, &root, 1, 10, &frames);
     assert!(first
         .sessions

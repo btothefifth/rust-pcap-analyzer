@@ -33,6 +33,10 @@ const REVISIONS: &[(u32, &str)] = &[
         5,
         "2acc81a908360dd3fc3c77ad55217d36cd5be58db6dc8979bc160078bbea2d7c",
     ),
+    (
+        6,
+        "d7d6b955e49d89b5c223bc86273d4329caa807dee7f96390f2144b2e05505c73",
+    ),
 ];
 
 /// The receipt's members but `run`, `format_revision` and `implementation`,
@@ -51,8 +55,11 @@ fn fingerprint(receipt: &str) -> (String, String) {
 fn corpus() -> Vec<Vec<u8>> {
     let (c, s) = ((A, 40_000), (B, 80));
     let mut frames = connection(c, s, 1_000, 3);
-    // The tuple reused inside the first connection's span: ambiguous.
+    // The tuple reused after the end of the first connection, and within another one.
     frames.extend(connection(c, s, 900_000, 2));
+    frames.extend(connection((A, 40_001), s, 1_000, 3));
+    // Its packets could belong to both.
+    frames.extend(connection((A, 40_001), s, 1_001, 2));
     frames.push(udp((A, 5_353), (B, 53), b"query"));
     frames.push(udp((B, 53), (A, 5_353), b"answer"));
     frames.push(icmp(A, B, 8, 0));

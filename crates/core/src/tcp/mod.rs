@@ -9,7 +9,7 @@ pub use assembler::{
     sequence_delta, Conflict, OverlapPolicy, StreamAssembler, StreamChunk, StreamGap, StreamResult,
 };
 pub use generation::{
-    decide, Assignment, Capacity, Decision, FlowKey, FlowResult, GenerationState, OwnershipRules,
-    SequenceWindow, TcpTracker,
+    decide, Acknowledgement, Assignment, Capacity, Decision, FlowKey, FlowResult, GenerationState,
+    OwnershipRules, SequenceWindow, TcpTracker,
 };
 pub use loss::HeaderDisposition;

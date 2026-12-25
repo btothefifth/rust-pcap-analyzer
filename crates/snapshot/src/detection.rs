@@ -4,7 +4,7 @@
 //! `Analysis`, and the report reads it from there.
 use crate::{
     engine::{Analysis, Config},
-    protocol::{Application, ProbeInput, ProbeRegistry, ProbeResult, ProbeTransport},
+    protocol::{Application, ProbeInput, ProbeRegistry, ProbeResult, ProbeTransport, ProtocolId},
 };
 use pcap_evidence_core::{json::Json, tcp::FlowResult, Result};
 
@@ -32,15 +32,17 @@ impl Selection {
 
 /// [`classify`] with the built-in applications.
 pub fn classify_flow(flow: &FlowResult, config: &Config) -> Result<Selection> {
-    classify(&ProbeRegistry::applications()?, flow, config)
+    classify(&ProbeRegistry::applications()?, flow, config, None)
 }
 
 /// Content matches over every chunk of both directions, joined with the protocols
-/// whose configured ports either endpoint uses.
+/// whose configured ports either endpoint uses. `named` is what the caller knows about
+/// the start of the connection. It counts like a configured port.
 pub fn classify(
     registry: &ProbeRegistry<dyn Application>,
     flow: &FlowResult,
     config: &Config,
+    named: Option<ProtocolId>,
 ) -> Result<Selection> {
     let entries = registry.entries();
     let mut content = vec![false; entries.len()];
@@ -73,18 +75,23 @@ pub fn classify(
         .iter()
         .map(|entry| {
             let ports = config.ports(entry.id());
-            ports.contains(&flow.key.a.port) || ports.contains(&flow.key.b.port)
+            named == Some(entry.id())
+                || ports.contains(&flow.key.a.port)
+                || ports.contains(&flow.key.b.port)
         })
         .collect();
     // A configured port is a hint, not a forced answer. If it conflicts with a
     // content match, retain both interpretations so the caller can report an
-    // explicit ambiguity instead of silently trusting either source. A client
-    // can happen to use another protocol's port. That is no conflict when the
-    // content matches and is also on its own port.
+    // explicit ambiguity instead of silently trusting either source. Where both
+    // agree, they decide: a client can happen to use another protocol's port, and
+    // bytes of one protocol can look like a frame of another.
     let any_content = content.contains(&true);
     let confirmed = (0..entries.len()).any(|i| content[i] && hinted[i]);
     let selected: Vec<usize> = (0..entries.len())
-        .filter(|&index| content[index] || hinted[index] && !confirmed)
+        .filter(|&index| match confirmed {
+            true => content[index] && hinted[index],
+            false => content[index] || hinted[index],
+        })
         .collect();
     let conflicting_hint = any_content && selected.iter().any(|&index| !content[index]);
     let basis = if any_content {

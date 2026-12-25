@@ -422,7 +422,8 @@ class Coverage(Case):
         run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
         self.assertEqual(self.uncovered(self.row(run, "new_peer", client="192.0.2.1")), [])
         row = self.row(run, "write_rate")
-        self.assertEqual(self.uncovered(row), [(1, 2, "unassigned_frame")])
+        reasons = "ambiguous_excluded", "request_not_observed", "unassigned_frame"
+        self.assertEqual(self.uncovered(row), [(1, 2, *reasons)])
         self.assertIn("ambiguous_tcp_generation", run["captures"][0]["unassigned"])
 
     def test_a_file_without_times_is_named_and_covers_nothing(self):

@@ -1243,6 +1243,20 @@ test('quality labels standalone captures and keeps typed limits visible', async 
 });
 import './timeline.test.mjs';
 
+test('an export says how many connections have no rows or lack some', async () => {
+  const data = workspaceSample('modbus');
+  const written = {snapshot: data.snapshot, file: 'x.ndjson', row_count: 0, sha256: 'a'.repeat(64)};
+  for (const [pending_modbus, incomplete] of [[3, 0], [0, 2], [0, 0]]) {
+    const ui = await workspaceUI(data, op => {
+      if (op === 'evidence-export') return {...written, decoding: {pending_modbus, incomplete}};
+    });
+    await ui.action('Export snapshot evidence');
+    const text = ui.roots.get('main').textContent;
+    assert.equal(/Modbus connections not decoded/.test(text), pending_modbus > 0);
+    assert.equal(/Connections with lost or unknown bytes/.test(text), incomplete > 0);
+  }
+});
+
 test('a queued import cannot cancel a running export or receive its late cancellation', async () => {
   const data = workspaceSample('modbus');
   const writing = barrier();

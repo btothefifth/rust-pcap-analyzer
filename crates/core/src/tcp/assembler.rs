@@ -56,6 +56,8 @@ pub struct StreamAssembler {
     min: i64,
     max: i64,
     fin: Option<i64>,
+    /// From where to where the other side acknowledged the stream.
+    acknowledged: Option<(i64, i64)>,
     retained: usize,
     limits: Limits,
 }
@@ -85,6 +87,7 @@ impl StreamAssembler {
             min: 0,
             max: 0,
             fin: None,
+            acknowledged: None,
             retained: 0,
             limits,
         })
@@ -156,7 +159,44 @@ impl StreamAssembler {
         self.fin = Some(end);
         Ok(())
     }
+    /// The other side acknowledged this stream from one sequence number to another while
+    /// the flow was captured. So a byte between them that no segment holds is missing. A
+    /// position that cannot belong to this stream says nothing.
+    pub fn acknowledged(&mut self, from: u32, to: u32) {
+        let base = self.base.unwrap_or(from);
+        let (Ok(from), Ok(to)) = (sequence_delta(from, base), sequence_delta(to, base)) else {
+            return;
+        };
+        let from = if self.anchored_by_syn { 0 } else { from };
+        let span = self.max.max(to) - self.min.min(from);
+        let nothing = self.base.is_none() && to - from <= 1;
+        if from > to || nothing || span > self.limits.max_stream_span as i64 {
+            return;
+        }
+        self.base = Some(base);
+        self.acknowledged = Some((from, to));
+    }
+    /// From where to where the stream is known to reach. Without a FIN, one
+    /// acknowledged number after the last byte counts as a FIN that was not captured.
+    fn extent(&self) -> (i64, i64) {
+        let held = (!self.segments.is_empty()).then_some((self.min, self.max));
+        let (from, to) = self.acknowledged.or(held).unwrap_or_default();
+        let (first, last) = held.unwrap_or((from, from));
+        let start = match self.anchored_by_syn {
+            true => 0,
+            // Bytes from before the first number may have been sent before the capture.
+            false if from == to => first,
+            false => first.min(from),
+        };
+        let end = match self.fin {
+            Some(fin) => fin,
+            None if to > last + 1 => to,
+            None => last,
+        };
+        (start, end)
+    }
     pub fn finish(self, policy: OverlapPolicy) -> Result<StreamResult> {
+        let (start, end) = self.extent();
         let mut result = StreamResult {
             base_sequence: self.base,
             anchored_by_syn: self.anchored_by_syn,
@@ -166,16 +206,13 @@ impl StreamAssembler {
             duplicate_observed_bytes: 0,
         };
         if self.segments.is_empty() {
-            if self.anchored_by_syn {
-                if let Some(end) = self.fin {
-                    if end > 0 {
-                        result.gaps.push(StreamGap {
-                            start: 0,
-                            end,
-                            reason: "missing_capture_bytes",
-                        });
-                    }
-                }
+            let known = self.anchored_by_syn || self.acknowledged.is_some();
+            if known && end > start {
+                result.gaps.push(StreamGap {
+                    start,
+                    end,
+                    reason: "missing_capture_bytes",
+                });
             }
             return Ok(result);
         }
@@ -198,12 +235,8 @@ impl StreamAssembler {
                 .1
                 .push(i);
         }
-        if self.anchored_by_syn {
-            events.entry(0).or_default();
-        }
-        if let Some(fin) = self.fin {
-            events.entry(fin).or_default();
-        }
+        events.entry(start).or_default();
+        events.entry(end).or_default();
         let boundaries: Vec<_> = events.keys().copied().collect();
         let mut active = BTreeSet::new();
         for pair in boundaries.windows(2) {

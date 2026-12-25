@@ -106,15 +106,17 @@ impl Layer {
                 });
             }
         }
-        if edges.is_empty() {
-            return Ok(());
-        }
         edges.sort_unstable();
         let mut active = BTreeSet::<usize>::new();
-        let mut prev = edges[0].0;
-        if stream.anchored_by_syn && prev > 0 {
-            prev = 0;
-        }
+        // Bytes that the other side acknowledged can lie before all captured ones, and
+        // without any.
+        let starts = [
+            edges.first().map(|edge| edge.0),
+            stream.gaps.first().map(|gap| gap.start),
+        ];
+        let Some(mut prev) = starts.into_iter().flatten().min() else {
+            return Ok(());
+        };
         for (at, begin, index) in edges {
             if at > prev {
                 if active.is_empty() {

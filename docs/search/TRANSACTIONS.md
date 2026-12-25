@@ -152,7 +152,8 @@ decodes only the parts that can overlap that time.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,
-    without a match.
+    without a match. So can a request that a merged capture holds more than 32 packets
+    after its answer.
 
 ## Storage and rebuilding
 

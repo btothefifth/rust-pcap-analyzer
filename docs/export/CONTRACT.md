@@ -141,23 +141,33 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   side, and up to 96 to end where nothing is under way. The times in the report
   include them. The manifest member `part` names the owned packets, both within the
   session and as frames of the export. It also names the last frame that the part
-  before shows (`previous_last_frame`). `coverage` is `partial`.
+  before shows (`previous_last_frame`) and the first that the next one shows
+  (`next_first_frame`), or 0 without such a part. `coverage` is `partial`.
+- `part.protocols` names what the first bytes of the whole session look like, if the
+  run holds them. A replay of a part decodes it as that protocol when there is exactly
+  one, because the bytes in the middle of a connection can look like several.
 - A replay treats the two edges as cuts by the exporter. A message cut off there
   is not a lost one. Every other rule for missing observations still applies.
 - Two parts can both show a message. A [transaction bundle](../bundle/CONTRACT.md)
   of a part lists in `reported` the messages that belong to this part. A request
-  belongs to the part that owns its first packet. A response goes with the last
-  request before it that has the same identifier. If that part does not show the
-  whole message, or that request is out of sight, the message belongs to the first
-  part that shows it whole. So all parts together report every message once. The
-  last two points below have the exceptions.
+  belongs to the part that owns its first packet. A response goes to the part of its
+  request if that part shows it whole. Its request is the last one with the same
+  identifier that it acknowledges. Any other message belongs to the first part that
+  shows it whole. So all parts together report every message once. The last points
+  below have the exceptions.
 - These things can differ from a replay of the whole session:
   - A response that comes after everything that the part of its request shows is
     not paired there. Its request is listed as unanswered. The next part reports the
     response, and pairs it if it shows the request too.
   - Only the first part contains the start of the connection. Pairs in the others
     say that the boundary is unverified.
-  - Lost bytes qualify only the part that contains them.
+  - Lost bytes qualify only the part that contains them. Bytes that the other side
+    [acknowledged](../streaming/CONTRACT.md#transactions) and the capture does not hold
+    are lost.
+  - A merged capture can hold one side much later than the other. If more than 32
+    packets lie between a response and its request, some requests appear twice: with
+    their response in one part, and as `response_may_lie_in_transport_loss` in the next.
+    Exchanges that share an identifier are then ambiguous in every part.
   - Exchanges that share an identifier are judged in each part alone. A later part can
     pair Modbus messages by order where the whole session is ambiguous, because a
     contradiction lies in another part. DNP3 repeats its 16 identifiers, and a part

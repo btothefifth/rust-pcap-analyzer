@@ -75,7 +75,7 @@ class Plans:
 
     def plan(self, data, sessions):
         """The parts of each session. Several at once share one check of the packet index."""
-        keys = {session: digest([data["entry"], session]) for session in sessions}
+        keys = {session: digest([data["entry"], session, [*SIZE]]) for session in sessions}
         missing = [session for session, key in keys.items() if key not in self.known]
         for i in range(0, len(missing), _BATCH):
             batch = missing[i : i + _BATCH]

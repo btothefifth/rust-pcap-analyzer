@@ -9,6 +9,7 @@ from . import (
     case_writer,
     casefile,
     job_key,
+    parts,
     predicate,
     quality,
     semantic_search,
@@ -65,6 +66,7 @@ HEADER = {
     "case_references",
     "case_dependency_closure",
     "third_party_equivalence",
+    "decoding",
     "row_count",
     "rows_sha256",
 }
@@ -126,6 +128,10 @@ def _rows(workspace, snapshot, inputs, query, limits):
     wanted = None if query["sessions"] is None else set(query["sessions"])
     structured = not query["fields"]
     seen = set()
+    # Without its result a connection has no transactions here, whatever it holds.
+    decoding = None
+    if "transaction" in kinds:
+        decoding = dict(complete=0, incomplete=0, pending=0, pending_modbus=0)
 
     def add(kind, key, record, **links):
         if kind not in kinds:
@@ -189,7 +195,12 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 matched=len(transactions),
             )
             add("coverage", key, coverage, link=token)
-            if "transaction" in kinds:
+            if decoding:
+                if projection is None:
+                    decoding["pending"] += 1
+                    decoding["pending_modbus"] += parts.modbus(s)
+                else:
+                    decoding["incomplete" if projection["undecoded"] else "complete"] += 1
                 for row in transactions:
                     if not structured:
                         add("transaction", key, row)
@@ -212,7 +223,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                     )
                     add("transaction", key, row, link=tx, value_link=ref)
     need(wanted is None or seen == wanted, "sessions")
-    return rows
+    return rows, decoding
 
 
 def encode(header, rows, fmt):
@@ -323,7 +334,7 @@ def write_export(workspace, snapshot, inputs, request, limits):
     need(fmt in FORMATS, "format")
     query = _query(request, inputs, fmt)
     refs = _case_references(workspace, request["snapshot"], request.get("cases", []))
-    rows = _rows(workspace, snapshot, inputs, query, limits)
+    rows, decoding = _rows(workspace, snapshot, inputs, query, limits)
     header = dict(
         schema=SCHEMA,
         snapshot=digest(snapshot),
@@ -332,6 +343,7 @@ def write_export(workspace, snapshot, inputs, request, limits):
         profile_sha256=snapshot["analysis"]["profile_sha256"],
         case_dependency_closure=False,
         third_party_equivalence=False,
+        decoding=decoding,
         row_count=len(rows),
         rows_sha256=digest(rows),
     )
@@ -341,6 +353,7 @@ def write_export(workspace, snapshot, inputs, request, limits):
     return dict(
         format=fmt,
         row_count=len(rows),
+        decoding=decoding,
         **publish(workspace, "evidence-exports", "." + fmt, raw, limits),
     )
 

@@ -1,8 +1,8 @@
 //! Which generation of a tuple may own a TCP segment.
 //!
 //! The search is shared by every driver that keeps TCP generations: an opening
-//! SYN repeats an open generation's SYN, completes a simultaneous open, or
-//! starts a new generation; any other segment with no earlier generation starts
+//! SYN repeats an open generation's SYN, completes a simultaneous open, is the
+//! one that a captured SYN-ACK answered, or starts a new generation; any other segment with no earlier generation starts
 //! one midstream; otherwise every existing generation is classified and the
 //! policy reads the resulting [`Survey`]. An [`OwnershipPolicy`] says what each
 //! generation holds, where a segment would sit in it, and how a survey resolves.
@@ -68,6 +68,10 @@ pub struct Handshake {
     pub open: bool,
     /// Nothing beyond the handshake has been placed in the generation yet.
     pub quiet: bool,
+    /// Where the stream of a direction starts whose own SYN was not observed, if the
+    /// peer's SYN-ACK or the first segment says so. None under a policy that takes no
+    /// opening SYN after its answer.
+    pub start: [Option<u32>; 2],
 }
 
 impl Handshake {
@@ -78,6 +82,14 @@ impl Handshake {
             && !self.midstream
             && self.syn[direction].is_none()
             && self.syn[1 - direction].is_some()
+    }
+    /// The capture can hold the answer to an opening SYN before that SYN, for example if
+    /// it merges two taps.
+    fn answers(&self, segment: &Control) -> bool {
+        self.open
+            && self.syn[segment.direction].is_none()
+            && self.syn[segment.peer()].is_some()
+            && self.start[segment.direction] == Some(segment.data_sequence())
     }
 }
 
@@ -140,6 +152,8 @@ pub enum Basis {
     RepeatedSyn,
     /// An opening SYN supplies the latest generation's missing peer SYN.
     SimultaneousOpen,
+    /// The latest generation starts with the answer to this opening SYN.
+    AnsweredSyn,
     /// An opening SYN starts a generation.
     ObservedSyn,
     /// The tuple has no generation and the segment does not open one.
@@ -191,16 +205,21 @@ pub fn owner<P: OwnershipPolicy + ?Sized>(
         if !repeated.is_empty() {
             return Ok((Owner::Existing(repeated), Basis::RepeatedSyn));
         }
-        let latest = count.checked_sub(1);
-        if let Some(generation) =
-            latest.filter(|&i| policy.handshake(i).accepts_simultaneous_open(direction))
-        {
-            let candidate = Candidate {
-                generation,
-                closed: false,
-                placement: policy.origin(),
+        if let Some(generation) = count.checked_sub(1) {
+            let latest = policy.handshake(generation);
+            let basis = if latest.accepts_simultaneous_open(direction) {
+                Some(Basis::SimultaneousOpen)
+            } else {
+                latest.answers(segment).then_some(Basis::AnsweredSyn)
             };
-            return Ok((Owner::Existing(vec![candidate]), Basis::SimultaneousOpen));
+            if let Some(basis) = basis {
+                let candidate = Candidate {
+                    generation,
+                    closed: false,
+                    placement: policy.origin(),
+                };
+                return Ok((Owner::Existing(vec![candidate]), basis));
+            }
         }
         return Ok((Owner::New { midstream: false }, Basis::ObservedSyn));
     }

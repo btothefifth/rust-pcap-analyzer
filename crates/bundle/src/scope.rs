@@ -12,10 +12,10 @@ use pcap_evidence::{
     correlate::{MessageRef, Transaction},
     engine::{Analysis, ApplicationData},
 };
-use pcap_evidence_core::{provenance::EvidenceBytes, sealed};
+use pcap_evidence_core::{provenance::EvidenceBytes, sealed, tcp::FlowResult};
 use pcap_evidence_export::replay_input;
 use pcap_evidence_index::config::IndexEncoder;
-use pcap_evidence_protocols::modbus::transaction_prefix;
+use pcap_evidence_protocols::modbus::{transaction_prefix, ModbusMessage};
 
 /// The bytes of one message, which DNP3 can divide into fragments.
 fn raw<'a>(a: &'a Analysis, r: &MessageRef) -> Result<Vec<&'a EvidenceBytes>> {
@@ -50,13 +50,15 @@ fn frames(raw: &[&EvidenceBytes]) -> (u64, u64) {
 pub(super) type Reported = [Vec<usize>; 3];
 
 /// Neighboring parts share some packets, and together report every message once.
-/// A request belongs to the part that owns its first packet. A response follows the
-/// request captured last before it with the same identifier, to the part that owns
-/// this request. If that part does not show the whole message, it belongs to the first
-/// later part that does. So does a response without a request. All this holds also
-/// where two parts disagree on how the messages pair.
+/// A request belongs to the part that owns its first packet. A response follows its
+/// request to the part that owns this one, if that part shows the response. Its request
+/// is the last one with the same identifier that it acknowledges, or without that
+/// number the last one captured before it. If no part shows both, the response belongs
+/// to the first part that shows the whole message, and so does one without a request.
+/// All this holds also where two parts disagree on how the messages pair.
 pub(super) fn reported(
     a: &Analysis,
+    flow: &FlowResult,
     group: &[&Transaction],
     part: &replay_input::Part,
 ) -> Result<Vec<Reported>> {
@@ -65,27 +67,69 @@ pub(super) fn reported(
         [message] if t.protocol == "modbus" => transaction_prefix(message.data()),
         _ => ordinal.to_string(),
     };
+    let modbus = |r: &MessageRef| match &a.applications()[r.application].data {
+        ApplicationData::Modbus(m) => Some(&m.messages[r.message]),
+        _ => None,
+    };
+    // The first frame of each request, and by the end of each in its stream.
     let mut requests = BTreeMap::<String, BTreeSet<u64>>::new();
+    let mut ends = BTreeMap::<String, BTreeMap<i64, u64>>::new();
     for (ordinal, t) in group.iter().enumerate() {
         for r in &t.requests {
             let raw = raw(a, r)?;
-            let asked = requests.entry(key(ordinal, t, &raw)).or_default();
-            asked.insert(frames(&raw).0);
+            let key = key(ordinal, t, &raw);
+            let first = frames(&raw).0;
+            if let Some(end) = modbus(r).and_then(ModbusMessage::stream_end) {
+                ends.entry(key.clone()).or_default().insert(end, first);
+            }
+            requests.entry(key).or_default().insert(first);
         }
     }
+    // How far each direction got up to a frame. Only what both parts show counts, since
+    // each has to find out what the other one knows.
+    let reached = |frame: u64| {
+        [0, 1].map(|direction| {
+            let chunks = flow.streams[direction].iter().flat_map(|s| &s.chunks);
+            let ends = chunks.flat_map(|chunk| {
+                let spans = chunk.bytes.spans().iter();
+                spans
+                    .filter(|span| span.packet.frame <= frame)
+                    .map(|span| chunk.offset + span.end as i64)
+            });
+            ends.max()
+        })
+    };
+    let (here, previously) = (reached(u64::MAX), reached(part.previous));
     let mine = |ordinal: usize, t: &Transaction, side: usize, r: &MessageRef| -> Result<bool> {
         let raw = raw(a, r)?;
         let (first, last) = frames(&raw);
-        let place = if side == 1 {
-            let asked = requests.get(&key(ordinal, t, &raw));
-            asked.and_then(|asked| asked.range(..=first).next_back())
-        } else {
-            Some(&first)
+        let shown_before = last <= part.previous;
+        if side != 1 {
+            return Ok(part.owned.contains(&first) || first < *part.owned.start() && !shown_before);
+        }
+        let told = modbus(r).and_then(|m| m.acknowledged(&flow.acknowledgements));
+        // Whether the requests up to a place in their stream do not suffice, since the
+        // response acknowledges more.
+        let beyond = |reached: [Option<i64>; 2]| {
+            let asking = 1 - a.applications()[r.application].direction;
+            told.is_some_and(|to| reached[asking].is_none_or(|end| to > end))
         };
-        Ok(match place {
-            Some(place) if part.owned.contains(place) => true,
-            Some(place) if place > part.owned.end() => false,
-            _ => last > part.previous,
+        let key = key(ordinal, t, &raw);
+        let request = match told {
+            Some(to) => ends
+                .get(&key)
+                .and_then(|ends| Some(ends.range(..=to).next_back()?.1)),
+            None => requests
+                .get(&key)
+                .and_then(|asked| asked.range(..=first).next_back()),
+        };
+        Ok(match request {
+            Some(request) if !beyond(here) && part.owned.contains(request) => true,
+            // The next part takes the response, unless it shows only the request.
+            _ if beyond(here) || request.is_some_and(|n| n > part.owned.end()) => {
+                part.next == 0 || first < part.next
+            }
+            _ => !shown_before || beyond(previously),
         })
     };
     let mut out = Vec::new();

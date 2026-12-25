@@ -10,6 +10,7 @@
     "case_references",
     "case_dependency_closure",
     "third_party_equivalence",
+    "decoding",
     "row_count",
     "rows_sha256",
     "rows"
@@ -86,6 +87,37 @@
     },
     "third_party_equivalence": {
       "const": false
+    },
+    "decoding": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "complete",
+        "incomplete",
+        "pending",
+        "pending_modbus"
+      ],
+      "properties": {
+        "complete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending_modbus": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     },
     "row_count": {
       "type": "integer",

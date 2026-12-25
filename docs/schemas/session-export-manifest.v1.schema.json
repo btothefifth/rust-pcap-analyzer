@@ -209,6 +209,17 @@
         "previous_last_frame": {
           "type": "string",
           "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "next_first_frame": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
         }
       },
       "required": [
@@ -217,7 +228,9 @@
         "session_packets",
         "first_frame",
         "last_frame",
-        "previous_last_frame"
+        "previous_last_frame",
+        "next_first_frame",
+        "protocols"
       ],
       "additionalProperties": false
     },

@@ -24,6 +24,7 @@ from .common import (
 
 SCHEMA = "pcap-evidence.analysis-manifest.v1"
 MANIFEST = "analysis-manifest.json"
+ENDED = {"complete", "failed", "cancelled"}
 EXPORT = "export/manifest.json"
 FILES = frozenset((EXPORT, "export/session.pcapng", "replay.json", "bundles.json"))
 KINDS = {
@@ -241,6 +242,12 @@ class Store:
                 return read(path)["inputs"]["executables"].items() <= executables.items()
         return False
 
+    def _ended(self, key):
+        """Whether nobody waits for this job any more. One that was queued or interrupted can
+        still be run or recovered."""
+        path = self.directory(key) / "state.json"
+        return not path.exists() or read(path, 65536)["state"] in ENDED
+
     def reclaim(self, size, entries, executables, keep=()):
         """Free bytes and files. Take the oldest results that can be made again, then the
         records of results that are gone. Without its record a result has to be made anew.
@@ -261,7 +268,7 @@ class Store:
         if entries <= 0:
             return
         for key in self._oldest(self.jobs):
-            if key not in keep and not (self.results / key).exists():
+            if key not in keep and not (self.results / key).exists() and self._ended(key):
                 entries -= census(self.directory(key)).entries + 1
                 shutil.rmtree(self.directory(key))
                 if entries <= 0:

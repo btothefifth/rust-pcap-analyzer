@@ -263,7 +263,7 @@ impl ModbusResult {
     /// The caller left out what the connection carried before `stream` begins
     /// (`resumes`) or after it ends (`continues`). A message cut off there is not a
     /// lost one. It says nothing about the messages between.
-    pub fn cut_by_caller(&mut self, stream: &StreamResult, resumes: bool, continues: bool) {
+    pub fn cut_by_caller(&mut self, stream: &StreamResult, [resumes, continues]: [bool; 2]) {
         let (Some(first), Some(last)) = (stream.chunks.first(), stream.chunks.last()) else {
             return;
         };

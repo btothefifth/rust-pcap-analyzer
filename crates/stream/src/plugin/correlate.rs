@@ -117,6 +117,7 @@ impl TransactionCorrelator for IdentifierCorrelator {
                     direction: usize::from(record.direction),
                     ambiguous: record.ambiguous,
                     order_uncertain: record.ambiguous,
+                    acknowledged: None,
                     transport_loss: record.transport_loss,
                     boundary_verified: record.boundary_verified,
                 },

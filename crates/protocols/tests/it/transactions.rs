@@ -34,6 +34,7 @@ fn context(direction: usize) -> Context {
         direction,
         ambiguous: false,
         order_uncertain: false,
+        acknowledged: None,
         transport_loss: false,
         boundary_verified: true,
     }
@@ -563,28 +564,59 @@ fn r5_modbus_issue_names_distinguish_boundary_support_and_truncation() {
 
 /// Messages of a client which sends every request with one identifier, a frame
 /// each, numbered from 1 in the result: `R` is a request, `S` its response, `W` a
-/// response of another length and `X` an exception.
+/// response of another length and `X` an exception. `s` is a response whose packet
+/// acknowledges the request captured next.
 fn one_identifier(
     messages: &str,
     start_seen: bool,
     context: impl Fn(usize) -> Context,
 ) -> Vec<(String, Verdict)> {
-    let message = |pdu: &[u8], role, frame| {
+    let mut sent = [0; 2];
+    let mut message = |pdu: &[u8], role, frame| {
         let raw = bytes(&modbus::adu(0, 1, pdu), frame);
-        ModbusMessage::from_adu(raw, role, 0, start_seen).expect("Modbus ADU")
+        let sent = &mut sent[usize::from(role == Role::Response)];
+        let offset = *sent;
+        *sent += raw.len() as i64;
+        ModbusMessage::from_adu(raw, role, offset, start_seen).expect("Modbus ADU")
     };
+    let request = modbus::adu(0, 1, &READ).len() as i64;
+    let mut requests = 0;
     let decoded: Vec<_> = messages
         .chars()
         .zip(1..)
-        .map(|(kind, frame)| match kind {
-            'R' => (message(&READ, Role::Request, frame), 0),
-            'S' => (message(&DATA, Role::Response, frame), 1),
-            'W' => (message(&[3, 4, 0, 42, 0, 1], Role::Response, frame), 1),
-            'X' => (message(&[0x83, 2], Role::Response, frame), 1),
-            _ => panic!("unknown message {kind}"),
+        .map(|(kind, frame)| {
+            requests += i64::from(kind == 'R');
+            match kind {
+                'R' => (message(&READ, Role::Request, frame), 0, None),
+                'S' => (message(&DATA, Role::Response, frame), 1, None),
+                's' => {
+                    let to = Some((requests + 1) * request);
+                    (message(&DATA, Role::Response, frame), 1, to)
+                }
+                'W' => (
+                    message(&[3, 4, 0, 42, 0, 1], Role::Response, frame),
+                    1,
+                    None,
+                ),
+                'X' => (message(&[0x83, 2], Role::Response, frame), 1, None),
+                _ => panic!("unknown message {kind}"),
+            }
         })
         .collect();
-    let mut inputs: Vec<_> = decoded.iter().map(|(m, d)| (m, context(*d))).collect();
+    let mut inputs: Vec<_> = decoded
+        .iter()
+        .map(|(m, d, acknowledged)| {
+            let acknowledged = *acknowledged;
+            let context = context(*d);
+            (
+                m,
+                Context {
+                    acknowledged,
+                    ..context
+                },
+            )
+        })
+        .collect();
     // Applications list one direction after the other.
     inputs.sort_by_key(|(_, c)| c.direction);
     let frame = |r: &usize| inputs[*r].0.raw().spans()[0].packet.frame.to_string();
@@ -668,17 +700,54 @@ fn a_response_captured_first_answers_a_request_from_before_the_capture() {
             ("2>", MissingInTransportLoss(Side::Response))
         ])
     );
-    // Without an order, and where the whole connection was seen, only the
-    // identifier counts.
+    // The start was seen, but the lost bytes can hold the request just as well.
+    assert_eq!(
+        run(true, lossy),
+        named(&[
+            (">1", MissingInTransportLoss(Side::Request)),
+            ("2>", MissingInTransportLoss(Side::Response))
+        ])
+    );
+    // A clock that ran backwards does not make the response an answer.
     let uncertain = |direction| Context {
         order_uncertain: true,
         ..context(direction)
     };
     assert_eq!(
         run(false, uncertain),
-        named(&[("2>1", PairUnverifiedBoundary)])
+        named(&[(">1", Orphan), ("2>", Unanswered)])
     );
+    // Where the capture holds every message, the identifier is enough.
     assert_eq!(run(true, context), named(&[("2>1", Pair)]));
+    // The response acknowledges the request, so the capture swapped the two.
+    let run = |seen, open: fn(usize) -> Context| one_identifier("sR", seen, open);
+    let uncertain_pair = named(&[("2>1", PairUnverifiedBoundary)]);
+    assert_eq!(run(false, context), uncertain_pair);
+    assert_eq!(run(false, uncertain), uncertain_pair);
+    assert_eq!(run(true, lossy), uncertain_pair);
+    assert_eq!(run(true, context), named(&[("2>1", Pair)]));
+}
+
+#[test]
+fn an_acknowledgement_restores_the_order_of_a_swapped_exchange() {
+    use Verdict::{Orphan, PairByOrder, PairByOrderUnverifiedBoundary};
+    assert_eq!(
+        one_identifier("sRRSsR", true, context),
+        named(&[
+            ("2>1", PairByOrder),
+            ("3>4", PairByOrder),
+            ("6>5", PairByOrder)
+        ])
+    );
+    // The first response acknowledges no request that was captured.
+    assert_eq!(
+        one_identifier("SsRRS", false, context),
+        named(&[
+            (">1", Orphan),
+            ("3>2", PairByOrderUnverifiedBoundary),
+            ("4>5", PairByOrderUnverifiedBoundary)
+        ])
+    );
 }
 
 #[test]

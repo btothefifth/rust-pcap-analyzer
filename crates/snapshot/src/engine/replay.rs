@@ -1,6 +1,7 @@
 //! Replay admission. The manifest chooses which packets may share state.
 //! Scope separation happens before any fragments or TCP headers are admitted.
 use pcap_evidence_core::{provenance::PacketId, tcp::FlowResult, Error, ErrorCode, Result};
+use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A packet's logical observation scope and reconstruction epoch. Packets
@@ -19,21 +20,34 @@ pub struct ReplayFrame {
     pub resumes: bool,
     /// On the last packet: the caller left out later packets of its connection.
     pub continues: bool,
+    /// What the start of the connection carries, if the caller left that out. It counts
+    /// like a configured port.
+    pub protocol: Option<ProtocolId>,
 }
 
-/// Whether the caller cut this flow at its start and at its end. A cut inside the
+/// The protocol that the caller names for this flow.
+pub(super) fn protocol(frames: &[ReplayFrame], flow: &FlowResult) -> Option<ProtocolId> {
+    let first = flow.packets.first()?;
+    frames.get(first.frame as usize - 1)?.protocol
+}
+
+/// Whether the caller cut a flow, given by its first and last packet, at its start and
+/// at its end. A cut inside the
 /// replay starts a new epoch, and the flows on either side of it lost something there.
-pub(super) fn cut_by_caller(frames: &[ReplayFrame], flow: &FlowResult) -> (bool, bool) {
+pub(super) fn cut_by_caller(
+    frames: &[ReplayFrame],
+    first: &PacketId,
+    last: &PacketId,
+) -> [bool; 2] {
     let epoch = |f: &ReplayFrame| (f.section, f.interface, f.epoch);
-    let holds = |end: Option<&ReplayFrame>, packet: Option<&PacketId>| {
-        let frame = packet.and_then(|id| frames.get(id.frame as usize - 1));
-        frame.map(epoch) == end.map(epoch)
+    let holds = |end: &ReplayFrame, packet: &PacketId| {
+        let frame = frames.get(packet.frame as usize - 1);
+        frame.map(epoch) == Some(epoch(end))
     };
-    let (first, last) = (frames.first(), frames.last());
-    (
-        first.is_some_and(|f| f.resumes) && holds(first, flow.packets.first()),
-        last.is_some_and(|f| f.continues) && holds(last, flow.packets.last()),
-    )
+    [
+        frames.first().is_some_and(|f| f.resumes && holds(f, first)),
+        frames.last().is_some_and(|f| f.continues && holds(f, last)),
+    ]
 }
 
 pub(super) struct Scopes<'a> {
@@ -169,6 +183,7 @@ mod tests {
         pairing_epoch: 0,
         resumes: false,
         continues: false,
+        protocol: None,
     };
 
     fn fragments() -> Vec<u8> {

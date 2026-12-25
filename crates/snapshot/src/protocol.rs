@@ -13,7 +13,8 @@ use crate::engine::{ApplicationData, Config};
 use pcap_evidence_core::tcp::{FlowResult, StreamResult};
 use pcap_evidence_core::{Error, ErrorCode, Result};
 use pcap_evidence_protocols::registry::{Detector, Entry, Refusal, Registry, Violation};
-use pcap_evidence_protocols::{dnp3, iec104, modbus, ProtocolId};
+pub use pcap_evidence_protocols::ProtocolId;
+use pcap_evidence_protocols::{dnp3, iec104, modbus};
 
 // The probe model lives in `pcap-evidence-protocols`; `ProtocolProbe` is its
 // `Probe` trait under the name this crate has always exported.

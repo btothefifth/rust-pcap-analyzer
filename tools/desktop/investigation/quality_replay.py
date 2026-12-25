@@ -212,9 +212,9 @@ class _Rows:
         self.rows.append(item)
 
     def stream(self, flow, direction, stream, evidence):
-        # The assembler emits a gap only between segment edges, a SYN or a FIN.
-        # Empty tails and unanchored prefixes have no such range. A FIN has no
-        # separate packet id in #8, so leave that edge linked at session scope.
+        # A gap lies between captured bytes, or a SYN, a FIN or an acknowledgment proves
+        # its edge. Those have no packet id here, so such an edge is linked to the
+        # session.
         starts, ends = {}, {}
         for chunk in stream["chunks"]:
             start = int(chunk["offset"])
@@ -240,7 +240,7 @@ class _Rows:
                 continue
             start, end = int(gap["start"]), int(gap["end"])
             _require(reason == "missing_capture_bytes" and start < end)
-            _require(start in ends or (start == 0 and stream["anchored_by_syn"]))
+            _require(not any(start < at < end for at in (*starts, *ends)))
             self.emit(
                 "stream.gap",
                 reason,

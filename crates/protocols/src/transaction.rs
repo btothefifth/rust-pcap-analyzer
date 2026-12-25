@@ -205,6 +205,10 @@ pub struct Context {
     /// The packet times of the flow reverse or are missing, so the order of
     /// packets in the capture may not be the order they were sent in.
     pub order_uncertain: bool,
+    /// How much of the other direction's stream the sender had when it sent the
+    /// message: the lowest offset that one of its packets acknowledged. It could not
+    /// answer anything after that, whatever the order of the capture says.
+    pub acknowledged: Option<i64>,
     /// The flow lost or rejected transport bytes (a gap, a rejected overlap,
     /// uncertain payload or a reconstruction error).
     pub transport_loss: bool,
@@ -361,6 +365,17 @@ pub struct Competitor<W> {
     pub witness: Option<W>,
 }
 
+/// Where a message lies in the capture and in its direction's stream.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Place {
+    /// Its first packet.
+    pub first: u64,
+    /// Its last packet.
+    pub last: u64,
+    /// The offset in the stream after its last byte.
+    pub end: i64,
+}
+
 /// What a protocol's identifiers mean to [`correlate`].
 pub trait Pairing {
     /// One message as the driver holds it.
@@ -384,9 +399,9 @@ pub trait Pairing {
     fn reuse_is_ambiguous(&self) -> bool {
         false
     }
-    /// The first and last packet of a message, for a protocol whose exchanges
-    /// under one key can be told apart by their order in the capture.
-    fn packets(&self, _message: &Self::Message<'_>) -> Option<(u64, u64)> {
+    /// Where a message lies, for a protocol whose exchanges under one key can be
+    /// told apart by their order in the capture.
+    fn place(&self, _message: &Self::Message<'_>) -> Option<Place> {
         None
     }
     /// Whether transport loss on the flow keeps this protocol's messages out of
@@ -442,10 +457,25 @@ struct Member<'a, S, R> {
     summary: S,
     boundary_verified: bool,
     transport_loss: bool,
-    /// Where the message lies in the capture: the end of a request and the
-    /// start of a response. `None` when order says nothing about the message.
-    position: Option<u64>,
+    order_uncertain: bool,
+    /// Where the message lies, `None` when the protocol does not say.
+    place: Option<Place>,
+    /// [`Context::acknowledged`]
+    acknowledged: Option<i64>,
     reference: &'a R,
+}
+impl<S, R> Member<'_, S, R> {
+    /// Whether this response cannot answer `request`, because it was sent before the
+    /// request arrived: it does not acknowledge the request. `None` when that is not
+    /// known.
+    fn precedes(&self, request: &Self) -> Option<bool> {
+        Some(self.acknowledged? < request.place?.end)
+    }
+    /// Whether this response was captured before `request`.
+    fn captured_before(&self, request: &Self) -> bool {
+        let places = self.place.zip(request.place);
+        places.is_some_and(|(response, request)| response.first < request.last)
+    }
 }
 
 /// Correlates `inputs` under `pairing`. Single-message transactions come first,
@@ -506,13 +536,9 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     summary: admitted.summary,
                     boundary_verified: admitted.boundary_verified,
                     transport_loss: context.transport_loss,
-                    position: pairing
-                        .packets(&input.message)
-                        .filter(|_| !context.order_uncertain)
-                        .map(|(first, last)| match side {
-                            Side::Request => last,
-                            Side::Response => first,
-                        }),
+                    order_uncertain: context.order_uncertain,
+                    place: pairing.place(&input.message),
+                    acknowledged: context.acknowledged,
                     reference: &input.reference,
                 }),
             // A message whose role is unknown never pairs.
@@ -631,9 +657,11 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
 /// The requests and responses of one exchange.
 type Exchange<'g, 'a, S, R> = [Vec<&'g Member<'a, S, R>>; 2];
 
-/// Separates a response from the only request with its key when it was captured
-/// before that request and the start of the connection was not seen. It answers an
-/// earlier request then, which the capture does not hold.
+/// Separates a response from the only request with its key when it was sent before
+/// that request arrived. The response answers an earlier request then, which the
+/// capture does not hold. Where the response does not tell, its place in a capture
+/// that may lack a message does: one that did not see the start of the connection, or
+/// lost bytes of it.
 fn answered_earlier<'g, 'a, S, R>(
     requests: &[&'g Member<'a, S, R>],
     responses: &[&'g Member<'a, S, R>],
@@ -641,16 +669,23 @@ fn answered_earlier<'g, 'a, S, R>(
     let ([request], [response]) = (requests, responses) else {
         return None;
     };
-    let earlier = !response.boundary_verified && response.position? < request.position?;
+    let whole = |m: &Member<'_, S, R>| m.boundary_verified && !m.transport_loss;
+    let earlier = response.precedes(request).unwrap_or_else(|| {
+        !(whole(request) && whole(response)) && response.captured_before(request)
+    });
     earlier.then(|| vec![[vec![], vec![*response]], [vec![*request], vec![]]])
 }
 
 /// Splits a group with a reused key where its messages leave only one reading.
 /// An exchange starts with a request while no earlier one is open, and ends when
-/// every request in it has its response. So a request and the response captured
-/// next form an exchange of their own only if everything before them was
-/// answered. Requests that overlap stay together, as does everything after a
-/// request which never gets a response.
+/// every request in it has its response. So a request and the next response form an
+/// exchange of their own only if everything before them was answered. Requests that
+/// overlap stay together, as does everything after a request which never gets a
+/// response.
+///
+/// Requests follow each other as in their stream. A response comes after every request
+/// that it acknowledges and before all others, or without that number after every
+/// request captured before it.
 ///
 /// `None` when the messages contradict that reading: lost bytes, an unknown
 /// order, a response too many, or one that does not fit its request. All pairs of
@@ -659,12 +694,36 @@ fn exchanges<'g, 'a, P: Pairing, R>(
     pairing: &P,
     group: &'g [Member<'a, P::Summary, R>],
 ) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
-    if group.iter().any(|m| m.transport_loss) {
+    if group.iter().any(|m| m.transport_loss || m.order_uncertain) {
         return None;
     }
+    // Per last packet of a request, the end of the latest request captured by then.
+    let mut captured = BTreeMap::new();
+    for request in group.iter().filter(|m| m.side == Side::Request) {
+        let place = request.place?;
+        let end = captured.entry(place.last).or_insert(place.end);
+        *end = place.end.max(*end);
+    }
+    let mut latest = i64::MIN;
+    for end in captured.values_mut() {
+        latest = latest.max(*end);
+        *end = latest;
+    }
+    let captured = |before: u64| {
+        let earlier = captured.range(..before).next_back();
+        earlier.map_or(i64::MIN, |(_, end)| *end)
+    };
     let mut ordered = group
         .iter()
-        .map(|m| Some((m.position?, m)))
+        .map(|m| {
+            let place = m.place?;
+            let position = match (m.side, m.acknowledged) {
+                (Side::Request, _) => place.end,
+                (Side::Response, Some(to)) => to,
+                (Side::Response, None) => captured(place.first),
+            };
+            Some(((position, m.side, place.end), m))
+        })
         .collect::<Option<Vec<_>>>()?;
     ordered.sort_by_key(|(position, _)| *position);
     let mut directions = [None; 2];
@@ -835,6 +894,7 @@ mod tests {
             direction,
             ambiguous: false,
             order_uncertain: false,
+            acknowledged: None,
             transport_loss: false,
             boundary_verified: true,
         }

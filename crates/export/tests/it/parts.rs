@@ -305,6 +305,7 @@ fn the_plan_and_the_export_choose_the_same_edges() {
         }
         assert_eq!(next, 452);
         let mut previous = 0;
+        let mut next = None;
         for row in doc.array_at("parts") {
             let (first, last) = (row.dec_at("first"), row.dec_at("last"));
             let mut options = run.whole(0);
@@ -324,7 +325,11 @@ fn the_plan_and_the_export_choose_the_same_edges() {
                 .all(|n| !(152..184).contains(n)));
             let through = |at: u64| at.saturating_sub(ends[0] - 1);
             assert_eq!(part.dec_at("part.previous_last_frame"), through(previous));
+            assert!(next.is_none_or(|next| next == ends[0]));
             previous = ends[1];
+            let follows = part.dec_at("part.next_first_frame");
+            assert_eq!(follows == 0, last == 451);
+            next = Some(ends[0] - 1 + follows);
         }
     }
 }
@@ -364,6 +369,8 @@ fn a_part_whose_numbers_disagree_is_refused() {
         ("last_frame", 1000),
         ("previous_last_frame", 0),
         ("previous_last_frame", 1000),
+        ("next_first_frame", 0),
+        ("next_first_frame", 1000),
     ] {
         let (_, old) = text(name);
         let at = manifest.rfind("\"part\":").unwrap();

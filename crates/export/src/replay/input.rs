@@ -2,6 +2,7 @@
 //! capture. Never interpret a path supplied by a manifest.
 use super::*;
 use crate::manifest::{self, kind};
+use pcap_evidence::protocol::ProtocolId;
 use pcap_evidence_core::{hex, publish};
 use pcap_evidence_index::{receipt::Receipt, ObjectIdentity};
 
@@ -27,6 +28,8 @@ pub struct Part {
     pub owned: std::ops::RangeInclusive<u64>,
     /// The last frame that the previous part shows, or 0 without one.
     pub previous: u64,
+    /// The first frame that the next part shows, or 0 without one.
+    pub next: u64,
 }
 
 pub struct Input {
@@ -102,6 +105,7 @@ fn packet(row: &Receipt<'_>) -> Result<Frame> {
             pairing_epoch: 0,
             resumes: false,
             continues: false,
+            protocol: None,
         },
     })
 }
@@ -144,6 +148,7 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
     let (first, last) = (number("first")?, number("last")?);
     let owned = number("first_frame")?..=number("last_frame")?;
     let previous = number("previous_last_frame")?;
+    let next = number("next_first_frame")?;
     let shown = frames.len() as u64;
     // The export frames count on without a gap from the packets of the session.
     let before = first.checked_sub(*owned.start());
@@ -157,11 +162,25 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
         } else {
             (*owned.start()..=shown).contains(&previous)
         };
+    let fits = fits
+        && if after == Some(0) && shown == *owned.end() {
+            next == 0
+        } else {
+            (1..=*owned.end()).contains(&next)
+        };
     let (Some(before), Some(after), true) = (before, after, fits) else {
         return Err(bad("manifest_part"));
     };
     if r.string("coverage")? != "partial" {
         return Err(bad("manifest_part"));
+    }
+    // One that the snapshot engine does not decode cannot be chosen for it.
+    let protocol = match r.array_len("part.protocols")? {
+        1 => ProtocolId::from_name(&r.string("part.protocols.0")?),
+        _ => None,
+    };
+    for frame in &mut *frames {
+        frame.replay.protocol = protocol;
     }
     if let Some(first) = frames.first_mut() {
         first.replay.resumes = before > 0;
@@ -169,7 +188,11 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
     if let Some(last) = frames.last_mut() {
         last.replay.continues = after > 0;
     }
-    Ok(Part { owned, previous })
+    Ok(Part {
+        owned,
+        previous,
+        next,
+    })
 }
 
 pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Input> {

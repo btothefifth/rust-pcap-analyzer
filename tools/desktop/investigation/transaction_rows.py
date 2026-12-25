@@ -41,8 +41,6 @@ _WRITES = {
     22: ("address_zero_based", None),
     23: ("write_start_zero_based", "write_quantity"),
 }
-# A part shows at least this many packets on either side of its own.
-MARGIN = 32
 _UNANSWERED = {
     "response_not_observed": "unanswered",
     "captured_function_explicitly_suppresses_response": "no_response_expected",
@@ -224,23 +222,16 @@ def _span(fields, names, function):
     return dict(start=_first(fields, start), quantity=_first(fields, quantity) if quantity else 1)
 
 
-def _exchanges(bundle, messages, matched, base, end):
-    """One entry per request with its response. Other responses stand alone. `end` is the
-    last packet of the part, if this is one."""
+def _exchanges(bundle, messages, matched, base):
+    """One entry per request with its response. Other responses stand alone."""
     pair = bundle["pairing"]
     for msg in messages:
         asking = msg["role"] == "request"
         if matched and not asking:
-            asked = matched["request"]
-            # The next part reports a request captured soon after its response, and shows both.
-            if (
-                asked["reported"]
-                or end is not None
-                and end < asked["first"] <= msg["first"] + MARGIN
-            ):
+            if matched["request"]["reported"]:
                 continue
             # An earlier part reports the request, but could not see this response.
-            msg, asking = asked, True
+            msg, asking = matched["request"], True
         request = msg if asking else None
         response = matched.get("response") if asking else msg
         fields = msg["fields"]
@@ -352,17 +343,27 @@ def _items(bundle, messages, matched, candidate, packets, base):
             )
 
 
-def _region(bundle, region, refs, packets, began):
+def _region(bundle, region, refs, packets, extent):
     """Bytes that no message accounts for, and the times of the packets around them."""
     times = [
         packets[_origin(refs[ref])][1]["metadata"]["timestamp"]["unix_ns"]
         for ref in refs[region["reference"]]["inputs"]
         if "frame" in refs[ref]
     ]
-    offsets = {bundle["observations"][i]["offset"] for i in region["ranges"]}
-    if region["reason"] == "missing_capture_bytes" and "0" in offsets:
-        # No packet bounds this gap on the left. It can start with the connection.
-        times.append(began)
+    if region["reason"] == "missing_capture_bytes":
+        observed = bundle["observations"]
+        edges = [
+            [(r["direction"], at) for at in (int(r["offset"]), int(r["offset"]) + int(r["length"]))]
+            for r in observed
+        ]
+        missing = [edges[i] for i in region["ranges"]]
+        starts, ends = ({edge[side] for edge in edges} for side in (0, 1))
+        # Without a packet on one side the gap can last from the start of the connection
+        # or to its end.
+        if any(start not in ends for start, _ in missing):
+            times.append(extent[0])
+        if any(end not in starts for _, end in missing):
+            times.append(extent[1])
     start = end = None
     if times and None not in times:
         start, end = (str(edge(map(int, times))) for edge in (min, max))
@@ -377,7 +378,6 @@ def _build(result, entry, services_only):
             candidates[candidate["flow"]].append(candidate)
     packets = _positions(result["export"], analysis["packets"])
     part = result["export"].get("part")
-    end = part and int(part["last"])
     scopes = flow_scopes(result)
     base = dict(
         capture_point=entry["capture_point"],
@@ -394,8 +394,17 @@ def _build(result, entry, services_only):
         for app in analysis["applications"]
         if app["protocol"] == "ambiguous"
     }
+    if part and "modbus" in part["protocols"][:-1] + part["protocols"][1:]:
+        # The start could be one of several protocols. Nothing here may say which.
+        if not analysis["applications"]:
+            regions["part"] = "protocol_ambiguous"
+    for edge in result["replay"]["applied_boundaries"]:
+        # Packets that could belong to another connection as well were left out.
+        if edge["reason"] in ("ambiguous_excluded", "fragment_unassigned"):
+            regions[edge["reason"]] = edge["reason"]
     clocks = [p["metadata"]["timestamp"]["unix_ns"] for p in analysis["packets"]]
-    began = min((int(t) for t in clocks if t is not None), default=None)
+    known = [int(t) for t in clocks if t is not None]
+    extent = (min(known), max(known)) if known else (None, None)
     gaps = {}
     remaining = MAX_REPLAY
 
@@ -412,7 +421,7 @@ def _build(result, entry, services_only):
         references = {r["sha256"]: r for r in bundle["references"]}
         for item in bundle["undecoded"]:
             regions[item["reference"]] = item["reason"]
-            gaps[item["reference"]] = _region(bundle, item, references, packets, began)
+            gaps[item["reference"]] = _region(bundle, item, references, packets, extent)
         if not bundle["fields"]:
             continue
         flow = str(bundle["flow"])
@@ -427,7 +436,7 @@ def _build(result, entry, services_only):
             _require(len(messages) == len(matched) == 2)
         messages = [m for m in messages if m["reported"]]
         scoped = dict(base, scope=scopes[flow])
-        for exchange in _exchanges(bundle, messages, matched, scoped, end):
+        for exchange in _exchanges(bundle, messages, matched, scoped):
             server, unit = exchange["server"], exchange["unit_id"]
             units[digest(server), unit] = dict(server=server, unit_id=unit)
             charge(exchange, "exchanges")

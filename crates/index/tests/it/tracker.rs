@@ -79,7 +79,7 @@ fn tracker_with_limits(capture: &[u8], idle_ns: i128, limits: Limits) -> (Vec<Ve
         }
     }
     policy
-        .finish_observing(&mut owners, |_, _, _, _| Ok(()))
+        .finish_observing(&mut owners, |_, _| [false; 2], |_, _, _, _| Ok(()))
         .unwrap();
     owners.unassigned.sort_unstable();
     let mut flows: Vec<Vec<u64>> = owners.flows.into_values().collect();
@@ -136,21 +136,52 @@ fn tuple_reuse_after_fin_is_a_new_session_as_the_tracker_decides() {
 }
 
 /// A reused tuple whose new sequence numbers fall inside the old
-/// connection's span is ambiguous to the tracker after its handshake, and so
+/// connection's streams is ambiguous to the tracker after its handshake, and so
 /// to the index: those frames are unassigned with the tracker's reason.
 #[test]
-fn reuse_inside_the_stream_span_is_ambiguous_as_the_tracker_decides() {
+fn reuse_inside_the_old_streams_is_ambiguous_as_the_tracker_decides() {
     let mut frames = connection(C, S, 1_000, 3);
-    frames.extend(connection(C, S, 900_000, 2));
-    let indexed = same_as_tracker("reuse-near", frames);
+    frames.extend(connection(C, S, 1_001, 2));
+    let indexed = same_as_tracker("reuse-inside", frames);
+    // Only the last ACK is past the end of the old connection.
     assert_eq!(
         indexed.partition(),
-        [(1..=9).collect::<Vec<_>>(), vec![10, 11]]
+        [(1..=9).collect::<Vec<_>>(), vec![10, 11, 17]]
     );
     assert!(indexed
         .reasons()
         .iter()
         .all(|(_, reason)| reason == "ambiguous_tcp_generation"));
+}
+
+/// A client that uses a port again takes a number after its last one (RFC 9293, section
+/// 3.4.1). Nothing of the old connection can lie there, however near it is.
+#[test]
+fn reuse_after_the_end_of_the_old_streams_is_a_session_of_its_own() {
+    for isn in [1_005, 900_000] {
+        let mut frames = connection(C, S, 1_000, 3);
+        frames.extend(connection(C, S, isn, 2));
+        let indexed = same_as_tracker("reuse-after", frames);
+        assert_eq!(
+            indexed.partition(),
+            [(1..=9).collect::<Vec<_>>(), (10..=17).collect()],
+            "{isn}"
+        );
+    }
+}
+
+/// One tap of two lags, so the capture holds the answer before the SYN.
+#[test]
+fn a_syn_after_its_answer_belongs_to_the_same_session() {
+    let mut frames = connection(C, S, 1_000, 3);
+    frames.swap(0, 1);
+    let indexed = same_as_tracker("syn-late", frames.clone());
+    assert_eq!(indexed.partition(), [(1..=9).collect::<Vec<_>>()]);
+    assert!(!indexed.sessions[0].bool_at("tcp.midstream"));
+    // A SYN that the SYN-ACK did not answer opens a connection of its own.
+    frames[1] = tcp(C, S, 999, 0, SYN, b"");
+    let indexed = same_as_tracker("syn-other", frames);
+    assert_eq!(indexed.sessions.len(), 2);
 }
 
 #[test]

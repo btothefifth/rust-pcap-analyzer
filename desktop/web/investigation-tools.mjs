@@ -336,9 +336,14 @@ export function observationPanel(context) {
       ['csv', 'CSV · session fields only']]});
     const saved = taskInput('Saved export · SHA-256');
     const receipt = el('div');
+    // Rows alone do not show that a connection has none because nobody decoded it.
+    const pending = ({decoding}) => ({
+      ...decoding?.pending_modbus && {'Modbus connections not decoded': decoding.pending_modbus},
+      ...decoding?.incomplete && {'Connections with lost or unknown bytes': decoding.incomplete}});
     function renderExport(data) {
       if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
-      receipt.replaceChildren(facts({'Export digest': saved.read(), 'Rows verified': data.row_count}),
+      receipt.replaceChildren(facts({'Export digest': saved.read(), 'Rows verified': data.row_count,
+        ...pending(data)}),
         taskDetails('Selection and row digest', {query: data.query, sha256: data.rows_sha256}),
         transactionPages(data.rows, (row, i) => taskDetails('Row ' + (i + 1) + ' · ' + (row.kind ?? 'session'), row)));
     }
@@ -350,7 +355,8 @@ export function observationPanel(context) {
       }
       const result = await send('evidence-export', args);
       saved.field.value = result.sha256;
-      receipt.replaceChildren(facts({'Workspace file': result.file, 'Rows written': result.row_count, 'SHA-256': result.sha256}));
+      receipt.replaceChildren(facts({'Workspace file': result.file, 'Rows written': result.row_count,
+        ...pending(result), 'SHA-256': result.sha256}));
     }
     function candidate(row) {
       const detail = el('div');

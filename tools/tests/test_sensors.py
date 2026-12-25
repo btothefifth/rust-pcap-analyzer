@@ -19,7 +19,7 @@ from tools.desktop.investigation import sensor_groups as groups
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import CLIENT, SERVER, START, Plant, Site
+from tools.tests.captures import CLIENT, RST, SERVER, START, Plant, Site
 from tools.tests.native import binary
 
 MS = 1_000_000
@@ -454,7 +454,9 @@ class Sensors(unittest.TestCase):
                 plant.send("poll", side, flags=flags, lost=lost)
             return plant.read("poll", 100, 9).at(2).connect("end").read("end", 100, 1)
 
-        self.site(A=reused(polls(7).close("poll"), False), B=reused(polls(7), True))
+        first = polls(7)
+        first.send("poll", 0, flags=RST)
+        self.site(A=reused(first, False), B=reused(polls(7), True))
         result = self.compare("modbus_message")
         self.assertEqual(result["statuses"], {"candidate": 4, "partial_visibility": 2})
         self.assertGreater(result["inputs"]["A"]["excluded"]["ambiguous_tcp_generation"], 0)

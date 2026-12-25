@@ -261,6 +261,41 @@ fn streaming_window_cut_remains_explicit_no_cross_cut_semantic_values() {
 }
 
 #[test]
+fn bytes_in_another_window_are_not_reported_as_a_gap() {
+    use tiny_capture::{capture, tcp};
+    // Two answers, and then only the client, which acknowledges one after the other.
+    let answers = [500, 511].map(|at| tcp(true, at, 100, 0x18, &[7; 11]));
+    let client = |numbers: [u32; 2]| numbers.map(|n| tcp(false, 100, n, 0x10, &[]));
+    let gaps = |frames: &[Vec<u8>], payload| {
+        let c = StreamConfig {
+            window_payload: payload,
+            ..StreamConfig::default()
+        };
+        let out = run(&capture(frames), c);
+        let windows = out.events.iter().filter(|e| {
+            let reason = e.data_json().encode();
+            e.kind() == EventKind::Boundary && reason.contains("reconstruction_window_budget")
+        });
+        let gaps = out
+            .events
+            .iter()
+            .filter(|e| e.kind() == EventKind::StreamGap);
+        (windows.count(), gaps.count())
+    };
+    let request = tcp(false, 100, 522, 0x18, &[1; 12]);
+    let seen = [&answers[..], &client([511, 522]), &[request.clone()]].concat();
+    assert_eq!(gaps(&seen, 1 << 20), (0, 0));
+    assert_eq!(gaps(&seen, 22), (1, 0));
+    // Here the first window did not have the answers either.
+    let unseen = [&client([511, 522])[..], &[request]].concat();
+    assert_eq!(gaps(&unseen, 1 << 20), (0, 1));
+    // The client's acknowledgment was captured before the bytes that it acknowledges.
+    let early = [&answers[..1], &client([511, 522]), &answers[1..]].concat();
+    assert_eq!(gaps(&early, 1 << 20), (0, 0));
+    assert_eq!(gaps(&early, 11), (1, 0));
+}
+
+#[test]
 fn modbus_gap_preserves_only_the_initial_run_alignment_and_qualifies_every_pair() {
     let bytes = capture("modbus_setpoint_timeline.pcap");
     let out = run(&bytes, StreamConfig::default());
@@ -2624,11 +2659,12 @@ mod provisional_transport {
                 let mut c = config();
                 c.window_payload = window;
                 let events = run(&capture(&frames), c).events;
+                // Data on the SYN-ACK acknowledges only the SYN, so it answers no request.
                 assert_eq!(
                     events
                         .iter()
                         .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
-                    window >= 23,
+                    window >= 23 && !on_syn,
                     "window {window}, data on SYN {on_syn}"
                 );
                 assert_eq!(
@@ -2650,7 +2686,8 @@ mod provisional_transport {
             tcp(false, 100, 0, 2, &[]),
             tcp(true, 470, 101, 0x18, RESPONSE),
             tcp(false, 101, 501, 0x18, REQUEST),
-            tcp(true, 500, 101, 0x12, RESPONSE),
+            tcp(true, 500, 101, 0x12, &[]),
+            tcp(true, 501, 113, 0x18, RESPONSE),
         ];
         let mut c = config();
         c.window_payload = 35;
