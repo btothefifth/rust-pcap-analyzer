@@ -587,8 +587,8 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 ## Not done
 
-- One replay holds about 2,500 single-register polls. A longer connection is divided into
-  parts. Evidence exports do not know them and leave its transactions out.
+- An evidence export holds about 4,000 register values with their links. More need several
+  exports of shorter periods.
 - A response that comes after everything its part shows stays unmatched, and its request
   counts as unanswered. The next part can show the same request with its response.
 - Live recordings, shared workspaces and one exported part or session still take

@@ -101,6 +101,15 @@ def missing_members(inputs, selector):
     ]
 
 
+def untimed(row):
+    """Whether some packets of a session have no time, so that a period cannot exclude it."""
+    return (
+        bool(int(row["packets_without_timestamp"]))
+        or row["first_timestamp_ns"] is None
+        or row["last_timestamp_ns"] is None
+    )
+
+
 def candidates(inputs, selector, check=lambda: None):
     _need(
         isinstance(selector, dict)
@@ -119,7 +128,7 @@ def candidates(inputs, selector, check=lambda: None):
         _need(type(port) is int and 0 <= port <= 65535, "port")
     address = str(ip_address(selector["address"])) if "address" in selector else None
     timed = views.Filters(dict(selector, transport="tcp"))
-    untimed = views.Filters(
+    always = views.Filters(
         {**{k: v for k, v in selector.items() if k != "time_ns"}, "transport": "tcp"}
     )
     result = []
@@ -138,12 +147,8 @@ def candidates(inputs, selector, check=lambda: None):
                 row["responder"]["address"],
             ):
                 continue
-            unknown = (
-                bool(int(row["packets_without_timestamp"]))
-                or row["first_timestamp_ns"] is None
-                or row["last_timestamp_ns"] is None
-            )
-            if (untimed if unknown else timed).matches(row):
+            unknown = untimed(row)
+            if (always if unknown else timed).matches(row):
                 result.append(Candidate(session, key, unknown, row))
                 if len(result) > views.MAX_ROWS:
                     raise Problem("view_limit", "candidates", "reduce_input")

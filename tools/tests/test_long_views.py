@@ -13,7 +13,7 @@ from tools.desktop.investigation import (
     semantic_search,
     timeline_service,
 )
-from tools.desktop.investigation.common import Problem, canonical, read
+from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import SECOND, START, Plant, Site, register, register_map
@@ -213,6 +213,130 @@ class Views(unittest.TestCase):
             site.call("timeline", dict(self.request))
         self.assertEqual(caught.exception.code, "timeline_limit")
         self.assertEqual(caught.exception.details["field"], "replays")
+
+
+class Exports(unittest.TestCase):
+    """An evidence export has what searches decoded of a long connection, with links to it."""
+
+    site = Views.site
+
+    def export(self, site, **query):
+        receipt = site.call("evidence-export", dict(self.request, **query))
+        found = site.call("read-evidence-export", dict(sha256=receipt["sha256"], format="json"))
+        self.assertEqual(schema("evidence-export").errors(found), [])
+        for row in found["rows"]:
+            for name in ("link", "value_link"):
+                if token := row.get(name):
+                    self.assertEqual(schema("evidence-link").errors(token), [])
+        return found
+
+    def same(self, site, found, **query):
+        """The export has the rows and the coverage of a search that decodes nothing."""
+
+        def kind(name):
+            return [row["record"] for row in found["rows"] if row["kind"] == name]
+
+        rows, cursor = [], {}
+        while cursor is not None:
+            page = site.search("available", page_size=200, **query, **cursor)
+            rows += page["rows"]
+            cursor = page["next_cursor"] and dict(cursor=page["next_cursor"])
+        for got, expected in ((kind("transaction"), rows), (kind("coverage"), page["sessions"])):
+            self.assertCountEqual(map(canonical, got), map(canonical, expected))
+        return len(rows)
+
+    def test_it_has_what_a_search_finds(self):
+        site = self.site()
+        self.assertEqual(self.same(site, self.export(site)), 0)
+        site.search()
+        found = self.export(site, kinds=["transaction", "coverage"])
+        self.assertGreater(self.same(site, found), 50)
+        # Three polls of the long connection lost packets.
+        self.assertEqual(
+            found["decoding"],
+            dict(complete=1, incomplete=1, partial=0, pending=0, pending_modbus=0),
+        )
+        parts = {canonical(row["link"].get("part")) for row in found["rows"] if "value_link" in row}
+        self.assertGreater(len(parts), 3)
+
+    def test_a_connection_of_which_some_parts_are_decoded(self):
+        site = self.site()
+        window = [str(START + 30 * SECOND), str(START + 36 * SECOND)]
+        site.search(selector=dict(time_ns=window))
+        found = self.export(site)
+        self.assertGreater(self.same(site, found), 3)
+        self.assertEqual(
+            found["decoding"],
+            dict(complete=1, incomplete=0, partial=1, pending=0, pending_modbus=0),
+        )
+        # Nothing is missing from that time.
+        short = self.export(site, time_ns=window)
+        self.assertEqual(
+            short["decoding"],
+            dict(complete=1, incomplete=1, partial=0, pending=0, pending_modbus=0),
+        )
+        coverage = [row["record"] for row in short["rows"] if row["kind"] == "coverage"]
+        self.assertLess(len(coverage), 5)
+
+        def times(found):
+            rows = [row["record"] for row in found["rows"] if row["kind"] == "transaction"]
+            return sorted(int(row["request_time_ns"] or row["response_time_ns"]) for row in rows)
+
+        site.search()
+        start, end = map(int, window)
+        expected = [time for time in times(self.export(site)) if start <= time < end]
+        self.assertEqual(times(short), expected)
+        self.assertEqual(sum(row["matched"] for row in coverage), len(expected))
+        self.assertGreater(len(expected), 3)
+        early = [str(START - SECOND), str(START)]
+        self.assertEqual(self.export(site, time_ns=early, kinds=["session"])["rows"], [])
+
+    def test_a_long_transfer_says_why_it_has_no_transactions(self):
+        site = self.site(plant(bulk=True))
+        site.search()
+        found = self.export(site)
+        self.same(site, found)
+        coverage = [row["record"] for row in found["rows"] if row["kind"] == "coverage"]
+        self.assertEqual({row["reason"] for row in coverage}, {None, "no_modbus_sign"})
+        self.assertEqual(found["decoding"]["pending"], 1)
+        self.assertEqual(found["decoding"]["pending_modbus"], 0)
+
+    def test_links_open_whatever_happened_to_the_results(self):
+        site = self.site()
+        site.search()
+        before = self.export(site)
+        jobs = site.workspace.replays.jobs
+        for folder in list(jobs.results.iterdir()):
+            jobs.forget(folder.name)
+        # As after decoding in advance: the rows are there, and nothing says who made them.
+        self.assertEqual(self.export(site), before)
+        rows = [row for row in before["rows"] if row["kind"] == "transaction"]
+        long = [row for row in rows if "part" in row["link"]]
+        for row in (long[0], long[-1], rows[-1]):
+            for name in ("link", "value_link"):
+                opened = site.call("resolve-evidence-link", dict(self.request, link=row[name]))
+                self.assertEqual(opened["analysis_key"], row["record"]["analysis_key"])
+            self.assertEqual(opened["value"]["sha256"], row["record"]["value_reference"])
+        # The other parts are not opened by it.
+        link = long[0]["link"]
+        for part in (long[-1]["link"]["part"], None, dict(first="1", last="99999"), "1-40"):
+            token = {k: v for k, v in link.items() if k not in ("id", "part")}
+            if part is not None:
+                token["part"] = part
+            token["id"] = digest(token)
+            with self.subTest(part=part), self.assertRaises(Problem):
+                site.call("resolve-evidence-link", dict(self.request, link=token))
+
+    def test_results_say_the_same_as_the_index_of_the_search(self):
+        site = self.site()
+        site.search()
+        kinds = ["transaction", "coverage"]
+        before = self.export(site, kinds=kinds)
+        catalog = site.workspace.repo.path / "search.v1"
+        catalog.write_bytes(catalog.read_bytes()[: 1 << 14])
+        self.assertEqual(self.export(site, kinds=kinds), before)
+        catalog.unlink()
+        self.assertEqual(self.export(site, kinds=kinds), before)
 
 
 if __name__ == "__main__":

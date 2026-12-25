@@ -49,7 +49,7 @@ class LostBytes(unittest.TestCase):
                 written = site.call("evidence-export", request)
                 self.assertEqual(
                     written["decoding"],
-                    dict(complete=1, incomplete=1, pending=0, pending_modbus=0),
+                    dict(complete=1, incomplete=1, partial=0, pending=0, pending_modbus=0),
                 )
 
     def test_a_reset_tells_what_its_sender_had(self):

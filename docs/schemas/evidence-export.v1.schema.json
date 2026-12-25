@@ -32,6 +32,7 @@
       "required": [
         "input",
         "sessions",
+        "time_ns",
         "kinds",
         "fields"
       ],
@@ -52,6 +53,19 @@
             "array",
             "null"
           ]
+        },
+        "time_ns": {
+          "description": "The start and the end of a period, which does not include the end.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,39}$"
+          },
+          "minItems": 2,
+          "maxItems": 2
         },
         "kinds": {
           "type": "array",
@@ -96,6 +110,7 @@
       "required": [
         "complete",
         "incomplete",
+        "partial",
         "pending",
         "pending_modbus"
       ],
@@ -105,6 +120,11 @@
           "minimum": 0
         },
         "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "description": "Long connections of which only some parts are decoded.",
           "type": "integer",
           "minimum": 0
         },

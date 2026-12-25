@@ -96,7 +96,7 @@ class Passes:
 
 
 @contextmanager
-def _kept(workspace, snapshot):
+def searched(workspace, snapshot):
     """What searches kept of the results, for a caller that is not a search. The results are
     read instead if the file is damaged or was made by other code."""
     from . import semantic_search, transaction_store
@@ -122,7 +122,7 @@ def unavailable(workspace, snapshot, data, error, on_replay):
 
     manifests, sessions = [], semantic_search.sessions(data)
     complete = partly = 0
-    with _kept(workspace, snapshot) as kept:
+    with searched(workspace, snapshot) as kept:
         readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, read=True)
         for session, row in sessions.items():
             found, covered = readings.of(session, row)
@@ -217,7 +217,7 @@ def build(
         ):
             raise Problem("source_mismatch", "stored_source", "restore_dependency")
         member["live"] = basis["live"] = data["live"]
-    with _kept(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
+    with searched(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
         replay = quality_replay.build(
             workspace,
             snapshot,

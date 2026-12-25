@@ -3,20 +3,23 @@
 import csv
 import hashlib
 import io
+from collections import defaultdict
+from contextlib import nullcontext
 
 from . import (
     archive,
     case_writer,
     casefile,
-    job_key,
     parts,
     predicate,
     quality,
+    quality_replay,
     semantic_search,
     snapshots,
     transaction_rows,
+    views,
 )
-from .common import MAX_DOC, Problem, canonical, checked, digest, need, parse
+from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need, parse
 from .interop import LINK, link, projected, publish
 
 SCHEMA = "pcap-evidence.evidence-export.v1"
@@ -84,7 +87,17 @@ def _case_references(workspace, pin, refs):
 def _query(request, inputs, fmt):
     need(
         request.keys()
-        <= {"snapshot", "input", "sessions", "cases", "format", "limits", "kinds", "fields"},
+        <= {
+            "snapshot",
+            "input",
+            "sessions",
+            "time_ns",
+            "cases",
+            "format",
+            "limits",
+            "kinds",
+            "fields",
+        },
         "request",
     )
     kinds = request.get("kinds", list(KINDS))
@@ -118,7 +131,54 @@ def _query(request, inputs, fmt):
             raise Problem("nested_csv_field", "fields", "select_flat_fields")
     else:
         need("fields" not in request, "fields")
-    return dict(input=key, sessions=sessions, kinds=kinds, fields=fields)
+    period = {k: request[k] for k in ("time_ns",) if k in request}
+    views.Filters(period)
+    return dict(
+        input=key, sessions=sessions, time_ns=period.get("time_ns"), kinds=kinds, fields=fields
+    )
+
+
+def _decoded(workspace, snapshot, data, readings, job):
+    """The digest of a replay result and the transactions in it, or None twice without one."""
+    session, part = job["inputs"]["session"], job["inputs"].get("part")
+    try:
+        if found := readings.one(session, part):
+            return found.manifest_sha256, readings.projection(found)
+    except Problem as error:
+        if error.code != "invalid_projection":
+            raise
+    # No search kept its rows. If a job made the result, it can be made again.
+    try:
+        _, manifest, projection, _ = projected(workspace, snapshot, data, session, part=part)
+    except Problem as error:
+        if error.code != "pinned_executable_mismatch":
+            raise
+        # It made room for others, and only the older programs can repeat it.
+        return None, None
+    return manifest, projection
+
+
+def _replays(workspace, snapshot, key, data, query):
+    """The replays that a search of these TCP connections would use, by connection."""
+    selector = {k: query[k] for k in ("sessions", "time_ns") if query[k] is not None}
+    selected = semantic_search.candidates({key: data}, selector)
+    budget = semantic_search.Budget(semantic_search.MAXIMUM)
+    found = defaultdict(list)
+    for unit in semantic_search.units(workspace, snapshot, {key: data}, selected, selector, budget):
+        found[unit.job["inputs"]["session"]].append(unit)
+    return found
+
+
+def _during(row, window):
+    """Whether a transaction has a message in the period, or one whose time is not known."""
+    if window is None:
+        return True
+    messages = [
+        row[side + "_time_ns"]
+        for side in ("request", "response")
+        if row[side + "_reference"] is not None
+    ]
+    return None in messages or any(window[0] <= int(time) < window[1] for time in messages)
 
 
 def _rows(workspace, snapshot, inputs, query, limits):
@@ -126,12 +186,13 @@ def _rows(workspace, snapshot, inputs, query, limits):
     pin = digest(snapshot)
     kinds = set(query["kinds"])
     wanted = None if query["sessions"] is None else set(query["sessions"])
+    period = views.Filters({k: query[k] for k in ("time_ns",) if query[k] is not None})
     structured = not query["fields"]
     seen = set()
     # Without its result a connection has no transactions here, whatever it holds.
     decoding = None
     if "transaction" in kinds:
-        decoding = dict(complete=0, incomplete=0, pending=0, pending_modbus=0)
+        decoding = dict(complete=0, incomplete=0, partial=0, pending=0, pending_modbus=0)
 
     def add(kind, key, record, **links):
         if kind not in kinds:
@@ -147,82 +208,108 @@ def _rows(workspace, snapshot, inputs, query, limits):
         limits.charge(row)
         rows.append(row)
 
-    for key, data in sorted(inputs.items()):
-        if query["input"] not in (None, key):
-            continue
-        if "quality" in kinds:
-            report = quality.build(workspace, snapshot, data)
-            add(
-                "quality",
-                key,
-                dict(
-                    report,
-                    snapshot=pin,
-                    input=key,
-                    view_sha256=digest(report),
-                    next_cursor=None,
-                    total_rows=len(report["rows"]),
-                ),
+    def transactions(key, data, s, manifest, part, records):
+        for row in records:
+            if not structured:
+                add("transaction", key, row)
+                continue
+            targets = ("transaction", "id"), ("reference", "value_reference")
+            tx, ref = (
+                link(
+                    workspace,
+                    pin,
+                    key,
+                    data,
+                    s,
+                    target=target,
+                    identifier=row[name],
+                    manifest=manifest,
+                    part=part,
+                )
+                for target, name in targets
             )
-        if kinds == {"quality"} and wanted is None:
-            continue
-        for session, s in sorted(semantic_search.sessions(data).items()):
-            if wanted is not None and session not in wanted:
-                continue
-            seen.add(session)
-            token = None
-            if structured and (
-                "session" in kinds or ("coverage" in kinds and s["transport"] == "tcp")
-            ):
-                token = link(workspace, pin, key, data, s)
-            add("session", key, s, link=token)
-            if s["transport"] != "tcp" or not kinds.intersection({"transaction", "coverage"}):
-                continue
-            try:
-                job, manifest, projection, _ = projected(workspace, snapshot, data, session)
-            except Problem as error:
-                if error.code != "pinned_executable_mismatch":
-                    raise
-                # Its result made room for others, and only the older programs can repeat it.
-                job, projection = job_key.envelope(snapshot, data, session), None
-            transactions = projection["rows"] if projection else []
+            add("transaction", key, row, link=tx, value_link=ref)
+
+    def connection(key, data, s, token, readings, units):
+        """The transactions and the coverage of one TCP connection, by replay."""
+        decoded = undecoded = 0
+        for unit in units:
+            check_cancel(limits.flag)
+            job, manifest, projection, reason = unit.job, None, None, unit.reason
+            if reason is None:
+                manifest, projection = _decoded(workspace, snapshot, data, readings, job)
+            if projection is None and reason is None:
+                reason = semantic_search.given_up(readings, job["key"])
+            found = projection["rows"] if projection else []
+            found = [row for row in found if _during(row, period.window)]
             coverage = predicate.coverage(
                 job,
-                "projected" if projection else "pending",
+                "projected" if projection else "unavailable" if reason else "pending",
                 entry=data["entry"],
+                reason=reason,
                 undecoded=projection["undecoded"] if projection else (),
-                time_unknown=bool(int(s["packets_without_timestamp"])),
-                matched=len(transactions),
-                unverified_pairs=sum(map(predicate.unverified_pair, transactions)),
+                time_unknown=unit.time_unknown,
+                matched=len(found),
+                unverified_pairs=sum(map(predicate.unverified_pair, found)),
             )
             add("coverage", key, coverage, link=token)
-            if decoding:
-                if projection is None:
-                    decoding["pending"] += 1
-                    decoding["pending_modbus"] += parts.modbus(s)
-                else:
-                    decoding["incomplete" if projection["undecoded"] else "complete"] += 1
-                for row in transactions:
-                    if not structured:
-                        add("transaction", key, row)
-                        continue
-                    tx, ref = (
-                        link(
-                            workspace,
-                            pin,
-                            key,
-                            data,
-                            s,
-                            target=target,
-                            identifier=row[name],
-                            manifest=manifest,
-                        )
-                        for target, name in (
-                            ("transaction", "id"),
-                            ("reference", "value_reference"),
-                        )
-                    )
-                    add("transaction", key, row, link=tx, value_link=ref)
+            if projection:
+                decoded += 1
+                undecoded += bool(projection["undecoded"])
+            if "transaction" in kinds:
+                transactions(key, data, s, manifest, job["inputs"].get("part"), found)
+        if decoding is None or not units:
+            return
+        if decoded == len(units):
+            decoding["incomplete" if undecoded else "complete"] += 1
+        elif decoded:
+            decoding["partial"] += 1
+        else:
+            decoding["pending"] += 1
+            decoding["pending_modbus"] += parts.modbus(s)
+
+    replayed = bool(kinds & {"transaction", "coverage"})
+    with quality.searched(workspace, snapshot) if replayed else nullcontext() as kept:
+        for key, data in sorted(inputs.items()):
+            if query["input"] not in (None, key):
+                continue
+            if "quality" in kinds:
+                report = quality.build(workspace, snapshot, data)
+                add(
+                    "quality",
+                    key,
+                    dict(
+                        report,
+                        snapshot=pin,
+                        input=key,
+                        view_sha256=digest(report),
+                        next_cursor=None,
+                        total_rows=len(report["rows"]),
+                    ),
+                )
+            if kinds == {"quality"} and wanted is None:
+                continue
+            if replayed:
+                if snapshot["projections"]["derived"].get("transaction") != (
+                    transaction_rows.identity()
+                ):
+                    raise Problem("projection_mismatch", "transaction", "refresh")
+                units = _replays(workspace, snapshot, key, data, query)
+                readings = quality_replay.Readings(workspace, snapshot, data, kept=kept)
+            for session, s in sorted(semantic_search.sessions(data).items()):
+                if wanted is not None and session not in wanted:
+                    continue
+                seen.add(session)
+                if not (semantic_search.untimed(s) or period.matches(s)):
+                    continue
+                token = None
+                if structured and (
+                    "session" in kinds or ("coverage" in kinds and s["transport"] == "tcp")
+                ):
+                    token = link(workspace, pin, key, data, s)
+                add("session", key, s, link=token)
+                if s["transport"] == "tcp" and replayed:
+                    connection(key, data, s, token, readings, units[session])
     need(wanted is None or seen == wanted, "sessions")
     return rows, decoding
 

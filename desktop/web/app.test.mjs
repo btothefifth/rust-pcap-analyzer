@@ -1249,15 +1249,32 @@ import './timeline.test.mjs';
 test('an export says how many connections have no rows or lack some', async () => {
   const data = workspaceSample('modbus');
   const written = {snapshot: data.snapshot, file: 'x.ndjson', row_count: 0, sha256: 'a'.repeat(64)};
-  for (const [pending_modbus, incomplete] of [[3, 0], [0, 2], [0, 0]]) {
+  for (const [pending_modbus, incomplete, partial] of [[3, 0, 0], [0, 2, 0], [0, 0, 1], [0, 0, 0]]) {
     const ui = await workspaceUI(data, op => {
-      if (op === 'evidence-export') return {...written, decoding: {pending_modbus, incomplete}};
+      if (op === 'evidence-export') return {...written, decoding: {pending_modbus, incomplete, partial}};
     });
     await ui.action('Export snapshot evidence');
     const text = ui.roots.get('main').textContent;
     assert.equal(/Modbus connections not decoded/.test(text), pending_modbus > 0);
     assert.equal(/Connections with lost or unknown bytes/.test(text), incomplete > 0);
+    assert.equal(/Connections decoded in part/.test(text), partial > 0);
+    assert.equal(ui.calls.at(-1)[1].time_ns, undefined);
   }
+});
+
+test('an export takes a period in UTC', async () => {
+  const data = workspaceSample('modbus');
+  const written = {snapshot: data.snapshot, file: 'x.ndjson', row_count: 0, sha256: 'a'.repeat(64), decoding: null};
+  const ui = await workspaceUI(data, op => op === 'evidence-export' ? written : undefined);
+  ui.fill('evidence-from', '2023-11-14 22:13:20');
+  ui.fill('evidence-until', '2023-11-14 22:13:21');
+  await ui.action('Export snapshot evidence');
+  assert.deepEqual(ui.calls.at(-1)[1].time_ns, ['1700000000000000000', '1700000001000000000']);
+  ui.fill('evidence-until', '2023-11-14 22:13:19');
+  const before = ui.calls.length;
+  await ui.action('Export snapshot evidence');
+  assert.equal(ui.calls.length, before);
+  assert.match(ui.roots.get('main').textContent, /end time must be after the start time/);
 });
 
 test('a queued import cannot cancel a running export or receive its late cancellation', async () => {

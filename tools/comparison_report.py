@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from tools import saved_logs, session_match
-from tools.desktop.investigation import interop
+from tools.desktop.investigation import helpers, interop, parts, semantic_search
 from tools.desktop.investigation.common import Problem, canonical, checked
 from tools.desktop.storage import StorageDenied, WorkspaceBusy, interruptible, ownership
 from tools.desktop.workspace import EXPORT_PEAK, Workspace
@@ -24,6 +24,7 @@ def arguments(description):
     for name in ("workspace", "capture-root", "bin-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--disk-bytes", type=int, default=1 << 30)
+    helpers.option(parser)
     parser.add_argument("--snapshot", required=True)
     parser.add_argument(
         "--capture-point", required=True, help="the local capture point which saw the same traffic"
@@ -58,6 +59,8 @@ class Local:
 
     def exchanges(self, session):
         """Replay one session. Returns its Modbus exchanges, and why they may be incomplete."""
+        if not parts.fits(session.row):
+            return self._divided(session)
         link = dict(snapshot=self.pin, input=session.input, session=session.row["identity"])
         try:
             job = self.workspace.call("run-job", dict(snapshot=self.pin, link=link))
@@ -73,6 +76,45 @@ class Local:
         # A session without any message was not read as Modbus, whatever the other tool saw.
         return found["exchanges"], None if found["exchanges"] else "no_modbus_decoded"
 
+    def _divided(self, session):
+        """The exchanges of a connection that is too long for one replay, from its parts."""
+        request = dict(
+            snapshot=self.pin,
+            selector=dict(input=session.input, sessions=[session.row["identity"]]),
+            mode="complete",
+            relation="exchanges",
+            limits=semantic_search.MAXIMUM,
+            page_size=1,
+            include_quality=False,
+            include_sessions=False,
+        )
+        exchanges, missing, left = [], [], None
+
+        def observe(_unit, status, reason, projection):
+            if projection:
+                exchanges.extend(projection["exchanges"])
+                missing.extend(projection["undecoded"])
+            elif status == "pending":
+                missing.append("not_decoded")
+            else:
+                missing.append(reason)
+
+        while left != 0:
+            exchanges.clear()
+            missing.clear()
+            try:
+                with self.workspace.searching(*semantic_search.peak(request)):
+                    found = semantic_search.search(self.workspace, request, observe=observe)
+            except Problem as problem:
+                return [], problem.code
+            # One search has a limited time. The next one goes on where it stopped.
+            before, left = left, found["counts"]["pending"]
+            if left == before:
+                break
+        if missing:
+            return exchanges, missing[0]
+        return exchanges, None if exchanges else "no_modbus_decoded"
+
     def export(self, session):
         """The packets of one session as a PCAPNG file."""
         name = session.row["identity"]
@@ -87,11 +129,18 @@ class Local:
 def opened(options):
     """Own the workspace while the comparison runs, like every other writer."""
     workspace = Workspace(
-        options.workspace, options.capture_root, options.bin_dir, max_bytes=options.disk_bytes
+        options.workspace,
+        options.capture_root,
+        options.bin_dir,
+        max_bytes=options.disk_bytes,
+        decoders=options.decoders,
     )
     with ownership(workspace.budget.root) as owner:
         workspace.recover(owner)
-        yield Local(workspace, options.snapshot, options.capture_point, options.tolerance_ns)
+        try:
+            yield Local(workspace, options.snapshot, options.capture_point, options.tolerance_ns)
+        finally:
+            workspace.close()
 
 
 def load(system, path):

@@ -232,7 +232,7 @@ class Readings:
         """The readings of a session, and whether they cover all of it."""
         check_cancel(self.workspace.native.flag)
         if parts.fits(row):
-            found = self._one(session)
+            found = self.one(session)
             return ([found], True) if found else ([], False)
         if self.divided is not None:
             chosen = self.divided.get(session, ())
@@ -240,19 +240,24 @@ class Readings:
             chosen = self.kept.parts(session) if self.kept else ()
         found, through = [], 0
         for part in sorted(chosen, key=lambda part: int(part["first"])):
-            if reading := self._one(session, part):
+            if reading := self.one(session, part):
                 found.append(reading)
                 if int(part["first"]) <= through + 1:
                     through = max(through, int(part["last"]))
         return found, through >= sum(map(int, row["packets"].values()))
 
+    def projection(self, reading):
+        """The transactions of a reading."""
+        if reading.result:
+            return transaction_rows.build(reading.result, self.data)
+        return self.kept.get(reading.job, self.data)[0]
+
     def rows(self, reading):
         """The transaction rows of a reading."""
-        if reading.result:
-            return transaction_rows.build(reading.result, self.data)["rows"]
-        return self.kept.get(reading.job, self.data)[0]["rows"]
+        return self.projection(reading)["rows"]
 
-    def _one(self, session, part=None):
+    def one(self, session, part=None):
+        """The reading of a whole session or of one part. None if it was not replayed."""
         job = job_key.envelope(self.snapshot, self.data, session, part=part)
         path = self.workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()

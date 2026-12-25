@@ -71,7 +71,9 @@ def publish(workspace, folder, suffix, raw, limits):
     return dict(file=path.relative_to(workspace.repo.path.parent).as_posix(), sha256=sha)
 
 
-def link(workspace, pin, key, data, row, *, target="session", identifier=None, manifest=None):
+def link(
+    workspace, pin, key, data, row, *, target="session", identifier=None, manifest=None, part=None
+):
     body = dict(
         schema=LINK,
         workspace=digest(["local-workspace", str(workspace.repo.path)]),
@@ -84,15 +86,18 @@ def link(workspace, pin, key, data, row, *, target="session", identifier=None, m
         identifier=identifier,
         analysis_manifest_sha256=manifest,
     )
+    if part is not None:
+        body["part"] = part
     return dict(body, id=digest(body))
 
 
-def projected(workspace, snapshot, data, session, manifest=None):
-    """The rows of a connection that was decoded whole. `manifest` is the digest of its result
-    as a link names it, in case the workspace no longer has a record of it."""
+def projected(workspace, snapshot, data, session, manifest=None, *, part=None):
+    """The rows of a connection that was decoded whole, or of a part of a long one. `manifest`
+    is the digest of its result as a link names it, in case the workspace no longer has a
+    record of it."""
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
-    job = job_key.envelope(snapshot, data, session)
+    job = job_key.envelope(snapshot, data, session, part=part)
     service = replay.Replay(workspace, read_only=True)
     manifest = service.jobs.expected(job["key"]) or manifest
     if manifest is None:
@@ -134,8 +139,9 @@ def resolve(workspace, snapshot, inputs, request):
     need(target in ("session", "transaction", "reference"), "target")
     uid = None if target == "session" else checked(token["identifier"])
     manifest = None if uid is None else checked(token["analysis_manifest_sha256"])
+    part = None if uid is None else token.get("part")
     expected = link(
-        workspace, pin, key, data, row, target=target, identifier=uid, manifest=manifest
+        workspace, pin, key, data, row, target=target, identifier=uid, manifest=manifest, part=part
     )
     if canonical(expected) != canonical(token):
         raise Problem("identity_mismatch", "evidence_link", "reopen_under_snapshot")
@@ -143,7 +149,9 @@ def resolve(workspace, snapshot, inputs, request):
     if target == "session":
         with exported(workspace, snapshot, data, session) as (export, out):
             return dict(base, export=export, manifest_sha256=file_hash(out / "manifest.json"))
-    job, actual, projection, bundles = projected(workspace, snapshot, data, session, manifest)
+    job, actual, projection, bundles = projected(
+        workspace, snapshot, data, session, manifest, part=part
+    )
     if actual != manifest:
         raise Problem("analysis_manifest_mismatch", "evidence_link", "restore_dependency")
     if target == "transaction":

@@ -15,6 +15,10 @@
   replay, by the parts that a search decodes. The quality view counts the sessions that are
   `partly_replayed`. The timeline replays only the parts of the selected time, and names long
   connections without a sign of Modbus in `omitted` instead of failing.
+- [Evidence exports](docs/product/INTEROP.md#links-and-exports) and the comparisons with
+  [Zeek](docs/product/ZEEK.md) and [Arkime](docs/product/ARKIME.md) cover these connections too,
+  and exports also what was decoded while following a recorder. An export takes a period and
+  counts connections that are decoded in `partial`.
 - The topology keeps what it knows about a connection after its replay result was removed.
 - The timeline panel takes a device and times in UTC, and the topology panel times in UTC.
 - `pcap-index survey` reads what a capture holds without indexing it.
