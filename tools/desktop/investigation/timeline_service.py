@@ -1,11 +1,11 @@
-"""Run bounded default replays before computing a snapshot's process observations."""
+"""Run bounded replays before computing a snapshot's process observations."""
 
 import time
+from collections import defaultdict
 
 from . import (
-    job_key,
+    helpers,
     job_store,
-    parts,
     quality,
     replay,
     semantic_search,
@@ -16,44 +16,75 @@ from . import (
 )
 from .common import MAX_DOC, MAX_RESULT, Problem, canonical, check_cancel, checked
 
-MAX_SESSIONS = 64
+MAX_REPLAYS = 64
+REPLAY_MS = 60000
 MAX_PAGE = 200
 
 
 def _jobs(workspace, snapshot, inputs, selector):
+    """The replays of the selected connections, and the long connections that are not Modbus as
+    far as anybody can tell. A long one is divided, and only the parts that overlap the selected
+    time are replayed."""
     # Every row of a device lies in a connection to its address and port.
     source = {k: selector[k] for k in ("input", "scope", "time_ns") if k in selector}
     if "server" in selector:
         source.update(selector["server"])
     selected = semantic_search.candidates(inputs, source)
-    if len(selected) > MAX_SESSIONS:
-        timeline._limit("sessions", MAX_SESSIONS)
+    if len(selected) > MAX_REPLAYS:
+        timeline._limit("sessions", MAX_REPLAYS)
     service = workspace.replays
-    deadline = time.monotonic_ns() + 60_000_000_000
+    budget = semantic_search.Budget(
+        dict(candidates=MAX_REPLAYS, replay_jobs=MAX_REPLAYS, time_ms=REPLAY_MS)
+    )
     remaining = MAX_RESULT
-    jobs = []
-    for session, name, _, row in selected:
-        check_cancel(workspace.native.flag)
-        if not parts.fits(row):
-            timeline._limit("session_bytes", parts.WHOLE)
-        job = job_key.envelope(snapshot, inputs[name], session)
-        limits = job["limits"].copy()
-        millis = (deadline - time.monotonic_ns()) // 1_000_000
-        if millis <= 0:
-            timeline._limit("replay_ms", 60000)
-        if remaining <= 0:
-            timeline._limit("replay_bytes", MAX_RESULT)
-        limits["timeout_ms"] = min(millis, limits["timeout_ms"])
-        limits["max_bytes"] = min(remaining, limits["max_bytes"])
-        state = service.jobs.run(job, limits=limits)
-        if state["state"] != "complete":
-            raise Problem("replay_unavailable", session, "inspect_job", reason=state.get("error"))
-        manifest = service.jobs.load(job)
-        remaining -= job_store.manifest_size(manifest)
-        if remaining < 0:
-            timeline._limit("replay_bytes", MAX_RESULT)
-        jobs.append((name, job))
-    return jobs
+    jobs, omitted = [], []
+
+    def absent(unit):
+        return not unit.reason and not (service.jobs.results / unit.job["key"]).exists()
+
+    units = semantic_search.units(workspace, snapshot, inputs, selected, source, budget)
+    with helpers.ahead(workspace, absent, budget, allowed=True) as ahead:
+        for unit, counted in ahead.over(units):
+            check_cancel(workspace.native.flag)
+            job = unit.job
+            session = job["inputs"]["session"]
+            if unit.reason == "no_modbus_sign":
+                omitted.append(dict(input=unit.input, session=session, reason=unit.reason))
+                continue
+            if unit.reason:
+                raise Problem("replay_unavailable", session, "inspect_job", reason=unit.reason)
+            if not counted:
+                timeline._limit("replays", MAX_REPLAYS)
+            ahead.ready(job, budget.deadline / 1e9)
+            limits = job["limits"].copy()
+            millis = (budget.deadline - time.monotonic_ns()) // 1_000_000
+            if millis <= 0:
+                timeline._limit("replay_ms", REPLAY_MS)
+            if remaining <= 0:
+                timeline._limit("replay_bytes", MAX_RESULT)
+            limits["timeout_ms"] = min(millis, limits["timeout_ms"])
+            limits["max_bytes"] = min(remaining, limits["max_bytes"])
+            state = service.jobs.run(job, limits=limits)
+            if state["state"] != "complete":
+                raise Problem(
+                    "replay_unavailable", session, "inspect_job", reason=state.get("error")
+                )
+            manifest = service.jobs.load(job)
+            ahead.rows(job, manifest)
+            remaining -= job_store.manifest_size(manifest)
+            if remaining < 0:
+                timeline._limit("replay_bytes", MAX_RESULT)
+            jobs.append((unit.input, job))
+    return jobs, omitted
+
+
+def divided(name, jobs):
+    """The parts of the long connections of one input that these jobs replay."""
+    found = defaultdict(list)
+    for owner, job in jobs:
+        if owner == name and "part" in job["inputs"]:
+            found[job["inputs"]["session"]].append(job["inputs"]["part"])
+    return found
 
 
 def _page(op, request, report, link):
@@ -112,7 +143,7 @@ def operate(workspace, op, request):
     if workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
     service = workspace.replays
-    jobs = _jobs(workspace, snapshot, inputs, selector)
+    jobs, omitted = _jobs(workspace, snapshot, inputs, selector)
     # Read coverage only once every selected job has a committed result.
     graph = None
     if op == "timeline":
@@ -123,16 +154,20 @@ def operate(workspace, op, request):
         )
     views = {
         name: quality.build(
-            workspace, snapshot, data, on_replay=graph.cache_projection if graph else None
+            workspace,
+            snapshot,
+            data,
+            on_replay=graph.cache_projection if graph else None,
+            divided=divided(name, jobs),
         )
         for name, data in inputs.items()
     }
     results = ((name, service.read_result(job)) for name, job in jobs)
-    report = timeline.build(snapshot, inputs, results, views, **params)
+    report = timeline.build(snapshot, inputs, results, views, omitted=omitted, **params)
     if op == "timeline-case":
         from . import timeline_cases
 
-        return timeline_cases.export(workspace, snapshot, inputs, report)
+        return timeline_cases.export(workspace, snapshot, inputs, report, views)
     if graph is None:
         return _page(op, request, report, link)
     graph.quality = views

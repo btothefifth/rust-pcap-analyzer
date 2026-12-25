@@ -107,7 +107,7 @@ A connection that stays open for hours has more packets in every new file, so wh
 changes with every file. The follower therefore takes one snapshot, decodes everything new in it, and
 then takes the latest one. Files that come meanwhile are imported at once and decoded in the
 next round. An open connection is decoded again from its beginning, or from the beginning of its last
-part or two once it has more than about 2,500 requests.
+part or two once it has more than about 2,000 requests.
 `decoded_snapshot` in the status names the last snapshot that is finished: a search of the
 capture point of this recorder finds everything decoded in it. The snapshot also has what other
 recorders and people imported, which can still need decoding. **Show the newest decoded files**

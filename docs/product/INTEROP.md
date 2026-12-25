@@ -163,23 +163,37 @@ every record against its source. A changed link, or a link of another
 workspace or snapshot, is refused. A link to a transaction or a value also
 needs the replay that made it. If that result is gone, the workspace makes it again
 and compares it with the first one. If only older programs can do that, the link is
-refused with `pinned_executable_mismatch`, and an export lists the connection as
-`pending` without its transactions.
+refused with `pinned_executable_mismatch`. An export still has its transactions if a
+search kept them, and otherwise lists the connection as `pending`.
 
 A link proves where local evidence is. It does not prove who wrote the
 external record.
 
 `evidence-export` writes session, transaction, coverage and quality rows with
 their links. It contains nothing from an external record. Filter it by `input`,
-`sessions` and `kinds`. Transactions appear for sessions that were already
-replayed. The header counts the TCP connections under `decoding`: `complete`,
-`incomplete` (bytes were lost or not understood) and `pending`, which have no
-transactions here. `pending_modbus` counts those of them that look like Modbus by
-their port or first bytes. The coverage rows show which they are. Run a complete
-[transaction search](../search/TRANSACTIONS.md) first when you need all of them.
-A connection that search decodes in [parts](../search/TRANSACTIONS.md#long-connections)
-was not replayed whole. The export leaves its transactions out, and its coverage row
-says `pending`. Name `kinds` without `quality` for a capture of more than 4,096 connections.
+`sessions`, `kinds` and `time_ns`, the start and the end of a period as decimal
+strings. A period keeps the sessions with packets in it and the transactions with
+a request or a response in it. Whatever has no time stays, and a quality row
+always describes the whole input.
+
+Transactions appear for connections that a [transaction search](../search/TRANSACTIONS.md),
+a [followed recorder](RECORDER.md#decode-in-advance) or a replay job has already decoded.
+Run a complete search first when you need all of them. The coverage rows are those
+of such a search, so a connection that is decoded in
+[parts](../search/TRANSACTIONS.md#long-connections) has one for each part, and links to
+its transactions name the `part`. The header counts the TCP connections under `decoding`.
+
+| `decoding` | Meaning |
+| --- | --- |
+| `complete` | Decoded. |
+| `incomplete` | Decoded, but bytes were lost or not understood. |
+| `partial` | Only some parts of a long connection are decoded. |
+| `pending` | Not decoded, so there are no transactions of it here. |
+| `pending_modbus` | Those of `pending` that look like Modbus by their port or first bytes. |
+
+A long connection without any sign of Modbus is `unavailable` in the coverage, with the reason
+`no_modbus_sign`, unless `sessions` names it.
+Name `kinds` without `quality` for a capture of more than 4,096 connections.
 Optional `cases` are digests of [case packages](../cases/PACKAGES.md) of the
 same snapshot. The export names them and does not contain them.
 
@@ -202,6 +216,7 @@ CSV can carry for each record type.
 | `output_bytes` | 16 MiB | One saved file. The desktop accepts evidence exports of up to 8 MiB. |
 
 A default evidence export of 900 short sessions fits the desktop limit, and one
-of 1,800 the limit of the command line. Select one `input` or fewer `kinds` for
-more. A request over a limit is refused with the name of the limit, and saves
-nothing.
+of 1,800 the limit of the command line. A register value takes about 4 KB with its
+links, so about 4,000 of them fit. Select one `input`, fewer `kinds` or a shorter period
+for more. CSV without links holds 8,192. A request over a limit is refused with the
+name of the limit, and saves nothing.

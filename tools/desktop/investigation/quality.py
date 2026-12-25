@@ -2,9 +2,10 @@
 
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 
-from . import quality_evidence, quality_frames, quality_headers, quality_replay
+from . import part_streams, quality_evidence, quality_frames, quality_headers, quality_replay
 from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
 
@@ -22,6 +23,7 @@ def identity():
             __file__,
             quality_frames.__file__,
             quality_headers.__file__,
+            part_streams.__file__,
             quality_evidence.__file__,
             quality_replay.__file__,
         )
@@ -95,7 +97,7 @@ class Passes:
 
 
 @contextmanager
-def _kept(workspace, snapshot):
+def searched(workspace, snapshot):
     """What searches kept of the results, for a caller that is not a search. The results are
     read instead if the file is damaged or was made by other code."""
     from . import semantic_search, transaction_store
@@ -114,16 +116,23 @@ def _kept(workspace, snapshot):
 
 
 def unavailable(workspace, snapshot, data, error, on_replay):
-    """Stands for a view that exceeds a limit. Only missing files and replays are known."""
+    """Stands for a view that exceeds a limit. Only missing files and replays are known. The
+    capture can be very large, so long connections that no search has divided stay unknown."""
     if error.code != "quality_limit":
         raise error
     from . import semantic_search
 
     manifests, sessions = [], semantic_search.sessions(data)
-    for _, job, sha, _, result in quality_replay.results(workspace, snapshot, data, sessions):
-        if sha is not None:
-            on_replay(result, data)
-            manifests.append(dict(analysis_key=job["key"], manifest_sha256=sha))
+    complete = partly = 0
+    with searched(workspace, snapshot) as kept:
+        readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, divide=False)
+        for session, row in sessions.items():
+            found, covered = readings.of(session, row)
+            complete += covered
+            partly += bool(found) and not covered
+            for reading in found:
+                on_replay(session, reading, partial(readings.rows, reading))
+                manifests.append([reading.job["key"], reading.manifest_sha256])
     rows = [
         quality_frames.row(
             "member",
@@ -140,7 +149,11 @@ def unavailable(workspace, snapshot, data, error, on_replay):
         entry=data["entry"],
         limit=error.artifact,
         bin_ns=1,
-        replay=dict(manifests=manifests, not_replayed=len(sessions) - len(manifests)),
+        replay=dict(
+            manifests=manifests,
+            partly_replayed=partly,
+            not_replayed=len(sessions) - complete - partly,
+        ),
         rows=rows,
     )
 
@@ -156,9 +169,12 @@ def build(
     page=None,
     on_replay=None,
     kept=True,
+    divided=None,
+    divide=True,
 ):
-    """`kept` may give the open store of a search. None counts only replays whose results are
-    still there, for a caller that has to read them."""
+    """`kept` may give the open store of a search. `divided` names the parts of long sessions to
+    cover, by session. By default they are all that are decoded. Without `divide` a session that
+    nobody has divided yet counts as not replayed."""
     limits = {} if limits is None else limits
     _require(
         isinstance(limits, dict)
@@ -205,7 +221,7 @@ def build(
         ):
             raise Problem("source_mismatch", "stored_source", "restore_dependency")
         member["live"] = basis["live"] = data["live"]
-    with _kept(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
+    with searched(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
         replay = quality_replay.build(
             workspace,
             snapshot,
@@ -214,6 +230,8 @@ def build(
             active_flows=active_flows,
             on_replay=on_replay,
             kept=kept,
+            divided=divided,
+            divide=divide,
         )
     receipt_key = digest(basis)
     rows = frames.pop("rows") + replay.pop("rows")
@@ -418,7 +436,8 @@ def context(workspace, snapshot, inputs, rows, selector, *, kept=True):
         if "scope" in selector and selector.get("input", name) == name:
             scopes.add(digest(selector["scope"]))
         try:
-            view = build(workspace, snapshot, data, kept=kept)
+            # A search must not divide more connections than it may reach.
+            view = build(workspace, snapshot, data, kept=kept, divide=False)
         except Problem as error:
             if error.code != "quality_limit":
                 raise

@@ -238,7 +238,7 @@ class QualityReplayTests(unittest.TestCase):
         def project():
             sink = quality_replay._Rows(dict(rows=[time, cut], frame_times={0: ["unknown_time"]}))
             sink.session, sink.scope, sink.key = digest("session"), {}, digest("key")
-            for item in quality_evidence.observe(dict(bundles=[], replay=replay)):
+            for item in quality_evidence.observe(dict(bundles=[], replay=replay, export={})):
                 sink.place(item)
             return dict(rows=sink.rows)
 
@@ -260,11 +260,11 @@ class QualityReplayTests(unittest.TestCase):
         for start, end, fits in ((0, 4, True), (8, 12, True), (0, 5, False), (7, 12, False)):
             gap = dict(start=str(start), end=str(end), reason="missing_capture_bytes")
             stream = dict(gaps=[gap], chunks=[chunk], conflicts=[], anchored_by_syn=False)
-            sink = quality_evidence._Observations()
+            sink = quality_evidence._Observations({})
             with self.subTest(gap=(start, end)):
                 if fits:
-                    sink.stream("0", 1, stream, {})
+                    sink.stream(dict(id="0"), 1, stream, {})
                     self.assertEqual(sink.found[0]["length"], 4)
                     continue
                 with self.assertRaisesRegex(Problem, "quality_replay_mismatch"):
-                    sink.stream("0", 1, stream, {})
+                    sink.stream(dict(id="0"), 1, stream, {})

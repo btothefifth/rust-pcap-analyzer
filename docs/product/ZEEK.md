@@ -104,8 +104,10 @@ lists all others.
 - Each session with Modbus is replayed once and kept in the workspace. A
   thousand transactions take about 6 seconds and 50 MB. Raise `--disk-bytes`
   above its default of 10 GiB for long captures.
-- One connection can hold about 2,500 transactions. A longer one gives
-  `limit_exceeded`.
+- A connection with more than about 2,000 transactions is decoded in
+  [parts](../search/TRANSACTIONS.md#long-connections),
+  [several at a time](../search/TRANSACTIONS.md#several-at-a-time). A connection of 20,000
+  reads of about 100 registers took one minute with `--decoders 8`.
 - A message our own capture lost gives `missing_capture_bytes`. The other
   messages of that connection are still compared.
 
@@ -120,13 +122,13 @@ function and exception on both sides.
 | --- | ---: | ---: |
 | Modbus and other traffic on port 502 | 12 | 12 |
 | Register reads, fuzzed | 5 | 5 |
-| Polling, with one connection of about 39,700 messages | 39,971 | 315 |
+| Polling, with one connection of about 39,700 messages | 39,972 | 39,971 |
 | Lost segments | 76 | 76 |
 | Lost segments, larger | 83 | 83 |
 | Refused functions, fuzzed | 19 | 10 |
 
-- The long connection gives `limit_exceeded`. Every other row of that capture
-  matched.
+- The missing row of the long capture is a lone request with function 7. Its session gives
+  `no_framed_message`.
 - In the last capture the fuzzer also changed TCP headers. Seven of the nine rows
   missing here come from segments whose sequence numbers fit no known connection.
   One message is longer than its captured bytes, and one is overlapped by a later

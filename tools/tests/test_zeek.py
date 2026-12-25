@@ -11,6 +11,7 @@ from tools.tests import ROOT
 from tools.tests.captures import Plant, Site
 from tools.tests.external import conn, documented, json_log, modbus, stable, table_log, validate
 from tools.tests.native import binary
+from tools.tests.test_parts import small
 
 LOGS = ROOT / "tools/tests/fixtures/zeek"
 SAMPLE = ROOT / "tools/tests/fixtures/schema_samples/zeek-comparison.v1.json"
@@ -179,6 +180,26 @@ class Zeek(unittest.TestCase):
         self.assertEqual(listed, [([3], "not_comparable", "missing_capture_bytes")])
         counts = report["modbus"]["counts"]
         self.assertEqual(counts["records"], dict(matched=7, not_comparable=1))
+
+    def test_a_connection_too_long_for_one_replay_is_compared_whole(self):
+        plant, rows = Plant().connect("a", port=41000), []
+        for n in range(60):
+            plant.at(1 + n).read("a", lost=(0,) if n == 30 else ())
+            rows += both("C1", 41000, 1000 * (1 + n), n + 1, READ)
+        rows[20].update(func=WRITE)
+        site = Site(self, {("a.pcap", "tap"): plant.close("a")})
+        with small(40):
+            report, _, listed = self.compared(site, [conn("C1", 41000, 0, "60.0", (63, 61))], rows)
+            replays = list(site.workspace.replays.jobs.results.iterdir())
+        self.assertGreater(len(replays), 2)
+        self.assertEqual(
+            listed,
+            [([21], "different", ["function"]), ([61], "not_comparable", "missing_capture_bytes")],
+        )
+        self.assertEqual(
+            report["modbus"]["counts"]["records"],
+            dict(matched=118, different=1, not_comparable=1),
+        )
 
     def test_a_session_we_did_not_read_as_modbus_makes_no_claim_about_its_messages(self):
         # Port 20000 is set for DNP3 and 5020 for nothing. The other one carries no data here.

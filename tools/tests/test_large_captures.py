@@ -288,10 +288,10 @@ class Room(unittest.TestCase):
             return read["row_count"], read["decoding"]
 
         fields = dict(fields=["address", "value"])
-        everything = dict(complete=4, incomplete=0, pending=0, pending_modbus=0)
+        everything = dict(complete=4, incomplete=0, partial=0, pending=0, pending_modbus=0)
         self.assertEqual(export("ndjson"), (20, everything))
         self.make_room(entries=1 << 40)
-        nothing = dict(complete=0, incomplete=0, pending=4, pending_modbus=4)
+        nothing = dict(complete=0, incomplete=0, partial=0, pending=4, pending_modbus=4)
         self.assertEqual(export("ndjson"), (0, nothing))
         self.assertEqual(export("csv", **fields), (0, nothing))
 

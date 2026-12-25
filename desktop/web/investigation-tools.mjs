@@ -1,3 +1,4 @@
+import {utcPeriod} from './model.mjs';
 import {endpoint} from './packets.mjs';
 import {sessionWhen} from './session-explorer.mjs';
 import {StaleResponse} from './state.mjs';
@@ -334,11 +335,14 @@ export function observationPanel(context) {
     const tolerance = taskInput('Clock tolerance · ns', {value: '0'});
     const format = taskInput('Evidence format', {choices: [['ndjson', 'NDJSON'], ['json', 'JSON'],
       ['csv', 'CSV · session fields only']]});
+    const [start, end] = ['from', 'until'].map(name => taskInput('Evidence ' + name + ' · UTC',
+      {id: 'ws-evidence-' + name, placeholder: '2023-11-14 22:13:00'}));
     const saved = taskInput('Saved export · SHA-256');
     const receipt = el('div');
     // Rows alone do not show that a connection has none because nobody decoded it.
     const pending = ({decoding}) => ({
       ...decoding?.pending_modbus && {'Modbus connections not decoded': decoding.pending_modbus},
+      ...decoding?.partial && {'Connections decoded in part': decoding.partial},
       ...decoding?.incomplete && {'Connections with lost or unknown bytes': decoding.incomplete}});
     function renderExport(data) {
       if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
@@ -348,7 +352,8 @@ export function observationPanel(context) {
         transactionPages(data.rows, (row, i) => taskDetails('Row ' + (i + 1) + ' · ' + (row.kind ?? 'session'), row)));
     }
     async function publish(selection) {
-      const args = {snapshot, ...selection, format: format.read()};
+      const {time_ns} = utcPeriod(start.read(), end.read());
+      const args = {snapshot, ...selection, ...time_ns && {time_ns}, format: format.read()};
       if (args.format === 'csv') {
         args.kinds = ['session'];
         args.fields = ['identity', 'transport', 'first_timestamp_ns', 'last_timestamp_ns'];
@@ -420,7 +425,8 @@ export function observationPanel(context) {
       taskGrid(path.label, source.label, point.label, node.label, tolerance.label),
       taskLine(action('Import observations', ingest, true), action('List saved imports', listObservations)), observations,
       taskHint('Exports stay in this workspace. Structured formats include coverage and evidence links.'),
-      taskGrid(format.label, saved.label), taskLine(
+      taskHint('A time keeps the connections that have packets in it, and only those parts of long ones.'),
+      taskGrid(start.label, end.label), taskGrid(format.label, saved.label), taskLine(
         action('Read saved export', async () => renderExport(await send('read-evidence-export',
           {sha256: saved.read(), format: format.read()}))),
         action('Export snapshot evidence', () => publish({}), true)), receipt);

@@ -8,8 +8,8 @@ from .common import MAX_REPLAY, digest
 
 PORT = 502
 # The most JSON a replay writes for one packet and for one byte of TCP payload,
-# measured on Modbus polls of 1 to 125 registers.
-_PACKET, _REPLAY, _BUNDLE = 1300, 970, 1150
+# measured on Modbus polls of 1 to 125 registers, also with lost requests or responses.
+_PACKET, _REPLAY, _BUNDLE = 1300, 970, 1450
 _PACKETS = 16384  # drilldown.INPUT
 WHOLE = MAX_REPLAY // _BUNDLE  # payload bytes of the longest session replayed whole
 # About a quarter of what one replay may write, so that it stays quick to decode and open.
@@ -81,6 +81,11 @@ class Plans:
     def __init__(self, native):
         self.native = native
         self.known = OrderedDict()
+
+    def known_of(self, data, sessions):
+        """The parts of those sessions which are divided already."""
+        found = ((session, self.known.get(_key(data, session))) for session in sessions)
+        return {session: division for session, division in found if division is not None}
 
     def plan(self, data, sessions):
         """The parts of each session. Several at once share one check of the packet index."""

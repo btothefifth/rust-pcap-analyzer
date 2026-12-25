@@ -44,14 +44,21 @@ command refuses a selection that cannot supply its complete dependencies.
 
 ## Select and interpret observations
 
-Use an explicit snapshot. Each request runs or reuses verified default
-jobs for up to 64 TCP sessions, selected by optional `selector.input`.
+Use an explicit snapshot. Each request runs or reuses up to 64 verified
+default jobs. A TCP session takes one, and a session too long for one
+replay takes one for each of its
+[parts](../search/TRANSACTIONS.md#long-connections). Choose sessions with
+`input`, `scope`, `server` and a half-open `time_ns` range of decimal
+strings in `selector`. Only the parts that overlap that time are replayed.
+In the desktop, enter the device and the times in UTC.
+
 Replay admission allows 60 seconds and 128 MiB of combined result files
-and manifests. A failed replay stops the request, and so does a session too long
-for one replay. Look for its registers with a
-[search](../search/TRANSACTIONS.md#long-connections) instead. Other selectors narrow
-observations after replay. They include scope, server, unit ID, space,
-address and a half-open `time_ns` range of decimal strings. Use
+and manifests, and [several replays](../search/TRANSACTIONS.md#several-at-a-time)
+run at a time. A failed replay stops the request. So does a selection of more
+than 64 jobs (`timeline_limit`), and then a device or a shorter time helps.
+A long session that nothing marks as Modbus is not replayed. `omitted`
+names it. The selectors `unit_id`, `space` and `address` narrow
+observations after replay. Use
 `filters.functions` and `filters.kinds` to refine the visible rows.
 The [report](../schemas/process-timeline.v1.schema.json) binds the
 selection, bin width, job keys, quality inputs and builder to a snapshot.

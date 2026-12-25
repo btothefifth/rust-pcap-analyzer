@@ -82,7 +82,7 @@ test('topology draws a deterministic bounded subset and reports the complete ove
   }
 });
 
-test('topology filters retain exact ns and drill through pinned sessions to checked rows', async t => {
+test('topology filters keep every digit of a time and drill through pinned sessions to checked rows', async t => {
   const data = example(), analysis_key = '1'.repeat(64), reference = '2'.repeat(64);
   const item = {session, analysis_key, bundle_sha256: '3'.repeat(64), value_reference: reference,
     operation: 'write', space: 'holding_register', address: 5, unit_id: 1, value: 23};
@@ -95,11 +95,13 @@ test('topology filters retain exact ns and drill through pinned sessions to chec
     return data;
   });
   const bounds = ['1700000000000000000', '1700000000000000001'];
-  x.edit('start', bounds[0]);
+  x.edit('start', '1700000000000000000');
   x.edit('protocol', 'modbus');
   await x.click('Show topology');
   assert.equal(x.calls.length, 0);
-  x.edit('end', bounds[1]);
+  assert.match(x.ui.root.textContent, /Enter times in UTC/);
+  x.edit('start', '2023-11-14 22:13:20');
+  x.edit('end', '2023-11-14 22:13:20.000000001');
   await x.click('Show topology');
   assert.deepEqual(x.calls[0][1].time_ns, bounds);
   assert.equal(x.calls[0][1].protocol, 'modbus');
@@ -119,6 +121,21 @@ test('topology filters retain exact ns and drill through pinned sessions to chec
     bundle_sha256: item.bundle_sha256, references: [reference],
     bases: ['source_records', 'reproduced_derivation']}]);
   assert.match(x.ui.root.textContent, /source_records · verified · match/);
+});
+
+test('the transactions of a connection that is too long for one replay name its parts', async t => {
+  const data = example(), part = {first: '1220', last: '2435'};
+  const item = {session, part, analysis_key: '1'.repeat(64), bundle_sha256: '3'.repeat(64),
+    value_reference: '2'.repeat(64), operation: 'read', space: 'holding_register', address: 5, unit_id: 1, value: 23};
+  const x = setup(t, (op, args) => op === 'evidence' ? {snapshot: pin, link: {...link, part}, results: []}
+    : args.link ? {...data, rows: [item]}
+      : args.edge ? {...data, sessions: [{link, analysis_key: null, parts: 3}]} : data);
+  await x.click('Show topology');
+  await x.click('2 sessions');
+  await x.click('Transaction rows');
+  assert.deepEqual(x.calls.at(-1)[1].link, link);
+  await x.click('Check value evidence');
+  assert.deepEqual(x.calls.at(-1)[1].link, {...link, part});
 });
 
 test('topology distinguishes uncertain coverage and drops superseded replies and controls', async t => {

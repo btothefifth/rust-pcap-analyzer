@@ -1,4 +1,5 @@
 // Communication observed in one investigation. Layout is a display choice only.
+import {utcPeriod} from './model.mjs';
 import {StaleResponse} from './state.mjs';
 import {button, el, facts} from './ui.mjs';
 import {taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
@@ -197,8 +198,8 @@ export function topologyPanel({request, current, openSession}) {
     const protocol = el('select', {id: 'ws-graph-protocol'},
       ['', 'modbus', 'undecided', 'tcp', 'udp', 'sctp', 'icmp', 'icmpv6'].map(value =>
         el('option', {value}, value ? value.toUpperCase() : 'All protocols')));
-    const start = el('input', {id: 'ws-graph-start', placeholder: 'Inclusive', autocomplete: 'off'});
-    const end = el('input', {id: 'ws-graph-end', placeholder: 'Exclusive', autocomplete: 'off'});
+    const start = el('input', {id: 'ws-graph-start', placeholder: '2024-01-31 08:00:00', autocomplete: 'off'});
+    const end = el('input', {id: 'ws-graph-end', placeholder: '2024-01-31 09:00:00', autocomplete: 'off'});
     const chart = el('div'), detail = el('div'), progress = el('span', {role: 'status'});
     let epoch = 0, selection = 0, filters = {};
     function currentView(version) {
@@ -248,14 +249,14 @@ export function topologyPanel({request, current, openSession}) {
         return el('div', {class: 'ws-result'},
           el('code', {}, link.session),
           el('div', {class: 'ws-actions'},
-            args.edge && item.analysis_key ? button('Transaction rows', () => {
+            args.edge && (item.analysis_key || item.parts) ? button('Transaction rows', () => {
               guard(); return load({edge: args.edge, link});
             }) : null,
             button('Inspect session', () => { guard(); return openSession(link); })));
       });
       const rows = data.rows.map(item => {
         if (item.session !== args.link?.session) throw Error('snapshot_mismatch');
-        return rowEvidence(item, args.link, guard);
+        return rowEvidence(item, {...args.link, ...item.part && {part: item.part}}, guard);
       });
       return el('div', {class: 'topology-detail'},
         el('strong', {}, args.link ? 'Transactions · ' + args.link.session :
@@ -282,13 +283,8 @@ export function topologyPanel({request, current, openSession}) {
       try {
         if (!args) {
           filters = protocol.value ? {protocol: protocol.value} : {};
-          const bounds = [start.value.trim(), end.value.trim()];
-          if (bounds.some(Boolean)) {
-            const nanos = /^-?[0-9]{1,39}$/;
-            if (!bounds.every(v => nanos.test(v)) ||
-                BigInt(bounds[0]) >= BigInt(bounds[1])) throw Error('Enter an increasing pair of Unix nanosecond bounds.');
-            filters.time_ns = bounds;
-          }
+          const {time_ns} = utcPeriod(start.value, end.value);
+          if (time_ns) filters.time_ns = time_ns;
         }
         const data = await request('topology', {snapshot, ...TOPOLOGY_PAGE, ...filters, ...args}, guard);
         guard();
@@ -308,9 +304,9 @@ export function topologyPanel({request, current, openSession}) {
 
     root.append(el('details', {class: 'ws-section'},
       el('summary', {}, 'Communication topology'),
-      el('p', {}, 'Explore observed sessions. Protocol labels and opening SYN decisions use available verified replays.'),
+      el('p', {}, 'Explore observed sessions. Protocol labels and opening SYN decisions come from decoded sessions.'),
       el('div', {class: 'ws-grid'}, el('label', {}, 'Protocol or transport', protocol),
-        el('label', {}, 'Start · Unix ns', start), el('label', {}, 'End · Unix ns', end)),
+        el('label', {}, 'From · UTC', start), el('label', {}, 'Until · UTC, not included', end)),
       el('div', {class: 'ws-actions'}, button('Show topology', () => load()), progress),
       chart, detail));
   }

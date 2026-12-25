@@ -1,5 +1,5 @@
 // Timeline: packet counts in exact capture-time buckets, drawn as an SVG bar chart.
-import {count, timestamp} from './model.mjs';
+import {count, serverEndpoint, timestamp, utcPeriod} from './model.mjs';
 import {jobApi} from './api.mjs';
 import {qualityFailure} from './quality.mjs';
 import {StaleResponse} from './state.mjs';
@@ -235,6 +235,8 @@ function processDetail(row, model, ctx) {
       peers.textContent = error.message;
     }
   }
+  // A point of a connection that is too long for one replay belongs to a part of it.
+  const place = {session: row.session, ...row.part && {part: row.part}};
   async function load() {
     ctx.guard();
     const version = ++ctx.witness;
@@ -245,7 +247,7 @@ function processDetail(row, model, ctx) {
     bytesView.textContent = 'Checking the saved replay…';
     try {
       const result = await ctx.request('open-job',
-        {snapshot: ctx.data.snapshot, key: row.analysis_key, session: row.session}, guard);
+        {snapshot: ctx.data.snapshot, key: row.analysis_key, ...place}, guard);
       guard();
       const bundle = result.bundles?.find(b => b.bundle_sha256 === row.bundle_sha256);
       if (result.snapshot !== ctx.data.snapshot || result.key !== row.analysis_key ||
@@ -265,7 +267,7 @@ function processDetail(row, model, ctx) {
     el('div', {class: 'ws-actions'}, button('Show cited bytes', load),
       button('Inspect session', () => {
         ctx.guard();
-        return ctx.openSession({snapshot: ctx.data.snapshot, input: row.input, session: row.session});
+        return ctx.openSession({snapshot: ctx.data.snapshot, input: row.input, ...place});
       }), edge?.snapshot === ctx.data.snapshot ? button('Show graph edge', () => showEdge()) : null),
     bytesView, peers);
   if (row.before) detail.append(el('strong', {}, 'Previous report'),
@@ -314,6 +316,11 @@ function processReport(data, access) {
     lane('Unknown time', data.unknown_time, id => ctx.link(id), data.unknown_time.length > 0),
     lane('Raw and undecoded', raw, row => ctx.link(row.id)),
     lane('Coverage intervals', data.bands, b => ctx.band(b.id)),
+    data.omitted.length ? lane('Long connections without a sign of Modbus, not read', data.omitted, item =>
+      button(item.session, () => {
+        access.guard();
+        return access.openSession({snapshot: data.snapshot, input: item.input, session: item.session});
+      })) : null,
     lane('Configuration history', data.history, writes),
     lane('Changes in reported values', changes, r => ctx.link(r.id)),
     lane('All observations', data.rows, r => ctx.link(r.id)),
@@ -337,10 +344,10 @@ export function timelinePanel({request, current, openSession}) {
       output.replaceChildren();
       progress.textContent = '';
     }
-    function control(key, title, options) {
+    function control(key, title, options, hint = 'Any') {
       const attrs = {id: 'pt-' + key, onChange: change};
       const input = options ? el('select', attrs, options.map(([value, label]) => el('option', {value}, label)))
-        : el('input', {...attrs, onInput: change, placeholder: 'Any', inputmode: 'numeric'});
+        : el('input', {...attrs, onInput: change, placeholder: hint});
       controls.append(el('label', {}, title, input));
       return input;
     }
@@ -348,13 +355,14 @@ export function timelinePanel({request, current, openSession}) {
       const point = item.capture_point;
       return [item.input, (typeof point === 'string' ? point : point?.key ?? 'Capture') + ' · ' + item.input.slice(0, 12)];
     })]);
+    const device = control('device', 'Device · IP address, port 502 unless given', null, '192.0.2.10');
     const space = control('space', 'Register space', [['', 'All spaces'], ['holding_register', 'Holding'], ['input_register', 'Input'], ['coil', 'Coil']]);
     const address = control('address', 'Address · zero-based');
     const unit = control('unit', 'Unit ID');
     const fn = control('function', 'Function', [['', 'All functions'], ...[3, 4, 6, 16, 23].map(n => [n, 'FC' + n])]);
     const width = control('bin', 'Time bin', [[1000000000, '1 second'], [1000000, '1 millisecond'], [60000000000, '1 minute']]);
-    const start = control('start', 'Start · Unix ns, inclusive');
-    const end = control('end', 'End · Unix ns, exclusive');
+    const start = control('start', 'From · UTC', null, '2024-01-31 08:00:00');
+    const end = control('end', 'Until · UTC, not included', null, '2024-01-31 09:00:00');
     function mounted() {
       current();
       if (adopted !== sequence) throw new StaleResponse();
@@ -370,6 +378,7 @@ export function timelinePanel({request, current, openSession}) {
       try {
         const selector = {};
         if (source.value) selector.input = source.value;
+        if (device.value.trim()) selector.server = serverEndpoint(device.value);
         if (space.value) selector.space = space.value;
         for (const [key, input, max] of [['address', address, 65535], ['unit_id', unit, 255]]) {
           const text = input.value.trim();
@@ -377,13 +386,8 @@ export function timelinePanel({request, current, openSession}) {
           if (!/^\d+$/.test(text) || Number(text) > max) throw Error('Invalid ' + key);
           selector[key] = Number(text);
         }
-        if (start.value || end.value) {
-          const pair = [start.value.trim(), end.value.trim()];
-          if (pair.some(t => !/^-?\d{1,39}$/.test(t)) || BigInt(pair[0]) >= BigInt(pair[1])) {
-            throw Error('Enter increasing Unix nanosecond bounds.');
-          }
-          selector.time_ns = pair;
-        }
+        const {time_ns} = utcPeriod(start.value, end.value);
+        if (time_ns) selector.time_ns = time_ns;
         const body = {snapshot, selector, bin_ns: Number(width.value)};
         if (fn.value) body.filters = {functions: [Number(fn.value)]};
         progress.textContent = 'Preparing observations…';

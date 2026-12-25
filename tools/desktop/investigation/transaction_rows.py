@@ -485,6 +485,17 @@ def service_units(result, data):
     return _validated(result, data, services_only=True)
 
 
+def services(result, data):
+    """Whether a result has Modbus at all, and the units that answered in it."""
+    observed = (
+        field["name"] == "function" and field["status"] == "observed"
+        for bundle in result["bundles"]
+        if bundle["protocol"] == "modbus"
+        for field in bundle["fields"]
+    )
+    return dict(modbus=any(observed), units=service_units(result, data))
+
+
 def _validated(result, data, *, services_only):
     try:
         return _build(result, data["entry"], services_only)

@@ -70,6 +70,17 @@ export function utcPeriod(from = '', until = '') {
   return {start, end, ...(start || end) && {time_ns: [start || EARLIEST_NS, end || LATEST_NS]}};
 }
 
+// A device as a person enters it: its address, and its port if that is not the usual one.
+export function serverEndpoint(text, port = 502) {
+  const entered = text.trim().toLowerCase();
+  const parts = /^\[(.+)\](?::(\d+))?$/.exec(entered) ?? /^([\d.]+)(?::(\d+))?$/.exec(entered);
+  const [, address, given = port] = parts ?? ['', entered];
+  if (!/^(\d{1,3}(\.\d{1,3}){3}|[\da-f]*:[\da-f:.]+)$/.test(address) || Number(given) > 65535) {
+    throw Error('Enter a device as 192.0.2.10 or 192.0.2.10:502, not "' + text.trim() + '".');
+  }
+  return {address, port: Number(given)};
+}
+
 // The rows of a `total`-row table to draw for a viewport, and the heights of the two spacers
 // that stand in for the rows above and below them.
 export function virtualRange(scroll, height, total, rowHeight = 36, overscan = 6) {

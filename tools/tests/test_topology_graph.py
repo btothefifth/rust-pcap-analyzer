@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from struct import pack
 from unittest.mock import patch
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from scripts import fixture_builder as build
 from scripts import topology_fixture as fixture
 from scripts.make_rotated_fixtures import declaration
-from tools.desktop.investigation import quality_frames, semantic_search
+from tools.desktop.investigation import quality_frames, quality_replay, semantic_search
 from tools.desktop.investigation import topology_graph as graph
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.workspace import Workspace
@@ -49,7 +50,15 @@ class NativeGraph(unittest.TestCase):
             annotations=annotations,
             quality=quality,
         )
-        return g.render(dict(snapshot=self.pin, **request))
+        request = dict(snapshot=self.pin, **request)
+        g.rows = graph.Rows(graph.Request(self.pin, request))
+        for data in self.inputs.values():
+            readings = quality_replay.Readings(self.workspace, self.snapshot, data)
+            for session, row in semantic_search.sessions(data).items():
+                for reading in readings.of(session, row)[0]:
+                    rows = partial(readings.rows, reading)
+                    g.cache_projection(session, reading, rows)
+        return g.render(request)
 
     def job(self, name):
         sid = self.by_port[fixture.port(name)]["identity"]

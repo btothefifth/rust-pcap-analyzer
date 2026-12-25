@@ -1,9 +1,10 @@
 """Portable process timelines inside self-contained cases.
 
-A finding owns one complete replay. Further transactions in that replay carry
-their own finding claims and bundles, sharing the records and indexes. The
-versioned query distinguishes an investigation link from the producer's
-analysis key. Never re-export under another key to make a case.
+A finding owns one complete replay, of a session or of a part of a long one.
+Further transactions in that replay carry their own finding claims and
+bundles, sharing the records and indexes. The versioned query distinguishes
+an investigation link from the producer's analysis key. Never re-export
+under another key to make a case.
 """
 
 from . import (
@@ -13,6 +14,7 @@ from . import (
     case_writer,
     casefile,
     closure,
+    drilldown,
     job_key,
     quality,
     records,
@@ -157,7 +159,13 @@ def _pack(workspace, snapshot, data, view, link, job, report_sha):
     return claims[0], parts
 
 
-def export(workspace, snapshot, inputs, result):
+def _link(pin, name, item):
+    """An item of the quality view names a session, or a part of a long one."""
+    part = {"part": item["part"]} if "part" in item else {}
+    return dict(part, input=name, session=item["session"], snapshot=pin)
+
+
+def export(workspace, snapshot, inputs, result, coverage):
     """Freeze the complete, unpaged result and its builder inputs before publication."""
     pin = digest(snapshot)
     require(result["snapshot"] == pin and result["schema"] == timeline.SCHEMA, "timeline.json")
@@ -170,7 +178,7 @@ def export(workspace, snapshot, inputs, result):
     views = {}
     for binding in result["inputs"]:
         name = checked(binding["input"])
-        view = quality.build(workspace, snapshot, inputs[name])
+        view = coverage[name]
         if digest(view) != binding["view_sha256"]:
             raise Problem("quality_view_changed", "coverage", "review_citations")
         views[name] = view
@@ -178,8 +186,8 @@ def export(workspace, snapshot, inputs, result):
         _budget(files)
     findings, results = [], []
     for i, (key, name, item) in enumerate(_selected(result, views)):
-        link = dict(input=name, session=item["session"], snapshot=pin)
-        job = job_key.envelope(snapshot, inputs[name], link["session"])
+        link = _link(pin, name, item)
+        job = job_key.envelope(snapshot, inputs[name], link["session"], part=link.get("part"))
         _check(job["key"] == key, "analysis")
         claim, parts = _pack(workspace, snapshot, inputs[name], views[name], link, job, report_sha)
         findings.append(claim)
@@ -274,9 +282,15 @@ def _verify_session(snapshot, view, name, item, primary, parts, prefix, report_s
     manifest = document(parts, "manifest.json")
     data = _dataset(view)
     read = [receipt["member"] for receipt in manifest["pins"]["receipts"]]
-    job = job_key.envelope(snapshot, data, item["session"], members=(min(read), max(read)))
-    _check(key == job["key"], "analysis")
-    link = dict(input=name, session=item["session"], snapshot=job["snapshot"])
+    job = job_key.envelope(
+        snapshot,
+        data,
+        item["session"],
+        part=item.get("part"),
+        members=(min(read), max(read)),
+    )
+    _check(key == job["key"] and drilldown.owned(manifest) == item.get("part"), "analysis")
+    link = _link(job["snapshot"], name, item)
     claims = [primary]
     bundles = [document(parts, "bundle.json")]
     require(parts["bundle.json"] == canonical(bundles[0]), "bundle.json", "derived")
@@ -420,6 +434,8 @@ def verify(snapshot, manifest, files, call, root):
         results.append((name, result))
         inputs[name] = data
     require(not remaining, "inventory", "inventory")
+    # The findings are in the order of their keys.
+    results.sort(key=lambda r: int(r[1]["inputs"].get("part", {"first": "1"})["first"]))
     request = report["request"]
     rebuilt = timeline.build(
         snapshot,
@@ -430,6 +446,7 @@ def verify(snapshot, manifest, files, call, root):
         filters=request["filters"],
         bin_ns=request["bin_ns"],
         limits=dict.fromkeys(timeline.DEFAULTS, 16384),
+        omitted=report["omitted"],
     )
     require(canonical(rebuilt) == files["timeline.json"], "timeline.json", "derived")
     return findings, report

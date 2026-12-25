@@ -121,7 +121,20 @@ test('a point drills into its pinned job, highlights only the observed word and 
   assert.match(ui.root.textContent, /does not match this timeline point/);
 });
 
-test('integer bounds are exact and changes invalidate pending results and retained controls', async () => {
+test('a point of a long connection names the part that its replay is of', async () => {
+  const part = {first: '1220', last: '2435'}, [row] = sample.rows;
+  const data = {...sample, rows: [{...row, part}, ...sample.rows.slice(1)]};
+  const ui = setup(data, op => op === 'timeline' ? data : evidence(row, sample.interpretations[0]));
+  await ui.press('Show timeline');
+  await ui.click(ui.find(n => n.attrs['data-point'] === row.id));
+  await ui.press('Show cited bytes');
+  assert.deepEqual(ui.requests.at(-1),
+    ['open-job', {snapshot, key: row.analysis_key, session: row.session, part}]);
+  await ui.press('Inspect session');
+  assert.deepEqual(ui.sessions, [{snapshot, input: row.input, session: row.session, part}]);
+});
+
+test('the device and the times go to the service exactly and changes invalidate pending results and retained controls', async () => {
   let resolve;
   const pending = new Promise(done => { resolve = done; });
   const ui = setup(sample, () => pending);
@@ -130,10 +143,12 @@ test('integer bounds are exact and changes invalidate pending results and retain
   ui.control('space', 'holding_register');
   ui.control('function', '6');
   const time_ns = ['1700000000000000001', '1700000000000000002'];
-  ui.control('start', time_ns[0]);
-  ui.control('end', time_ns[1]);
+  ui.control('device', ' 192.0.2.10 ');
+  ui.control('start', '2023-11-14 22:13:20.000000001');
+  ui.control('end', '2023-11-14 22:13:20.000000002 UTC');
   const old = ui.press('Show timeline');
-  assert.deepEqual(ui.requests[0][1], {snapshot, selector: {time_ns, address: 100, unit_id: 1, space: 'holding_register'},
+  assert.deepEqual(ui.requests[0][1], {snapshot, selector: {time_ns, address: 100, unit_id: 1, space: 'holding_register',
+    server: {address: '192.0.2.10', port: 502}},
     filters: {functions: [6]}, bin_ns: 1000000000});
   ui.control('address', '65536');
   resolve(sample);
@@ -147,6 +162,18 @@ test('integer bounds are exact and changes invalidate pending results and retain
   await ui.click(control);
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.root.textContent, '');
+});
+
+test('long connections that were not read are named, and too much for a timeline is explained', async () => {
+  const {session, input} = sample.rows[0];
+  const ui = setup({...sample, omitted: [{input, session, reason: 'no_modbus_sign'}]});
+  await ui.press('Show timeline');
+  assert.match(ui.root.textContent, /Long connections without a sign of Modbus, not read · 1/);
+  await ui.press(session);
+  assert.deepEqual(ui.sessions, [{snapshot, input, session}]);
+  const failed = setup(null, () => { throw Error('timeline_limit · replays'); });
+  await failed.press('Show timeline');
+  assert.match(failed.root.textContent, /too much for one timeline. Choose a device or a shorter time/);
 });
 
 test('large series use bounded chart pages and a bin links to its original observations', async () => {

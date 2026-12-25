@@ -101,6 +101,15 @@ def missing_members(inputs, selector):
     ]
 
 
+def untimed(row):
+    """Whether some packets of a session have no time, so that a period cannot exclude it."""
+    return (
+        bool(int(row["packets_without_timestamp"]))
+        or row["first_timestamp_ns"] is None
+        or row["last_timestamp_ns"] is None
+    )
+
+
 def candidates(inputs, selector, check=lambda: None):
     _need(
         isinstance(selector, dict)
@@ -119,7 +128,7 @@ def candidates(inputs, selector, check=lambda: None):
         _need(type(port) is int and 0 <= port <= 65535, "port")
     address = str(ip_address(selector["address"])) if "address" in selector else None
     timed = views.Filters(dict(selector, transport="tcp"))
-    untimed = views.Filters(
+    always = views.Filters(
         {**{k: v for k, v in selector.items() if k != "time_ns"}, "transport": "tcp"}
     )
     result = []
@@ -138,12 +147,8 @@ def candidates(inputs, selector, check=lambda: None):
                 row["responder"]["address"],
             ):
                 continue
-            unknown = (
-                bool(int(row["packets_without_timestamp"]))
-                or row["first_timestamp_ns"] is None
-                or row["last_timestamp_ns"] is None
-            )
-            if (untimed if unknown else timed).matches(row):
+            unknown = untimed(row)
+            if (always if unknown else timed).matches(row):
                 result.append(Candidate(session, key, unknown, row))
                 if len(result) > views.MAX_ROWS:
                     raise Problem("view_limit", "candidates", "reduce_input")
@@ -178,7 +183,7 @@ def replay_of(snapshot, data, candidate, part=None):
     return Unit(job, candidate.input, data, part.untimed, part)
 
 
-def _units(workspace, snapshot, inputs, selected, selector, budget):
+def units(workspace, snapshot, inputs, selected, selector, budget):
     """The replays that cover the candidates, those which look like Modbus first.
 
     A long session without any sign of Modbus is most often a file transfer. It is
@@ -372,7 +377,7 @@ def project(service, tx, job, data, budget, complete, retained):
             made = digest(manifest), rows
     if made is None:
         manifest, result = service.read_verified(job)
-        made = digest(manifest), helpers.rows(job, data, result)
+        made = digest(manifest), helpers.rows(service, job, result, service.jobs.results / key)
     return "projected", keep(tx, job, data, *made), None
 
 
@@ -556,8 +561,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             allowed=mode == "complete",
         ) as ahead,
     ):
-        units = _units(workspace, snapshot, inputs, selected, selector, budget)
-        for unit, counted in ahead.over(units):
+        replays = units(workspace, snapshot, inputs, selected, selector, budget)
+        for unit, counted in ahead.over(replays):
             check_cancel(workspace.native.flag)
             job, data = unit.job, unit.data
             status, projection, reason = "pending", None, None

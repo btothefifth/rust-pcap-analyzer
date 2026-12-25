@@ -123,8 +123,9 @@ can be made again. It does not keep the results themselves. `open-job` makes a r
 result again and refuses it with `reproduction_mismatch` if it differs from the
 first one. Links and evidence exports do the same. Decoding that
 [follows a recorder](RECORDER.md) keeps only the rows, and no result or record. The rows of a transaction search stay
-in its index. The quality view and the topology read only the results that are there, so
-they show a connection as `not_replayed` or `undecided` until its result is made again.
+in its index, together with what the result says about lost bytes and services. The
+[quality view](QUALITY.md#inputs-limits-and-evidence) and the [topology](TOPOLOGY.md) use them
+there, whether the result is still there or not.
 
 Eviction checks retention for the whole `replay_result` key. A case that holds
 the result records `retained_pinned_by_case` and prevents eviction.

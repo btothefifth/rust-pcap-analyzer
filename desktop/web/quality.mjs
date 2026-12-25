@@ -128,7 +128,9 @@ function qualityOverview(data) {
     el('div', {class: 'quality-stats'},
       stat('Observed packets', totals.packets, totals.assigned + ' assigned · ' + totals.unassigned + ' unassigned'),
       stat('Unknown time', totals.unknown_time, receipt.bins + ' timed bins · ' + receipt.bin_ns + ' ns each'),
-      stat('Replayed sessions', replay.replayed, replay.not_replayed + ' not replayed')),
+      stat('Replayed sessions', replay.replayed, [
+        replay.partly_replayed ? replay.partly_replayed + ' in part' : null,
+        replay.not_replayed + ' not replayed'].filter(Boolean).join(' · '))),
     gaps.length ? el('p', {class: 'quality-missing'},
       'Missing members · ', gaps.join(', '), ' · Packet counts unknown') : null,
     providerStatistics(members.find(m => m.member === 0)?.live),
@@ -153,7 +155,9 @@ export function qualityFailure(error) {
   return [el('p', {class: 'ws-error', role: 'alert'}, error.message),
     /^quality_limit\b/.test(error.message) ? el('p', {class: 'quality-note'},
       'This capture has too many connections or packets for this view. ' +
-      'Import a capture that covers a shorter time. You can still search this one.') : null].filter(Boolean);
+      'Import a capture that covers a shorter time. You can still search this one.') : null,
+    /^timeline_limit\b/.test(error.message) ? el('p', {class: 'quality-note'},
+      'This is too much for one timeline. Choose a device or a shorter time.') : null].filter(Boolean);
 }
 
 export function qualityPanel({current, request, openSession}) {

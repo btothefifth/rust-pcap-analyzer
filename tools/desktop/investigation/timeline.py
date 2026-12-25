@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from . import job_key, snapshots, timeline_observations, timeline_series, views
+from . import job_key, part_streams, snapshots, timeline_observations, timeline_series, views
 from .common import MAX_DOC, Problem, canonical, checked, digest
 from .repository import file_hash
 
@@ -22,7 +22,12 @@ KINDS = (
 
 
 def identity():
-    files = (__file__, timeline_observations.__file__, timeline_series.__file__)
+    files = (
+        __file__,
+        part_streams.__file__,
+        timeline_observations.__file__,
+        timeline_series.__file__,
+    )
     return dict(
         schema_version=1, builder_sha256=digest({Path(p).name: file_hash(Path(p)) for p in files})
     )
@@ -139,8 +144,11 @@ def build(
     filters=None,
     bin_ns=1_000_000_000,
     limits=None,
+    omitted=(),
 ):
-    """Results are (input id, Replay.read_result(job)) pairs, one per selected session."""
+    """Results are (input id, Replay.read_result(job)) pairs, one for each selected session or
+    part of a long one. The parts of a session come in their order. `omitted` names long
+    sessions that were left out."""
     pin = digest(snapshot)
     selector = {} if selector is None else selector
     filters = {} if filters is None else filters
@@ -169,6 +177,8 @@ def build(
     models = {}
     markers = []
     read_requests = {}
+    # For each session where the last part began, and the unknown regions that parts showed.
+    parts = {}
     remaining = MAX_DOC
     for name, result in results:
         snapshots.require_snapshot(pin, result["snapshot"], "timeline")
@@ -177,13 +187,19 @@ def build(
             snapshot,
             inputs[name],
             result["inputs"]["session"],
+            part=result["inputs"].get("part"),
             members=job_key.members(result["inputs"]),
         )
         if result["key"] != expected["key"] or result["inputs"] != expected["inputs"]:
             raise Problem("snapshot_mismatch", "timeline", "select_default_job")
         jobs.add(result["key"])
+        first = int(result["inputs"].get("part", {"first": "1"})["first"])
+        begun, regions = parts.get(result["inputs"]["session"], (0, None))
+        _require(begun < first, "job")
+        regions = regions or part_streams.Regions()
+        parts[result["inputs"]["session"]] = first, regions
         for row, model, requested_at in timeline_observations.observations(
-            name, inputs[name], result, stamps[name]
+            name, inputs[name], result, stamps[name], regions
         ):
             row["id"] = digest([pin, row["id"]])
             if model:
@@ -240,6 +256,7 @@ def build(
         projection=spec,
         request=request,
         jobs=sorted(jobs),
+        omitted=sorted(omitted, key=canonical),
     )
     report = dict(
         **request_key,

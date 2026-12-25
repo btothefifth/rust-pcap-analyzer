@@ -4,9 +4,8 @@ from collections import defaultdict
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from . import job_key, semantic_search, snapshots, topology_index, transaction_rows, views
+from . import opening, semantic_search, snapshots, topology_index, transaction_rows, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 from .repository import file_hash
 
@@ -20,7 +19,7 @@ UNKNOWN_COVERAGE = "not observed, coverage unknown"
 
 
 def identity():
-    sources = [Path(__file__), Path(topology_index.__file__)]
+    sources = [Path(m) for m in (__file__, opening.__file__, topology_index.__file__)]
     return dict(schema_version=1, builder_sha256=digest({p.name: file_hash(p) for p in sources}))
 
 
@@ -164,31 +163,6 @@ def _uncertain(view, window):
     return scopes
 
 
-def _opening(service, job, source_sha, row, producer):
-    if row["tcp"]["midstream"] or row["tcp"]["late_syn_after_data"] or int(row["ambiguous_frames"]):
-        return False
-    key = (source_sha, producer)
-    proof = service.opening_proofs.get(key)
-    if proof is None:
-        source = service.jobs.results / job["key"] / "export/session.pcapng"
-        with TemporaryDirectory(dir=service.repo.path) as tmp:
-            proof = service.workspace.native(
-                "pcap-history", "opening", source, Path(tmp) / "history"
-            )
-        if proof["source_sha256"] != source_sha:
-            raise Problem("identity_mismatch", "session.pcapng", "verify_job")
-        if len(service.opening_proofs) >= 256:
-            service.opening_proofs.pop(next(iter(service.opening_proofs)))
-        service.opening_proofs[key] = proof
-    return (
-        proof["first_tcp"]
-        == dict(row["initiator"], frame="1", observed_syn_generation_boundary=True)
-        and proof["packets"] == proof["tcp_records"] == str(sum(map(int, row["packets"].values())))
-        and proof["one_selected_generation"]
-        and not proof["simultaneous_open_candidate"]
-    )
-
-
 def _services(row, pair, transactions):
     found = {}
     for side, node in zip(("initiator", "responder"), pair, strict=True):
@@ -201,6 +175,27 @@ def _services(row, pair, transactions):
                 dict(id=key, transport=row["transport"], port=peer["port"], unit_id=unit),
             )
     return found
+
+
+class Rows:
+    """The page of the transaction rows of one session. A long one can have very many."""
+
+    def __init__(self, query=None):
+        self.session = query.link["session"] if query and query.link else None
+        self.skip = query.offset if query else 0
+        self.size = query.limits["page_size"] if query else 0
+        self.page = []
+
+    def take(self, rows):
+        """Go on with the rows of the next replay. `rows` reads them."""
+        wanted = self.size + 1 - len(self.page)
+        if wanted > 0:
+            found = rows()
+            self.page += found[self.skip :][:wanted]
+            self.skip = max(0, self.skip - len(found))
+
+    def result(self):
+        return self.page[: self.size], len(self.page) > self.size
 
 
 class _Edge:
@@ -256,7 +251,9 @@ class Graph:
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         self.service = service
         self.quality = quality or {}
-        self.projections = {}
+        # What the replays of a session say, by their keys. A long one has several.
+        self.projections = defaultdict(dict)
+        self.rows = Rows()
         annotations = annotations or {}
         self.labels = {
             label["endpoint"]: {k: v for k, v in label.items() if k != "endpoint"}
@@ -268,39 +265,43 @@ class Graph:
             for node in asset["endpoints"]:
                 self.joins[node].append(asset)
 
-    def cache_projection(self, result, data, selected=None):
-        detail = result["inputs"]["session"] == selected
-        decoded = any(
-            b["protocol"] == "modbus"
-            and any(f["name"] == "function" and f["status"] == "observed" for f in b["fields"])
-            for b in result["bundles"]
-        )
-        self.projections[result["key"], detail] = (
-            result["export"]["sha256"],
-            transaction_rows.service_units(result, data),
-            "modbus" if decoded else "undecided",
-            transaction_rows.build(result, data)["rows"] if detail else [],
-        )
+    def cache_projection(self, session, reading, rows):
+        """Take what quality_replay read of a session, or of a part of a long one. A result is
+        too large to keep that of every session."""
+        known, key = self.projections[session], reading.job["key"]
+        if key in known:
+            return  # The view was too large and is read again without its details.
+        source = reading.result and reading.result["export"]["sha256"]
+        known[key] = reading.job, reading.findings, source
+        if session == self.rows.session:
+            self.rows.take(rows)
 
-    def _projection(self, data, session, row, selected):
-        if self.service and row["transport"] == "tcp":
-            check_cancel(self.service.workspace.native.flag)
-            job = job_key.envelope(self.snapshot, data, session)
-            path = self.service.jobs.results / job["key"]
-            key = (job["key"], session == selected)
-            if key not in self.projections and (path.exists() or path.is_symlink()):
-                self.cache_projection(self.service.read_result(job), data, selected)
-            if key in self.projections:
-                source, units, protocol, _ = self.projections[key]
-                opening = _opening(
-                    self.service,
-                    job,
-                    source,
-                    row,
-                    self.snapshot["analysis"]["executables"]["pcap-history"],
-                )
-                return job["key"], units, ("opening_syn" if opening else FIRST), protocol
-        return None, [], FIRST, "undecided"
+    def _projection(self, session, row):
+        """The replay of a session, or how many parts of it were replayed, what identifies all
+        that is known of it, the units that answered, who began it, and its protocol."""
+        found = list(self.projections.get(session, {}).values())
+        if not found or row["transport"] != "tcp":
+            return None, 0, None, [], FIRST, "undecided"
+        check_cancel(self.service.workspace.native.flag)
+        units = [unit for _, findings, _ in found for unit in findings["units"]]
+        decoded = any(findings["modbus"] for _, findings, _ in found)
+        protocol = "modbus" if decoded else "undecided"
+        (job, findings, source), *_ = found
+        if "part" in job["inputs"]:
+            # No single replay shows it.
+            known = digest([job["key"] for job, _, _ in found])
+            return None, len(found), known, units, FIRST, protocol
+        basis = "opening_syn" if self._opened(job, findings["opening"], source, row) else FIRST
+        return job["key"], 0, job["key"], units, basis, protocol
+
+    def _opened(self, job, kept, source, row):
+        producer = self.snapshot["analysis"]["executables"][opening.PROGRAM]
+        if kept and kept["producer_sha256"] == producer:
+            return kept["shown"]
+        if not source:
+            return False
+        packets = self.service.jobs.results / job["key"] / "export/session.pcapng"
+        return opening.shown(self.service, packets, source, row, producer)
 
     def _assets(self, pair, first):
         if first is None:
@@ -332,7 +333,6 @@ class Graph:
         edges = {}
         nodes = index.nodes
         observed, absent = set(), set()
-        requested_session = query.link["session"] if query.link else None
         for key, data, session, row in _sessions(self.inputs):
             if traversal:
                 traversal.check()
@@ -349,9 +349,7 @@ class Graph:
             )
             if outside and not (None in gaps.get(key, ()) or digest(scope) in gaps.get(key, ())):
                 continue
-            analysis, units, basis, protocol = self._projection(
-                data, session, row, requested_session
-            )
+            analysis, parts, known, units, basis, protocol = self._projection(session, row)
             if query.filters.get("protocol") not in (None, protocol, row["transport"]):
                 continue
             addresses = (row["initiator"]["address"], row["responder"]["address"])
@@ -365,6 +363,7 @@ class Graph:
             observation = topology_index.Observation(
                 link,
                 analysis,
+                parts,
                 pair[0],
                 basis,
                 None if unknown else first,
@@ -392,7 +391,7 @@ class Graph:
             if group not in edges:
                 edges[group] = _Edge(self.pin, key, entry, scope, pair, row["transport"], protocol)
             edge = edges[group]
-            edge.add(pair[0], row["packets"], basis, services, assets, session, analysis)
+            edge.add(pair[0], row["packets"], basis, services, assets, session, known)
             index.add(edge, observation)
         index.absent = absent - observed
         index.seal(query.filters)
@@ -406,7 +405,7 @@ class Graph:
         return self.display(query, index)
 
     def display(self, query, index):
-        page, next_offset = index.page(query, self.projections)
+        page, next_offset = index.page(query, self.rows.result)
         rows, visible, overflow = self._visible(query, index.edges, index.nodes, index.absent)
         result = dict(
             schema=SCHEMA,

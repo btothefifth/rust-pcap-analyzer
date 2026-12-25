@@ -5,6 +5,7 @@ import json
 import secrets
 import sqlite3
 import zlib
+from collections import defaultdict
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
@@ -25,7 +26,7 @@ _LISTS = ("rows", "exchanges", "maps", "gaps")
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
 # Views of different snapshots share the projection of one replay key. The findings are
-# what quality_evidence observed in the same result, for the quality view.
+# what quality_evidence found in the same result, for the quality view and the topology.
 _BEGIN = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS manifests(
@@ -275,6 +276,7 @@ class _Batch:
         self.dirty = False
         self.round = None
         self.used = set()
+        self.divided = None
         self.oldest = None
         row = db.execute("SELECT document FROM manifests WHERE view_id=?", (self.view,)).fetchone()
         current = self.manifest()
@@ -335,6 +337,7 @@ class _Batch:
         if not self._cramped():
             return self.covered >= MAX_RESULTS
         self.store._prune(self.db, 0)
+        self.divided = None
         # What the round under way has replaced goes before what is the newest still.
         replaced = f"""EXISTS ({_LATEST} AND n.round=?1) AND NOT EXISTS (
             {_LATEST} AND n.round=?1 AND n.analysis_key=projections.analysis_key)"""
@@ -463,6 +466,19 @@ class _Batch:
                 "INSERT INTO latest VALUES (?,?,?,?)", [(*place, checked(key)) for key in keys]
             )
 
+    def parts(self, session):
+        """The parts of a long session that this view has. A session belongs to one input."""
+        if self.divided is None:
+            self.divided = defaultdict(list)
+            rows = self.db.execute(
+                "SELECT session,part FROM coverage JOIN projections USING (analysis_key, builder) "
+                "WHERE view_id=? AND part!='' AND builder=?",
+                (self.view, self.store.builder),
+            )
+            for owner, part in rows:
+                self.divided[owner].append(parse(part.encode()))
+        return self.divided.get(session, [])
+
     def source(self, job):
         """The digest of the replay result that a projection came from."""
         return self.db.execute(
@@ -471,7 +487,8 @@ class _Batch:
         ).fetchone()[0]
 
     def keep(self, job, result_sha256, findings):
-        """Remember what a result says about lost bytes. It goes with its projection."""
+        """Remember what a result says about lost bytes and services. It goes with its
+        projection."""
         raw = canonical(findings)
         _bound(len(raw))
         row = checked(job["key"]), quality_evidence.builder(), checked(result_sha256)
@@ -519,9 +536,11 @@ class _Batch:
             )
             self.covered += 1
             self.dirty = True
+            self.divided = None
 
     def _uncover(self):
         """Take the oldest result out of the view that this search does not use."""
+        self.divided = None
         if self.oldest is None:
             rows = self.db.execute(
                 "SELECT analysis_key FROM coverage JOIN projections USING (analysis_key, builder) "
