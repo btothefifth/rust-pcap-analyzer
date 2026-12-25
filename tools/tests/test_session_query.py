@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.desktop.investigation import session_index
 from tools.desktop.investigation.common import Problem
@@ -14,6 +15,7 @@ from tools.desktop.investigation.session_query import FIELDS, Plan, encode
 from tools.desktop.investigation.session_sql import compile_sql
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
+from tools.tests.captures import SECOND, START, Plant
 from tools.tests.native import binary
 
 
@@ -140,6 +142,40 @@ class Sessions(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "identity_mismatch"):
             list(session_index.observations(inputs, flag))
 
+    def test_a_period_leaves_out_what_was_not_active(self):
+        built = Plant()
+        for n in range(4):
+            built.at(10 * n).connect(n).at(10 * n + 5).read(n).close(n)
+        (self.src / "four.pcap").write_bytes(built.pcap())
+        self.call("import", dict(path="four.pcap"))
+        pin = self.call("refresh", {})["snapshot"]
+
+        def active(start, end, **options):
+            window = [str(START + round(t * SECOND)) for t in (start, end)]
+            found = self.search(pin, time_ns=window, **options)
+            ports = [row["initiator_port"] - 42000 for row in found["rows"]]
+            self.assertEqual(found["coverage"]["sessions"], len(ports))
+            return sorted(ports)
+
+        self.assertEqual(active(0, 40), [0, 1, 2, 3])
+        self.assertEqual(active(7, 12), [1])
+        self.assertEqual(active(3, 21), [0, 1, 2])
+        self.assertEqual(active(6, 9), [])
+        # The end is not included.
+        self.assertEqual(active(6, 10), [])
+        with patch.object(session_index, "MAX_ROWS", 3):
+            with self.assertRaises(Problem) as refused:
+                self.search(pin, group_by="transport")
+            self.assertEqual(refused.exception.code, "view_limit")
+            self.assertEqual(refused.exception.action, "choose_period")
+            self.assertEqual(active(3, 21), [0, 1, 2])
+        for wrong in (["1", "1"], ["2", "1"], [1, 2], ["1"], "12", None):
+            with self.assertRaises(Problem):
+                self.search(pin, time_ns=wrong)
+        first = self.search(pin, time_ns=[str(START), str(START + 40 * SECOND)], limit=1)
+        with self.assertRaises(Problem):
+            self.search(pin, cursor=first["next_cursor"], limit=1)
+
     def test_repair_preserves_old_counts_and_warm_query_rechecks_receipts(self):
         last = self.src / "2.pcap"
         data = last.read_bytes()
@@ -163,6 +199,21 @@ class Sessions(unittest.TestCase):
 
 
 class ExactNumbers(unittest.TestCase):
+    def test_the_index_has_room_for_the_most_sessions(self):
+        address = encode("initiator_ip", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff")
+        when = encode("first_ns", str(START))
+        rows = []
+        for n in range(session_index.MAX_ROWS):
+            values = dict.fromkeys(FIELDS, f"{n:064x}")
+            values |= dict(transport="icmpv6", tcp_closed=encode("tcp_closed", True))
+            values |= dict.fromkeys(("initiator_ip", "responder_ip"), address)
+            values |= dict.fromkeys(("first_ns", "last_ns"), when)
+            for field in ("initiator_port", "responder_port", "frame_count", "payload_bytes"):
+                values[field] = encode(field, n if "port" in field else str(n))
+            rows.append(tuple(values[field] for field in FIELDS))
+        with closing(sqlite3.connect(":memory:")) as db:
+            session_index.build(db, rows)
+
     def test_time_count_order_and_unknown_negation(self):
         sid = "a" * 64
         rows = []

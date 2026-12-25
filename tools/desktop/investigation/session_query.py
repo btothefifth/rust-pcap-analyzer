@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from . import predicate
 from .common import Problem, checked, digest, need
-from .views import MAX_ROWS, PAGE_SIZE
+from .views import MAX_ROWS, PAGE_SIZE, Filters
 
 FIELDS = (
     "input",
@@ -132,14 +132,17 @@ class Plan:
     limit: int
     offset: int
     binding: str
+    window: tuple[int, int] | None = None
 
     @classmethod
     def parse(cls, request):
         need(
-            not request.keys() - {"snapshot", "where", "group_by", "sort", "limit", "cursor"},
+            not request.keys()
+            - {"snapshot", "time_ns", "where", "group_by", "sort", "limit", "cursor"},
             "search-sessions",
         )
         snapshot = checked(request["snapshot"])
+        window = Filters({k: request[k] for k in ("time_ns",) if k in request}).window
         expr = predicate.compile_expression(
             request.get("where", {}), Atom.parse, Junction.combine, lambda x: Junction("not", (x,))
         )
@@ -178,7 +181,7 @@ class Plan:
                 or cursor["sha256"] != digest([binding, offset])
             ):
                 raise Problem("invalid_cursor", "cursor", "restart_query")
-        return cls(snapshot, expr, group, tuple(order), limit, offset, binding)
+        return cls(snapshot, expr, group, tuple(order), limit, offset, binding, window)
 
     def page(self, rows, coverage):
         results = []

@@ -325,14 +325,15 @@ export async function investigator(main, binding) {
       const drill = (value, name) => {
         guard();
         return search({where: {and: [selectors.where, {[selectors.group_by]: value}]},
-          limit: selectors.limit, sort: {field: 'first_ns', direction: 'desc'}}, [],
+          limit: selectors.limit, sort: {field: 'first_ns', direction: 'desc'},
+          ...selectors.time_ns && {time_ns: selectors.time_ns}}, [],
           {name, selectors, cursors});
       };
       if (indexed && !data.group_by) {
         for (const row of data.rows) verifyWorkspaceLink(row.link, snapshot, row.input, row.session);
       }
       const rows = indexed
-        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill)
+        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill, selectors.time_ns)
         : scopeRows(data.sessions, guard);
       const paging = el('div', {class: 'ws-actions'});
       if (parent) paging.append(button('← Back to groups', () => {
@@ -356,6 +357,8 @@ export async function investigator(main, binding) {
       guard();
       if (!error.pendingProvider) {
         results.replaceChildren(workspaceFailure(error));
+        if (error.message.endsWith('choose_period')) results.append(el('p', {class: 'empty'},
+          'There are too many sessions to list at once. Enter a shorter period.'));
         return;
       }
       const publish = button('Publish session view', async () => {

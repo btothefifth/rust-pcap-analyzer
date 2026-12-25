@@ -1,12 +1,10 @@
 // Find reads and writes by device, address, value, outcome and time.
-import {utcNs, utcText} from './model.mjs';
+import {utcPeriod, utcText} from './model.mjs';
 import {button, el} from './ui.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 
 const REGISTER_PAGE = 25;
 const REGISTER_LIMITS = Object.freeze({candidates: 4096, rows: 16384});
-const EARLIEST_NS = String(-(2n ** 127n));
-const LATEST_NS = String(2n ** 127n - 1n);
 const OUTCOME_WORDS = {
   answered: 'Accepted',
   exception: 'Rejected',
@@ -169,11 +167,10 @@ function registerQuery(fields, directory) {
     terms.push({['value_' + read.compare]: wholeNumber(read.value, 'Value', 65535)});
   }
   if (read.outcome) terms.push({outcome: read.outcome});
-  const from = read.from && utcNs(read.from), until = read.until && utcNs(read.until);
-  if (from && until && BigInt(from) >= BigInt(until)) throw Error('The end time must be after the start time.');
-  if (from) terms.push({request_time_ns_ge: from});
-  if (until) terms.push({request_time_ns_lt: until});
-  if (from || until) selector.time_ns = [from || EARLIEST_NS, until || LATEST_NS];
+  const {start, end, time_ns} = utcPeriod(read.from, read.until);
+  if (start) terms.push({request_time_ns_ge: start});
+  if (end) terms.push({request_time_ns_lt: end});
+  if (time_ns) selector.time_ns = time_ns;
   return {relation: read.relation, selector, where: terms.length ? {and: terms} : {},
     order: 'time', page_size: REGISTER_PAGE, include_quality: false, include_sessions: false,
     limits: REGISTER_LIMITS};

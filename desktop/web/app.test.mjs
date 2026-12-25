@@ -1491,6 +1491,39 @@ test('indexed sessions bind IP and port to one endpoint and keep grouped paging 
   assert.deepEqual(ui.calls.at(-1), ['open', {snapshot: data.snapshot, link: data.link}]);
 });
 
+test('sessions of a period, also behind a group, and a snapshot with too many to list', async () => {
+  const data = workspaceSample('modbus');
+  let refuse = false;
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op !== 'search-sessions') return;
+    if (refuse) throw Object.assign(Error('view_limit'), {artifact: 'sessions', action: 'choose_period'});
+    if (args.group_by) return {...indexedPage(data), group_by: 'transport', rows: [{value: 'tcp', sessions: 2}]};
+  });
+  const main = ui.roots.get('main');
+  ui.fill('from', '2023-11-14 22:13:00');
+  ui.fill('until', '2023-11-14 22:14');
+  ui.fill('group', 'transport');
+  await ui.action('Search sessions');
+  const time_ns = ['1699999980000000000', '1700000040000000000'];
+  assert.deepEqual(ui.calls.at(-1)[1].time_ns, time_ns);
+  assert.match(main.textContent, /in this period/);
+  await ui.click(walk(main).find(n => n.className === 'explorer-group'));
+  assert.deepEqual(ui.calls.at(-1)[1].time_ns, time_ns);
+  // One of the two times is enough.
+  ui.fill('from', '');
+  await ui.action('Search sessions');
+  assert.deepEqual(ui.calls.at(-1)[1].time_ns, [String(-(2n ** 127n)), time_ns[1]]);
+  const before = ui.calls.length;
+  ui.fill('from', '2023-11-14 22:14');
+  await ui.action('Search sessions');
+  assert.equal(ui.calls.length, before);
+  assert.match(main.textContent, /end time must be after/);
+  refuse = true;
+  await ui.action('Reset filters');
+  assert.equal(ui.calls.at(-1)[1].time_ns, undefined);
+  assert.match(main.textContent, /too many sessions to list at once/);
+});
+
 async function packetFieldUI(event, delay = null) {
   const requests = [];
   const net = event.kind === 'network.observed';

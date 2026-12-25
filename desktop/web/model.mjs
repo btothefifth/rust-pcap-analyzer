@@ -60,6 +60,16 @@ export function utcNs(text) {
   return String(BigInt(date.getTime()) * 1000000n + BigInt(fraction.padEnd(9, '0')));
 }
 
+const EARLIEST_NS = String(-(2n ** 127n));
+const LATEST_NS = String(2n ** 127n - 1n);
+
+// Two times as a person enters them, either of which may be left out. The end is not included.
+export function utcPeriod(from = '', until = '') {
+  const start = from.trim() && utcNs(from), end = until.trim() && utcNs(until);
+  if (start && end && BigInt(start) >= BigInt(end)) throw Error('The end time must be after the start time.');
+  return {start, end, ...(start || end) && {time_ns: [start || EARLIEST_NS, end || LATEST_NS]}};
+}
+
 // The rows of a `total`-row table to draw for a viewport, and the heights of the two spacers
 // that stand in for the rows above and below them.
 export function virtualRange(scroll, height, total, rowHeight = 36, overscan = 6) {

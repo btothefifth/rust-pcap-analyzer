@@ -42,14 +42,17 @@ provider selection, exact log export and rollback.
 In **Investigator**, import captures or declarations and choose **Refresh
 snapshot**. **Session explorer** starts with the most recent sessions.
 Enter an endpoint IP, a port or both. When both are set they must belong
-to the same endpoint. Choose a transport or a minimum frame count and
-press Enter in a field or choose **Search sessions**.
+to the same endpoint. Choose a transport, a minimum frame count or a period in UTC and
+press Enter in a field or choose **Search sessions**. The period takes the sessions
+that were active in it, also those that began before. A snapshot with more than
+65,536 sessions needs one, and the page says so.
 
 Group by transport, responder port, address or TCP close state. Select a
 group to inspect its sessions and **Back to groups** to return to that
-page. Each bar shows the group's share of all sessions in the snapshot.
-The coverage strip reports missing timestamps and gaps across the full
-snapshot. A gap can hide traffic even when the filter returns nothing.
+page. Each bar shows the group's share of all these sessions.
+The coverage strip counts the sessions of the snapshot or of the period. It reports
+missing timestamps, and gaps across the full snapshot. A gap can hide traffic even
+when the filter returns nothing.
 
 Use **Open session** to check the source records and follow fields to
 their bytes. The input identifier distinguishes identical traffic at
