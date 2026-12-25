@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.object-identities.v1",
+  "title": "The bytes behind each object name that a workspace uses",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "objects"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.object-identities.v1"},
+    "objects": {
+      "description": "One row for each name that an input, a kept snapshot or a saved case uses, sorted by name.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["object", "sha256"],
+        "properties": {
+          "object": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["store", "key", "version"],
+            "properties": {
+              "store": {"$ref": "#/$defs/name"},
+              "key": {"$ref": "#/$defs/name"},
+              "version": {"$ref": "#/$defs/name"}
+            }
+          },
+          "sha256": {"$ref": "#/$defs/sha256"},
+          "bytes": {
+            "description": "Absent only if nothing but a case made by an earlier version names the capture.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "live_receipt": {
+            "description": "The digest of the live receipt, if the capture was imported as a verified recording.",
+            "$ref": "#/$defs/sha256"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "name": {"type": "string", "minLength": 1, "maxLength": 4096}
+  }
+}

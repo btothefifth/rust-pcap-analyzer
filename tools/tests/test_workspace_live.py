@@ -379,6 +379,43 @@ class WorkspaceLive(unittest.TestCase):
         self.assertEqual(issue["field"], "object_version")
         self.assertEqual(self.pointer.read_bytes(), before)
 
+    def test_an_old_snapshot_keeps_the_receipt_and_the_bytes_of_a_removed_recording(self):
+        key = self.cli("import", self.request)["input"]
+        old = self.cli("refresh")["snapshot"]
+        shutil.copytree(self.directory, self.directory.with_name("noon"))
+        self.cli("import", dict(path="station/noon"))
+        self.cli("remove-inputs", dict(inputs=[key]))
+        self.cli("refresh")
+        before = self.pointer.read_bytes()
+        original = self.root / "original"
+        shutil.copytree(self.directory, original)
+        marker = self.directory / "receipt.json"
+        marker.write_text(json.dumps(dict(self.receipt, interface="test1")))
+        other = dict(self.request, capture_point="other")
+        for request in (self.request, other):
+            issue = self.cli("import", request, error="source_mismatch")
+            self.assertEqual(issue["field"], "live_receipt")
+        shutil.rmtree(self.directory)
+        self.record(test_live.fixture(">"))
+        # Neither as a recording nor as a file does the name get other bytes.
+        source = dict(other, path=self.request["path"] + "/capture.pcapng")
+        for request in (other, source):
+            issue = self.cli("import", request, error="source_mismatch")
+            self.assertEqual(issue["field"], "object_version")
+        self.assertEqual(self.pointer.read_bytes(), before)
+        replaced = self.root / "replaced"
+        self.directory.rename(replaced)
+        original.rename(self.directory)
+        # As a file the same bytes say nothing about a receipt, and later they do.
+        self.assertTrue(self.cli("import", source)["changed"])
+        self.assertTrue(self.cli("import", other)["changed"])
+        self.cli("remove-inputs", dict(inputs=[self.cli("import", other)["input"]]))
+        self.assertEqual(self.cli("discard-snapshots", dict(snapshots=[old]))["freed_names"], 1)
+        shutil.rmtree(self.directory)
+        replaced.rename(self.directory)
+        self.assertTrue(self.cli("import", other)["changed"])
+        self.assertTrue(self.cli("verify-workspace")["intact"])
+
     def test_confined_regular_members_and_no_gaps(self):
         before = self.pointer.read_bytes()
         self.cli("import", dict(self.request, gaps=[1]), error="invalid_request")
