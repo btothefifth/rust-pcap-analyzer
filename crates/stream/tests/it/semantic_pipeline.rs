@@ -72,7 +72,8 @@ fn lossless_mappings(events: &[Recorded]) -> usize {
     events
         .iter()
         .filter(|e| e.kind() == EventKind::Transaction && !lossy.contains(&e.session))
-        .filter(|e| e.data_json().encode().contains("read_mapping"))
+        .map(|e| e.data_json().encode())
+        .filter(|data| data.contains("read_mapping") && !data.contains("matched_by_order"))
         .count()
 }
 /// [`lossless_mappings`] of a snapshot.

@@ -625,12 +625,12 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   unconfirmed in the timeline.
 - Live recordings, shared workspaces and one exported part or session still take
   16 MiB each in the Investigator.
-- A Modbus client that sends every request with one transaction identifier is
-  paired by order across lost bytes only if it waits for each response. If the capture
-  shows that it does not, or that a device left one request without a response, all later
-  exchanges stay unpaired in that decode (`identifier_reuse`). If they are
-  more than about 130, one [part](search/TRANSACTIONS.md#long-connections) or connection
-  cannot be decoded at all. A search then reports it as `unavailable` with `replay_limit`.
+- A Modbus client that sends every request with one transaction identifier gets no verified
+  reply any more after the device left one request without a response, until the connection ends. The
+  later replies are [candidates](search/TRANSACTIONS.md#how-sure-a-reply-is) for the request before
+  them. For a device that is one reply behind, and for a client that always has several requests under
+  way, these are the wrong requests. Nothing uses the time between a request and its reply to
+  tell these apart.
 - DNP3 has 16 application sequence numbers, so a connection with more than 16
   exchanges between two stations repeats them. Exchanges that share a number
   stay `identifier_reuse`. Pairing by order covers Modbus only.

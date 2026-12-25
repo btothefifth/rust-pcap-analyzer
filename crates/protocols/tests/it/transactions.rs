@@ -565,7 +565,7 @@ fn r5_modbus_issue_names_distinguish_boundary_support_and_truncation() {
 
 /// Messages of a client which sends every request with one identifier, a frame
 /// each, numbered from 1 in the result: `R` is a request, `S` its response, `W` a
-/// response of another length and `X` an exception. `s` is a response whose packet
+/// response of another length, `X` an exception and `B` a response that is cut short. `s` is a response whose packet
 /// acknowledges the request captured next.
 fn one_identifier(
     messages: &str,
@@ -600,6 +600,7 @@ fn one_identifier(
                     None,
                 ),
                 'X' => (message(&[0x83, 2], Role::Response, frame), 1, None),
+                'B' => (message(&[3, 4, 0], Role::Response, frame), 1, None),
                 _ => panic!("unknown message {kind}"),
             }
         })
@@ -669,10 +670,10 @@ fn a_repeated_identifier_pairs_by_order_when_each_request_waits_for_its_response
             ("7>8", PairByOrder)
         ])
     );
-    // A request that never gets a response leaves every later response open.
+    // Requests at the end have none either.
     assert_eq!(
-        run("RSRRSRS"),
-        named(&[("1>2", PairByOrder), ("3+4+6>5+7", REUSE)])
+        run("RSRR"),
+        named(&[("1>2", PairByOrder), ("3>", Unanswered), ("4>", Unanswered)])
     );
     // A capture that starts within the connection may start with a response, and
     // cannot show that the device was not already one answer behind.
@@ -752,16 +753,77 @@ fn an_acknowledgement_restores_the_order_of_a_swapped_exchange() {
 }
 
 #[test]
-fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
-    for (messages, start_seen) in [
-        // One response too many: each may belong to the request before.
-        ("RSRSS", true),
-        ("RSSRS", false),
-        ("SRSRS", true),
-        // A response that does not fit shows that the order is off.
-        ("RSRWRS", true),
-    ] {
+fn a_message_without_a_partner_leaves_possible_pairs() {
+    use Verdict::{Orphan, PairByOrder, Unanswered};
+    const POSSIBLE: Verdict = Verdict::PairByOrderUnverifiedBoundary;
+    let run = |messages, start_seen, expected: &[(&str, Verdict)]| {
         let found = one_identifier(messages, start_seen, context);
+        assert_eq!(found, named(expected), "{messages}");
+    };
+    // The third message never gets a response, or the device is one answer behind from
+    // then on and the last request gets none.
+    run(
+        "RSRRSRS",
+        true,
+        &[
+            ("1>2", PairByOrder),
+            ("3>", REUSE),
+            ("4>5", POSSIBLE),
+            ("6>7", POSSIBLE),
+        ],
+    );
+    // Nothing answers what comes after the last response. Which request was not answered
+    // before that is not known.
+    run(
+        "RRRSRSRR",
+        true,
+        &[
+            ("1+2>", REUSE),
+            ("3>4", POSSIBLE),
+            ("5>6", POSSIBLE),
+            ("7>", Unanswered),
+            ("8>", Unanswered),
+        ],
+    );
+    // Requests that overlap once more are not told apart.
+    run(
+        "RRSRRSSRS",
+        true,
+        &[
+            ("1>", REUSE),
+            ("2>3", POSSIBLE),
+            ("4+5>6+7", REUSE),
+            ("8>9", POSSIBLE),
+        ],
+    );
+    // One response too many: each may be a second one to the request before.
+    run("RSRSS", true, &[("1>2", POSSIBLE), ("3>4+5", REUSE)]);
+    run("RSSRS", false, &[("1>2+3", REUSE), ("4>5", POSSIBLE)]);
+    run(
+        "SRSRS",
+        true,
+        &[(">1", REUSE), ("2>3", POSSIBLE), ("4>5", POSSIBLE)],
+    );
+    run(
+        "SSRSSRSR",
+        false,
+        &[
+            (">1", Orphan),
+            (">2", Orphan),
+            ("3>4+5", REUSE),
+            ("6>7", POSSIBLE),
+            ("8>", Unanswered),
+        ],
+    );
+}
+
+#[test]
+fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
+    for messages in [
+        // A response that does not fit shows that the order is off.
+        "RSRWRS", "RRSRWRS", "RSRSSRW", "RRSS",
+    ] {
+        let found = one_identifier(messages, true, context);
         assert_eq!(found.len(), 1, "{messages}: {found:?}");
         assert_eq!(found[0].1, REUSE, "{messages}");
     }
@@ -770,12 +832,47 @@ fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
         ..context(direction)
     };
     for open in [lossy as fn(usize) -> Context, uncertain] {
-        let found = one_identifier("RSRS", true, open);
-        assert_eq!(found, named(&[("1+3>2+4", REUSE)]));
+        for (messages, all) in [("RSRS", "1+3>2+4"), ("RRSR", "1+2+4>3"), ("RSS", "1>2+3")] {
+            assert_eq!(one_identifier(messages, true, open), named(&[(all, REUSE)]));
+        }
     }
     // A unique identifier needs no order.
     assert_eq!(
         one_identifier("RS", true, uncertain),
         named(&[("1>2", Verdict::Pair)])
+    );
+}
+
+/// A client can send all its requests with one identifier for days.
+#[test]
+fn messages_that_cannot_be_paired_are_listed_in_pieces() {
+    let sizes = |messages: &str, open: fn(usize) -> Context| {
+        let found = one_identifier(messages, true, open);
+        let sizes = found.iter().map(|(names, verdict)| {
+            assert_eq!(*verdict, REUSE, "{names}");
+            let [requests, responses] = [0, 1].map(|i| {
+                let names = names.split('>').nth(i).unwrap();
+                names.split('+').filter(|n| !n.is_empty()).count()
+            });
+            (requests, responses)
+        });
+        sizes.collect::<Vec<_>>()
+    };
+    let alternating = "RS".repeat(20);
+    assert_eq!(sizes(&alternating, lossy), [(4, 4); 5]);
+    // Three requests are always under way.
+    let overlapping = format!("RR{alternating}SS");
+    let pieces = [(5, 3), (4, 4), (4, 4), (4, 4), (4, 4), (1, 3)];
+    assert_eq!(sizes(&overlapping, context), pieces);
+    // A message that cannot be read competes with every piece.
+    let found = one_identifier(&format!("{alternating}B"), true, context);
+    let competing = Verdict::Ambiguous(Ambiguity::CompetingObservation);
+    let pieces = found.iter().filter(|(_, verdict)| *verdict == competing);
+    assert_eq!((pieces.count(), found.len()), (5, 6));
+    // A long run without a request is divided too.
+    let responses = format!("RR{}", "S".repeat(40));
+    assert_eq!(
+        sizes(&responses, context),
+        [(2, 10), (0, 12), (0, 12), (0, 6)]
     );
 }

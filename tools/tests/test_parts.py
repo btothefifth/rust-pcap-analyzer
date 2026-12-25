@@ -29,7 +29,14 @@ def small(packets=40):
 
 
 def content(result):
-    return [canonical({k: row[k] for k in SAME if k in row}) for row in result["rows"]]
+    """The rows without what a part cannot know. A request that waits while later ones have the
+    same identifier is ambiguous in the whole connection. A part that shows none of the later
+    ones calls it unresolved."""
+    rows = [{k: row[k] for k in SAME if k in row} for row in result["rows"]]
+    for row in rows:
+        if row.get("outcome") in ("ambiguous", "unresolved"):
+            row |= dict.fromkeys(("outcome", "association", "pairing_status"), "open")
+    return list(map(canonical, rows))
 
 
 def plant(polls=60, port=502):
@@ -196,6 +203,40 @@ class Parts(unittest.TestCase):
         self.assertEqual(apart.keys(), {"requests", "answered", "exception", "asked_earlier"})
         self.assertEqual(apart.total(), 2 * apart["requests"])
         self.assertGreater(apart["requests"], 30)
+
+    def test_one_silent_poll_does_not_hide_what_comes_after_it(self):
+        """The client sends every request with one identifier. After a request without a reply
+        nobody knows which request a reply answers, but the values are there and say so."""
+        for registers in (1, 125):
+            built = Plant().connect("a")
+            for n in range(200):
+                built.at(1 + n)
+                if n == 40:
+                    built.exchange("a", f"03{n:04x}{registers:04x}", None, tid=0)
+                else:
+                    built.read("a", n, *[1000 + n] * registers, tid=0)
+            captures = {("x.pcap", "local"): built.close("a")}
+            for size in (33, 90, 1000):
+                with self.subTest(registers=registers, size=size), small(size):
+                    site = Site(self, captures)
+                    found = site.search(relation="exchanges", page_size=200)
+                    self.assertEqual(
+                        found["counts"]["evaluated"],
+                        found["counts"]["candidates"],
+                        found["reasons"],
+                    )
+                    rows = [
+                        (row["read"]["start"], row["association"], row["outcome"])
+                        for row in found["rows"]
+                    ]
+                    self.assertEqual(
+                        rows,
+                        [(n, "verified", "answered") for n in range(40)]
+                        + [(40, "ambiguous", "ambiguous")]
+                        + [(n, "candidate", "answered") for n in range(41, 200)],
+                    )
+                    where = dict(address=150, value=1150)
+                    self.assertEqual(site.search(where=where)["counts"]["matched"], 1)
 
     def test_a_request_is_not_called_unanswered_if_packets_beside_its_part_are_missing(self):
         """The second connection loses one packet with a reply, long before its end."""
