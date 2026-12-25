@@ -41,9 +41,14 @@ Options: --session SESSION (repeatable), --include-ambiguous, --with-predecessor
          --part FIRST-LAST selects some packets of one long session, counted
          from 1 within it, and at least 32 more on either side. The manifest
          names the frames which belong to the part
+         --start START is what `parts` says of the packets before that part. The
+         replay then knows where the first message begins and which requests
+         have no response yet, and is as certain as one of the whole session
 Parts:   divides each session into runs of at most 4096 packets and 14000
          payload bytes, or the numbers given, with the times of each run. A
-         single larger packet is its own part. Writes one line for each session
+         single larger packet is its own part. For Modbus on its usual ports
+         `start` is what the packets before say, or `start_unverified` is why
+         nothing certain follows from them. Writes one line for each session
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N
@@ -135,6 +140,7 @@ fn part(text: &str) -> Result<Part> {
             Some(Part {
                 first: first.parse().ok()?,
                 last: last.parse().ok()?,
+                start: None,
             })
         })
         .filter(|part| 0 < part.first && part.first <= part.last)
@@ -196,7 +202,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
         ..Default::default()
     };
     let mut size = Size::default();
-    let (mut revision, mut sequence, mut pin) = (None, None, None);
+    let (mut revision, mut sequence, mut pin, mut start) = (None, None, None, None);
     let mut format = Format::default();
     let mut chain = None;
     let mut profile = Vec::new();
@@ -214,6 +220,13 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             "--with-predecessors" if task != Task::Parts => options.with_predecessors = true,
             "--include-ambiguous" if task != Task::Parts => options.include_ambiguous = true,
             "--part" if task != Task::Parts => options.part = Some(part(&args.text("part")?)?),
+            "--start" if task != Task::Parts => {
+                let text = args.text("start")?;
+                let known = text
+                    .parse()
+                    .map_err(|()| usage("--start takes a start from parts"))?;
+                start = Some(known);
+            }
             "--members" => options.members = Some(members(&args.text("members")?)?),
             "--format" if dest.is_some() => {
                 format = Format::parse(&args.text("format")?)
@@ -232,6 +245,11 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
                 }
             }
         }
+    }
+    match &mut options.part {
+        Some(part) => part.start = start,
+        None if start.is_some() => return Err(usage("--start belongs to a --part")),
+        None => {}
     }
     if options.part.is_some()
         && (options.sessions.len() > 1 || options.with_predecessors || options.include_ambiguous)

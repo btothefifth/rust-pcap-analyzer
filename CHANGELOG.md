@@ -2,6 +2,13 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Replies in every part of a long connection can be
+  [verified](docs/search/TRANSACTIONS.md#how-sure-a-reply-is), and after a lost packet the replies before
+  it stay verified. Before, only the first part of a connection without any loss had verified replies.
+  `pcap-session parts` says where the first message of each part begins and which requests still wait,
+  `--start` gives that to an export, and the workspace refuses a start that is not the one of the planner.
+- A TCP keep-alive that carries a byte of its own, as Windows sends it, is no longer taken for a
+  contradiction. Before, one of them left no verified reply in its connection.
 - A case can be saved from any session of a snapshot. Before, only the first 100 sessions worked.
 - Before a case is saved, the desktop [shows what it would have](docs/cases/PACKAGES.md#in-the-desktop):
   packets, sessions, other transactions, indexes, names and size. You choose the whole connection, the
@@ -37,6 +44,10 @@
   cut packets.
 - The [readiness page](docs/product/READINESS.md#gates) opens gate 0 again and says what is missing in
   gates 1 and 2. They were marked as passed too early.
+- In the timeline, a request that may be the middle of another message has a series of its own
+  (`candidate_write`). The next value of that register is then no longer called another value than the one
+  that an earlier write asked for. A check of a case has `declared_start`, which says that the certainty of
+  a later part of a long connection rests on what its sender says.
 - A reply that may belong to another request is a [candidate](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
   everywhere. It is so if the start of its connection or some of its packets were not captured. Before,
   only the search said so. The timeline called such a reply an acknowledgement and compared its value

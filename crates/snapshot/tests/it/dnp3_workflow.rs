@@ -42,7 +42,7 @@ fn stream(parts: &[Vec<u8>]) -> StreamResult {
     }
     StreamResult {
         base_sequence: Some(1000),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: all,

@@ -1,5 +1,6 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
+pub mod continuity;
 pub mod fields;
 pub mod framing;
 #[cfg(feature = "test-instrumentation")]
@@ -55,6 +56,8 @@ pub struct ModbusMessage {
     shape_valid: bool,
     semantics_supported: bool,
     boundary_verified: bool,
+    /// An earlier request that is not here can have the same identifiers.
+    contested: bool,
     raw: EvidenceBytes,
     parsed: std::sync::Arc<Interpretation>,
 }
@@ -171,6 +174,7 @@ impl ModbusMessage {
             shape_valid: valid,
             semantics_supported: supported,
             boundary_verified,
+            contested: false,
             raw,
         })
     }
@@ -263,7 +267,7 @@ impl ModbusResult {
     /// The caller left out what the connection carried before `stream` begins
     /// (`resumes`) or after it ends (`continues`). A message cut off there is not a
     /// lost one. It says nothing about the messages between.
-    pub fn cut_by_caller(&mut self, stream: &StreamResult, [resumes, continues]: [bool; 2]) {
+    pub fn cut_by_caller(&mut self, stream: &StreamResult, resumes: bool, continues: bool) {
         let (Some(first), Some(last)) = (stream.chunks.first(), stream.chunks.last()) else {
             return;
         };
@@ -276,6 +280,14 @@ impl ModbusResult {
                 let issue = &issues[issue];
                 issue.stream_offset < last.offset || issue.code == framing::LOST
             });
+        }
+    }
+
+    /// The caller left out packets before `start`. Some requests in them have no response yet,
+    /// so messages with their identifiers do not say which request a response belongs to.
+    pub fn after(&mut self, start: &continuity::Start) {
+        for message in &mut self.messages {
+            message.contested = start.open.contains(&pairing::Key::of(message));
         }
     }
 }
@@ -436,7 +448,7 @@ pub fn decode(stream: &StreamResult, role: Role, limits: &Limits) -> Result<Modb
                 "invalid Modbus source spans",
             ));
         }
-        let verified = stream.anchored_by_syn && chunk.offset == 0;
+        let verified = stream.anchored && chunk.offset == 0;
         if !verified {
             add_issue(
                 &mut out,

@@ -82,8 +82,8 @@ selection, bin width, job keys, quality inputs and builder to a snapshot.
 
 ## Values that are not verified
 
-A reply [may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is) if part of
-its connection is missing. The timeline shows it under other names:
+A reply [may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is) if something
+before it is missing. The timeline shows it under other names:
 
 | Verified | Not verified |
 | --- | --- |
@@ -92,11 +92,12 @@ its connection is missing. The timeline shows it under other names:
 | `change_observed` | `change_candidate` |
 | `read_back`, `read_back_different` | `candidate_read_back`, `candidate_read_back_different` |
 
-Values that are not verified have a series of their own (`candidate_read`). A change or a readback
-never compares one with a verified value. The two last rows of the table appear only with
+Values that are not verified have series of their own: `candidate_read`, and `candidate_write` for
+requests. A change or a readback never compares one with a verified value. The two last rows of the table appear only with
 `"candidates": true` in the request, or **Values not verified → Show apart and compare** in the
 desktop. A request after a loss has the `framing` `candidate`, and only a candidate can be its
-readback.
+readback. The next verified value of that register is then no readback of the write before it
+either, because the uncertain request may have changed it.
 
 ## Pages and limits
 

@@ -88,6 +88,10 @@
         },
         "last": {
           "$ref": "#/$defs/positive"
+        },
+        "start": {
+          "type": "string",
+          "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"
         }
       }
     },
@@ -277,7 +281,7 @@
       "$ref": "#/$defs/optionalHash"
     },
     "association": {
-      "description": "How sure it is that the reply belongs to the request. It is verified only if the start of the connection and all of its packets were captured.",
+      "description": "How sure it is that the reply belongs to the request. It is verified only if the start of the connection and all packets before the reply were captured.",
       "enum": [
         "verified",
         "candidate",

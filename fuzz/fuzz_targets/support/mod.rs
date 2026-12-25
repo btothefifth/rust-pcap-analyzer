@@ -36,7 +36,7 @@ pub fn evidence(data: &[u8]) -> EvidenceBytes {
 pub fn stream(data: &[u8]) -> StreamResult {
     StreamResult {
         base_sequence: Some(0),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: evidence(data),

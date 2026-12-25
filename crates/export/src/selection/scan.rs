@@ -549,7 +549,7 @@ pub(super) fn select(
     let request = requested(&inputs, options, budget)?;
     let mut scan = Scan {
         request: &request,
-        window: options.part.map(Window::new).transpose()?,
+        window: options.part.clone().map(Window::new).transpose()?,
         spans: BTreeMap::new(),
         boundaries: Vec::new(),
         basis: Basis::default(),

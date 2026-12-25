@@ -248,17 +248,23 @@ class TimelineTests(unittest.TestCase):
         self.assertTrue(all(s["connectors"] == [] for s in self.report["series"]))
         pressures = {s["operation"]: s for s in self.report["series"] if s["address"] == 200}
         self.assertEqual(
-            {k: len(s["points"]) for k, s in pressures.items()}, dict(read=8, candidate_read=4)
+            {k: len(s["points"]) for k, s in pressures.items()}, dict(read=10, candidate_read=2)
         )
         pressure = pressures["read"]
-        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 4])
+        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 2, 4])
         for b in pressure["bins"]:
             extremes = [b[k] for k in ("first", "max", "min", "last")]
             self.assertEqual(set(extremes), set(b["rows"]))
             self.assertEqual((extremes[0], extremes[-1]), (b["rows"][0], b["rows"][-1]))
-        # Two exchanges are missing in the middle of this connection. The other
-        # four were read whole, but their replies could belong to a missing request.
-        for i in range(4):
+        # Two exchanges are missing in the middle of this connection. The replies after
+        # them could belong to a missing request.
+        for i in range(2):
+            reported, change = self.rows("gap" + str(i))
+            self.assertEqual(
+                (reported["kind"], change["kind"]), ("value_reported", "change_observed")
+            )
+            self.assertIn(reported["id"], pressure["points"])
+        for i in range(2, 4):
             (possible,) = self.rows("gap" + str(i))
             self.assertEqual(
                 (possible["kind"], possible["reason"]), ("value_candidate", "reply_not_verified")
@@ -290,7 +296,7 @@ class TimelineTests(unittest.TestCase):
             self.assertEqual(
                 (r["association"], rows[r["previous"]]["kind"]), ("candidate", "value_candidate")
             )
-        self.assertEqual(len(extra), 3)
+        self.assertEqual(len(extra), 1)
         for r in self.report["rows"]:
             self.assertEqual(rows[r["id"]], r)
             if r["kind"] == "change_observed":
@@ -329,6 +335,26 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(kinds.count("change_candidate"), 1)
         self.assertNotIn("change_observed", kinds)
         self.assertEqual(history[0], ["requested", "reply_candidate", "candidate_read_back"])
+
+    def test_a_write_that_may_not_be_one_hides_the_write_before_it(self):
+        """Another connection writes 7 after the verified 5, and the capture misses its start."""
+        plant = Plant()
+        plant.at(1).connect("b", client="192.0.2.11")
+        del plant.records[:]
+        plant.connect("a").at(2).write("a", 100, 5)
+        plant.at(3).write("b", 100, 7).at(4).read("a", 100, 7).at(5).write("a", 100, 8)
+        plant.at(6).read("a", 100, 8).close("a").close("b")
+        model = register_map(register("setpoint", 100))
+        site = Site(self, {("x.pcap", "local"): plant}, model=model)
+        report = site.call("timeline", dict(snapshot=site.pin))
+        self.assertEqual(Validator(json.loads(SCHEMA.read_bytes())).errors(report), [])
+        value = {r["id"]: r["raw_words"][0] for r in report["rows"] if r["raw_words"]}
+        found = {value[h["write"]]: [e["status"] for e in h["events"]] for h in report["history"]}
+        self.assertEqual(found[5], ["requested", "acknowledged"])
+        self.assertEqual(found[7], ["requested", "reply_candidate"])
+        self.assertEqual(found[8], ["requested", "acknowledged", "read_back"])
+        drawn = {s["operation"]: [value[p] for p in s["points"]] for s in report["series"]}
+        self.assertEqual(drawn, dict(write=[5, 8], candidate_write=[7], read=[7, 8]))
 
     def test_quality_band_stays_in_the_selected_vlan(self):
         # Use the same receipt and timestamps. Only the logical packet scope varies.
@@ -422,7 +448,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "aa948ecfaf1988e8dcc00d6952b3352d899293b0aa8b7d122fa0e7e68ab5138f"
+            digest(samples[1]), "0c58daffe60c22dcc4dc644340d2ad7cf87299f5e9276b522e0aca6f1a2275fe"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])

@@ -123,10 +123,13 @@ fn evidence(bytes: &EvidenceBytes, include_payload: bool) -> P<'_> {
     }
     P::object(fields)
 }
-fn stream(value: &StreamResult, include_payload: bool) -> P<'_> {
-    P::object([
+/// `syn` says whether the capture has the SYN of this direction. Only a caller that left out
+/// earlier packets can know the start of the stream without it.
+fn stream(value: &StreamResult, syn: bool, include_payload: bool) -> P<'_> {
+    let declared = (value.anchored && !syn).then_some(("anchored_by_declared_start", true.into()));
+    P::object(declared.into_iter().chain([
         ("base_sequence", optional_u32(value.base_sequence).into()),
-        ("anchored_by_syn", value.anchored_by_syn.into()),
+        ("anchored_by_syn", (value.anchored && syn).into()),
         (
             "duplicate_observed_bytes",
             J::int(value.duplicate_observed_bytes).into(),
@@ -160,7 +163,7 @@ fn stream(value: &StreamResult, include_payload: bool) -> P<'_> {
                 ])
             })),
         ),
-    ])
+    ]))
 }
 fn issues(values: &[ProtocolIssue]) -> P<'_> {
     P::array(values.iter().map(move |issue| {
@@ -278,8 +281,8 @@ fn bound_modbus_pair<'a>(
                     .generation
                     .as_ref()
                     .is_some_and(|(generation, key)| *generation == f.generation && key == &f.key)
-                // Loss qualifies the verdict. It cannot sit beside a clean one.
-                && (*verdict != Verdict::Pair || !f.has_transport_loss())
+                // A loss without a place can be anywhere, also before a clean pair.
+                && (*verdict != Verdict::Pair || f.missing().is_some())
         })
     {
         return None;
@@ -510,9 +513,10 @@ fn snapshot_fields(
                     ),
                     (
                         "streams",
-                        P::array(flow.streams.iter().map(move |s| {
-                            s.as_ref()
-                                .map_or(J::Null.into(), |s| stream(s, include_payload))
+                        P::array(flow.streams.iter().zip(flow.syn).map(move |(s, syn)| {
+                            s.as_ref().map_or(J::Null.into(), |s| {
+                                stream(s, syn.is_some(), include_payload)
+                            })
                         })),
                     ),
                 ])

@@ -440,7 +440,7 @@ pub(super) fn reduce(input: &[u8], config: &StreamConfig) -> Facts {
                         Json::Null => None,
                         _ => Some(narrow(data, "base_sequence")),
                     },
-                    anchored_by_syn: flag(data, "anchored_by_observed_syn"),
+                    anchored: flag(data, "anchored_by_observed_syn"),
                     spans: event
                         .evidence
                         .spans

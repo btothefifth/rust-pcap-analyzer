@@ -1041,6 +1041,10 @@
         "anchored_by_syn": {
           "type": "boolean"
         },
+        "anchored_by_declared_start": {
+          "description": "The SYN is not here, but the session-parts of the whole session say where the first message begins.",
+          "const": true
+        },
         "duplicate_observed_bytes": {
           "$ref": "#/$defs/dec"
         },

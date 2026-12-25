@@ -2,6 +2,7 @@
 //! capture. Never interpret a path supplied by a manifest.
 use super::*;
 use crate::manifest::{self, kind};
+use pcap_evidence::engine::Start;
 use pcap_evidence::protocol::ProtocolId;
 use pcap_evidence_core::{hex, publish};
 use pcap_evidence_index::{receipt::Receipt, ObjectIdentity};
@@ -30,6 +31,8 @@ pub struct Part {
     pub previous: u64,
     /// The first frame that the next part shows, or 0 without one.
     pub next: u64,
+    /// What the packets of the session before the first one say about these.
+    pub start: Option<Start>,
 }
 
 pub struct Input {
@@ -38,6 +41,16 @@ pub struct Input {
     pub frames: Vec<Frame>,
     pub boundaries: Vec<Boundary>,
     pub manifest: String,
+}
+impl Input {
+    pub fn scopes(&self) -> Vec<ReplayFrame> {
+        self.frames.iter().map(|f| f.replay).collect()
+    }
+    /// What the engine gets, with [`Self::scopes`].
+    pub fn replay<'a>(&'a self, frames: &'a [ReplayFrame]) -> Replay<'a> {
+        let start = self.part.as_ref().and_then(|part| part.start.as_ref());
+        Replay { frames, start }
+    }
 }
 
 fn number(r: &Receipt<'_>, path: &str) -> Result<u32> {
@@ -191,10 +204,19 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
     if let Some(last) = frames.last_mut() {
         last.replay.continues = continues;
     }
+    let start = match r.raw("part.start")? {
+        "null" => None,
+        _ if before == 0 => return Err(bad("manifest_part")),
+        _ => {
+            let text = r.string("part.start")?;
+            Some(text.parse().map_err(|()| bad("manifest_part"))?)
+        }
+    };
     Ok(Part {
         owned,
         previous,
         next,
+        start,
     })
 }
 

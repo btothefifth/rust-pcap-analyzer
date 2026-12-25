@@ -44,6 +44,8 @@ export function checkedCase(data) {
     whole && 'Somebody else can decode it again without the capture files and without a network, with the same programs.',
     ...lacks(findings.map(row => row.closure)),
     ...new Set(findings.map(row => 'Request and reply: ' + pairText(row.pairing))),
+    findings.some(row => row.declared_start) && 'It is from a later part of a long connection. The case says what the packets ' +
+      'before that part showed, and how sure its replies are rests on it. Only somebody with the capture files can check that.',
     workspace && (KEPT[workspace.outcome] ?? workspace.outcome),
     workspace && workspace.outcome !== 'available' && whole && 'The case itself has what it needs.',
     'Nothing shows who made it. Anybody can make a case whose checks all pass.'

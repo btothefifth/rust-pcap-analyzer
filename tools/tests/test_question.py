@@ -148,7 +148,7 @@ class Questions(unittest.TestCase):
 
     def test_a_reply_that_may_belong_to_another_request_is_never_called_the_answer(self):
         """The reply to the second of four writes is lost. All bytes of the others were captured,
-        but the lost ones could hold a reply with the same number."""
+        but the lost ones could hold a reply that has the number of a later one."""
         built = Plant().connect("a").at(1).write("a", 100, 1)
         built.at(2).write("a", 100, 2, lost=[1]).at(3).write("a", 100, 3)
         built.at(4).exchange("a", "0600640004", "8602").close("a")
@@ -163,7 +163,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(
             replies,
             [
-                "A matching reply accepts it" + unsure,
+                "The device replied that it accepted the request.",
                 "Missing or undecoded packets leave its reply unknown.",
                 "A matching reply accepts it" + unsure,
                 "A matching reply rejects it with exception 2 (illegal data address)" + unsure,
@@ -172,7 +172,7 @@ class Questions(unittest.TestCase):
         claims = [claim for claim in answer["claims"] if claim["kind"] == "write"]
         self.assertEqual(
             [claim["outcome"] for claim in claims],
-            ["candidate", "verified", "candidate", "candidate"],
+            ["verified", "verified", "candidate", "candidate"],
         )
         self.assertEqual(claims[-1]["label"], "candidate (stored_bundle)")
         # A candidate was reported, so it is not among what the answer leaves out.

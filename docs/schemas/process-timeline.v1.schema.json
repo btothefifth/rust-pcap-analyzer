@@ -204,7 +204,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["first", "last"],
-          "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}}
+          "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}, "start": {"type": "string", "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"}}
         },
         "bundle_sha256": {"$ref": "#/$defs/hash"},
         "scope": {"$ref": "#/$defs/scope"},
@@ -255,7 +255,7 @@
         "id": {"$ref": "#/$defs/hash"},
         "map_id": {"type": "string"},
         "map_sha256": {"$ref": "#/$defs/hash"},
-        "operation": {"enum": ["read", "write", "candidate_read"]},
+        "operation": {"enum": ["read", "write", "candidate_read", "candidate_write"]},
         "points": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
         "space": {"enum": ["holding_register", "input_register", "coil"]},
         "unit": {"type": "string"},

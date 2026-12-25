@@ -48,7 +48,7 @@ pub mod zigbee;
 
 pub use api::report;
 // Moved modules name these through `crate::`.
-use pcap_evidence_core::{json, provenance, sha256, tcp, Error, ErrorCode, Limits, Result};
+use pcap_evidence_core::{json, provenance, sha256, tcp, wire, Error, ErrorCode, Limits, Result};
 
 pub use api::probe::{
     Probe, ProbeInput, ProbeObservation, ProbeResult, ProbeStrength, ProbeTransport,

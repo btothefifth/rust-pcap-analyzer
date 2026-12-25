@@ -257,7 +257,7 @@ fn modbus_inconsistent_mbap_stops_not_speculatively_resynchronizes() {
 #[test]
 fn modbus_midstream_boundary_is_not_claimed_verified() {
     let mut input = stream(&fixture("modbus_messages.bin"));
-    input.anchored_by_syn = false;
+    input.anchored = false;
     let result = modbus::decode(&input, Role::Request, &Limits::default()).unwrap();
     assert_eq!(result.messages.len(), 2);
     assert!(result.messages.iter().all(|m| !m.boundary_verified()));
