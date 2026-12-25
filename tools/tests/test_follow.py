@@ -33,6 +33,7 @@ from tools.desktop.investigation import (
     recorder_counts,
     repository,
     rotation,
+    row_index,
     semantic_search,
     transaction_rows,
     transaction_store,
@@ -1258,16 +1259,16 @@ class Decoding(Following):
     def test_decoding_reads_and_tries_nothing_twice(self):
         self.describe(decode=[502])
         self.write(1)
-        replayed, tried = drilldown.replay, []
+        exported, tried = drilldown.export, []
 
-        def replay(call, out, key):
+        def export(call, data, session, *args, **options):
             # One of the two connections fails whenever it is tried.
-            tried.append(key)
-            if key == tried[0]:
+            tried.append(session)
+            if session == tried[0]:
                 raise Problem("limit_exceeded", "session", "reduce_input")
-            return replayed(call, out, key)
+            return exported(call, data, session, *args, **options)
 
-        with patch("tools.desktop.investigation.drilldown.replay", replay):
+        with patch("tools.desktop.investigation.drilldown.export", export):
             report = self.drain()[0]
         self.assertEqual(report["decoded_through"], 1)
         self.assertEqual(report["not_decoded"]["count"], 1)
@@ -1297,7 +1298,8 @@ class Decoding(Following):
             return build(result, data)
 
         self.site.workspace.ahead = 0
-        with patch.object(transaction_rows, "build", refuse):
+        native = patch.object(row_index, "make", side_effect=Problem("native_failure", "", ""))
+        with native, patch.object(transaction_rows, "build", refuse):
             report = self.drain()[0]
         self.assertEqual((report["decoded_through"], report["decode_error"]), (1, None))
         ((one,), count) = (report["not_decoded"][name] for name in ("first", "count"))
@@ -1337,11 +1339,11 @@ class Decoding(Following):
         with (
             patch.object(follow, "DECODE_MS", 0),
             patch.object(follow, "GLANCE_MS", 0),
-            patch.object(drilldown, "replay", wraps=drilldown.replay) as replay,
+            patch.object(drilldown, "export", wraps=drilldown.export) as export,
         ):
             report, done = self.drain()
         self.assertEqual((report["decoded_through"], done), (1, [dict(decoded=1, files=1)]))
-        self.assertEqual(replay.call_count, 9)
+        self.assertEqual(export.call_count, 9)
         self.assertEqual(self.ready(report["snapshot"]), 9)
 
     def test_a_full_store_of_results_stops_the_decoding_only(self):
@@ -1360,7 +1362,7 @@ class Decoding(Following):
 
     def test_too_little_space_for_decoding_is_no_failure_of_the_import(self):
         self.describe(decode=[502])
-        self.site.workspace.limit = self.site.workspace.budget.limit = 300 << 20
+        self.site.workspace.limit = self.site.workspace.budget.limit = 190 << 20
         for n in (1, 2):
             self.write(n)
             report = self.drain()[0]
@@ -1784,16 +1786,16 @@ class Decoding(Following):
         self.describe(decode=[502])
         self.write(1)
         self.step()
-        replayed, tries = drilldown.replay, []
+        exported, tries = drilldown.export, []
 
-        def replay(*args):
+        def export(*args, **options):
             tries.append(1)
-            # Once in advance, and once more to find out what is wrong.
+            # Once for the rows, and once more to find out what is wrong.
             if len(tries) in (2, 3):
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return replayed(*args)
+            return exported(*args, **options)
 
-        with patch("tools.desktop.investigation.drilldown.replay", replay):
+        with patch("tools.desktop.investigation.drilldown.export", export):
             report = self.step()
             self.assertEqual((report["decoded_through"], report["decode_pending"]), (None, 1))
             self.assertTrue(report["decode_storage_full"])

@@ -1,6 +1,6 @@
 # ADR 0007 — Decode a long recording once, and keep what was found small
 
-Proposed. The first step is built, see [the order](#order). This extends
+Proposed. The first two steps are built, see [the order](#order). This extends
 [ADR 0005](0005-query-storage.md) and [ADR 0006](0006-rotation-store.md) and keeps both.
 
 ## Problem
@@ -65,7 +65,9 @@ is refused with `reproduction_mismatch`.
 What this gives up: until now every row had been checked by a second program before anybody saw it. Then
 a list can show a row whose check comes when it is opened. Three things make up for it. The tests
 compare the rows of both ways for every fixture and for random connections. `verify-workspace` makes the
-evidence of a sample again. And no claim, case or alert rests on a row alone.
+evidence of a sample again. And no case, and no message that an answer cites, rests on a row alone. An alert
+does until somebody opens what it cites, because a run over a long time would otherwise make the evidence
+of every alert.
 
 ### 3. Go on instead of starting again
 

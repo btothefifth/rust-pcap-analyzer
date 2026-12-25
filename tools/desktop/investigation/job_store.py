@@ -63,7 +63,7 @@ def _coverage(rows):
         _require(row["missing_bytes"] == expected)
 
 
-def _inventory(directory, *, sealed):
+def _inventory(directory, *, sealed, durable=True, absent=frozenset()):
     """Only known paths are hashed, never a pathname taken from a manifest."""
     _require(not directory.is_symlink() and directory.is_dir())
     tree = census(directory, max_entries=8)
@@ -71,7 +71,7 @@ def _inventory(directory, *, sealed):
     _require(tree.entries == len(names) + 1)
     if sealed:
         names.remove(MANIFEST)
-    _require(names in (FILES, FILES | {"map.json"}))
+    _require(names - {"map.json"} == FILES - absent)
     rows = []
     for name in sorted(names):
         path = directory / name
@@ -79,7 +79,7 @@ def _inventory(directory, *, sealed):
         _require(0 < size <= document_limit(name))
         with path.open("rb" if sealed else "r+b") as stream:
             sha = hashlib.file_digest(stream, "sha256").hexdigest()
-            if not sealed:
+            if durable and not sealed:
                 os.fsync(stream.fileno())
         rows.append(dict(path=name, bytes=size, sha256=sha))
     return rows
@@ -99,6 +99,30 @@ def _manifest(directory, key, details, *, sealed):
     return dict(
         schema=SCHEMA, key=key, export_manifest_sha256=sha, boundaries=boundaries, files=files
     )
+
+
+def foretold(stage, job, made):
+    """The manifest that a result would have. Its export is there. A program `made` the other
+    files in memory, and says how large they are and which digests they have."""
+    sizes = {}
+    for row in made:
+        _require(row.keys() == {"path", "bytes", "sha256"} and type(row["bytes"]) is int)
+        _require(0 < row["bytes"] <= document_limit(row["path"]))
+        checked(row["sha256"])
+        sizes[row["path"]] = row
+    _require(sizes.keys() == {"replay.json", "bundles.json"} and len(made) == 2)
+    files = _inventory(stage, sealed=False, durable=False, absent=sizes.keys())
+    boundaries = read(stage / EXPORT)["boundaries"]
+    _coverage(boundaries)
+    manifest = dict(
+        schema=SCHEMA,
+        key=job["key"],
+        export_manifest_sha256=next(row["sha256"] for row in files if row["path"] == EXPORT),
+        boundaries=boundaries,
+        files=sorted([*files, *made], key=lambda row: row["path"]),
+    )
+    budget(manifest_size(manifest), job)
+    return manifest
 
 
 def manifest_size(manifest):

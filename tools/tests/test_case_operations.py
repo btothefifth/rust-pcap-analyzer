@@ -13,7 +13,7 @@ from tools.desktop.investigation import (
     retention,
 )
 from tools.desktop.investigation.common import MIB, Problem
-from tools.tests.captures import Plant, Site, register, register_map
+from tools.tests.captures import Plant, Site, open_all, register, register_map
 
 
 def polls(count):
@@ -137,7 +137,7 @@ class SavedCases(unittest.TestCase):
     def test_a_search_result_that_was_removed_is_made_again(self):
         site = Site(self, {("polls.pcap", "tap"): polls(3)})
         link = self.selection(site)["link"]
-        hit = site.search()["rows"][0]
+        hit = open_all(site.call, site.search())["rows"][0]
         key = hit["analysis_key"]
         self.assertEqual(site.call("evict-job", dict(key=key))["outcome"], "evicted")
         site.workspace.replays.jobs.forget(key)

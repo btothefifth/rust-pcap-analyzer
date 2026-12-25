@@ -31,6 +31,7 @@ from tools.tests.captures import (
     START,
     Plant,
     Site,
+    open_all,
     register,
     register_map,
 )
@@ -92,6 +93,7 @@ class Findings(unittest.TestCase):
 
             def observed(part=None, data=data, session=session, snapshot=snapshot, ws=workspace):
                 job = job_key.envelope(snapshot, data, session, part=part)
+                self.assertEqual(ws.replays.jobs.run(job)["state"], "complete")
                 return Counter(map(about, quality_evidence.observe(ws.replays.read_result(job))))
 
             site.search()
@@ -624,8 +626,8 @@ class Exports(unittest.TestCase):
 
     def test_results_say_the_same_as_the_index_of_the_search(self):
         site = self.site()
-        site.search()
         kinds = ["transaction", "coverage"]
+        open_all(site.call, site.search())
         before = self.export(site, kinds=kinds)
         catalog = site.workspace.repo.path / "search.v1"
         catalog.write_bytes(catalog.read_bytes()[: 1 << 14])

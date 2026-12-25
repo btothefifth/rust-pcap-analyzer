@@ -53,7 +53,7 @@ def run(root, source, binaries, decoders):
         snapshot=pin,
         mode="complete",
         include_sessions=False,
-        limits=dict(replay_jobs=512, replay_bytes=0x10000000, time_ms=120_000),
+        limits=dict(replay_jobs=512, time_ms=120_000),
     )
     most, done = [0], threading.Event()
 

@@ -121,9 +121,12 @@ result that a case holds, and removes nothing if that would not free enough byte
 A snapshot pin keeps the captures and indexes of the snapshot, from which the results
 can be made again. It does not keep the results themselves. `open-job` makes a removed
 result again and refuses it with `reproduction_mismatch` if it differs from the
-first one. Links and evidence exports do the same. Decoding that
-[follows a recorder](RECORDER.md) keeps only the rows, and no result or record. The rows of a transaction search stay
-in its index, together with what the result says about lost bytes and services. The
+first one. Links and evidence exports do the same.
+
+A [transaction search](../search/TRANSACTIONS.md#rows-and-their-evidence) and decoding that
+[follows a recorder](RECORDER.md) make no result at all. They keep the rows, with the digest that
+the result will have, and what it says about lost bytes and services. `open-job` makes the result when
+somebody opens a row, and compares both. The
 [quality view](QUALITY.md#inputs-limits-and-evidence) and the [topology](TOPOLOGY.md) use them
 there, whether the result is still there or not.
 

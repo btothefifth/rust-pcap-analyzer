@@ -194,57 +194,52 @@ def advance(workspace, now, finished, ports, milliseconds):
     data, failed, after = inputs[job["input"]], dict(failed), job["after"]
     work = _Round(workspace, snapshot, data, job, ports, failed)
     budget = semantic_search.Budget(_LIMITS | dict(time_ms=milliseconds), patient=True)
-    retained = semantic_search.Retained(service, budget.left["replay_bytes"], passing=True)
     store = transaction_store.Store(repo.path, snapshot, semantic_search.OPTIONS)
     done, problem, made = False, None, 0
     # Another recorder can have inputs that came after this round began, and one that was
     # removed can come back as long as a snapshot has it.
     known = set(manifest["inputs"]).union(*manifest["snapshots"].values())
-    try:
-        with (
-            store.batch() as tx,
-            helpers.ahead(
-                workspace,
-                lambda unit: semantic_search.missing(service, tx, unit, budget),
-                budget,
-                allowed=True,
-            ) as ahead,
-        ):
-            tx.begin(now["id"], finished, known, now["inputs"])
-            try:
-                for unit, counted in ahead.over(work.units(tx, budget)):
-                    check_cancel(workspace.native.flag)
-                    # What the helpers have begun is not thrown away.
-                    late = not (budget.within_time() or unit in ahead)
-                    if after != job["after"] and (late or not counted or retained.left < 0):
-                        break
-                    status, reason = "unavailable", unit.reason
-                    if reason is None:
-                        status, _, reason = semantic_search.project(
-                            service, tx, unit.job, data, budget, True, retained
-                        )
-                    if status == "pending":
-                        break
-                    session = unit.job["inputs"]["session"]
-                    if status == "unavailable" and (session in failed or len(failed) < NAMED):
-                        failed[session] = reason
-                    after = [session, unit.part and unit.part.first]
+    with (
+        store.batch() as tx,
+        helpers.ahead(
+            workspace,
+            lambda unit: semantic_search.missing(service, tx, unit, budget),
+            budget,
+            allowed=True,
+        ) as ahead,
+    ):
+        tx.begin(now["id"], finished, known, now["inputs"])
+        try:
+            for unit, counted in ahead.over(work.units(tx, budget)):
+                check_cancel(workspace.native.flag)
+                # What the helpers have begun is not thrown away.
+                late = not (budget.within_time() or unit in ahead)
+                if after != job["after"] and (late or not counted):
+                    break
+                status, reason = "unavailable", unit.reason
+                if reason is None:
+                    status, _, reason = semantic_search.project(
+                        service, tx, unit.job, data, budget, True
+                    )
+                if status == "pending":
+                    break
+                session = unit.job["inputs"]["session"]
+                if status == "unavailable" and (session in failed or len(failed) < NAMED):
+                    failed[session] = reason
+                after = [session, unit.part and unit.part.first]
+                made += 1
+                workspace.give_way()
+            else:
+                done = True
+            workspace.native.check_space()
+        except Problem as error:
+            if error.code not in _LATER:
+                raise
+            # What is decoded stays, also if it was not its turn yet.
+            problem = error
+            for ready, source, rows in ahead.finished():
+                if not tx.full():
+                    semantic_search.keep(tx, ready, data, source, rows)
                     made += 1
-                    workspace.give_way()
-                else:
-                    done = True
-                workspace.native.check_space()
-            except Problem as error:
-                if error.code not in _LATER:
-                    raise
-                # What is decoded stays, also if it was not its turn yet.
-                problem = error
-                for ready, source, rows in ahead.finished():
-                    if not tx.full():
-                        semantic_search.keep(tx, ready, data, source, rows)
-                        made += 1
-    finally:
-        # The rows are safe now, or another attempt makes them again.
-        retained.committed()
     full = "projection_bytes" in budget.exhausted
     return Progress(after, failed, done and problem is None, full, made, problem)

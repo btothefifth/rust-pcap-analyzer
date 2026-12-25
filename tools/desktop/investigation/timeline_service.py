@@ -43,7 +43,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         return not unit.reason and not (service.jobs.results / unit.job["key"]).exists()
 
     units = semantic_search.units(workspace, snapshot, inputs, selected, source, budget)
-    with helpers.ahead(workspace, absent, budget, allowed=True) as ahead:
+    with helpers.ahead(workspace, absent, budget, allowed=True, whole=True) as ahead:
         for unit, counted in ahead.over(units):
             check_cancel(workspace.native.flag)
             job = unit.job
@@ -69,9 +69,7 @@ def _jobs(workspace, snapshot, inputs, selector):
                 raise Problem(
                     "replay_unavailable", session, "inspect_job", reason=state.get("error")
                 )
-            manifest = service.jobs.load(job)
-            ahead.rows(job, manifest)
-            remaining -= job_store.manifest_size(manifest)
+            remaining -= job_store.manifest_size(service.jobs.load(job))
             if remaining < 0:
                 timeline._limit("replay_bytes", MAX_RESULT)
             jobs.append((unit.input, job))

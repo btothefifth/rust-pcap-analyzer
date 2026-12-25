@@ -16,6 +16,7 @@ from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.investigation.replay import Replay
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
+from tools.tests.captures import open_all
 from tools.tests.native import binary
 
 
@@ -110,6 +111,7 @@ class Quality(unittest.TestCase):
         result = self.call(
             "search-transactions", dict(snapshot=pin, mode="complete", where={"vlan": 20})
         )
+        open_all(self.call, result)
         self.assertTrue(result["rows"])
         (view,) = result["quality"]
         self.assertTrue(view["rows"])
@@ -151,7 +153,7 @@ class Quality(unittest.TestCase):
     def test_a_view_needs_no_result_that_a_search_has_read(self):
         pin = self.single()
         query = dict(snapshot=pin, mode="complete", page_size=5)
-        found = self.call("search-transactions", query)
+        found = open_all(self.call, self.call("search-transactions", query))
         keys = [row["analysis_key"] for row in found["sessions"]]
         self.assertGreater(len(keys), 1)
         view = self.call("quality", dict(snapshot=pin))
@@ -182,9 +184,8 @@ class Quality(unittest.TestCase):
         self.call("evict-job", dict(key=keys[0]))
         self.assertEqual(quality(), view)
         self.assertEqual(self.call("search-transactions", query)["quality"], found["quality"])
-        # Whoever needs the result itself counts it as missing.
-        less = self.call("quality", dict(snapshot=pin, active_flows=1))
-        self.assertNotEqual(less["view_sha256"], streams["view_sha256"])
+        # What needs the packets writes them again.
+        self.assertEqual(self.call("quality", dict(snapshot=pin, active_flows=1)), streams)
         # The topology still knows the protocol, the units and the rows.
         self.assertEqual(self.call("topology", dict(snapshot=pin))["quality"], graph["quality"])
         path.unlink()

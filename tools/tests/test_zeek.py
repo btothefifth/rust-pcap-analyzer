@@ -190,8 +190,7 @@ class Zeek(unittest.TestCase):
         site = Site(self, {("a.pcap", "tap"): plant.close("a")})
         with small(40):
             report, _, listed = self.compared(site, [conn("C1", 41000, 0, "60.0", (63, 61))], rows)
-            replays = list(site.workspace.replays.jobs.results.iterdir())
-        self.assertGreater(len(replays), 2)
+            self.assertGreater(site.search()["counts"]["parts"], 2)
         self.assertEqual(
             listed,
             [([21], "different", ["function"]), ([61], "not_comparable", "missing_capture_bytes")],

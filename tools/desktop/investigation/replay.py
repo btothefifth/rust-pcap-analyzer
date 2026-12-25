@@ -2,8 +2,10 @@
 
 import shutil
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from . import (
     case_writer,
@@ -16,9 +18,21 @@ from . import (
     parts,
     records,
     snapshots,
+    transaction_rows,
     transaction_store,
 )
-from .common import MAX_RESULT, Problem, checked, digest, incoming, read, read_sealed, seal, sync
+from .common import (
+    MAX_RESULT,
+    Problem,
+    canonical,
+    checked,
+    digest,
+    incoming,
+    read,
+    read_sealed,
+    seal,
+    sync,
+)
 from .repository import file_hash
 
 OPERATIONS = {
@@ -125,7 +139,10 @@ class Replay:
                 return snapshot, data
         raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
 
-    def make(self, job, stage, checkpoint):
+    @contextmanager
+    def exported(self, job, stage, checkpoint):
+        """Write the packets of a job into a directory, with the maps, under the programs that it
+        names. Yield the manifest, and what else the evidence is made from."""
         native = self.workspace.native
         options = job["inputs"]
         for role, sha in options["executables"].items():
@@ -163,26 +180,63 @@ class Replay:
                 ambiguous=options["include_ambiguous"],
             )
             checkpoint("export")
-            result = drilldown.replay(native, out, key)
-            seal(stage / "replay.json", result, native=True)
-            indexes = case_writer.export_indexes(data, export)
-            bundles = case_writer.build(
-                native,
-                out,
-                key,
-                indexes,
+            with_maps = (
+                case_writer.export_indexes(data, export),
                 path,
                 options["payload_bytes_omitted"],
                 point if isinstance(point, str) else "local",
             )
+            yield SimpleNamespace(
+                snapshot=snapshot, data=data, manifest=export, folder=out, with_maps=with_maps
+            )
+        finally:
+            native.check_space = before
+
+    def make(self, job, stage, checkpoint):
+        """Write the evidence of a job into a directory."""
+        with self.exported(job, stage, checkpoint) as made:
+            native, out = self.workspace.native, made.folder
+            result = drilldown.replay(native, out, job["key"])
+            seal(stage / "replay.json", result, native=True)
+            bundles = case_writer.build(native, out, job["key"], *made.with_maps)
             seal(stage / "bundles.json", bundles, native=True)
             checkpoint("output")
             return dict(
                 boundaries=result["applied_boundaries"],
                 export_manifest_sha256=file_hash(out / "manifest.json"),
             )
-        finally:
-            native.check_space = before
+
+    @contextmanager
+    def packets(self, job):
+        """A directory with the packets of a result, and the manifest that names their origin.
+        If the result is not there, only they are written again."""
+        try:
+            self.jobs.load(job)
+        except Problem as problem:
+            if problem.code != "cache_entry_missing":
+                raise
+        else:
+            yield self.jobs.results / job["key"] / "export"
+            return
+        with (
+            self._scratch(job) as (stage, checkpoint),
+            self.exported(job, stage, checkpoint) as made,
+        ):
+            yield made.folder
+
+    @contextmanager
+    def _scratch(self, job):
+        """A directory for a result that is not kept, and what stops its programs in time."""
+        deadline = time.monotonic_ns() + job["limits"]["timeout_ms"] * 1_000_000
+
+        def checkpoint(_=None):
+            if time.monotonic_ns() > deadline:
+                raise Problem("job_time_budget", job["key"], "raise_budget")
+
+        with TemporaryDirectory(dir=self.repo.path) as tmp:
+            stage = Path(tmp) / "result"
+            stage.mkdir()
+            yield stage, checkpoint
 
     def _worker(self, job, stage, checkpoint):
         made = self.ahead.fetch(job, stage) if self.ahead else None
@@ -199,34 +253,66 @@ class Replay:
         """Read a result. Make it again in a scratch directory if it is gone by now. Without
         a record of it, `manifest` is the digest that it had."""
         try:
-            return self.read_result(job)
+            made, result = self.read_verified(job)
         except Problem as problem:
             if problem.code not in ("cache_entry_missing", "job_missing"):
                 raise
-            manifest = self.jobs.expected(job["key"]) or manifest or self._source(job)
-            if manifest is None:
-                raise
-        deadline = time.monotonic_ns() + job["limits"]["timeout_ms"] * 1_000_000
+            made, result = self._remake(job, manifest, problem)
+        self._compare(job, made, result)
+        return result
 
-        def checkpoint(_=None):
-            if time.monotonic_ns() > deadline:
-                raise Problem("job_time_budget", job["key"], "raise_budget")
-
-        with TemporaryDirectory(dir=self.repo.path) as tmp:
-            stage = Path(tmp) / "result"
-            stage.mkdir()
+    def _remake(self, job, manifest, problem):
+        with self._kept(job) as rows:
+            manifest = self.jobs.expected(job["key"]) or manifest or rows and rows.source(job)
+        if manifest is None:
+            raise problem
+        with self._scratch(job) as (stage, checkpoint):
             made = job_store.finish(stage, job, self.make(job, stage, checkpoint))
             if digest(made) != manifest:
                 raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
-            return self.contents(job, stage)
+            return made, self.contents(job, stage)
 
-    def _source(self, job):
-        """The digest of the result that a search has the rows of. Nothing else is known of a
-        result if it was decoded in advance."""
+    def _kept(self, job):
+        """What searches keep, to look for the rows of this job. Of a result that no job made
+        nothing else is known."""
         snapshot, _ = self.selection(job)
-        options = {flag: job["inputs"][flag] for flag in job_key.FLAGS}
-        with transaction_store.Store(self.repo.path, snapshot, options).reader() as rows:
-            return rows and rows.source(job)
+        return self._rows(snapshot, {flag: job["inputs"][flag] for flag in job_key.FLAGS})
+
+    def _rows(self, snapshot, options):
+        return transaction_store.Store(self.repo.path, snapshot, options).reader()
+
+    def some(self, pin, most):
+        """The jobs of some of the results that the searches of a snapshot keep the rows of, chosen
+        at random. There are none if the rows are of another version of this program."""
+        snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin)
+        if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
+            return []
+        with self._rows(snapshot, dict.fromkeys(job_key.FLAGS, False)) as rows:
+            keys = rows.some(most) if rows else []
+        return [self.envelope(dict(snapshot=pin, key=key)) for key in keys]
+
+    def _compare(self, job, manifest, result):
+        """Refuse a result of which a search shows other rows. One native program makes the rows,
+        and this is the independent reading of the same packets. `result` can have the evidence
+        of one transaction only. Rows of another version of this program are no concern here."""
+        snapshot, data = self.selection(job)
+        if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
+            return
+        with self._kept(job) as rows:
+            kept = rows and rows.get(job, data)
+        if not kept:
+            return
+        projection, source = kept
+        wanted = {bundle["bundle_sha256"] for bundle in result["bundles"]}
+        shown = {
+            name: [row for row in projection[name] if row["bundle_sha256"] in wanted]
+            for name in ("rows", "exchanges", "replied")
+        }
+        ids = {row["id"] for row in shown["rows"]}
+        shown["maps"] = [item for item in projection["maps"] if item["row_id"] in ids]
+        made = transaction_rows.build(result, data)
+        if source != digest(manifest) or canonical(shown) != canonical({k: made[k] for k in shown}):
+            raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
 
     def contents(self, job, path, wanted=None):
         """The packets of a result are always verified. If one bundle is wanted, only that one
@@ -318,8 +404,14 @@ class Replay:
         try:
             return self.jobs.envelope(key, pin)
         except Problem as problem:
-            if problem.code == "job_missing" and "session" in request:
-                return self._rewrite(key, pin, checked(request["session"]), request.get("part"))
+            if problem.code == "job_missing":
+                if "session" in request:
+                    return self._rewrite(key, pin, checked(request["session"]), request.get("part"))
+                snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin)
+                with self._rows(snapshot, dict.fromkeys(job_key.FLAGS, False)) as rows:
+                    place = rows and rows.place(key)
+                if place:
+                    return self._rewrite(key, pin, *place)
             if problem.code != "snapshot_mismatch":
                 raise
         job = dict(self.jobs.recipe(key), snapshot=pin)
@@ -350,9 +442,7 @@ class Replay:
         if op == "recover-jobs":
             return dict(recovered=self.jobs.recover(retry=self.jobs.run))
         if op == "diff-jobs":
-            return diff.compare(
-                *(self.read_result(self.envelope(request[k])) for k in ("old", "new"))
-            )
+            return diff.compare(*(self.reopen(self.envelope(request[k])) for k in ("old", "new")))
         if op in ("run-job", "submit-job"):
             current = self.repo.open_snapshot(self.repo.load(), request["snapshot"])
             job = _request(*current, request)
@@ -364,12 +454,15 @@ class Replay:
             wanted = checked(request["bundle_sha256"]) if "bundle_sha256" in request else None
             result = self.jobs.run(job)
             if result["state"] == "complete":
-                result.update(self.read_result(job, wanted))
+                opened = self.read_result(job, wanted)
+                self._compare(job, result["manifest"], opened)
+                result.update(opened)
                 if wanted is not None:
                     return self._transaction(job, result)
             return result
         result = self.jobs.verify(job)
         if result["state"] == "complete":
-            checked_result = self.read_result(job)
+            manifest, checked_result = self.read_verified(job)
+            self._compare(job, manifest, checked_result)
             result.update(records=checked_result["records"], digests=checked_result["digests"])
         return dict(result, snapshot=job["snapshot"])

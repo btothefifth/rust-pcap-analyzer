@@ -154,14 +154,12 @@ service. Provide a snapshot and optionally these inputs.
 - `include_sessions` set to false leaves out the coverage records (`sessions` is then
   null). The counts and reasons stay. A search of thousands of sessions needs it, because
   a result holds at most 16 MiB, and 8 MiB through the desktop.
-- `limits` defaults to 512 candidates, 4096 output rows, 64 replay jobs,
-  134217728 replay bytes and 60000 milliseconds. Its keys are `candidates`,
-  `rows`, `replay_jobs`, `replay_bytes` and `time_ms`. A spent allowance
+- `limits` defaults to 512 candidates, 4096 output rows, 64 replay jobs
+  and 60000 milliseconds. Its keys are `candidates`,
+  `rows`, `replay_jobs` and `time_ms`. A spent allowance
   yields incomplete coverage and identifies the exhausted dimension. If more
   rows match than `rows` allows, the first ones in the requested order are kept.
-  `replay_bytes` bounds the replay results that one search keeps. Beyond it the
-  search removes the first ones it made. Their rows stay in the index, and
-  opening a row makes its result again. Time is
+  Time is
   checked between candidates and by the replay worker at its checkpoints.
   A session or part too large for one replay is `unavailable` with the reason
   `replay_limit`. The others are still searched.
@@ -231,8 +229,8 @@ each processor core, and at most four. The desktop, `tools.desktop.workspace` an
 `tools.desktop.follow` take another number with `--decoders N`, from 1 to 16. With 1
 everything runs in the program itself.
 
-- The answer is the same with any number. A helper only decodes and checks what the search needs
-  next, in a scratch directory. The search takes the results in its own order and publishes them.
+- The answer is the same with any number. A helper only decodes what the search needs
+  next, in a scratch directory. The search takes the rows in its own order and keeps them.
   If a helper fails, or if it runs another version of the program because the files were
   updated meanwhile, the search decodes that session or part itself.
 - The default counts the cores that the program may run on. It does not know a limit on processor
@@ -244,14 +242,33 @@ everything runs in the program itself.
   is less, fewer are made ahead or none. Old results make room for them, but rows do not.
 - See the [measurements](../STATUS.md#several-replays-at-a-time).
 
+## Rows and their evidence
+
+The evidence of a message is every byte that says something about it, with its packet. For one poll of
+one register it takes about 50 KB, and its packets take less than 200 bytes. So a search does not keep it:
+
+| | A row | Its evidence |
+| --- | --- | --- |
+| Made | When a search or a recorder decodes the connection | When you open the row, save it in a case, or ask about it |
+| By | One program, `pcap-bundle rows` | Two other programs. Python code that shares nothing with them checks it against the packets |
+| Kept | In the index of the search | Until the workspace needs the room, or for as long as a case has it |
+
+- A row names its evidence with a digest, although nobody has written that evidence yet. If what is made
+  later has another digest or gives another row, it is refused with `reproduction_mismatch`.
+- **A row in a list has not been checked by the second program.** That happens when you open it. A
+  case, the timeline and each message that an [answer](../product/QUESTIONS.md) cites are made from the evidence.
+  A list, a count and the alerts of a [baseline](../product/BASELINES.md) are made from rows.
+- `verify-workspace` [makes the evidence of some rows again](../product/DEPLOYMENT.md#check-a-workspace) and compares.
+- If `pcap-bundle rows` fails, the search takes the longer way through the evidence, and says what is wrong
+  if that fails too.
+
 ## Storage and rebuilding
 
 The local SQLite file `investigation/search.v1` is disposable. Each view
 identifies the snapshot, analysis options and row builder. A transaction
 commits the coverage, wire rows, exchanges, interpretations, findings for the
 [quality view](../product/QUALITY.md) and manifest together.
-Cancellation rolls that transaction back. Complete replay artifacts can
-survive and are verified before reuse. The database has a 1 GiB limit.
+Cancellation rolls that transaction back. The database has a 1 GiB limit.
 It retains up to eight views and 16,384 results in each. The space holds
 about 400,000 polls of 10 registers. Rows stay when their view is gone, because a later
 snapshot can have the same ones. Only those of a connection that has gone on since are
@@ -259,7 +276,7 @@ dropped. A full database gives up its oldest entries. If the current
 search needs all that is left, it stops with `projection_bytes` in `exhausted`.
 If the workspace has no room for an operation even after it removed all replay results, it
 removes this file too.
-Rebuilding uses the original replay results, or makes them again.
+Rebuilding decodes the captures again.
 
 The file also keeps a short outline of the rows of each session or part: which devices,
 addresses, functions and outcomes they have, and between which numbers their values and times

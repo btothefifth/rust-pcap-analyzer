@@ -140,7 +140,9 @@ with one outcome per bin of the held-out window:
 
 An alert names the client, server, unit, function and values. It keeps up to 16
 transactions as links into the capture and the true count. Readings outside the
-range come first.
+range come first. A run compares the [rows](../search/TRANSACTIONS.md#rows-and-their-evidence) of a search.
+Open a link before you act on an alert: only then a second program checks that transaction
+against the packets. A case with the alert does that too.
 
 Read these lists before you trust a quiet result:
 

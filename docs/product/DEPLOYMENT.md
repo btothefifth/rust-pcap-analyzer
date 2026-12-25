@@ -235,8 +235,9 @@ nothing is wrong. Otherwise `items` names up to 50 records, `damaged` counts all
 the exit status is 1. A `projection_pending` item is a search catalog, which is made from
 the rest. Import the rotation again to repair it. `older_cases` counts the saved cases of an
 earlier version. Their digests are right, so they are not damage and a backup has them, but this
-version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). The command repairs
-nothing. Run it on a schedule that suits the storage, and before a backup replaces an older one. The
+version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). It also decodes up to 8
+connections again that a search has the rows of, other ones each time, and compares the rows with
+the evidence. `rows_compared` counts them. The command repairs nothing. Run it on a schedule that suits the storage, and before a backup replaces an older one. The
 other commands compare only what they open.
 
 After damage, restore the workspace from a backup, or import the capture into a new

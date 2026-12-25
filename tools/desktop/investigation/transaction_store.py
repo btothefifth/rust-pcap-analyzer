@@ -371,6 +371,11 @@ class _Batch:
                     self.db.execute(_DROPPED)
         return self._cramped() or self.covered >= MAX_RESULTS
 
+    def some(self, most):
+        """The replay keys of some projections of this view, chosen at random."""
+        query = "SELECT analysis_key FROM coverage WHERE view_id=? ORDER BY random() LIMIT ?"
+        return [checked(key) for (key,) in self.db.execute(query, (self.view, most))]
+
     def _covered(self, key):
         """Whether the projection of this key is part of the view."""
         return self.db.execute(
@@ -512,6 +517,12 @@ class _Batch:
     def source(self, job):
         """The digest of the replay result that a projection came from."""
         return self._made(job)[0]
+
+    def place(self, key):
+        """The session, and the part of it, that a replay key stands for. None without rows."""
+        query = "SELECT session,part FROM projections WHERE analysis_key=? LIMIT 1"
+        row = self.db.execute(query, (checked(key),)).fetchone()
+        return row and (checked(row[0]), parse(row[1].encode()) if row[1] else None)
 
     def keep(self, job, result_sha256, findings):
         """Remember what a result says about lost bytes and services."""
