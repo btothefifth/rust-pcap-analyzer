@@ -54,6 +54,19 @@ test('the panel shows progress, delays and what the recorder dropped', async () 
   }
 });
 
+test('an old report is not shown as if it were new', async () => {
+  const at = async (age, busy) => (await opened(() => [{path: 'a', report: report(),
+    seconds_since_report: age, seconds_in_step: busy}])).text();
+  assert.ok((await at(1.5, null)).includes('1.5 s ago'));
+  assert.ok(!(await at(1.5, 0.1)).includes('the step began'));
+  const working = await at(41, 40);
+  assert.ok(working.includes('41 s ago · the step began 40 s ago'));
+  assert.ok(!working.includes('No report'));
+  assert.ok((await at(600, 599)).includes('No report for 10 min. A step takes that long'));
+  const first = await opened(() => [{path: 'a', report: null, seconds_in_step: 300}]);
+  assert.ok(first.text().includes('a · starting · the step began 5 min ago'));
+});
+
 test('everything that holds up a recorder is named', async () => {
   const {text} = await opened(() => [
     {path: 'a', report: report({condition: 'waiting', decode_storage_full: true, decoded_dropped: true,

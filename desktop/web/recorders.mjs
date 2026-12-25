@@ -4,6 +4,7 @@ import {S, StaleResponse} from './state.mjs';
 import {button, el, facts, panel} from './ui.mjs';
 
 const RECORDER_PAUSE = 5000;
+const RECORDER_SILENCE = 120;
 const RECORDER_STATES = {
   current: 'Up to date',
   importing: 'Importing',
@@ -48,9 +49,17 @@ function recorderTrouble(report) {
   return found;
 }
 
-function recorderStatus({path, report}) {
-  if (!report) return el('div', {class: 'ws-section'}, el('p', {class: 'ws-message'}, path + ' · starting'));
+function recorderStatus({path, report, seconds_since_report: age, seconds_in_step: busy}) {
+  // A step waits for people before it begins to work, and after an error the next one waits a minute.
+  const began = busy > 1 ? ` · the step began ${recorderDelay(busy)} ago` : '';
+  if (!report) {
+    return el('div', {class: 'ws-section'}, el('p', {class: 'ws-message'}, path + ' · starting' + began));
+  }
   const lines = recorderTrouble(report);
+  if (age > RECORDER_SILENCE) {
+    lines.unshift(`No report for ${recorderDelay(age)}. ` +
+      'A step takes that long, waits for other work in this workspace, or hangs.');
+  }
   if (report.condition === 'failing' && report.files == null) {
     return el('div', {class: 'ws-section'}, el('strong', {}, path),
       lines.map(line => el('span', {class: 'ws-error'}, line)));
@@ -61,6 +70,7 @@ function recorderStatus({path, report}) {
     el('p', {class: 'ws-message'}, RECORDER_STATES[report.condition] ?? report.condition),
     lines.map(line => el('span', {class: 'ws-error'}, line)),
     facts({
+      'Last report': recorderDelay(age) + ' ago' + began,
       'Searchable up to': recorderPlace(report.searchable_through),
       ...report.decode_pending != null && {'Decoded up to': recorderPlace(report.decoded_through)},
       'Finished by the recorder': recorderPlace(report.sealed_through),

@@ -186,12 +186,12 @@ class Replay:
         made = self.ahead.fetch(job, stage) if self.ahead else None
         return made or self.make(job, stage, checkpoint)
 
-    def read_result(self, job):
-        return self.read_verified(job)[1]
+    def read_result(self, job, wanted=None):
+        return self.read_verified(job, wanted)[1]
 
-    def read_verified(self, job):
+    def read_verified(self, job, wanted=None):
         manifest = self.jobs.load(job)
-        return manifest, self.contents(job, self.jobs.results / job["key"])
+        return manifest, self.contents(job, self.jobs.results / job["key"], wanted)
 
     def reopen(self, job, manifest=None):
         """Read a result. Make it again in a scratch directory if it is gone by now. Without
@@ -216,7 +216,9 @@ class Replay:
                 raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
             return self.contents(job, stage)
 
-    def contents(self, job, path):
+    def contents(self, job, path, wanted=None):
+        """The packets of a result are always verified. If one bundle is wanted, only that one
+        is derived again and returned. A connection can have two thousand."""
         snapshot, data = self.selection(job)
         export = read(path / "export/manifest.json")
         origins = records.collect(data, export)
@@ -238,6 +240,8 @@ class Replay:
             session=(path / "export/session.pcapng").read_bytes(),
         )
         bundles = read_sealed(path / "bundles.json")
+        if wanted is not None:
+            bundles = [bundle for bundle in bundles if bundle["bundle_sha256"] == wanted]
         point = data["entry"]["capture_point"]
         mapped = model(self.repo, snapshot)
         sha = file_hash(mapped) if mapped else None
@@ -261,10 +265,9 @@ class Replay:
             digests="digests_consistent",
         )
 
-    def _transaction(self, job, result, wanted):
+    def _transaction(self, job, result):
         """One transaction stays small enough to show, however busy its connection."""
-        bundles = [b for b in result["bundles"] if b["bundle_sha256"] == wanted]
-        if not bundles:
+        if not result["bundles"]:
             raise Problem("invalid_request", "bundle_sha256", "restart_query")
         _, chosen = self.selection(job)
         _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
@@ -276,7 +279,7 @@ class Replay:
             {k: result[k] for k in ("state", "snapshot", "key")},
             link=link,
             verification=result["export"]["verification"],
-            bundles=bundles,
+            bundles=result["bundles"],
         )
 
     def envelope(self, request):
@@ -337,11 +340,12 @@ class Replay:
             return dict(result, snapshot=job["snapshot"])
         job = self.envelope(request)
         if op == "open-job":
+            wanted = checked(request["bundle_sha256"]) if "bundle_sha256" in request else None
             result = self.jobs.run(job)
             if result["state"] == "complete":
-                result.update(self.read_result(job))
-                if "bundle_sha256" in request:
-                    return self._transaction(job, result, checked(request["bundle_sha256"]))
+                result.update(self.read_result(job, wanted))
+                if wanted is not None:
+                    return self._transaction(job, result)
             return result
         result = self.jobs.verify(job)
         if result["state"] == "complete":

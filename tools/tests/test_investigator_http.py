@@ -424,6 +424,26 @@ class WorkspaceHttpTests(unittest.TestCase):
         pin = self.ok("refresh")["snapshot"]
         rows = self.ok("search-sessions", dict(snapshot=pin))["rows"]
         self.assertEqual(len({row["input"] for row in rows}), 3)
+        # While a step runs, the last report gets older, and the page can say so.
+        started, go_on = threading.Event(), threading.Event()
+        step = self.manager.investigation._run
+
+        def slow(operation, request, **options):
+            if operation == "follow" and request["path"].startswith("one"):
+                started.set()
+                go_on.wait(30)
+            return step(operation, request, **options)
+
+        with patch.object(self.manager.investigation, "_run", slow):
+            self.assertTrue(started.wait(30))
+            time.sleep(0.2)
+            (row,) = (
+                row for row in self.ok("recorders")["recorders"] if row["path"].startswith("one")
+            )
+            go_on.set()
+        self.assertGreaterEqual(row["seconds_in_step"], 0.2)
+        self.assertGreaterEqual(row["seconds_since_report"], row["seconds_in_step"])
+        self.assertEqual(row["report"]["condition"], "current")
         # A description that is wrong or gone says so and is tried again.
         (self.captures / "two" / "recorder.json").unlink()
         broken = self.recorders(

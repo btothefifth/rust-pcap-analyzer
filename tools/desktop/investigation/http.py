@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 
 from ..follow import Loop
 from ..storage import StorageDenied
@@ -84,13 +85,17 @@ class Endpoint:
         """Keep up with a recorder for as long as the server runs."""
         if path in self.recorders:
             return
-        self.recorders[path] = None
+        self.recorders[path] = seen = dict(report=None, told=None, began=None)
 
         def step(request):
-            return self._run("follow", request, background=True)
+            seen["began"] = time.monotonic()
+            try:
+                return self._run("follow", request, background=True)
+            finally:
+                seen["began"] = None
 
         def tell(report):
-            self.recorders[path] = report
+            seen.update(report=report, told=time.monotonic())
 
         loop = Loop(step, path, tell=tell)
         thread = threading.Thread(target=loop.run, name="follow", daemon=True)
@@ -98,13 +103,19 @@ class Endpoint:
         thread.start()
 
     def _following(self):
-        """The last report for each recorder, without the details of its last step."""
-        return dict(
-            recorders=[
-                dict(path=path, report=report and {k: v for k, v in report.items() if k != "done"})
-                for path, report in list(self.recorders.items())
-            ]
-        )
+        """The last report for each recorder, without the details of its last step. A report
+        says nothing about a step that still runs, or that waits for a person's work."""
+        now = time.monotonic()
+
+        def row(path, report, told, began):
+            return dict(
+                path=path,
+                report=report and {k: v for k, v in report.items() if k != "done"},
+                seconds_since_report=None if told is None else round(max(0, now - told), 3),
+                seconds_in_step=None if began is None else round(max(0, now - began), 3),
+            )
+
+        return dict(recorders=[row(path, **seen) for path, seen in list(self.recorders.items())])
 
     def call(self, operation, request):
         if operation == "recorders":
