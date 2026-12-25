@@ -14,6 +14,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.evidence.incoming import Held
 from tools.owned_process import run as run_owned
 from tools.owned_process import stop_owned_process
 
@@ -68,7 +69,9 @@ def _stop_owned_process(proc, *, posix=None, kill_group=None):
     return stop_owned_process(proc, posix=posix, kill_group=kill_group)
 
 
-def execute(command, *, timeout=30.0, output_limit=8 * 1024 * 1024, cwd=None):
+def execute(command, *, timeout=30.0, output_limit=8 * 1024 * 1024, cwd=None, files=()):
+    """`files` are the open ones among the arguments."""
+    command = [os.fspath(item) for item in command]
     if not command or not 0 < timeout <= 3600 or not 1 <= output_limit <= 64 * 1024 * 1024:
         raise InvalidResearch("invalid research process budget")
     executable = Path(command[0])
@@ -81,7 +84,12 @@ def execute(command, *, timeout=30.0, output_limit=8 * 1024 * 1024, cwd=None):
     env = {**os.environ, "LC_ALL": "C", "TZ": "UTC", "CARGO_NET_OFFLINE": "true"}
     try:
         result = run_owned(
-            command, cwd=cwd, env=env, timeout=timeout, max_output_bytes=output_limit
+            command,
+            cwd=cwd,
+            env=env,
+            timeout=timeout,
+            max_output_bytes=output_limit,
+            pass_fds=tuple(fd for file in files for fd in file.fds),
         )
     except OSError as error:
         return ProcessResult(
@@ -460,6 +468,7 @@ def run_adapter(kind, path, binary=None, *, timeout=30):
             "execution": None,
         }
     binary = Path(binary).resolve(strict=False)
+    capture = os.fspath(path)
     version_result = execute(
         [str(binary), "--version" if kind != "tshark" else "-v"],
         timeout=min(timeout, 10),
@@ -471,7 +480,7 @@ def run_adapter(kind, path, binary=None, *, timeout=30):
         argv = [
             str(binary),
             "analyze",
-            str(path),
+            capture,
             "--profile",
             "ics-full",
             "--format",
@@ -488,7 +497,7 @@ def run_adapter(kind, path, binary=None, *, timeout=30):
             str(binary),
             "-n",
             "-r",
-            str(path),
+            capture,
             "-T",
             "fields",
             "-E",
@@ -504,7 +513,7 @@ def run_adapter(kind, path, binary=None, *, timeout=30):
             argv += ["-e", field]
     else:
         raise InvalidResearch("use native probe case runner for explicit protocol input")
-    result = execute(argv, timeout=timeout)
+    result = execute(argv, timeout=timeout, files=[path] if isinstance(path, Held) else ())
     artifacts = {
         "stdout": result.stdout,
         "stderr": result.stderr,
@@ -515,7 +524,7 @@ def run_adapter(kind, path, binary=None, *, timeout=30):
         "returncode": result.returncode,
         "elapsed_seconds": result.elapsed_seconds,
         "command": [
-            x.replace(str(path), "<capture>").replace(str(binary), "<configured-binary>")
+            x.replace(capture, "<capture>").replace(str(binary), "<configured-binary>")
             for x in argv
         ],
         "binary_sha256": file_identity(binary, max_bytes=512 * 1024 * 1024)["sha256"],

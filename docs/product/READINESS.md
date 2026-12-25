@@ -260,7 +260,7 @@ or an independent product.
 | Decode with several processor cores | yes | yes | yes | no | A very dense network still talks faster. [Results](#measured-with-synthetic-traffic) |
 | Sessions of a period, also with more than 65,536 | yes | yes | | no | [Session queries](../search/SESSION_QUERIES.md). `test_session_query` |
 | Filters for capture point, interface, VLAN, network and TCP signs in the session list | yes | yes | | no | Groups only by endpoint, port, transport and close. [Session queries](../search/SESSION_QUERIES.md#where-and-how-a-session-was-seen). `test_session_query` |
-| Save, list, check and pass on cases in the desktop | yes | yes | | no | One transaction in each. More of them, or a case without packets, need the [command line](../cases/PACKAGES.md#in-the-desktop). A session without decoded transactions cannot be a case. A workspace takes [some thousands of cases](../cases/PACKAGES.md#retain-or-revise) over its life. |
+| Save, list, check and pass on cases in the desktop | yes | yes | | no | One transaction in each, from any session, with or without packets. More of them need the [command line](../cases/PACKAGES.md#in-the-desktop). A session without decoded transactions cannot be a case. A workspace takes [some thousands of cases](../cases/PACKAGES.md#retain-or-revise) over its life. |
 | Search for DNP3 and IEC 104 like for Modbus | no | | | | Their fields are decoded and shown, not searched. |
 | Arkime and Zeek | part | yes | | part | Compared with the expected output of their own tests, and with one public Zeek capture and its log. Neither program was run. [Arkime](ARKIME.md), [Zeek](ZEEK.md) |
 | Read parts of remote objects, sign-in, failover | no | | | | [Shared worker](SHARED.md) |

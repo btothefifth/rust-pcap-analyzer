@@ -341,16 +341,17 @@ class Follower:
             if size > MAX_SOURCE:
                 raise Problem("import_bytes", "source", "reduce_input", limit=MAX_SOURCE)
             try:
-                with path.open("rb") as stream:
-                    stream.read(1)
-                found = native(
-                    "pcap-index",
-                    "survey",
-                    path,
-                    "--source-bytes",
-                    str(MAX_SOURCE),
-                    seconds=patience(size),
-                )
+                with path.held() as file:
+                    with file.open() as stream:
+                        stream.read(1)
+                    found = native(
+                        "pcap-index",
+                        "survey",
+                        file,
+                        "--source-bytes",
+                        str(MAX_SOURCE),
+                        seconds=patience(size),
+                    )
             except FileNotFoundError:
                 raise Problem("capture_missing", "member", "supply_member") from None
             except OSError as error:

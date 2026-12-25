@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 from . import archive, case_reader, case_writer, casefile, closure, retention, rotation
-from .common import MAX_DOC, MIB, Problem, check_cancel, checked, confined, digest
+from .common import MAX_DOC, MIB, Problem, check_cancel, checked, confined, digest, incoming
 from .repository import file_hash
 
 OPERATIONS = {
@@ -315,7 +315,7 @@ def _sources(root, bindings):
         name = bindings.get(digest(obj))
         if name is None:
             return None
-        path = confined(root, name)
+        path = incoming(root, name)
         return case_writer._file(path, 16 * MIB) if path.is_file() else None
 
     return resolve
@@ -382,7 +382,7 @@ def operate(workspace, op, request, current=None):
         stored = _store(workspace, raw, identity, True, results)
         return dict(stored, closures=[item["closure"] for item in findings], contents=contents)
     if op == "case-import":
-        path = confined(workspace.capture_root, request["path"])
+        path = incoming(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")
     else:
         identity = checked(request["manifest_sha256"])

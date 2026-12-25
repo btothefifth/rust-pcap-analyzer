@@ -53,6 +53,11 @@ views check the projection against the snapshot, and drill-down exports the
 session before running the evidence builder. The web client receives
 original packet coordinates and field values from those native reports.
 
+Other people may be able to write in the capture root. `tools/evidence/incoming.py` opens each
+file there step by step from the root, and what reads, hashes or copies it, native programs
+included, gets that [open file](docs/product/DEPLOYMENT.md#capture-folders-where-other-people-can-write)
+and never a path that was checked earlier.
+
 The [process timeline](docs/product/PROCESS_TIMELINE.md) consumes verified
 session replays, register interpretations and quality rows. The desktop
 and CLI use the same builder. A case carries the observations and inputs

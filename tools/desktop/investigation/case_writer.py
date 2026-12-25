@@ -16,7 +16,7 @@ from . import (
     views,
 )
 from .casefile import checksum
-from .common import MIB, Problem, canonical, checked, confined, digest
+from .common import MIB, Problem, canonical, checked, digest, incoming, opened
 
 INDEX_LIMIT = 64 << 20
 QUERY_LIMIT = 64 << 10
@@ -31,10 +31,9 @@ def folder(repo):
 
 
 def _file(path, limit=archive.MAX_MEMBER):
-    # To open a pipe would wait until somebody writes to it.
     if not path.is_file():
         raise Problem("file_missing", path.name, "check_request")
-    with path.open("rb") as src:
+    with opened(path) as src:
         data = src.read(limit + 1)
     if len(data) > limit:
         raise Problem("archive_member_bytes", path.name, "reduce_input")
@@ -186,7 +185,7 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
     elif "register_map" in choice:
         model = folder / "model.json"
         files["model.json"] = _file(
-            confined(workspace.capture_root, choice["register_map"]), 1 << 20
+            incoming(workspace.capture_root, choice["register_map"]), 1 << 20
         )
         map_hash = checksum(files["model.json"])
         model.write_bytes(files["model.json"])
@@ -262,7 +261,7 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
         if not isinstance(paths, list) or not 1 <= len(paths) <= 32:
             raise Problem("invalid_request", "attachments", "check_request")
         for path in paths:
-            raw = _file(confined(workspace.capture_root, path), 1 << 20)
+            raw = _file(incoming(workspace.capture_root, path), 1 << 20)
             sha = checksum(raw)
             extensions.setdefault(kind, []).append(sha)
             files["attachments/" + sha] = raw

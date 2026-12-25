@@ -196,6 +196,32 @@ a deployed endpoint. The native and service exercises establish no remote
 capacity, third-party parity or physical endpoint state.
 
 
+## Capture folders where other people can write
+
+The capture root is often a folder that a recorder or a colleague writes to. Somebody could
+then change it between the moment when a file is checked and the moment when it is read. So
+a file is opened once, starting from the capture root, and all the rest is done with that
+open file. Other programs get the open file or the workspace's own copy, and not a name.
+
+- **Links are refused**, wherever they point to, for the file itself and for each folder on
+  the way to it. The workspace answers with `path_outside_root`. Only the capture root may be
+  a link, because you choose it when you start the program. To use files from another place,
+  choose that place as the capture root, mount it below the root, or copy the files.
+- **Named pipes, sockets and devices are refused.** The program does not wait for them.
+
+This holds for captures, rotations, recordings and the folder of a recorder, checksums,
+register maps, attachments, cases, logs of other programs, and the source of a backup.
+
+It does not show that a file is genuine. Whoever can write in the folder can also change
+what is in a file. The import keeps its own copy and the digest of exactly that copy. The
+workspace itself must stay private: only its owner may write there.
+
+Linux is the supported system. macOS opens the files in the same way, but the other programs
+open a capture again by its name. Windows has no such way to open a file. There the names
+are checked one by one, and the file that was opened has to be the one that was checked. On
+both, somebody who swaps a folder at the right moment can still lead a program elsewhere, so
+do not use a folder there in which people you do not trust can write.
+
 ## Check a workspace
 
 ```sh
@@ -240,8 +266,9 @@ Before copying, the command checks every record that carries a digest and
 everything a snapshot or active pin depends on. If anything is damaged or
 missing it copies nothing. It exits with `evidence_damaged`, the `total`
 and up to 50 `items`, each naming the record and what is wrong with it.
-After copying it compares every file by SHA-256, rebuilds the catalogs at the
-new path and compares each snapshot's projection. The copy becomes a
+After copying it compares every file by SHA-256 and checks all records once more in
+the copy, because somebody else may be able to write where the source is. Then it
+rebuilds the catalogs at the new path and compares each snapshot's projection. The copy becomes a
 workspace only when its `current` file is linked at the end.
 
 The command needs free space for about twice the copied bytes, and fails

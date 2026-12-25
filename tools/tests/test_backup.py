@@ -106,6 +106,22 @@ class Backup(unittest.TestCase):
                     self.assertFalse(self.copy.exists())
         self.assertEqual(integrity.damage(repo, state), [])
 
+    def test_the_copy_is_checked_and_not_only_what_it_was_made_from(self):
+        """Somebody could show whole evidence for the check, and other files for the copy."""
+        ws, *_ = demo.demonstrate(self.root, self.bin)
+        flip(next(ws.repo.path.glob("cases/*.zip")))
+        check, asked = integrity.damage, []
+
+        def damage(repo, state):
+            asked.append(repo.path)
+            return check(repo, state) if repo.path != ws.repo.path else []
+
+        with patch.object(integrity, "damage", damage):
+            with self.assertRaisesRegex(Problem, "evidence_damaged"):
+                backup.transfer(self.source, self.copy, self.bin)
+        self.assertEqual(asked, [ws.repo.path, self.copy / "investigation"])
+        self.assertFalse((self.copy / "investigation/current").exists())
+
     def test_a_released_pin_no_longer_holds_its_result(self):
         ws, _, case, _ = demo.demonstrate(self.root, self.bin, qualify.extend)
         key = self.pinned_result(ws, case["pin"]).name

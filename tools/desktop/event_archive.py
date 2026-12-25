@@ -11,8 +11,8 @@ from contextlib import closing
 from pathlib import Path
 
 from tools.evidence.common import InvalidEvidence, canonical, publish_new
+from tools.evidence.incoming import Incoming
 from tools.evidence.index import TABLE_KEYS, ChainReader, _project, connect_read
-from tools.research.contract import safe_file
 
 from . import compact, store
 from .archive_pin import (
@@ -331,28 +331,26 @@ def main():
         status = json.loads((folder / "state.json").read_bytes())
         if status["state"] != "complete" or status.get("layout") == "quick":
             raise InvalidEvidence("requires a completed evidence job")
-        source = safe_file(
-            args.capture_root.resolve(strict=True),
-            json.loads((folder / "job.json").read_bytes())["source"],
-        )
-        if args.operation == "status":
-            return selection(folder)
-        if margin < 1 << 20:
-            raise ValueError("insufficient workspace headroom")
-        if args.operation == "backfill":
-            # Already committed staging bytes count toward the same three-way allowance.
-            stage = folder / NEW
-            capacity = margin + (stage.stat().st_size if stage.is_file() else 0)
-            return backfill(folder, source, capacity // 3, batches=args.batches)
-        if args.operation == "shadow":
-            return shadow(folder, source)
-        if args.operation in ("activate", "rollback"):
-            return switch(folder, source, args.revision, rollback=args.operation == "rollback")
-        if args.operation == "export" and args.out is None:
-            parser.error("--out required for export")
-        return export(
-            folder, source, args.out if args.operation == "export" else None, max_bytes=margin
-        )
+        name = json.loads((folder / "job.json").read_bytes())["source"]
+        with Incoming(args.capture_root.resolve(strict=True), name).held() as source:
+            if args.operation == "status":
+                return selection(folder)
+            if margin < 1 << 20:
+                raise ValueError("insufficient workspace headroom")
+            if args.operation == "backfill":
+                # Already committed staging bytes count toward the same three-way allowance.
+                stage = folder / NEW
+                capacity = margin + (stage.stat().st_size if stage.is_file() else 0)
+                return backfill(folder, source, capacity // 3, batches=args.batches)
+            if args.operation == "shadow":
+                return shadow(folder, source)
+            if args.operation in ("activate", "rollback"):
+                return switch(folder, source, args.revision, rollback=args.operation == "rollback")
+            if args.operation == "export" and args.out is None:
+                parser.error("--out required for export")
+            return export(
+                folder, source, args.out if args.operation == "export" else None, max_bytes=margin
+            )
 
 
 if __name__ == "__main__":

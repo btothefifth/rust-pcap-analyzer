@@ -711,7 +711,7 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual(status, 200, result)
                 row = result["bundles"][0]
                 self.assertIs(row["payload_bytes_omitted"], omit)
-                self.assertEqual(commands[-1][2], str(self.source.resolve()))
+                self.assertEqual(commands[-1][2].name, self.source.name)
                 self.assertEqual("--omit-payload" in commands[-1], omit)
                 self.assertEqual("--register-map" in commands[-1], mapped)
                 checks = dict(
