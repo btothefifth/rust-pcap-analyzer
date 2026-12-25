@@ -11,6 +11,7 @@ from . import (
     job_store,
     parts,
     predicate,
+    quality_evidence,
     replay,
     transaction_rows,
     transaction_store,
@@ -330,6 +331,14 @@ def project(service, tx, job, data, budget, complete, retained):
         job, "projected", entry=data["entry"], undecoded=projection["undecoded"]
     )
     tx.put(job, data, projection, coverage, digest(manifest))
+    if "part" not in job["inputs"]:
+        # The quality view covers whole sessions only.
+        try:
+            tx.keep(job, digest(manifest), quality_evidence.observe(result))
+        except Problem as error:
+            if error.code != "quality_replay_mismatch":
+                raise
+            # The view reads the result itself then, and says what is wrong with it.
     return "projected", projection, None
 
 
@@ -548,7 +557,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         if with_quality:
             result["schema"] = "pcap-evidence.search-result.v2"
             result["quality"] = quality.context(
-                workspace, snapshot, inputs, result["rows"], selector
+                workspace, snapshot, inputs, result["rows"], selector, kept=tx
             )
         if len(canonical(result)) > MAX_DOC:
             raise Problem("view_limit", "search-result", "reduce_input")

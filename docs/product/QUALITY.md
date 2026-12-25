@@ -93,10 +93,18 @@ Separate workspace dependency checks and replay reads are outside this
 counter. For a verified recording, the workspace also hashes the complete
 private source (up to 16 MiB) before returning the readings. The workspace
 keeps the last packet header passes in memory, up to 8 million packets, and uses
-one again after checking the SHA-256 of every source. It binds the
-summary to the snapshot and the receipt component key. The replay
-component names the manifests it verified. Running a
-new job changes that component while keeping the receipt component stable.
+one again after checking the SHA-256 of every source. For the next file of a
+rotation it continues the last pass, so it reads only the headers of the new file. The
+view is the same as after a full pass. It binds the
+summary to the snapshot and the receipt component key.
+
+The replay component names the manifests of the results that it covers. Running a
+new job changes that component while keeping the receipt component stable. A
+[transaction search](../search/TRANSACTIONS.md) keeps what each result says about lost
+bytes and boundaries next to its rows. The view uses that instead of reading the result
+again, and so it stays the same after a result was removed to make room. The
+[topology](TOPOLOGY.md) and a view with `active_flows` need the results themselves and
+count such a session as not replayed.
 To inspect a separate physical export stream, supply `active_flows` from 1
 through 256. This runs the pinned streaming producer on verified exported
 sessions. Its physical interfaces can differ from the logical interfaces

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import job_key, quality_frames, quality_replay
+from tools.desktop.investigation import job_key, quality_evidence, quality_frames, quality_replay
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
@@ -238,7 +238,8 @@ class QualityReplayTests(unittest.TestCase):
         def project():
             sink = quality_replay._Rows(dict(rows=[time, cut], frame_times={0: ["unknown_time"]}))
             sink.session, sink.scope, sink.key = digest("session"), {}, digest("key")
-            sink.project(dict(bundles=[], replay=replay))
+            for item in quality_evidence.observe(dict(bundles=[], replay=replay)):
+                sink.place(item)
             return dict(rows=sink.rows)
 
         view = project()
@@ -259,11 +260,11 @@ class QualityReplayTests(unittest.TestCase):
         for start, end, fits in ((0, 4, True), (8, 12, True), (0, 5, False), (7, 12, False)):
             gap = dict(start=str(start), end=str(end), reason="missing_capture_bytes")
             stream = dict(gaps=[gap], chunks=[chunk], conflicts=[], anchored_by_syn=False)
-            sink = quality_replay._Rows(dict(rows=[], frame_times={}))
-            with self.subTest(gap=(start, end)), patch.object(sink, "emit") as emit:
+            sink = quality_evidence._Observations()
+            with self.subTest(gap=(start, end)):
                 if fits:
                     sink.stream("0", 1, stream, {})
-                    self.assertEqual(emit.call_args.kwargs["length"], 4)
+                    self.assertEqual(sink.found[0]["length"], 4)
                     continue
                 with self.assertRaisesRegex(Problem, "quality_replay_mismatch"):
                     sink.stream("0", 1, stream, {})

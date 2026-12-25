@@ -362,7 +362,10 @@ class SavedAnswers(unittest.TestCase):
         )
         (note,) = checked["notes"]
         self.assertEqual((note["sha256"], note["authoritative"]), (digest(answer), False))
+        # The answer needs what the search kept of a result, not the result.
         found.call("evict-job", dict(key=answer["evidence"][0]["analysis_key"]))
+        save(answer)
+        (found.workspace.repo.path / "search.v1").unlink()
         with self.assertRaisesRegex(Problem, "answer_mismatch"):
             save(answer)
 

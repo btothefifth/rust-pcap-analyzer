@@ -161,8 +161,8 @@ decodes only the parts that can overlap that time.
 
 The local SQLite file `investigation/search.v1` is disposable. Each view
 identifies the snapshot, analysis options and row builder. A transaction
-commits the coverage, wire rows, exchanges, interpretations and manifest
-together.
+commits the coverage, wire rows, exchanges, interpretations, findings for the
+[quality view](../product/QUALITY.md) and manifest together.
 Cancellation rolls that transaction back. Complete replay artifacts can
 survive and are verified before reuse. The database has a 256 MiB limit.
 It retains up to eight views and 16,384 results in each. The space holds
