@@ -253,10 +253,20 @@ rendered `transaction:unit:function` text.
   Requests are ordered by their place in the stream, and a response follows the last request
   that it acknowledges. An exchange counts when every earlier request with the same
   identifiers has its response, and the next such message is the response to this one.
-  Requests which overlap stay `identifier_reuse`, and so does everything after a request that
-  never gets a response. No message of the group is paired by order if packet times of the
-  flow reverse or are missing, or if the group has a response too many or one that does not
-  fit its request.
+  Requests which overlap stay `identifier_reuse`. No message of the group is paired by order if
+  packet times of the flow reverse or are missing, or if a response does not fit its request.
+- From a request on that never gets a response, a request and the next response are a pair with
+  the reason `matched_by_order_unverified_boundary`, if no other message with their identifiers
+  comes between them and no second response follows. The device can have left out one
+  response, or it answers one behind from then on. In that case each such pair has the
+  response to the request before. The capture looks the same. Requests after the last response are
+  unanswered. The others stay `identifier_reuse`. If one such pair does not fit, there is none.
+- After a response too many, each response could be the second one to the request before. All
+  pairs by order in the group then have that reason, also the earlier ones.
+- Messages that stay `identifier_reuse`, or that compete with an observation, are listed in
+  transactions of 8 to 12 messages. Where one ends says nothing about them: the partner of a
+  message can be in the next one. The evidence for one transaction is bounded, and a
+  connection can have any number of such messages.
 - Where the capture lacks bytes of the flow, messages are paired by order across the gap only
   if everything captured of the connection, with all its identifiers, agrees with a client
   that waits for each response before its next request. The acknowledgment number of each
@@ -270,10 +280,11 @@ rendered `transaction:unit:function` text.
   capture holds, and of the responses that its read requests ask for. If no number of these
   gives the missing bytes, any size that Modbus allows counts.
 - If one message contradicts a client that waits, the exchanges with a reused identifier are
-  paired by order up to the first missing byte, and all later ones together are
-  `identifier_reuse`. If the start of the connection was not seen and the contradiction is
-  a response that does not fit its request, or one too many, the earlier ones are not
-  paired by order either. Then all responses may have been one behind from the start.
+  paired by order up to the first missing byte. A later request and the next response are a pair
+  as after a request without a response, if nothing is missing between them.
+  If the contradiction is a response that does not fit its request, or one too many, all later ones
+  are `identifier_reuse`, and without the start of the connection the earlier ones too. Then all
+  responses may have been one behind from the start.
   A request too many, such as after a timeout, says nothing about the ones before it.
 - Nothing is paired by order if a loss has no known place: conflicting or uncertain payload,
   a reconstruction error, or Modbus bytes that could not be framed.

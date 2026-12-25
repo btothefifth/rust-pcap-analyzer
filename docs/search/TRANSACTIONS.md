@@ -56,10 +56,9 @@ Open **Investigator → Find register activity**. All fields are optional.
   messages share a transaction ID. **Reply unknown** means that packets are missing, or that
   several requests with one transaction ID waited for a reply that came much later.
 - **Matched by order** marks a reply from a client that sends every request with
-  one transaction ID. It is the first reply after its request, and nothing in
-  the connection, or in this part of a long one, contradicts that order. If packets are
-  missing, the other exchanges are still matched, provided that the client waits for each
-  reply. The [pairing rules](../streaming/CONTRACT.md#transactions) say what this cannot rule out.
+  one transaction ID. It is the first reply after its request. If packets are missing, or a
+  request got no reply, the other exchanges are still matched, but the reply is not verified.
+  The [pairing rules](../streaming/CONTRACT.md#transactions) say what this cannot rule out.
 - **Reply not verified** marks a reply that [may belong to another
   request](#how-sure-a-reply-is). The outcome is then only possible, as in **Possibly
   accepted**, and so is the address of a value that was read. The result says how many there
@@ -86,7 +85,7 @@ workspace keeps two facts of every row, and all screens, exports and rules use t
 | `association` | Meaning |
 | --- | --- |
 | `verified` | The capture has the start of the connection and everything that was sent before this reply. The reply answers this request, by its number or by the order of a client that waits for each reply. |
-| `candidate` | It fits this request, but something before it is missing. It could answer a request that was not captured. |
+| `candidate` | It fits this request, but it could answer another one. Something before it is missing, or another request with the same number got no reply or two. |
 | `ambiguous` | Several requests or replies fit, and none is chosen. |
 | `none` | There is no reply, or a reply without its request. |
 
@@ -101,6 +100,14 @@ that a message begins there, since the bytes could be the middle of a longer one
   hold another request with the same number. The replies before it stay verified. If it is not known
   where bytes are missing, or two packets contradict each other, the whole connection has only candidates.
 - A connection that was open before the capture began has no verified reply at all.
+- Some clients send every request with one number. After a request without a reply, nobody can say
+  whether the device left out that reply or is one reply behind from then on. So the request is
+  `ambiguous`, and all later replies with that number are candidates for the request right before
+  them. If the device is one behind, each of these values belongs to the request before.
+  - Requests that overlap are not matched. If one of the replies does not fit its request, for
+    example because it has another number of registers, none of them is matched.
+  - A client that always has several such requests under way looks the same once the capture ends or
+    a reply is missing. Its candidates are then wrong.
 - In a [long connection](#long-connections) the parts are decoded one by one. Each gets from the packets
   before it where its first message begins and which requests still wait for a reply. So its replies are
   as sure as if the connection had been decoded whole.
@@ -196,7 +203,8 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
     both times, the address and how sure the match is.
   - Otherwise its `outcome` is `asked_earlier`, and the addresses of its values are not known there.
   - If packets are missing, or several requests with the same number wait, nobody can say
-    whether a request got a late reply. Its `outcome` is then `unresolved`.
+    whether a request got a late reply. Its `outcome` is then `unresolved`. In the whole
+    connection, or in a part that shows the other requests too, it can be `ambiguous`.
   - Count requests by `role: request`, or replies by `outcome: answered`. Either way each one
     counts once.
 - A part cannot see all of the connection. So these things can differ from decoding it whole:

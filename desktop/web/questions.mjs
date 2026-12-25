@@ -45,7 +45,7 @@ function questionAnswer(data, open, more) {
   const notes = [...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
   const candidates = data.claims.filter(claim => claim.outcome === 'candidate').length;
   if (candidates) {
-    notes.push(`Marked as candidate, because packets of the connection were not captured: ${candidates}. ` +
+    notes.push(`Marked as candidate, because packets are missing or a request with the same transaction ID got no reply or two: ${candidates}. ` +
       'Their replies could belong to other requests.');
   }
   if (data.reasons.includes('earlier_writes_not_listed')) {
