@@ -56,7 +56,7 @@ Send the file, and tell the receiver the digest in another way.
   if you have it.
 
 The desktop saves one transaction for each case, always with its packets. Use the
-command line for several of them, for a case without packets, for a selected query or citations, and for
+command line for several of them, for a case without packets, for selected citations, and for
 sources that are not in the package. It cannot save a case for a session without a decoded transaction.
 
 A case holds the connection of its transaction, or the part of a long connection that was decoded
@@ -90,8 +90,15 @@ checked. On the command line they give the coordinates of each packet.
   and hashes. Declaring `"external":true` requires `"acknowledge_sharing":true`.
   Nothing is uploaded.
 
-Each selection takes a result `link`, an optional original `query`, and a
-`bundle_sha256` when multiple bundles match. Specify `citations` to restrict
+Each selection takes a result `link`, and a `bundle_sha256` when multiple bundles
+match. The session, and the part if the link names one, are looked up in the index
+of the snapshot, however many sessions that has. A selection can also have a `query`,
+the search that led to it. The form is that of a `query` request. A request of
+`search-sessions` or `search-transactions` has that name under `operation` as well.
+The desktop gives it by itself. The case keeps it as it was given, or `null`. It is a
+note about the work and proves nothing: nobody checks that this search shows the session.
+
+Specify `citations` to restrict
 the cited references and `register_map` to include a map from the capture
 root. Verification checks the map bytes separately from the stored
 interpretation and its wire references. A record coordinate gives its path

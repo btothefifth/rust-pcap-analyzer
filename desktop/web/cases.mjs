@@ -6,7 +6,7 @@ import {button, el, facts} from './ui.mjs';
 const NOTE = 20000;
 
 /** Below one transaction. `send` refuses an answer that comes after another selection. */
-export function caseForm({snapshot, link, analysis_key, bundle_sha256, send}) {
+export function caseForm({snapshot, link, analysis_key, bundle_sha256, query, send}) {
   const note = taskInput('Note · what this shows and why it matters', {rows: 3, maxlength: NOTE});
   const consent = el('input', {type: 'checkbox'});
   const status = el('div', {role: 'status'});
@@ -18,7 +18,7 @@ export function caseForm({snapshot, link, analysis_key, bundle_sha256, send}) {
     save.disabled = true;
     status.textContent = 'Saving…';
     try {
-      const selection = {link, bundle_sha256, ...analysis_key && {analysis_key}};
+      const selection = {link, bundle_sha256, ...query && {query}, ...analysis_key && {analysis_key}};
       const saved = await send('case-export',
         {snapshot, selections: [selection], include_raw_bytes: true, note: note.read()});
       consent.checked = false;

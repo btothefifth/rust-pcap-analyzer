@@ -145,6 +145,20 @@ def members(data, session, *, part=None, linked=False):
         return chain.needs(session, len(data["projection"]["members"]), part, linked)
 
 
+def packets(data, session):
+    """How many packets a session has in this version of its input, or None for a session that
+    is not in it. This looks in the pinned index, however many sessions there are."""
+    if data["projection"] is None:
+        for row in views._read_rows(data, 0, "sessions", "pcap-evidence.session-record.v1"):
+            if row["identity"] == session:
+                return sum(map(int, row["packets"].values()))
+        return None
+    with _chain(data) as chain:
+        found = chain.sessions.get(session)
+        end = bisect_right(found.members, len(data["projection"]["members"])) if found else 0
+        return found.packets[end - 1] if end else None
+
+
 def changed(data, since):
     """The sessions of a rotation whose replay is another one because of a file or of those
     after it. Not all have packets in them: a missing file ends a session, and a packet that

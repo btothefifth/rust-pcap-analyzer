@@ -78,13 +78,13 @@ def _case(operation, request):
     must, may = CASES[operation]
     need(must <= request.keys() <= must | may, "case")
     if operation == "case-export":
-        # One transaction, and what cites it.
+        # One transaction, the search that it came from, and what cites it.
         items = request["selections"]
         need(isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict), "case")
-        more = items[0].keys() - {"link", "bundle_sha256"}
-        need(len(items[0]) == 2 + len(more) and len(more) <= 1, "case")
-        need(more <= {"analysis_key", "baseline", "correlation"}, "case")
-        for kind in more - {"analysis_key"}:
+        need({"link", "bundle_sha256"} <= items[0].keys(), "case")
+        more = items[0].keys() - {"link", "bundle_sha256", "query"}
+        need(len(more) <= 1 and more <= {"analysis_key", "baseline", "correlation"}, "case")
+        for kind in items[0].keys() & {"baseline", "correlation", "query"}:
             need(isinstance(items[0][kind], dict), "case")
 
 

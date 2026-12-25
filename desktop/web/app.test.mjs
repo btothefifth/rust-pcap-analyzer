@@ -1650,12 +1650,31 @@ test('the transaction that is open becomes a case only with consent', async () =
   consent.checked = true;
   await ui.action('Save as a case');
   assert.deepEqual(ui.calls.at(-1), ['case-export', {snapshot: data.snapshot, include_raw_bytes: true, note: 'Raised by hand',
-    selections: [{link: data.link, bundle_sha256: data.bundles[0].bundle_sha256}]}]);
+    selections: [{link: data.link, bundle_sha256: data.bundles[0].bundle_sha256,
+      query: {operation: 'search-sessions', ...ui.calls.find(([op]) => op === 'search-sessions')[1]}}]}]);
   assert.match(form.textContent, /investigation\/cases\/x\.zip/);
   assert.equal(consent.checked, false);
   consent.checked = fail = true;
   await ui.action('Save as a case');
   assert.match(form.textContent, /case_selection/);
+});
+
+test('a case names the search that its session came from, without the page', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'query' && !args.cursor) return {...workspacePage(data), next_cursor: 'next'};
+    if (op === 'case-export') throw Error('case_limit');
+  });
+  await ui.action('Exact capture scope');
+  ui.fill('transport', 'tcp');
+  await ui.action('Search sessions');
+  await ui.action('Next page');
+  assert.equal(ui.calls.at(-1)[1].cursor, 'next');
+  await ui.action('Open session');
+  walk(ui.roots.get('main')).filter(n => n.attrs.type === 'checkbox').at(-1).checked = true;
+  await ui.action('Save as a case');
+  const [, request] = ui.calls.at(-1);
+  assert.deepEqual(request.selections[0].query, {operation: 'query', snapshot: data.snapshot, transport: 'tcp'});
 });
 
 async function packetFieldUI(event, delay = null) {

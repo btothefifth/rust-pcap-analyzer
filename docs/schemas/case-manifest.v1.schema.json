@@ -164,10 +164,21 @@
           }
         },
         "query": {
-          "type": "object"
+          "description": "The search that led to the session, as it was given. It is no evidence.",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "query_sha256": {
-          "$ref": "#/$defs/sha"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "result_sha256": {
           "$ref": "#/$defs/sha"

@@ -170,8 +170,14 @@ class WorkspaceHttpTests(unittest.TestCase):
                 item = {"link": {}, "bundle_sha256": "c" * 64, kind: {}}
                 case = {"snapshot": snapshot, "selections": [item], "include_raw_bytes": True}
                 self.assertEqual(self.ok("case-export", case)["snapshot"], snapshot)
+            self.ok("case-export", dict(case, selections=[item | {"query": {}}]))
             call.reset_mock()
-            for extra in ({"attachments": {}}, {"analysis_key": "a" * 64}, {"baseline": {}}):
+            for extra in (
+                {"attachments": {}},
+                {"analysis_key": "a" * 64},
+                {"baseline": {}},
+                {"query": []},
+            ):
                 self.refused("case-export", dict(case, selections=[item | extra]))
             self.refused("case-export", dict(case, selections=[item, item]))
             self.refused("case-export", dict(case, full_sources=True))

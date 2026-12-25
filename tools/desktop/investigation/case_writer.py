@@ -3,11 +3,12 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import archive, casefile, closure, drilldown, job_key, records, snapshots, views
+from . import archive, basis, casefile, closure, drilldown, job_key, records, snapshots, views
 from .casefile import checksum
 from .common import MIB, Problem, canonical, checked, confined, digest
 
 INDEX_LIMIT = 64 << 20
+QUERY_LIMIT = 64 << 10
 _MARGIN = 4 * MIB  # The manifest, and a header for each member.
 
 
@@ -58,26 +59,60 @@ def _fitting(files, indexes, sizes, cited, limit, room):
             yield n
 
 
+def _context(query, link):
+    """The search that a person came from, kept as they gave it. It has the form of one, and
+    proves nothing about the session: whether that exists is looked up in the index."""
+    body = dict(query)
+    operation = body.pop("operation", "query")
+    named = body.get("input")
+    if len(canonical(query)) > QUERY_LIMIT:
+        raise Problem("invalid_request", "query", "reduce_input")
+    if operation == "query":
+        if body.keys() - {"snapshot", "limit", "cursor", "input"} - views.SELECTORS:
+            raise Problem("invalid_request", "query", "check_request")
+        views.Filters(body)
+    elif operation == "search-sessions":
+        from .session_query import Plan
+
+        Plan.parse(body)
+    elif operation == "search-transactions":
+        from . import semantic_search
+
+        if body.keys() - semantic_search.REQUEST or not isinstance(body.get("selector", {}), dict):
+            raise Problem("invalid_request", "query", "check_request")
+        semantic_search.Filter(body.get("where", {}), body.get("relation", "items"))
+        named = body.get("selector", {}).get("input")
+    else:
+        raise Problem("invalid_request", "query", "check_request")
+    if named is not None and named != link["input"]:
+        raise Problem("case_selection", "query", "repeat_query")
+    return query
+
+
+def _member(snapshot, data, link):
+    """The part of the session, if one is named. Both have to be in the pinned index."""
+    held = basis.packets(data, checked(link["session"]))
+    if held is None:
+        raise Problem("case_selection", "session", "repeat_query")
+    # The envelope checks the part before any of it reaches a command line.
+    job = job_key.envelope(snapshot, data, link["session"], part=link.get("part"))
+    part = job["inputs"].get("part")
+    if part and int(part["last"]) > held:
+        raise Problem("case_selection", "part", "repeat_query", packets=str(held))
+    return part
+
+
 def _finding(workspace, snapshot, data, choice, request, folder, room):
     pin = digest(snapshot)
     mode = request.get("mode", "self_contained")
     link = choice["link"]
     if not views.matches_projection(workspace.native, snapshot, data):
         raise Problem("projection_pending", "session_search", "rebuild")
+    part = _member(snapshot, data, link)
+    query = _context(choice["query"], link) if "query" in choice else None
     out = folder / "export"
     out.mkdir()
-    # The envelope checks the part before any of it reaches a command line.
-    part = job_key.envelope(snapshot, data, link["session"], part=link.get("part"))["inputs"].get(
-        "part"
-    )
-    manifest = drilldown.export(
-        workspace.native,
-        data,
-        checked(link["session"]),
-        pin,
-        out,
-        part=part,
-    )
+    manifest = drilldown.export(workspace.native, data, link["session"], pin, out, part=part)
     files = {"manifest.json": _file(out / "manifest.json")}
     if data["projection"] is None:
         committed = [
@@ -234,18 +269,10 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
         extensions=extensions,
         members=[sha for group in extensions.values() for sha in group],
     )
-    query = choice.get("query", dict(snapshot=pin, input=link["input"]))
-    snapshots.require_snapshot(pin, query["snapshot"], "query")
-    session = {k: v for k, v in link.items() if k != "part"}
-    if not any(
-        row["link"] == session
-        for row in views.query(workspace.native, snapshot, {link["input"]: data}, query)["sessions"]
-    ):
-        raise Problem("case_selection", "query", "repeat_query")
     claim.update(
         link=link,
         query=query,
-        query_sha256=digest(query),
+        query_sha256=query and digest(query),
         result_sha256=digest(link),
         input_entry=data["entry"],
         manifest_sha256=checksum(files["manifest.json"]),

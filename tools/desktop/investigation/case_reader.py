@@ -58,17 +58,19 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
     require(checksum(files["manifest.json"]) == claim["manifest_sha256"], "manifest.json")
     pins = manifest["pins"]
     entry = claim["input_entry"]
-    link = claim["link"]
+    link, query = claim["link"], claim["query"]
     snapshot_id = digest(snapshot)
     pin = job["key"] if job else snapshot_id
     require(
         entry in snapshot["inputs"]
         and manifest["snapshot_sha256"] == pin
-        and link["snapshot"] == claim["query"]["snapshot"] == snapshot_id
+        and link["snapshot"] == snapshot_id
         and manifest["sessions"] == [link["session"]]
         and drilldown.owned(manifest) == link.get("part")
         and digest(link) == claim["result_sha256"]
-        and digest(claim["query"]) == claim["query_sha256"],
+        # The search that somebody came from is kept as it was, and says nothing about the rest.
+        and claim["query_sha256"] == (None if query is None else digest(query))
+        and (query is None or query["snapshot"] == snapshot_id),
         "manifest.json",
     )
     if entry["header_sha256"] is not None:
