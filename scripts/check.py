@@ -280,7 +280,8 @@ GATES: tuple[Gate, ...] = (
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
     Gate("fixtures", "quick", fixture_steps, needs=("test",)),
     Gate("python-lint", "quick", lambda c: ok(ruff("format", "--check", "."), ruff("check", "."))),
-    Gate("script-tests", "quick", lambda c: ok(python_tests(research=False)), needs=("test",)),
+    Gate("script-tests", "quick", lambda c: ok(python_tests(research=False)), needs=("test",),
+         timeout=1800),
     Gate("web-tests", "quick", lambda c: ok(
         ["node", "--test", *sorted(
             str(path.relative_to(ROOT)) for path in (ROOT / "desktop/web").glob("*.test.mjs"))])),

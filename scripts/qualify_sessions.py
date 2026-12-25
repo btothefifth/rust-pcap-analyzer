@@ -337,6 +337,7 @@ def run(root, binary, provider, *, browser=False):
                 for key in (pin, old, pin):
                     _, inputs = w.repo.open_snapshot(w.repo.load(), key)
                     rows, coverage = session_reference.native_rows(inputs)
+                    records = session_reference.records(inputs)
                     queries = [
                         dict(limit=2, sort=dict(field="tcp_closed", direction="desc")),
                         dict(limit=1, group_by="tcp_closed"),
@@ -355,7 +356,7 @@ def run(root, binary, provider, *, browser=False):
                     for spec in queries:
                         query = dict(snapshot=key, **spec)
                         cursor = None
-                        for expected in session_reference.pages(query, rows, coverage):
+                        for expected in session_reference.pages(query, rows, coverage, records):
                             req = dict(query, cursor=cursor) if cursor else query
                             start = time.perf_counter_ns()
                             page = call("search-sessions", req)

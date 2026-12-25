@@ -62,6 +62,8 @@ across rotation. Initiator and responder are recorder roles.
   that were active in between are read at all, and those without a time. Use it for a long
   recording: a snapshot can have more sessions than one index holds. It works with
   the default `sqlite` index only.
+- `within` takes conditions on [what the index recorded](#where-and-how-a-session-was-seen) about a
+  session besides these fields.
 - Ordinary comparisons on a missing value are unknown, including under
   negation. Only true results match. Equality with null tests for absence
   and inequality with null tests for presence on nullable fields.
@@ -76,19 +78,53 @@ across rotation. Initiator and responder are recorder roles.
   back as `cursor` with the same request until it is null. Page size may
   change. The digest binds the offset to the snapshot and query and
   provides no authorization.
-- `coverage` reports the entire selection before filtering with `where`, including
-  total sessions, sessions missing a first timestamp and declared gaps
+- `coverage` reports the entire selection of `time_ns` and `within` before filtering with `where`,
+  including total sessions, sessions missing a first timestamp and declared gaps
   by input and member. Zero matches cannot establish absence during gaps.
 
 The predicate budget is 16 KiB, depth eight from the root and 64 keys
 (empty objects cost one). The local index admits at most 65,536 sessions
 and 160 MiB of SQLite pages. This cap applies to database storage
 only. With more sessions the search fails with `view_limit` and asks for a period
-(`choose_period`). A workspace process keeps one in-memory read-only index. Switching
+(`choose_period`). `within` makes it smaller too. A workspace process keeps one in-memory read-only index. Switching
 snapshots replaces it, and a new CLI invocation rebuilds it. A warm lookup
 still verifies the snapshot dependencies and executable versions. Opening
 original packets has additional checks. Only an explicit publication can send session summaries
 to an optional service.
+
+## Where and how a session was seen
+
+Each row of a session also has these. They cannot be used in `where`, `sort` or `group_by`:
+
+| Field | Meaning |
+|---|---|
+| `capture_point` | The name of the capture point. An input that was imported without one has its stored object here. |
+| `scope` | The PCAPNG `section` and `interface`, the `vlans` from the outside in, the `tunnel_path` and the `link_interface` of a Linux capture of several interfaces. |
+| `application_candidates` | Protocols that the first bytes look like: `modbus`, `dnp3`, `iec104`. This is a [hint](../index/CONTRACT.md#application-hints), nothing was decoded. |
+| `tcp_signs` | What was seen of a TCP connection: `syn_observed`, `fin_observed`, `reset_observed`, `closed`, and `midstream` if its start was not captured. |
+
+`within` selects by them, and by network. A session must meet all conditions that are given:
+
+| Condition | Selects sessions |
+|---|---|
+| `"capture_point": "line 4"` | of this capture point, as a row gives it. One that the snapshot does not have is refused. |
+| `"networks": ["10.0.0.0/8", "2001:db8::/32"]` | with at least one address in one of up to 16 networks. |
+| `"interface": 0` | of this interface. |
+| `"vlan": 7` | with this VLAN tag, also inside another one. `null` selects those without a tag. |
+| `"tunnel": true` | inside a tunnel, or outside of any with `false`. |
+| `"application": "modbus"` | that look like this protocol. One that began before the capture can lack the hint. |
+| `"tcp": {"reset_observed": true, "closed": false}` | of TCP with and without these signs. |
+
+```bash
+"${ws[@]}" search-sessions "{\"snapshot\":\"$pin\",\"within\":{\"networks\":[\"192.0.2.0/24\"],\"tcp\":{\"closed\":true}}}"
+```
+
+A sign that is missing says only that this capture does not show it. Like `time_ns`, `within`
+makes a new index for each selection, and works with the default `sqlite` index only.
+
+In the desktop the same filters are in **Search sessions**. **Endpoint IP or network** takes an
+address or a network such as `10.0.0.0/8`. With a network, **Port** can belong to either side. For an
+interface or a tunnel use a request.
 
 ## Select a session provider
 

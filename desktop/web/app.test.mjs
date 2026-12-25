@@ -1345,6 +1345,29 @@ test('saved observations require a validated local link before drill-down and ex
   assert.doesNotMatch(main.textContent, /Check candidate|Evidence link mismatch/);
 });
 
+test('only the capture points of this snapshot can be chosen, and one without a name too', async () => {
+  const data = workspaceSample('modbus');
+  const unnamed = {store: 'local', key: 'plain.pcap', version: 'v1'};
+  const inputs = [{input: data.link.input, capture_point: unnamed}, {input: 'e'.repeat(64), capture_point: 'imported later'}];
+  const ui = await workspaceUI(data, op => {
+    if (op === 'status') return {snapshot: data.snapshot, snapshot_inputs: [data.link.input], inputs};
+    if (op === 'refresh') return {snapshot: data.snapshot};
+    if (op !== 'search-sessions') return;
+    const page = indexedPage(data);
+    return {...page, rows: page.rows.map(row => ({...row, capture_point: unnamed}))};
+  });
+  const main = ui.roots.get('main');
+  const points = () => walk(main).find(n => n.attrs.id === 'ws-explorer-point').children.map(n => n.textContent);
+  assert.deepEqual(points(), ['All', 'Unnamed · plain.pcap']);
+  assert.match(main.textContent, /Unnamed · plain\.pcap · VLAN/);
+  ui.fill('explorer-point', 'Unnamed · plain.pcap');
+  await ui.action('Search sessions');
+  assert.deepEqual(ui.calls.at(-1)[1].within, {capture_point: unnamed});
+  // The next snapshot holds all inputs.
+  await ui.action('Refresh snapshot');
+  assert.deepEqual(points(), ['All', 'Unnamed · plain.pcap', 'imported later']);
+});
+
 test('an unnamed capture point can be chosen, and a failed import leaves no earlier records', async () => {
   const data = workspaceSample('modbus');
   const unnamed = {store: 'local', key: 'plain.pcap', version: 'v1'};
@@ -1539,6 +1562,47 @@ test('sessions of a period, also behind a group, and a snapshot with too many to
   await ui.action('Reset filters');
   assert.equal(ui.calls.at(-1)[1].time_ns, undefined);
   assert.match(main.textContent, /too many sessions to list at once/);
+});
+
+test('sessions of a capture point, network, VLAN, TCP sign and likely protocol', async () => {
+  const data = workspaceSample('modbus');
+  const inputs = [{input: 'e'.repeat(64), capture_point: 'right'}, {input: data.link.input, capture_point: 'left'}];
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs};
+    if (op === 'search-sessions' && args.group_by) {
+      return {...indexedPage(data), group_by: 'transport', rows: [{value: 'tcp', sessions: 1}]};
+    }
+  });
+  const main = ui.roots.get('main');
+  const asked = () => ui.calls.at(-1)[1];
+  assert.equal(asked().within, undefined);
+  assert.match(main.textContent, /left · VLAN 7 in 9 · start not captured/);
+  ui.fill('address', '10.0.0.0/8');
+  ui.fill('port', '502');
+  ui.fill('explorer-point', 'left');
+  ui.fill('vlan', '7');
+  ui.fill('tcp', 'open');
+  ui.fill('application', 'modbus');
+  ui.fill('group', 'transport');
+  await ui.action('Search sessions');
+  const within = {capture_point: 'left', networks: ['10.0.0.0/8'], vlan: 7, tcp: {closed: false}, application: 'modbus'};
+  assert.deepEqual(asked().within, within);
+  assert.deepEqual(asked().where, {or: [{initiator_port: 502}, {responder_port: 502}]});
+  assert.match(main.textContent, /1 in this selection/);
+  await ui.click(walk(main).find(n => n.className === 'explorer-group'));
+  assert.deepEqual(asked().within, within);
+  const before = ui.calls.length;
+  for (const wrong of ['4096', '-1', 'seven']) {
+    ui.fill('vlan', wrong);
+    await ui.action('Search sessions');
+    assert.equal(ui.calls.length, before);
+    assert.match(main.textContent, /Enter a VLAN/);
+  }
+  await ui.action('Reset filters');
+  assert.equal(asked().within, undefined);
+  ui.fill('vlan', 'None');
+  await ui.action('Search sessions');
+  assert.deepEqual(asked().within, {vlan: null});
 });
 
 async function packetFieldUI(event, delay = null) {

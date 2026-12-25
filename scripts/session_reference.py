@@ -14,7 +14,7 @@ def sha(value):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def native_rows(inputs):
+def latest_rows(inputs):
     latest = {}
     gaps = []
     for key, data in sorted(inputs.items()):
@@ -28,6 +28,29 @@ def native_rows(inputs):
                 for line in ledger:
                     row = json.loads(line)
                     latest[key, row["identity"]] = row
+    return latest, gaps
+
+
+def records(inputs):
+    """What a page of the workspace has for each session beside the fields of a search."""
+    result = {}
+    for (key, session), item in latest_rows(inputs)[0].items():
+        tcp, signs = item["tcp"], []
+        for name in ("syn_observed", "fin_observed"):
+            if tcp and (tcp[name]["initiator"] or tcp[name]["responder"]):
+                signs.append(name)
+        signs += [k for k in ("reset_observed", "closed", "midstream") if tcp and tcp[k]]
+        result[key, session] = dict(
+            capture_point=inputs[key]["entry"]["capture_point"],
+            scope=item["scope"],
+            application_candidates=item["application_probe"]["candidates"],
+            tcp_signs=signs,
+        )
+    return result
+
+
+def native_rows(inputs):
+    latest, gaps = latest_rows(inputs)
     rows = []
     for (key, session), item in sorted(latest.items()):
         row = dict(
@@ -89,7 +112,7 @@ def match(row, predicate):
     return truth(results)
 
 
-def pages(request, rows, coverage):
+def pages(request, rows, coverage, records=None):
     pin = request["snapshot"]
     matches = [r for r in rows if match(r, request.get("where", {})) is True]
     group = request.get("group_by")
@@ -106,7 +129,11 @@ def pages(request, rows, coverage):
             present.sort(key=lambda r: scalar(field, r[field]), reverse=reverse)
             matches = present + [r for r in matches if r[field] is None]
         results = [
-            dict(r, link=dict(snapshot=pin, input=r["input"], session=r["session"]))
+            dict(
+                r,
+                link=dict(snapshot=pin, input=r["input"], session=r["session"]),
+                **records[r["input"], r["session"]] if records else {},
+            )
             for r in matches
         ]
     body = {k: v for k, v in request.items() if k not in ("limit", "cursor")}

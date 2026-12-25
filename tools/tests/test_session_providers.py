@@ -62,7 +62,7 @@ class Publication(unittest.TestCase):
         self.assertEqual(stored, self.publish())
         self.assertEqual(stored["identity"]["coverage"]["sessions"], 5)
         _, inputs = self.ws.repo.open_snapshot(self.ws.repo.load(), self.pin)
-        rows, coverage = session_reference.native_rows(inputs)
+        reference = *session_reference.native_rows(inputs), session_reference.records(inputs)
         for options in (
             dict(group_by="tcp_closed"),
             dict(sort=dict(field="tcp_closed", direction="desc")),
@@ -71,7 +71,7 @@ class Publication(unittest.TestCase):
         ):
             spec = dict(self.request, limit=1, **options)
             cursor = None
-            for expected in session_reference.pages(spec, rows, coverage):
+            for expected in session_reference.pages(spec, *reference):
                 req = dict(spec, cursor=cursor) if cursor else spec
                 self.assertEqual(expected, self.ws.call("search-sessions", req))
                 self.assertEqual(expected, self.reader.call("search-sessions", req))
