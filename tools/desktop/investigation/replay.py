@@ -265,6 +265,13 @@ class Replay:
             digests="digests_consistent",
         )
 
+    def shown(self, job, wanted):
+        """Which transaction of its session a result shows under this digest."""
+        for bundle in read_sealed(self.jobs.results / job["key"] / "bundles.json"):
+            if bundle["bundle_sha256"] == wanted:
+                return {k: bundle[k] for k in ("flow", "transaction")}
+        return None
+
     def _transaction(self, job, result):
         """One transaction stays small enough to show, however busy its connection."""
         if not result["bundles"]:

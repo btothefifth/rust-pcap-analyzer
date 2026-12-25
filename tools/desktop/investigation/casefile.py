@@ -3,7 +3,7 @@
 from hashlib import sha256
 
 from . import archive
-from .common import MAX_DOC, Problem, canonical, checked, document_limit, parse
+from .common import HEX, MAX_DOC, Problem, canonical, checked, document_limit, parse
 
 SCHEMA = "pcap-evidence.case-manifest.v1"
 MANIFEST = "manifest.json"
@@ -13,6 +13,27 @@ WARNING = (
 )
 MODES = ("self_contained", "references_only", "selected_records")
 MAX_FINDINGS = 32
+MAX_NOTE = 65536
+# The records of a longer session are together in one member, in the same archive format.
+RECORDS = "records.zip"
+LOOSE = 128
+_FINDING = {
+    "link",
+    "query",
+    "query_sha256",
+    "result_sha256",
+    "input_entry",
+    "manifest_sha256",
+    "bundle_sha256",
+    "bundle_document_sha256",
+    "replay_sha256",
+    "map_sha256",
+    "references",
+    "citations",
+    "extensions",
+    "closure",
+    "dependencies",
+}
 
 
 def checksum(raw):
@@ -34,6 +55,42 @@ def document(files, name, layer="manifest"):
 
 def inventory(files):
     return [dict(path=p, bytes=len(files[p]), sha256=checksum(files[p])) for p in sorted(files)]
+
+
+def record_path(files, member, frame):
+    """The name of a record below its finding. In `records.zip` it is the name in that archive."""
+    return f"{RECORDS if RECORDS in files else 'records'}/{member}/{frame}"
+
+
+def pack(records):
+    """The members that hold the records of a finding."""
+    names = {f"{member}/{frame}": raw for (member, frame), raw in records.items()}
+    if len(names) > LOOSE:
+        return {RECORDS: archive.encode(names, archive.MAX_NESTED)}
+    return {f"records/{name}": raw for name, raw in names.items()}
+
+
+def packed(files):
+    """The records of a finding as (member, frame) with their bytes."""
+    names = {
+        name.partition("/")[2]: raw for name, raw in files.items() if name.startswith("records/")
+    }
+    if RECORDS in files:
+        require(not names, RECORDS, "records")
+        names = archive.decode(files[RECORDS], archive.MAX_NESTED)
+    records = {}
+    for name, raw in names.items():
+        member, _, frame = name.partition("/")
+        require(
+            member.isascii()
+            and member.isdigit()
+            and str(int(member)) == member
+            and "/" not in frame,
+            f"records/{name}",
+            "records",
+        )
+        records[int(member), frame] = raw
+    return records
 
 
 def encode(fields, files):
@@ -63,6 +120,65 @@ def _inventory_mismatch(manifest, files, path):
     raise Problem("case_mismatch", path, "check_package", layer="inventory")
 
 
+def _link(link):
+    if not isinstance(link, dict) or link.keys() - {"part"} != {"snapshot", "session", "input"}:
+        return False
+    part = link.get("part", {"first": "1", "last": "1"})
+    names = [link[k] for k in ("snapshot", "session", "input")]
+    return (
+        all(isinstance(name, str) and HEX.fullmatch(name) for name in names)
+        and isinstance(part, dict)
+        and part.keys() == {"first", "last"}
+        and all(
+            isinstance(n, str) and n.isascii() and n.isdigit() and len(n) < 21
+            for n in part.values()
+        )
+    )
+
+
+def check(manifest, note):
+    """What can be said about a case from its manifest and its note alone."""
+    require(isinstance(manifest, dict) and manifest.get("schema") == SCHEMA, MANIFEST)
+    require(
+        manifest.keys() - {"notes"}
+        == {
+            "schema",
+            "snapshot",
+            "workspace",
+            "mode",
+            "findings",
+            "payload_bytes_omitted",
+            "warning",
+            "previous",
+            "inventory",
+            "note_sha256",
+        },
+        MANIFEST,
+    )
+    require(manifest["warning"] == WARNING and manifest["mode"] in MODES, MANIFEST)
+    require(manifest["payload_bytes_omitted"] is (manifest["mode"] == "references_only"), MANIFEST)
+    findings = manifest["findings"]
+    require(isinstance(findings, list) and 1 <= len(findings) <= MAX_FINDINGS, MANIFEST)
+    for item in findings:
+        require(
+            isinstance(item, dict)
+            and item.keys() == _FINDING
+            and _link(item["link"])
+            and isinstance(item["extensions"], dict),
+            MANIFEST,
+        )
+        checked(item["bundle_sha256"])
+    checked(manifest["workspace"])
+    checked(manifest["snapshot"])
+    if manifest["previous"] is not None:
+        checked(manifest["previous"])
+    require(note is not None and checksum(note) == manifest["note_sha256"], "note.txt")
+    try:
+        require(len(note) <= MAX_NOTE and note.decode() is not None, "note.txt")
+    except UnicodeDecodeError:
+        require(False, "note.txt")
+
+
 def unpack(raw, expected=None):
     files = archive.decode(raw)
     manifest = document(files, MANIFEST)
@@ -90,39 +206,12 @@ def unpack(raw, expected=None):
         from .question_notes import verify
 
         verify(manifest, files)
-    require(
-        manifest.keys() - {"notes"}
-        == {
-            "schema",
-            "snapshot",
-            "workspace",
-            "mode",
-            "findings",
-            "payload_bytes_omitted",
-            "warning",
-            "previous",
-            "inventory",
-            "note_sha256",
-        },
-        MANIFEST,
-    )
-    require(manifest["warning"] == WARNING and manifest["mode"] in MODES, MANIFEST)
-    require(manifest["payload_bytes_omitted"] is (manifest["mode"] == "references_only"), MANIFEST)
-    require(
-        isinstance(manifest["findings"], list) and 1 <= len(manifest["findings"]) <= MAX_FINDINGS,
-        MANIFEST,
-    )
-    checked(manifest["workspace"])
-    if manifest["previous"] is not None:
-        checked(manifest["previous"])
-    require(
-        "note.txt" in files and checksum(files["note.txt"]) == manifest["note_sha256"], "note.txt"
-    )
+    check(manifest, files.get("note.txt"))
     return identity, manifest, files
 
 
 def note_bytes(note):
-    if not isinstance(note, str) or len(note.encode()) > 65536:
+    if not isinstance(note, str) or len(note.encode()) > MAX_NOTE:
         raise Problem("invalid_request", "note", "reduce_input")
     return note.encode()
 

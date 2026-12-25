@@ -4,6 +4,7 @@ import http.client
 import io
 import json
 import os
+import shutil
 import socket
 import tempfile
 import threading
@@ -15,10 +16,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from scripts.product_fixtures import packet, pcap
-from tools.desktop.investigation import drilldown, recorder
+from tools.desktop.investigation import case_operations, drilldown, recorder
 from tools.desktop.investigation import http as routes
 from tools.desktop.investigation.common import Problem
 from tools.desktop.server import Manager, Server
+from tools.desktop.workspace import Workspace
 from tools.research.contract import canonical
 from tools.tests.captures import Plant
 from tools.tests.native import require_binary
@@ -173,9 +175,99 @@ class WorkspaceHttpTests(unittest.TestCase):
                 self.refused("case-export", dict(case, selections=[item | extra]))
             self.refused("case-export", dict(case, selections=[item, item]))
             self.refused("case-export", dict(case, full_sources=True))
-            for route in ("baseline-evict", "delete-sensor-correlation", "case-revise"):
+            for wrong in ({}, {"link": {}}, {"link": {}, "query": {}}, [item]):
+                self.refused("case-export", dict(case, selections=[wrong]))
+            for operation, request in (
+                ("case-import", {"path": "a.zip", "sources": {}}),
+                ("case-list", {"path": "/"}),
+                ("case-revise", {"manifest_sha256": "a" * 64, "answer": {}}),
+                ("case-revise", {"manifest_sha256": "a" * 64, "answer": {}, "note": "x"}),
+                ("case-verify", {"manifest_sha256": "a" * 64, "sources": {}}),
+                ("case-verify", {"path": "a.zip"}),
+            ):
+                self.refused(operation, request)
+            for route in ("baseline-evict", "delete-sensor-correlation", "release"):
                 self.refused(route, error="invalid_operation")
             call.assert_not_called()
+
+    def test_a_transaction_becomes_a_case_that_another_workspace_checks(self):
+        plant = Plant().connect("a").read("a", 100, 7).read("a", 100, 8)
+        (self.captures / "polls.pcap").write_bytes(plant.pcap())
+        self.ok("import", dict(path="polls.pcap", capture_point="tap"))
+        pin = self.ok("refresh")["snapshot"]
+        self.assertEqual(self.ok("case-list", {}), dict(cases=[], total=0, next_offset=None))
+        (row,) = self.ok("search-sessions", dict(snapshot=pin))["rows"]
+        first, second = self.ok("open", dict(snapshot=pin, link=row["link"]))["bundles"]
+        found = self.ok(
+            "search-transactions", dict(snapshot=pin, mode="complete", selector=dict(port=502))
+        )
+        # A search row names the second transaction by its digest in the result of a replay.
+        hit = next(r for r in found["rows"] if int(r["transaction"]) == int(second["transaction"]))
+        self.assertNotEqual(hit["bundle_sha256"], second["bundle_sha256"])
+        key = hit["analysis_key"]
+        saved = []
+        for sha, more in (
+            (first["bundle_sha256"], {}),
+            (hit["bundle_sha256"], dict(analysis_key=key)),
+        ):
+            item = dict(link=row["link"], bundle_sha256=sha, **more)
+            case = dict(snapshot=pin, selections=[item], include_raw_bytes=True, note="Two reads")
+            self.refused("case-export", dict(case, include_raw_bytes=False))
+            saved.append(self.ok("case-export", case))
+        revised = self.ok(
+            "case-revise", dict(manifest_sha256=saved[0]["manifest_sha256"], note="x" * 20500)
+        )
+        page = self.ok("case-list", {})
+        self.assertEqual((page["total"], page["next_offset"]), (3, None))
+        cases = {case["manifest_sha256"]: case for case in page["cases"]}
+        self.assertEqual(page["cases"][0]["manifest_sha256"], revised["manifest_sha256"])
+        for case, bundle in zip(saved, (first, second), strict=True):
+            listed = cases[case["manifest_sha256"]]
+            self.assertEqual(listed["note"], "Two reads")
+            self.assertEqual((listed["file"], listed["pin"]), (case["file"], case["pin"]))
+            self.assertEqual((listed["snapshot"], listed["snapshot_kept"]), (pin, True))
+            (finding,) = listed["findings"]
+            self.assertEqual(finding["link"], row["link"])
+            self.assertEqual(finding["bundle_sha256"], bundle["bundle_sha256"])
+        latest = cases[revised["manifest_sha256"]]
+        self.assertEqual(latest["previous"], saved[0]["manifest_sha256"])
+        self.assertEqual((len(latest["note"]), latest["note_cut"]), (20000, True))
+        with patch.object(case_operations, "LISTED", 2):
+            self.assertEqual(self.ok("case-list", {})["next_offset"], 2)
+            rest = self.ok("case-list", dict(offset=2))
+            self.assertEqual((len(rest["cases"]), rest["next_offset"]), (1, None))
+        digests = {k: saved[1][k] for k in ("manifest_sha256", "pin")}
+        checked = self.ok("case-verify", digests)
+        (finding,) = checked["findings"]
+        self.assertEqual(finding["reproduction"], "reproduced")
+        # The answer has the number of packets that were checked, and not each of them.
+        self.assertEqual((finding["packets"], "coordinates" in finding), (7, False))
+        self.assertEqual(checked["workspace"]["outcome"], "available")
+
+        # The other person has the package and the digest, and nothing else.
+        package = self.manager.workspace / saved[1]["file"]
+        inbox = self.root / "inbox"
+        inbox.mkdir()
+        shutil.copy(package, inbox / "received.zip")
+        receiver = Workspace(self.root / "receiver", inbox, self.engine.parent)
+        self.addCleanup(receiver.close)
+        request = dict(path="received.zip", expected_manifest_sha256=saved[1]["manifest_sha256"])
+        result = receiver.call("case-import", request)
+        self.assertEqual(result["manifest"], "expected_digest_matched")
+        self.assertEqual(result["findings"][0]["reproduction"], "reproduced")
+        (listed,) = receiver.call("case-list", {})["cases"]
+        self.assertEqual((listed["note"], listed["snapshot_kept"]), ("Two reads", False))
+        self.assertIsNone(listed["pin"])
+
+        damaged = bytearray(package.read_bytes())
+        damaged[damaged.index(b"Two reads")] ^= 1
+        package.write_bytes(damaged)
+        # The other cases can still be used.
+        rows = {case["manifest_sha256"]: case for case in self.ok("case-list", {})["cases"]}
+        broken = rows.pop(saved[1]["manifest_sha256"])
+        self.assertEqual((broken["damaged"], broken["pin"]), ("invalid_case", saved[1]["pin"]))
+        self.assertEqual({"damaged" in case for case in rows.values()}, {False})
+        self.assertEqual(len(rows), 2)
 
     def test_a_session_is_read_in_pages(self):
         plant = Plant().connect("a")

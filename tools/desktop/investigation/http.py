@@ -9,7 +9,7 @@ import time
 from ..follow import Loop
 from ..storage import StorageDenied
 from ..workspace import Workspace
-from .common import BINARIES, Problem
+from .common import BINARIES, Problem, need
 
 PREFIX = "/api/workspace/"
 HTTP_BYTES = 8 << 20
@@ -29,6 +29,10 @@ OPERATIONS = frozenset(
         "baseline-run",
         "baseline-review",
         "case-export",
+        "case-import",
+        "case-list",
+        "case-revise",
+        "case-verify",
         "import-observations",
         "list-observations",
         "read-observations",
@@ -57,6 +61,40 @@ OPERATIONS = frozenset(
         "cancel",
     )
 )
+
+
+# What the browser may ask of a case: the fields that it must and may give. It names a case by
+# its digest and a package to import by a path below the capture root, never another file.
+CASES = {
+    "case-export": ({"snapshot", "selections", "include_raw_bytes"}, {"note"}),
+    "case-import": ({"path"}, {"expected_manifest_sha256"}),
+    "case-list": (set(), {"offset"}),
+    "case-revise": ({"manifest_sha256", "note"}, set()),
+    "case-verify": ({"manifest_sha256"}, {"pin"}),
+}
+
+
+def _case(operation, request):
+    must, may = CASES[operation]
+    need(must <= request.keys() <= must | may, "case")
+    if operation == "case-export":
+        # One transaction, and what cites it.
+        items = request["selections"]
+        need(isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict), "case")
+        more = items[0].keys() - {"link", "bundle_sha256"}
+        need(len(items[0]) == 2 + len(more) and len(more) <= 1, "case")
+        need(more <= {"analysis_key", "baseline", "correlation"}, "case")
+        for kind in more - {"analysis_key"}:
+            need(isinstance(items[0][kind], dict), "case")
+
+
+def _counted(finding):
+    """How many packets were checked. One response could not name all of a long session."""
+    result = {k: v for k, v in finding.items() if k != "coordinates"}
+    result["packets"] = len(finding["coordinates"])
+    if "transactions" in finding:
+        result["transactions"] = [_counted(item) for item in finding["transactions"]]
+    return result
 
 
 def binaries(engine):
@@ -132,22 +170,12 @@ class Endpoint:
         if operation == "open":
             # A session can hold more than one response may.
             request = {"offset": 0} | request
-        if operation == "case-export":
-            # The browser may pin one baseline or sensor citation, never arbitrary paths.
-            items = request.get("selections")
-            if (
-                request.keys() != {"snapshot", "selections", "include_raw_bytes"}
-                or not isinstance(items, list)
-                or len(items) != 1
-                or not isinstance(items[0], dict)
-                or not any(
-                    items[0].keys() == {"link", "bundle_sha256", kind}
-                    and isinstance(items[0][kind], dict)
-                    for kind in ("baseline", "correlation")
-                )
-            ):
-                raise Problem("invalid_request", "case", "check_request")
-        return self._run(operation, request)
+        if operation in CASES:
+            _case(operation, request)
+        result = self._run(operation, request)
+        if operation in ("case-import", "case-verify"):
+            return dict(result, findings=[_counted(item) for item in result["findings"]])
+        return result
 
     def _run(self, operation, request, **options):
         if self.bin_dir is None:

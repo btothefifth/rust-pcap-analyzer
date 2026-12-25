@@ -73,6 +73,7 @@ PAGE_FILES = (
     "session-explorer.mjs",
     "quality.mjs",
     "questions.mjs",
+    "cases.mjs",
     "register-search.mjs",
     "investigation-tools.mjs",
     "topology.mjs",

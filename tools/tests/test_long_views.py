@@ -1,6 +1,7 @@
 """The quality view, the topology and the process timeline of connections that are too long for
 one replay say the same as for one that is not."""
 
+import json
 import random
 import unittest
 from collections import Counter
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import (
     case_reader,
+    casefile,
     job_key,
     quality_evidence,
     semantic_search,
@@ -306,6 +308,27 @@ class Views(unittest.TestCase):
         del report["edges"]
         self.assertEqual(canonical(checked["timeline"]), canonical(report))
         self.assertEqual({f["reproduction"] for f in checked["findings"]}, {"reproduced"})
+
+    def test_one_transaction_of_it_becomes_a_case(self):
+        site = self.site()
+        found = site.search(page_size=200, order="latest")
+        row = next(row for row in found["rows"] if row["address"] == 100)
+        key, sha = row["analysis_key"], row["bundle_sha256"]
+        opened = site.call("open-job", dict(self.request, key=key, bundle_sha256=sha))
+        self.assertGreater(int(opened["link"]["part"]["first"]), 40)
+        item = dict(link=opened["link"], analysis_key=key, bundle_sha256=sha)
+        case = dict(self.request, selections=[item], include_raw_bytes=True)
+        receipt = site.call("case-export", case)
+        raw = (site.workspace.budget.root / receipt["file"]).read_bytes()
+        _, manifest, files = casefile.unpack(raw, receipt["manifest_sha256"])
+        bundle = next(json.loads(files[name]) for name in files if name.endswith("bundle.json"))
+        values = [f["value"] for f in bundle["fields"] if f["name"] == "register_u16"]
+        self.assertEqual(values, [row["value"]])
+        self.assertEqual(manifest["findings"][0]["link"], opened["link"])
+        # The numbers of its transactions start again in each part.
+        whole = {k: v for k, v in opened["link"].items() if k != "part"}
+        with self.assertRaises(Problem):
+            site.call("case-export", dict(case, selections=[dict(item, link=whole)]))
 
     def test_a_long_transfer_is_named_and_left_out(self):
         site = self.site(plant(bulk=True))

@@ -390,6 +390,7 @@ class Workspace:
                 "annotations",
                 "endpoints",
                 "verify-job",
+                "case-list",
                 "case-verify",
                 "replay",
             }
@@ -616,6 +617,8 @@ class Workspace:
                 if self.replays is None:
                     self.replays = replay.Replay(self)
                 return self.replays.operate(op, request)
+        if op == "case-list":
+            return case_operations.operate(self, op, request)
         if op in case_operations.OPERATIONS - {"case-export", "pin"}:
             with self.reserve(case_operations.PEAK):
                 return case_operations.operate(self, op, request)
@@ -658,8 +661,19 @@ class Workspace:
         if op == "search-sessions":
             return session_index.search(self, inputs, plan)
         if op in ("case-export", "pin"):
-            with self.reserve(case_operations.PEAK):
-                return case_operations.operate(self, op, request, (snapshot, inputs))
+
+            def reserved(peak, **options):
+                with self.reserve(peak, **options):
+                    return case_operations.operate(self, op, request, (snapshot, inputs))
+
+            if case_operations.searched(request):
+                try:
+                    return reserved(case_operations.PEAK + RESULT_PEAK, rows=False)
+                except Problem as error:
+                    if error.code != "workspace_disk_budget":
+                        raise
+            # A small workspace has no room for the largest result, and most are far smaller.
+            return reserved(case_operations.PEAK)
         if op in ("query", "unassigned"):
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
         with self.reserve(EXPORT_PEAK):

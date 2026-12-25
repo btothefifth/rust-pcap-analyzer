@@ -276,6 +276,7 @@ def _analysis(parts, item, manifest, bundles):
 def _verify_session(snapshot, view, name, item, primary, parts, prefix, report_sha, call, root):
     key = item["analysis_key"]
     _check({"manifest.json", "replay.json", "session.pcapng"} <= parts.keys(), "session_records")
+    _check(casefile.RECORDS not in parts, "session_records")
     _check("receipts.json" in parts, "coverage")
     _check("bundle.json" in parts, "cited_records")
     model = _maps(snapshot, parts)

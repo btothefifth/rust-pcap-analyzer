@@ -1605,6 +1605,35 @@ test('sessions of a capture point, network, VLAN, TCP sign and likely protocol',
   assert.deepEqual(asked().within, {vlan: null});
 });
 
+test('the transaction that is open becomes a case only with consent', async () => {
+  const data = workspaceSample('modbus');
+  let fail = false;
+  const ui = await workspaceUI(data, op => {
+    if (op !== 'case-export') return;
+    if (fail) throw Object.assign(Error('case_selection'), {artifact: 'selections', action: 'reduce_input'});
+    return {file: 'investigation/cases/x.zip', manifest_sha256: 'f'.repeat(64), pin: 'e'.repeat(64), snapshot: data.snapshot,
+      closures: ['reproducible_offline']};
+  });
+  const main = ui.roots.get('main');
+  await ui.action('Open session');
+  const before = ui.calls.length;
+  await ui.action('Save as a case');
+  assert.equal(ui.calls.length, before);
+  assert.match(main.textContent, /Confirm that the case may include captured bytes/);
+  const form = walk(main).filter(n => n.tag === 'details').find(n => n.textContent.startsWith('Save this transaction as a case'));
+  const note = walk(form).find(n => n.tag === 'textarea'), consent = walk(form).find(n => n.attrs.type === 'checkbox');
+  note.value = 'Raised by hand';
+  consent.checked = true;
+  await ui.action('Save as a case');
+  assert.deepEqual(ui.calls.at(-1), ['case-export', {snapshot: data.snapshot, include_raw_bytes: true, note: 'Raised by hand',
+    selections: [{link: data.link, bundle_sha256: data.bundles[0].bundle_sha256}]}]);
+  assert.match(form.textContent, /investigation\/cases\/x\.zip/);
+  assert.equal(consent.checked, false);
+  consent.checked = fail = true;
+  await ui.action('Save as a case');
+  assert.match(form.textContent, /case_selection/);
+});
+
 async function packetFieldUI(event, delay = null) {
   const requests = [];
   const net = event.kind === 'network.observed';

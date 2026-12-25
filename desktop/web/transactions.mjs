@@ -298,6 +298,7 @@ export function transactionList(main, binding, bundles, settings, workspace = nu
       workspace?.guard();
       return selection === revision;
     }, settings, workspace));
+    if (workspace?.below) body.append(workspace.below(bundles[index]));
   }
   const prev = button('←', () => select(options.selectedIndex - 1), {'aria-label': 'Previous transaction'});
   const next = button('→', () => select(options.selectedIndex + 1), {'aria-label': 'Next transaction'});
