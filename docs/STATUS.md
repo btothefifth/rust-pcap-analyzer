@@ -584,7 +584,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   them. After that one more file takes 2.4 s, the list of sessions of all files 1.2 s
   and the status 0.2 s. Each file takes 21 to 25 entries of the 262,144 that a workspace may have.
 - `verify-workspace` found nothing wrong after each run.
-- No real network was followed, and no run took longer than ten minutes.
+- No real network was followed. The longest run took 30 minutes. It is one of the runs with
+  [seven kinds of traffic](product/READINESS.md#measured-with-synthetic-traffic), some of which
+  missed the proposed targets.
 
 ## Not done
 

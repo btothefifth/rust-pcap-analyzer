@@ -12,10 +12,10 @@ network can supply. [Status](../STATUS.md) has the details of each part.
 | Use | Decision | Why |
 |---|---|---|
 | Look into saved captures on one Linux computer | **Go**, to evaluate it | Checked by the local gate and against public captures. No independent security review. |
-| Follow the finished files of a recorder on one Linux computer, next to the tools in use today | **Go for a trial** once the [questions](#what-the-owner-has-to-supply) about the recorder are answered | Works with synthetic traffic and with files that `dumpcap` wrote. Rates and formats of the real network are unknown. |
+| Follow the finished files of a recorder on one Linux computer, next to the tools in use today | **Go for a trial** once the [questions](#what-the-owner-has-to-supply) about the recorder are answered | Works with synthetic traffic and with files that `dumpcap` wrote. Nothing was lost, but [some requests are slow and dense Modbus is decoded minutes later](#measured-with-synthetic-traffic). Rates and formats of the real network are unknown. |
 | Rely on it instead of the tools in use today | **No go** | No real network, no agreed targets, no comparison with Arkime or Zeek on the same traffic, and no trial by its users. |
 | Windows or macOS | **No go** | Never run there since the workspace changed. |
-| A server for several people, or the cloud | **No go** | A prototype on one computer. Sign-in, restoring the stored objects on their own, and failover are missing. |
+| A server for several people, or the cloud | **No go** | A prototype on one computer. Four people at the same time wait for each other. Sign-in, restoring the stored objects on their own, and failover are missing. |
 | Capture without a recorder, live decoding, alerts, a language model | **Not started** | They wait for a decision after the trial. |
 
 A trial needs little: the recorder stays as it is, and the follower only reads its folder. To
@@ -101,7 +101,62 @@ done soon after the end: within a twentieth of the run, or the time of one file 
 
 ## Measured with synthetic traffic
 
-Not measured yet.
+On one Linux computer with 16 cores, 62 GB of memory and a local NVMe disk, with a release build
+and four decoding helpers. Each run took 300 seconds, and the one of the plant network at its
+normal rate 30 minutes. The [profile](qualification.json) describes the traffic. Only
+`long-polls` and `hard-rotation` passed.
+
+**Nothing was lost.** Each packet in the files that came was imported once, a search afterwards
+found each Modbus request in them, and the workspace was intact. That was so in every run, also
+with files that came late or damaged and a server that was killed. The files that never came were
+named.
+
+**It is not always fast enough.** The times are for 95 of 100 requests, and a miss is bold:
+
+| Traffic | Packets per second | Mbit/s | File can be searched | Modbus is decoded, half / 95 of 100 files | List of sessions | Open evidence | Repeat a search |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `mixed`, plant network, twice its rate | 2,456 | 21.2 | 4.3 s | 44 / 106 s, **falls behind** | 0.7 s | **3.8 s** | 2.6 s |
+| `mixed`, normal rate, 30 minutes | 1,232 | 10.6 | 5.6 s | 66 / 171 s | **2.2 s** | **4.8 s** | **3.1 s** |
+| `dense-ot`, 1,000 polls a second | 2,989 | 1.5 | 4.8 s | 284 / 384 s, **falls behind** | 0.8 s | **3.3 s** | 2.1 s |
+| `dense-ot`, 500 polls a second | 1,495 | 0.8 | 3.6 s | 153 / 223 s, **falls behind** | 0.8 s | **2.9 s** | 1.9 s |
+| `long-polls`, twice its rate | 399 | 0.2 | 2.4 s | 10 / 31 s | 0.4 s | 1.3 s | 0.1 s |
+| `hard-rotation`, late, missing and damaged files | 742 | 2.6 | 21 s | 9 / 25 s | 0.04 s | 0.4 s | 0.1 s |
+| `people`, four at the same time | 2,256 | 21.1 | 4.1 s, **falls behind** | 34 / 66 s, **falls behind** | 0.4 s | **6.4 s** | **7.0 s** |
+| `short-flows`, 59,801 sessions | 1,594 | 0.8 | 3.9 s | | **2.2 s** | 0.4 s | |
+| `large-frames` | 19,264 | 200 | 8.3 s | | 0.03 s | **too large** | |
+
+A file lasted 10 seconds, with `long-polls` 30 and with `hard-rotation` 5. The 21 seconds include
+the wait for files that came late on purpose, so no target applies to them.
+
+What this means:
+
+- **Decoding is the narrow place.** After the recorder had stopped, the four helpers worked off about
+  850 polls of four registers a second. While it runs they manage less, because a connection that
+  stays open is decoded again from its beginning after each file until it has about 2,000 polls.
+  Files that wait are not lost. They can be searched by session at once, and by transaction later.
+  With 12 helpers half of the files with 1,000 polls a second were decoded after 99 seconds instead
+  of 284, but more and more still waited. How dense traffic goes on after five minutes was not measured.
+- **The first list of sessions after a new file** reads all sessions again. That takes about one
+  second for 30,000 when nothing else runs. The next lists take some hundredths of a second.
+- **Opening evidence** is slow while connections are decoded, and when its stored result was
+  removed to save space and has to be made again.
+- **People and the recorder wait for each other**, because the server does one thing at a time and
+  they take turns. With four people the last file could be searched 16 seconds after it was
+  finished. The check allows 15, so it says that importing falls behind.
+- **The first search** for transactions has no target. For 95 of 100 it took up to 6 seconds with four
+  people, and up to 4.4 seconds with one.
+- **A connection with more than 16,384 packets does not open** from the list of sessions. The answer
+  is `limit_exceeded`. With `large-frames` that was every connection, and with `people` it was 4 of 196
+  requests.
+- **The workspace is much larger than captures of small packets**: 3.5 GB for 71 MB with
+  `dense-ot`, and 2.8 GB for 807 MB with `mixed`. The 30 minutes took 12.1 GB for 2.4 GB. Most of
+  it can be made again, and the oldest is removed when room is needed.
+- **Old captures are not removed by themselves.** A day of `mixed` at its normal rate is 116 GB of
+  captures. When the disk budget is used up, importing stops and says so until somebody removes old
+  inputs. Plan the budget for the length of a trial.
+
+The [receipts](../archive/2026/qualification/README.md) have all numbers. Not measured: a slower or a
+network disk, a smaller computer, more than 30 minutes, and several recorders at the same time.
 
 ## What is done and what is not
 
