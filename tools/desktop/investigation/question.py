@@ -195,7 +195,7 @@ class Session:
         self.workspace = SimpleNamespace(
             repo=workspace.repo,
             native=workspace.native,
-            parts=workspace.parts,
+            parts=workspace.parts.reader(),
             quality=workspace.quality,
             replays=replay.Replay(workspace, read_only=True),
         )

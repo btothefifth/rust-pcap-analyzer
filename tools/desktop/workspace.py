@@ -18,6 +18,7 @@ from .investigation import (
     helpers,
     job_store,
     parts,
+    plan_store,
     quality,
     recovery,
     replay,
@@ -113,7 +114,7 @@ class Workspace:
         self.helpers = helpers.Helpers(root, bin_dir, decoders) if decoders != 1 else None
         # How many results they may make in advance, by the space that an operation has.
         self.ahead = 0
-        self.parts = parts.Plans(self.native)
+        self.parts = parts.Plans(self.native, self.repo.path)
         self.quality = quality.Passes()
         self.repo.before_publish = lambda: self.native.check_space()
         self.control = threading.Condition()
@@ -155,12 +156,18 @@ class Workspace:
             return
         reclaim = job_store.Store(self.repo.path).reclaim
         rest = snapshots.executable_hashes(self.native.paths), self.named
-        store = self.repo.path / transaction_store.NAME
-        if reclaim(size, entries, *rest) or not rows:
-            return
-        if store.is_file() and not store.is_symlink():
-            if reclaim(size - store.stat().st_size, entries, *rest):
-                store.unlink()
+        # It is quicker to divide the long connections again than to decode everything.
+        spare = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
+        dropped = []
+        while not reclaim(size, entries, *rest):
+            if not spare:
+                return
+            path = self.repo.path / spare.pop(0)
+            if path.is_file() and not path.is_symlink():
+                size -= path.stat().st_size
+                dropped.append(path)
+        for path in dropped:
+            path.unlink()
 
     @contextmanager
     def reserve(self, peak, entries=2048, *, frees=False, rows=True):

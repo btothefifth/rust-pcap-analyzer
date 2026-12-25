@@ -61,13 +61,12 @@ def _locate(data):
     return folder / "ledger", folder / "sources", flags
 
 
-def parts(call, data, sessions, *options):
-    """Divide sessions that are too long for one export. Return a document for each."""
+def parts(call, data, sessions, *options, members=None):
+    """Divide sessions that are too long for one export. Return a document for each. `members` are
+    the first and the last file to look at in a rotation."""
     run, source, flags = _locate(data)
-    if data["projection"] is not None:
-        found = [basis.members(data, session) for session in sessions]
-        first, last = min(a for a, _ in found), max(b for _, b in found)
-        flags = *flags, "--members", f"{first}-{last}"
+    if members is not None:
+        flags = *flags, "--members", "{}-{}".format(*members)
     first, *others = sessions
     return call(
         "pcap-session",

@@ -4,7 +4,9 @@ use crate::{fragments, retrieval::Packet};
 use pcap_evidence_core::{
     layers::{self, Decoded},
     wire::{self, Datagram},
+    Result,
 };
+use pcap_evidence_protocols::modbus::continuity::state::{malformed, Decoder, Encoder};
 use std::net::IpAddr;
 
 /// The fewest packets a part shows on either side of its own.
@@ -95,6 +97,72 @@ impl Seen {
             _ => Carries::Unknown,
         };
         seen
+    }
+}
+
+fn save_address(out: &mut Encoder, address: IpAddr) -> Result<()> {
+    match address {
+        IpAddr::V4(address) => out.bytes(&address.octets()),
+        IpAddr::V6(address) => out.bytes(&address.octets()),
+    }
+}
+
+fn load_address(from: &mut Decoder<'_>) -> Result<IpAddr> {
+    let octets = from.bytes(16)?;
+    if let Ok(four) = <[u8; 4]>::try_from(octets) {
+        return Ok(four.into());
+    }
+    let sixteen = <[u8; 16]>::try_from(octets).map_err(|_| malformed("no address"))?;
+    Ok(sixteen.into())
+}
+
+impl Seen {
+    pub(crate) fn save(&self, out: &mut Encoder) -> Result<()> {
+        out.option_i128(self.time);
+        out.u64(self.payload);
+        out.u8(u8::from(self.syn));
+        out.option_u32(self.got.map(|(_, to)| to));
+        out.u8(u8::from(self.got.is_some_and(|(answer, _)| answer)));
+        match self.carries {
+            Carries::Nothing => out.u8(0),
+            Carries::Unknown => out.u8(1),
+            Carries::Segment { answer, start, end } => {
+                out.u8(2);
+                out.u8(u8::from(answer));
+                out.u32(start);
+                out.u32(end);
+            }
+            Carries::Fragment(source, destination, id) => {
+                out.u8(3);
+                save_address(out, source)?;
+                save_address(out, destination)?;
+                out.u32(id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        let (time, payload, syn) = (from.option_i128()?, from.u64()?, from.boolean()?);
+        let (to, answer) = (from.option_u32()?, from.boolean()?);
+        let carries = match from.u8()? {
+            0 => Carries::Nothing,
+            1 => Carries::Unknown,
+            2 => Carries::Segment {
+                answer: from.boolean()?,
+                start: from.u32()?,
+                end: from.u32()?,
+            },
+            3 => Carries::Fragment(load_address(from)?, load_address(from)?, from.u32()?),
+            _ => return Err(malformed("unknown kind of packet")),
+        };
+        Ok(Self {
+            time,
+            payload,
+            carries,
+            got: to.map(|to| (answer, to)),
+            syn,
+        })
     }
 }
 

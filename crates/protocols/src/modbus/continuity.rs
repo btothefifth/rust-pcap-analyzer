@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 
+pub mod state;
+
 /// What the packets before some place of a connection say about those after it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
