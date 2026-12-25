@@ -212,6 +212,10 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
             Some(text.parse().map_err(|()| bad("manifest_part"))?)
         }
     };
+    // Nothing here depends on it, but a damaged one is not passed on.
+    if r.raw("part.later")? != "null" && !crate::parts::is_later(&r.string("part.later")?) {
+        return Err(bad("manifest_part"));
+    }
     Ok(Part {
         owned,
         previous,

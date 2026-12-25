@@ -483,7 +483,8 @@ def search(workspace, snapshot, polls, ports):
 def _verdict(poll, one):
     """What became of a poll of which both packets came."""
     # Several messages can share an identifier, so that nobody can tell which belong together.
-    if one.outcome in ("ambiguous", "unresolved"):
+    # Or the reply is in a part of the connection that does not show its request.
+    if one.outcome in ("ambiguous", "unresolved", "answered_later"):
         return "uncertain"
     if one.response is None:
         return "missing"
@@ -510,6 +511,12 @@ def compare_polls(asked, found):
             gaps[poll[2:6]] = min(gaps.get(poll[2:6], poll.request), poll.request)
     for poll, request, response in asked:
         rows = there.pop(poll.key, [])
+        later = [one for one in rows if one.outcome == "answered_later"]
+        if later:
+            # The reply is a row of its own then, which knows its request or stands alone.
+            alone.add((*poll[2:6], poll.transaction, poll.response))
+            if len(rows) > len(later) == 1:
+                rows.remove(*later)
         counts["duplicated"] += max(0, len(rows) - 1)
         if not (request and response):
             counts["lost_on_purpose"] += 1

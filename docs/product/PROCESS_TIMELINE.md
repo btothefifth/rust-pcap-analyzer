@@ -99,6 +99,13 @@ desktop. A request after a loss has the `framing` `candidate`, and only a candid
 readback. The next verified value of that register is then no readback of the write before it
 either, because the uncertain request may have changed it.
 
+A write without a reply is `write_unconfirmed`, and `reason` says why. In a long connection
+a reply can come so late that it is decoded in [another part](../search/TRANSACTIONS.md#long-connections).
+If that part still shows the write, the timeline has the reply like any other. If not, the reason
+is `response_in_a_later_part`, or `response_may_be_in_a_later_part` if packets are missing or
+several requests with the same number waited. `response_not_observed` means that the whole
+connection has no reply.
+
 ## Pages and limits
 
 Use `timeline-page` with `page_size` from 1 through 200 and repeat the

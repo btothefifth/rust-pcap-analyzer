@@ -28,9 +28,12 @@ class Part:
     untimed: bool
     # What the packets before those of its replay say about it, if that is certain.
     start: str | None
+    # What the packets after those of its replay say about its requests, if that is certain.
+    later: str | None
 
     def inputs(self):
-        known = {} if self.start is None else dict(start=self.start)
+        around = dict(start=self.start, later=self.later)
+        known = {name: text for name, text in around.items() if text is not None}
         return dict(first=self.first, last=self.last, **known)
 
     def overlaps(self, window):
@@ -65,6 +68,7 @@ def _parts(report):
             _time(row["last_timestamp_ns"]),
             row["packets_without_timestamp"] != "0",
             row["start"],
+            row["later"],
         )
         for row in report["parts"]
     ]
@@ -108,11 +112,11 @@ class Plans:
 
 
 def vouch(workspace, data, job):
-    """A replay believes what a part says about the packets before it, and calls a reply certain
-    because of it. So the part of a request has to be one that the planner makes. That reads
-    all packets of the session, and once for each job is enough."""
+    """A replay believes what a part says about the packets before and after it. It calls a reply
+    certain and a request unanswered because of that. So the part of a request has to be one that
+    the planner makes. That reads all packets of the session, and once for each job is enough."""
     part = job["inputs"].get("part", {})
-    if "start" not in part:
+    if not part.keys() & {"start", "later"}:
         return
     known = job_store.Store(workspace.repo.path, read_only=True).directory(job["key"])
     if (known / "state.json").is_file():

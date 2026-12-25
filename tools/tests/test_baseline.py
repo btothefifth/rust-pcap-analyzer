@@ -25,6 +25,7 @@ from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import SECOND, START, Plant, Site, build, register, register_map
+from tools.tests.test_parts import late, small
 
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
 SEMANTICS = ROOT / "fixtures/semantics"
@@ -146,6 +147,22 @@ class Observations(Case):
         rate = self.row(run, "write_rate")
         self.assertEqual((rate["baseline"], rate["observed"], rate["outcome"]), (1, 3, "alert"))
         self.assertEqual(run["skipped"][0]["reason"], "register_not_mapped")
+
+    def test_a_request_with_a_late_reply_counts_once(self):
+        found = []
+        for size in (10_000, 33):
+            document = rule_set(baseline=(0, 60), held_out=(60, 120), width=10)
+            with small(size):
+                run = self.compare(Site(self, {("a.pcap", "local"): late(25)}), document)
+            found.append(
+                [
+                    (row["rule"]["feature"], canonical(row["feature_key"]), row["start_ns"])
+                    + tuple(row.get(k) for k in ("baseline", "observed", "outcome", "reason"))
+                    for row in rules.comparisons(run)
+                ]
+            )
+        self.assertGreater(len(found[0]), 6)
+        self.assertEqual(found[1], found[0])
 
     def test_an_alert_names_who_did_what_and_links_to_its_bytes(self):
         plant = polling()

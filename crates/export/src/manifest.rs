@@ -278,6 +278,10 @@ pub fn export_session(
                         .map_or(J::Null, |start| start.to_string().into()),
                 ),
                 (
+                    "later",
+                    owned.part.later.as_deref().map_or(J::Null, J::from),
+                ),
+                (
                     "protocols",
                     J::array(protocols(selection)?.iter().map(|p| p.as_str().into())),
                 ),

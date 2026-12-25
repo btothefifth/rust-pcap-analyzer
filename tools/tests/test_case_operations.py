@@ -201,11 +201,13 @@ class SavedCases(unittest.TestCase):
         link = claim["link"]
         latin = b"caf\xe9"
         long = b"x" * (casefile.MAX_NOTE + 1)
+        later = dict(first="1", last="9", later="?")
         for change, note in (
             (dict(note_sha256=casefile.checksum(latin)), latin),
             (dict(note_sha256=casefile.checksum(long)), long),
             (dict(findings=[dict(claim, link=dict(link, more="x"))]), None),
             (dict(findings=[dict(claim, link=dict(link, part=dict(first="1")))]), None),
+            (dict(findings=[dict(claim, link=dict(link, part=later))]), None),
             (dict(findings=[dict(claim, link=dict(link, session="x"))]), None),
             (dict(findings=[dict(claim, more="x" * 100000)]), None),
             (dict(findings=[{}]), None),

@@ -265,6 +265,22 @@ class Polls(unittest.TestCase):
         found = self.compare([unanswered, second, *rest])
         self.assertEqual(found, dict(answered=3, right=3, missing=1))
 
+    def test_a_late_reply_has_a_row_of_its_own(self):
+        first, *rest = map(self.found, self.polls)
+        request = first._replace(outcome="answered_later", response=None, values=())
+        self.assertEqual(self.compare([request, first, *rest]), dict(answered=4, right=4))
+        wrong = first._replace(values=(9,))
+        found = self.compare([request, wrong, *rest])
+        self.assertEqual(found, dict(answered=4, right=3, wrong_value=1))
+        self.assertEqual(self.compare([request, request, first, *rest])["duplicated"], 2)
+        # The part with the reply can lack the request. Then nobody holds them together.
+        key = (*first.key[:7], None, None, None)
+        reply = first._replace(key=key, outcome="asked_earlier", values=())
+        one = dict(answered=3, right=3, uncertain=1, uncertain_without_a_loss=1)
+        self.assertEqual(self.compare([request, reply, *rest]), one)
+        other = reply._replace(response=first.response + 1)
+        self.assertEqual(self.compare([request, other, *rest]), one | dict(unexpected=1))
+
     def test_what_was_lost_on_purpose_is_told_apart(self):
         first, second, third, last = map(self.found, self.polls)
         third = third._replace(sure=False)

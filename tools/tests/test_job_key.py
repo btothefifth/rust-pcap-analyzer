@@ -114,6 +114,27 @@ class ReplayKeyTests(unittest.TestCase):
                 with self.assertRaises(Problem):
                     job_key.validate(dict(job, inputs=modified))
 
+    def test_what_is_beside_a_part_has_one_key_each(self):
+        inputs = example()["inputs"] | dict(with_predecessors=False)
+        parts = [
+            dict(first="1", last="4096"),
+            dict(first="1", last="4096", start="1,2"),
+            dict(first="1", last="4096", start="1,2,7:1:3"),
+            dict(first="1", last="4096", later="none"),
+            dict(first="1", last="4096", later="1,2"),
+            dict(first="1", last="4096", later="1,?2"),
+            dict(first="1", last="4096", start="1,2", later="none"),
+            dict(first="1", last="4096", start="1,2", later="1,2"),
+        ]
+        keys = [job_key.key(inputs)] + [job_key.key(dict(inputs, part=part)) for part in parts]
+        self.assertEqual(len(set(keys)), len(keys))
+        # The first and the last packet stand in 16 bytes, and nothing follows them.
+        raw = job_key.encode(dict(inputs, part=parts[0]))
+        self.assertEqual(len(raw), len(job_key.encode(inputs)) + 16)
+        for bad in ("", "1,", "None", "none,1", "??1", "1" * 11, "1\n", 1, None, ["1"]):
+            with self.subTest(later=bad), self.assertRaises(Problem):
+                job_key.key(dict(inputs, part=dict(parts[0], later=bad)))
+
     def test_unrelated_snapshot_input_and_fail_only_limits_do_not_change_key(self):
         snapshot, data = fixture()
         before = envelope(snapshot, data, AFTER_GAP)
