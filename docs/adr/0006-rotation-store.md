@@ -97,7 +97,10 @@ file makes the catalog again.
 - Reading all that is kept at each import, instead of a record of names, needs nothing
   new on disk. But a new process would then read the steps of every rotation, the
   description of every other version and every case before each import. The record
-  is one file with about 250 bytes for each name.
+  is one file with about 260 bytes for each name. It is written again with each import,
+  which takes 0.2 seconds with 60,000 names. It ends at 16 MiB, or about 64,000 names. That is close to
+  the most that a workspace can hold today, and then an import is refused until names are given up.
+  Larger workspaces need a record in several files.
 - Hard links from each version to shared files keep one directory for each import. The
   number of names still grows with the square, and a backup, a copy or a filesystem
   without links turns them back into copies.

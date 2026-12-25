@@ -74,7 +74,7 @@ function recorderTrouble(report) {
   return found;
 }
 
-function recorderStatus({path, report, seconds_since_report: age, seconds_in_step: busy}) {
+function recorderStatus({path, report, seconds_since_report: age, seconds_in_step: busy}, choice) {
   // A step waits for people before it begins to work, and after an error the next one waits a minute.
   const began = busy > 1 ? ` · the step began ${recorderDelay(busy)} ago` : '';
   if (!report) {
@@ -107,10 +107,10 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
       ...dropped?.restarts.count && {'Recorder started again': recorderRestarts(dropped.restarts)},
       ...uncounted && {'Files without counts': count(uncounted)},
       ...past && {'Files with trouble so far': past}
-    }));
+    }), choice);
 }
 
-// `pinned` names the snapshot on screen. A newer one replaces it only when asked to.
+// `pinned` names the snapshot on screen. Another one replaces it only when asked to.
 export function recorderPanel({current, request, adopt, pinned}) {
   const root = el('div', {id: 'ws-recorders'});
   const rows = el('div');
@@ -118,19 +118,27 @@ export function recorderPanel({current, request, adopt, pinned}) {
   if (!S.recorders) return {root, look() {}};
   root.append(panel('Recorders', 'FOLLOWING'), rows, newest);
 
-  function show({recorders}) {
-    rows.replaceChildren(...recorders.map(recorderStatus));
-    const pins = name => recorders.map(row => row.report?.[name]).filter(Boolean);
-    const [fresh, decoded] = [pins('snapshot'), pins('decoded_snapshot')];
-    const choices = [];
-    if (fresh.length && !fresh.includes(pinned())) {
-      choices.push(button('Show the newest files', () => adopt(fresh[0]), {class: 'primary'}));
+  // The server says which snapshot is the current one. A report can be older than that, and it
+  // speaks of one recorder only.
+  let last;
+  function show(found) {
+    last = found;
+    const {recorders, snapshot, error} = found;
+    const offer = (label, pin, options) => button(label, async () => {
+      await adopt(pin);
+      show(last);
+    }, options);
+    rows.replaceChildren(...recorders.map(row => {
+      // A search of the current snapshot may have to decode connections that went on since.
+      const decoded = row.report?.decoded_snapshot;
+      const other = decoded && decoded !== snapshot && decoded !== pinned();
+      return recorderStatus(row, other ? offer('Show the newest decoded files', decoded) : null);
+    }));
+    if (error) {
+      rows.append(el('span', {class: 'ws-error'}, [error.error, error.artifact, error.action].join(' · ')));
     }
-    // A search of the newest ones may have to decode connections that went on since.
-    if (decoded.length && ![...fresh, pinned()].some(pin => decoded.includes(pin))) {
-      choices.push(button('Show the newest decoded files', () => adopt(decoded[0])));
-    }
-    newest.replaceChildren(...choices);
+    newest.replaceChildren(...snapshot && snapshot !== pinned()
+      ? [offer('Show the newest files', snapshot, {class: 'primary'})] : []);
   }
 
   async function look() {

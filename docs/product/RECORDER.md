@@ -89,8 +89,9 @@ Neither needs a cursor or a journal of its own. What the workspace has published
 files it has, so after a crash or a restart the next step goes on there. A file is
 imported once, also if the program was killed right after it.
 
-In the desktop, **Investigator** shows each recorder. A view that is open stays as it is. Choose **Show
-the newest files** to go on to the latest snapshot. Searching for sessions and reading the status
+In the desktop, **Investigator** shows each recorder. A view that is open stays as it is. **Show
+the newest files** appears when it is not the current snapshot of the workspace, and opens that one. It has
+the files of all recorders. Searching for sessions and reading the status
 go on during an import. Other work, such as opening a session or a search for
 transactions, waits for the import that is running, at most two minutes. Decoding stops
 at once for any of them. If that has happened three times before anything was decoded, one
@@ -111,7 +112,7 @@ part or two once it has more than about 2,000 requests.
 `decoded_snapshot` in the status names the last snapshot that is finished: a search of the
 capture point of this recorder finds everything decoded in it. The snapshot also has what other
 recorders and people imported, which can still need decoding. **Show the newest decoded files**
-in the desktop opens it. The latest snapshot can be some files ahead. A search of that one
+beside a recorder in the desktop opens it, if it is neither the one on screen nor the current one. The latest snapshot can be some files ahead. A search of that one
 decodes the connections that went on since.
 
 This uses up to four processor cores for as long as there is something to decode. Start the
