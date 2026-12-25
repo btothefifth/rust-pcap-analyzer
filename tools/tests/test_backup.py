@@ -156,6 +156,10 @@ class Backup(unittest.TestCase):
             self.assertFalse((self.copy / "investigation/current").exists())
 
     def test_a_stop_request_while_taking_the_workspace_releases_it(self):
+        # A shell that starts these tests in the background makes them ignore it.
+        before = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, before)
+
         def interrupted(root):
             path = take(root)
             signal.raise_signal(signal.SIGINT)

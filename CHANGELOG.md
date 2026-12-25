@@ -2,6 +2,10 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- [Is it ready for production?](docs/product/READINESS.md) has a decision for each use, what is done
+  and what the owner of a network has to supply. `python3 -B -m scripts.qualify_recorder` follows a
+  recorder, or makes traffic of seven kinds, and compares delays and completeness with
+  [targets](docs/product/qualification.json).
 - The desktop and a command [follow the files of a recorder](docs/product/RECORDER.md).
   Each finished file is imported, becomes searchable and can be decoded in advance. The
   status says which file is searchable, how long that takes, and which files are missing, damaged,

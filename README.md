@@ -96,6 +96,9 @@ imports have separate source-store commands documented in their contracts.
 
 ## Supported scope and limits
 
+It is [not ready to replace the tools of a production network](docs/product/READINESS.md). That page
+says for which use it can be tried.
+
 The analyzer is an offline evidence tool. The core parser handles supported
 capture containers, link and network layers, transport reconstruction, and the
 protocol subsets listed in the [protocol matrix](docs/PROTOCOL_MATRIX.md).
