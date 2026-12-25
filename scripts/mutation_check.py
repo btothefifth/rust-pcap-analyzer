@@ -179,8 +179,8 @@ MUTANTS = [
     ),
     (
         "crates/protocols/src/transaction.rs",
-        "|| !response.boundary_verified || loss {",
-        "|| !response.boundary_verified {",
+        ".any(|m| !m.boundary_verified || m.after_loss())",
+        ".any(|m| !m.boundary_verified)",
         "pcap-evidence-protocols",
         "transactions",
         "r4_dnp3_on_a_lossy_flow_pairs_and_does_not_claim_absence",
