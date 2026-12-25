@@ -18,6 +18,8 @@ MODBUS, DNP3 = 502, 20000
 GRE = 47
 # The recorder deletes the oldest file when it has this many.
 RING = 256
+# The follower goes on without a missing file after so many later ones.
+GIVE_UP = 4
 
 
 class Wire(Plant):
@@ -72,7 +74,12 @@ class Stream:
 
 
 class Modbus(Stream):
-    """Read four registers. The client acknowledges each response."""
+    """Read four registers. The client acknowledges each response. `asked` says what was sent,
+    for a comparison with what is found later."""
+
+    def __init__(self, *arguments):
+        super().__init__(*arguments)
+        self.asked = []
 
     def start(self):
         self.open(MODBUS)
@@ -80,7 +87,12 @@ class Modbus(Stream):
     def take(self, n):
         values = [(n + k) & 0xFFFF for k in range(4)]
         turn = n // self.connections
-        self.wire.read(self.name(n), 100 + turn % 50, *values, tid=turn & 0xFFFF)
+        first, tid = 100 + turn % 50, turn & 0xFFFF
+        before = len(self.wire.records)
+        self.wire.read(self.name(n), first, *values, tid=tid)
+        request, response = (record[0] for record in self.wire.records[before:])
+        ends = [end for pair in self.wire.connections[self.name(n)]["ends"] for end in pair]
+        self.asked.append([request, response, *ends, 1, tid, 3, first, values])
         self.wire.send(self.name(n), 0, flags=ACK)
 
 
@@ -179,10 +191,39 @@ class Traffic:
         wire.records = records[cut:]
         return raw, cut
 
+    def polls(self):
+        """The polls since the last call."""
+        found = []
+        for stream in self.streams:
+            if isinstance(stream, Modbus):
+                found += stream.asked
+                stream.asked = []
+        return found
+
+
+def polls_of(receipt):
+    return receipt.with_name("polls.jsonl")
+
+
+def written(receipt):
+    """What the writer says about its files and, once it is done, about itself. A file that came
+    late, or once more after a damaged one, counts from when it was there and whole."""
+    rows, of_writer = {}, {}
+    for line in receipt.read_text().splitlines():
+        row = json.loads(line)
+        if "again" in row:
+            rows[row["again"]]["sealed"] = row["sealed"]
+        elif "files" in row:
+            of_writer = row
+        else:
+            rows[row["file"]] = row
+    return list(rows.values()), of_writer
+
 
 def write(folder, receipt, profile, factor, seconds):
     """Write files until the time is over. Each line of the receipt is one file, with the
-    moment at which it got its name on the clock that all processes share."""
+    moment at which it got its name on the clock that all processes share. The file next to it
+    has a line for each poll. Nothing in them comes from the programs that are checked."""
     length = profile["file_seconds"]
     files = max(2, round(seconds / length))
     traffic = Traffic(profile, factor, time.time_ns())
@@ -191,9 +232,11 @@ def write(folder, receipt, profile, factor, seconds):
 
     def faulty(name, n):
         every = profile.get(name)
-        return bool(every) and n % every == 0 and n < files
+        # Without enough later files the follower would wait for a lost one for ever.
+        last = files - (GIVE_UP if name == "missing_every" else 1)
+        return bool(every) and n % every == 0 and n <= last
 
-    with receipt.open("w") as out:
+    with receipt.open("w") as out, polls_of(receipt).open("w") as polls:
 
         def deliver(n, raw):
             part = folder / f"{n}.part"
@@ -201,8 +244,10 @@ def write(folder, receipt, profile, factor, seconds):
                 f.write(raw)
                 f.flush()
                 os.fsync(f.fileno())
+            # Nobody can see the file before this, so no wait can be too short.
+            when = time.monotonic()
             part.rename(folder / f"{n}.pcap")
-            return time.monotonic()
+            return when
 
         def tell(**row):
             out.write(json.dumps(row) + "\n")
@@ -212,6 +257,8 @@ def write(folder, receipt, profile, factor, seconds):
             end = traffic.begin + round(n * length * SECOND)
             before = traffic.taken[:]
             raw, packets = traffic.until(end, last=n == files)
+            for poll in traffic.polls():
+                polls.write(json.dumps(poll) + "\n")
             behind = time.monotonic() - start - n * length
             time.sleep(max(0, -behind))
             fault = next(
@@ -229,6 +276,7 @@ def write(folder, receipt, profile, factor, seconds):
                 taken[spec["kind"]] = taken.get(spec["kind"], 0) + b - a
             tell(
                 file=n,
+                until_ns=end,
                 packets=packets,
                 bytes=len(raw),
                 sha256=hashlib.sha256(raw).hexdigest(),
@@ -239,7 +287,7 @@ def write(folder, receipt, profile, factor, seconds):
             )
             for item in [item for item in waiting if item[0] <= n or n == files]:
                 waiting.remove(item)
-                deliver(*item[1:])
+                tell(again=item[1], sealed=deliver(*item[1:]))
             sealed.append(n)
             if len(sealed) > RING:
                 (folder / f"{sealed.pop(0)}.pcap").unlink(missing_ok=True)

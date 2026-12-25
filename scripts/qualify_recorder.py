@@ -7,10 +7,12 @@ with the targets in docs/product/qualification.json. See docs/product/READINESS.
         --capture-root ROOT --recorder line4/recorder.json --seconds 86400
 
 The first form makes its own traffic. The second one follows a real recorder. The receipt has
-counts, times and reasons, and no address, file name or content."""
+counts, times and reasons, and no address, file name or content. The exit status is 0 only if
+its outcome is `passed`."""
 
 import argparse
 import collections
+import functools
 import hashlib
 import http.client
 import json
@@ -18,6 +20,7 @@ import math
 import multiprocessing
 import os
 import platform
+import re
 import resource
 import shutil
 import signal
@@ -26,37 +29,65 @@ import sys
 import tempfile
 import threading
 import time
+from itertools import pairwise
 from pathlib import Path
+from typing import NamedTuple
 
-from scripts import recorder_traffic
+from scripts import recorder_contract, recorder_ledger, recorder_traffic
 from tools.desktop.investigation import helpers
-from tools.desktop.investigation.common import BINARIES, digest
-from tools.desktop.storage import census
+from tools.desktop.investigation import recorder as recorders
+from tools.desktop.investigation.common import BINARIES, Problem, digest
+from tools.desktop.storage import census, ownership
+from tools.desktop.workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ROOT / "docs/product/qualification.json"
-SCHEMA = "pcap-evidence.qualification-receipt.v1"
+SCHEMA = "pcap-evidence.qualification-receipt.v2"
+NOT_APPLICABLE = recorder_contract.NOT_APPLICABLE
 BUDGET = "budget_exhausted"
+# What a search says of files that the recorder lost. More work would not find more.
+LOST = ("chain_member_missing", "missing_capture_bytes")
 MINUTE = 60 * 10**9
 # The desktop searches with these.
 LIMITS = dict(candidates=4096, rows=16384)
 # How long the follower may take to finish after the last file, and one request.
 DRAIN, PATIENCE = 900, 180
+# A report older than this says nothing about now. While a step imports a file that lasts longer
+# there is no new one, and nobody waits for that longer than a minute.
+STALE, LONGEST = 10, 60
+# How long one look at the status counts, and how much of a quarter needs one. The last number is
+# for the quarters in which the program starts or is killed on purpose.
+HOLDS, ENOUGH, SOME = 2, 0.9, 0.5
+# A request that failed because this check killed the server.
+ON_PURPOSE = "server_killed_on_purpose"
 PAGE = os.sysconf("SC_PAGE_SIZE")
 ASKED = ("session_page", "open", "search", "repeated_search")
 
 
-def percentiles(values, refused=0):
-    """A request that got no answer counts as slower than all others, so a percentile that falls
-    on one is None."""
+@functools.cache
+def _words():
+    """Every fixed word in the programs of this checkout. All their reasons are among them."""
+    files = [*(ROOT / "tools/desktop").rglob("*.py"), *ROOT.glob("crates/*/src/**/*.rs")]
+    return {w for f in files for w in re.findall(r'"([a-z][a-z0-9_]+)"', f.read_text())}
+
+
+def reason(text):
+    """Receipts leave the site. So a reason is a word that everybody can read in these programs.
+    Anything else could have an address, a path, a name or a token in it."""
+    return text if isinstance(text, str) and text in _words() else "other"
+
+
+def percentiles(values, never=0, name="refused"):
+    """What never came counts as slower than all others, so a percentile that falls on it is
+    None. `name` says what that was."""
     values = [round(value, 3) for value in sorted(values)]
-    total = len(values) + refused
+    total = len(values) + never
     if not total:
         return dict(count=0)
     places = {f"p{p}": max(0, math.ceil(p * total / 100) - 1) for p in (50, 95, 99)}
     found = {name: values[at] if at < len(values) else None for name, at in places.items()}
     longest = values[-1] if values else None
-    return dict(count=total, **found, longest=longest) | (dict(refused=refused) if refused else {})
+    return dict(count=total, **found, longest=longest) | ({name: never} if never else {})
 
 
 class Refused(Exception):
@@ -75,6 +106,8 @@ class Server:
         ]
         self.log = root / "server.txt"
         self.memory = self.together = 0
+        # Goes up when this check kills the server, and again when it is back.
+        self.kills = 0
         self.start()
 
     def start(self):
@@ -95,11 +128,12 @@ class Server:
                 "Content-Type": "application/json",
             }
             connection.request("POST", "/api/workspace/" + operation, json.dumps(request), headers)
-            answer = json.loads(connection.getresponse().read())
+            response = connection.getresponse()
+            answer = json.loads(response.read())
         finally:
             connection.close()
-        if "error" in answer and "action" in answer:
-            raise Refused(answer["error"])
+        if response.status != 200:
+            raise Refused(reason(answer.get("error")))
         return answer
 
     def look(self):
@@ -118,10 +152,12 @@ class Server:
         self.together = max(self.together, now)
 
     def kill(self):
+        self.kills += 1
         self.process.kill()
         self.process.wait()
         self.process.stdout.close()
         self.start()
+        self.kills += 1
 
     def stop(self):
         self.process.send_signal(signal.SIGTERM)
@@ -134,76 +170,130 @@ class Server:
             self.process.stdout.close()
 
 
-class Watch:
-    """Ask for the status all the time, and note when each file could first be searched."""
+def unfinished(report):
+    """What nobody will do any more although it is not done."""
 
-    def __init__(self, server):
-        self.server = server
-        self.report = None
+    def count(name):
+        return (report.get(name) or {}).get("count", 0)
+
+    left = dict(
+        files_waiting=report["pending"]["files"],
+        files_refused=count("refused"),
+        files_not_decoded=report["decode_pending"] or 0,
+        connections_not_decoded=count("not_decoded"),
+        decode_storage_full=bool(report["decode_storage_full"]),
+        decoded_results_dropped=bool(report.get("decoded_dropped")),
+    )
+    return {name: value for name, value in left.items() if value}
+
+
+def state(report):
+    """`complete`, or `partial` if something will stay undone, or None while work goes on."""
+    if report["error"] or report["more"] or report["condition"] not in ("current", "waiting"):
+        return None
+    if report["decode_pending"] and not report["decode_storage_full"]:
+        return None
+    return "partial" if unfinished(report) else "complete"
+
+
+class Watch:
+    """Ask for the status all the time, and note when a report first named each snapshot."""
+
+    def __init__(self, server, file_seconds=None, inventory=None):
+        self.server, self.inventory = server, inventory
+        self.stale = min(max(STALE, file_seconds or 0), LONGEST)
+        self.report = self.told = None
+        # Which files a snapshot has is looked up afterwards.
         self.searchable, self.decoded = {}, {}
         self.behind = []
-        # When a report said that no file is left to import, and two in a row that nothing is.
-        self.imported, self.idle = [], []
+        # When reports said that nothing is left to import, or to decode, or to do at all.
+        self.imported, self.done, self.idle = [], [], []
         self.errors = collections.Counter()
 
     def look(self):
+        if self.inventory:
+            self.inventory.look()
         self.server.look()
         try:
             (row,) = self.server.ask("recorders")["recorders"]
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException, ValueError, Refused):
             return
         report = row["report"]
         if not report:
             return
-        told = time.monotonic() - row["seconds_since_report"]
-        if report["error"]:
-            self.errors[report["error"]["error"]] += 1
+        now, age = time.monotonic(), row["seconds_since_report"]
+        told = now - age
+        new = self.told is None or told > self.told + 0.5
+        if new:
+            self.told = told
+            if report["error"]:
+                self.errors[reason(report["error"]["error"])] += 1
         if report.get("files") is None:
             return
-        now = time.monotonic()
         self.report = report
-        for name, seen in (("searchable", self.searchable), ("decoded", self.decoded)):
-            place = report[name + "_through"]
-            if type(place) is int and place not in seen:
-                seen[place] = now
-        self.behind.append((now, report["pending"]["files"], report["decode_pending"] or 0))
-        if report["condition"] != "importing" and not report["error"]:
-            if not self.imported or told > self.imported[-1] + 0.5:
-                self.imported.append(told)
-        if (
-            report["condition"] not in ("current", "waiting")
-            or report["more"]
-            or (report["decode_pending"] and not report["decode_storage_full"])
-        ):
+        for name, seen in (("snapshot", self.searchable), ("decoded_snapshot", self.decoded)):
+            if report.get(name):
+                seen.setdefault(report[name], now)
+        waiting, undecoded = report["pending"]["files"], report["decode_pending"] or 0
+        if age <= self.stale:
+            self.behind.append((now, waiting, undecoded))
+        reached = state(report)
+        if not reached:
             self.idle = []
-        elif not self.idle or told > self.idle[-1] + 0.5:  # Not the same report again.
-            self.idle.append(told)
+        if new and not report["error"]:
+            if report["condition"] != "importing" and not waiting:
+                self.imported.append(told)
+                if not undecoded:
+                    self.done.append(told)
+            if reached:
+                self.idle.append((reached, told))
 
     def settled(self, end):
-        """When nothing was left to do. A step can have begun before the end and tell of it
-        afterwards, so a second report must say the same."""
-        idle = [told for told in self.idle if told > end]
-        return idle[0] if len(idle) > 1 else None
+        """How it ended and when. A step can have begun before the end and tell of it
+        afterwards, so a second report must say that there is nothing left to do."""
+        idle = [row for row in self.idle if row[1] > end]
+        return (idle[-1][0], idle[0][1]) if len(idle) > 1 else None
+
+
+def lacking(answer, lost=False):
+    """Why a search did not find everything. `lost` says that the recorder lost packets."""
+    found = {reason(why) for why in answer["reasons"] if not (lost and why in LOST)}
+    if answer["exhausted"]:
+        found.discard(BUDGET)
+    return sorted(found | {f"{BUDGET}: {reason(name)}" for name in answer["exhausted"]})
 
 
 class Person(threading.Thread):
-    """Look at the newest sessions, open one, and search the last minute of one device twice."""
+    """Look at the newest sessions, open one, and search the last minute of one device twice.
+    Only an answer that has everything counts as one."""
 
-    def __init__(self, watch, times, errors, incomplete, stopped):
+    def __init__(self, watch, ports, ahead, stopped):
         super().__init__(daemon=True)
-        self.watch, self.times, self.errors = watch, times, errors
-        self.incomplete, self.stopped = incomplete, stopped
+        self.watch, self.ports, self.stopped = watch, ports or (), stopped
+        # Whether the recorder's description asks for decoding in advance.
+        self.ahead = ahead
+        self.turn = 0
+        self.times = collections.defaultdict(list)
+        self.refused, self.incomplete = collections.Counter(), collections.Counter()
+        # How many answers of each kind lacked something, whatever the number of reasons.
+        self.short = collections.Counter()
 
-    def timed(self, name, operation, **request):
-        start = time.monotonic()
+    def timed(self, name, operation, lacks=lambda answer: (), **request):
+        start, kills = time.monotonic(), self.watch.server.kills
         try:
             answer = self.watch.server.ask(operation, **request)
-        except Refused as reason:
-            self.errors[name, str(reason)] += 1
-        except (OSError, http.client.HTTPException):
-            self.errors[name, "unreachable"] += 1
+        except Refused as refused:
+            self.refused[name, reason(str(refused))] += 1
+        except (OSError, http.client.HTTPException, ValueError):
+            killed = kills % 2 or kills != self.watch.server.kills
+            self.refused[name, ON_PURPOSE if killed else "unreachable"] += 1
         else:
-            self.times[name].append(time.monotonic() - start)
+            took = time.monotonic() - start
+            if why := lacks(answer):
+                self.short[name] += 1
+                self.incomplete.update((name, each) for each in why)
+            else:
+                self.times[name].append(took)
             return answer
         return None
 
@@ -212,26 +302,35 @@ class Person(threading.Thread):
             report = self.watch.report
             if not report or not report["snapshot"]:
                 continue
-            self.look(report)
+            try:
+                self.look(report)
+            except Exception:
+                # A thread that ends says nothing, and its few times would look good.
+                self.refused["person", "internal_error"] += 1
 
     def look(self, report):
-        newest = dict(field="last_ns", direction="desc")
-        page = self.timed(
-            "session_page", "search-sessions", snapshot=report["snapshot"], limit=50, sort=newest
-        )
+        self.turn += 1
+        newest = dict(limit=50, sort=dict(field="last_ns", direction="desc"))
+        page = self.timed("session_page", "search-sessions", snapshot=report["snapshot"], **newest)
         if not page or not page["rows"]:
             return
-        decoded = report["decoded_snapshot"]
-        if not decoded:
+        decoded = report["decoded_snapshot"] if self.ahead else report["snapshot"]
+        if not self.ports or not decoded:
             self.timed("open", "open", snapshot=report["snapshot"], link=page["rows"][0]["link"])
             return
-        port = dict(responder_port=recorder_traffic.MODBUS)
+        port = self.ports[self.turn % len(self.ports)]
         polled = self.timed(
-            "session_page", "search-sessions", snapshot=decoded, limit=50, sort=newest, where=port
+            "session_page",
+            "search-sessions",
+            snapshot=decoded,
+            where=dict(responder_port=port),
+            **newest,
         )
-        if not polled or not polled["rows"]:
-            return
-        row = polled["rows"][len(self.times["search"]) % len(polled["rows"])]
+        if polled and polled["rows"]:
+            row = polled["rows"][self.turn % len(polled["rows"])]
+            self.search(report, decoded, port, row)
+
+    def search(self, report, decoded, port, row):
         end = int(row["last_ns"]) + 1
         selector, where = period(end - MINUTE, end)
         request = dict(
@@ -240,60 +339,54 @@ class Person(threading.Thread):
             page_size=50,
             include_quality=False,
             include_sessions=False,
-            selector=dict(address=row["responder_ip"], port=recorder_traffic.MODBUS, **selector),
+            selector=dict(address=row["responder_ip"], port=port, **selector),
             where=where,
             limits=LIMITS,
         )
-        found = self.timed("search", "search-transactions", **request)
-        if found:
-            self.timed("repeated_search", "search-transactions", **request)
-            self.incomplete.update(why for why in found["reasons"] if why != BUDGET)
-            self.incomplete.update(f"{BUDGET}: {name}" for name in found["exhausted"])
-        if found and found["rows"]:
-            first = found["rows"][0]
-            request = {k: first[k] for k in ("session", "part", "bundle_sha256") if first.get(k)}
-            self.timed("open", "open-job", snapshot=decoded, key=first["analysis_key"], **request)
+        dropped = (report.get("packets_dropped_by_recorder") or {}).get("packets")
+        lost = bool(report["missing"]["count"] or dropped)
+        first = self.timed("search", "search-transactions", lambda a: lacking(a, lost), **request)
+        if not first:
+            return
+
+        def again(answer):
+            why = lacking(answer, lost)
+            same = answer["rows"] == first["rows"] and answer["counts"] == first["counts"]
+            return why if why or same or lacking(first, lost) else ["other_rows"]
+
+        self.timed("repeated_search", "search-transactions", again, **request)
+        if first["rows"]:
+            found = first["rows"][0]
+            request = {k: found[k] for k in ("session", "part", "bundle_sha256") if found.get(k)}
+            self.timed("open", "open-job", snapshot=decoded, key=found["analysis_key"], **request)
+
+
+def pages(server, operation, **request):
+    """Every page of a list."""
+    cursor = {}
+    while True:
+        page = server.ask(operation, limit=100, **request, **cursor)
+        yield page
+        if not page["next_cursor"]:
+            return
+        cursor = dict(cursor=page["next_cursor"])
 
 
 def counted(server, snapshot):
     """Every packet is in a session or in the list of those that are in none."""
-    total, cursor = 0, {}
-    while True:
-        page = server.ask("search-sessions", snapshot=snapshot, limit=100, **cursor)
+    total = unassigned = 0
+    for page in pages(server, "search-sessions", snapshot=snapshot):
         total += sum(int(row["frame_count"]) for row in page["rows"])
-        if not page["next_cursor"]:
-            break
-        cursor = dict(cursor=page["next_cursor"])
-    return dict(sessions=page["coverage"]["sessions"], packets_in_sessions=total)
+        sessions = page["coverage"]["sessions"]
+    for page in pages(server, "unassigned", snapshot=snapshot):
+        unassigned += len(page["rows"])
+    return dict(sessions=sessions, packets_in_sessions=total, packets_in_none=unassigned)
 
 
 def period(start, end):
     """Choose the connections of a period and, of these, only the rows of that period."""
     start, end = str(start), str(end)
     return dict(time_ns=[start, end]), dict(request_time_ns_ge=start, request_time_ns_lt=end)
-
-
-def polls(server, snapshot, begin, seconds, per_second):
-    """Count the polls of the whole run that have their answer, some thousands at a time."""
-    step = math.ceil(4000 / per_second * 1e9)
-    found, reasons = 0, set()
-    for at in range(begin, begin + math.ceil((seconds + 1) * 1e9), step):
-        selector, where = period(at, at + step)
-        page = server.ask(
-            "search-transactions",
-            snapshot=snapshot,
-            mode="complete",
-            relation="exchanges",
-            page_size=1,
-            include_quality=False,
-            include_sessions=False,
-            limits=dict(LIMITS, replay_jobs=512, time_ms=120000),
-            selector=dict(port=recorder_traffic.MODBUS, **selector),
-            where=dict(where, outcome="answered"),
-        )
-        found += page["counts"]["matched"]
-        reasons.update(page["reasons"])
-    return dict(polls=found, why_incomplete=sorted(reasons))
 
 
 def build(binaries):
@@ -322,18 +415,41 @@ def host():
     )
 
 
+def _covered(rows, first, last):
+    """What part of a period has samples."""
+    times = [row[0] for row in rows if first - HOLDS < row[0] < last]
+    each = (min(b, a + HOLDS, last) - max(a, first) for a, b in pairwise([*times, math.inf]))
+    return sum(max(0, n) for n in each) / (last - first)
+
+
 def keeps_up(rows, begin, seconds, column, left, file_seconds):
     """Whether no more files wait in the last quarter of a run than in the second one, except
     for one that has just come, and what was left at the end was soon done. `left` is how long
-    that took: a program that is too slow by a tenth needs a tenth of the run."""
-    means = []
-    for quarter in (1, 3):
-        first = begin + quarter * seconds / 4
-        found = [row[column] for row in rows if first <= row[0] < first + seconds / 4]
-        means.append(sum(found) / len(found) if found else 0)
+    that took, or None if it never was: a program that is too slow by a tenth needs a tenth of
+    the run. The answer is None if there are too few samples to say so."""
     # The follower looks for files every two seconds.
-    allowed = max(seconds / 20, file_seconds or 0, 5)
-    return means[1] <= means[0] + 1 and left is not None and left <= allowed
+    if left is None or left > max(seconds / 20, file_seconds or 0, 5):
+        return False
+    means = []
+    for quarter, needed in enumerate((SOME, ENOUGH, SOME, ENOUGH)):
+        first, last = (begin + n * seconds / 4 for n in (quarter, quarter + 1))
+        if _covered(rows, first, last) < needed:
+            return None
+        found = [row[column] for row in rows if first - HOLDS < row[0] < last]
+        means.append(sum(found) / len(found))
+    later = [row[column] for row in rows if row[0] >= begin + seconds / 4]
+    # Files that wait all the time, and never fewer, are not worked on.
+    stuck = min(later, default=0) > 0 and not any(b < a for a, b in pairwise(later))
+    return means[3] <= means[1] + 1 and not stuck
+
+
+def went_on(came, seconds, file_seconds):
+    """Whether the recorder finished files as fast as its owner says, at least half as many. Old
+    files in the folder do not show that a program can follow. With fewer nothing is wrong, but
+    the run says nothing about this traffic."""
+    if not file_seconds or seconds < 2 * file_seconds:
+        return None
+    return True if came >= seconds / file_seconds / 2 else None
 
 
 def judge(targets, measured, refused=(), without=()):
@@ -342,8 +458,8 @@ def judge(targets, measured, refused=(), without=()):
     rows = []
     for name, most in targets.items():
         value = measured.get(name)
-        if name in without:
-            result = "not_applicable"
+        if name in without or most == NOT_APPLICABLE:
+            result = NOT_APPLICABLE
         elif value is None:
             result = "missed" if name in refused else "not_measured"
         else:
@@ -352,99 +468,295 @@ def judge(targets, measured, refused=(), without=()):
     return rows
 
 
-def agreed(contract):
-    """The targets, with what the owner of the network has set."""
-    limit = contract["owner"].get("service", {}).get("seconds_until_searchable")
-    return contract["targets"] | ({} if limit is None else dict(until_searchable_p95_seconds=limit))
+def told(checks):
+    """Each check in one word. None is one that nobody could make."""
+    words = {True: "passed", False: "failed", None: "not_measured"}
+    return {name: words.get(value, value) for name, value in checks.items()}
 
 
-def inapplicable(profile):
-    """Without decoding there is nothing to search for. A file that comes late on purpose is
-    not one that the program was slow with."""
-    names = [] if profile["decode"] else ["repeated_search_p95_seconds"]
-    if any(profile.get(name) for name in ("late_every", "missing_every", "damaged_every")):
+def outcome(correct, timely, targets):
+    """Whatever is not known keeps a run from passing, but does not make it a failure."""
+    results = {*correct.values(), *timely.values(), *(row["result"] for row in targets)}
+    if results & {"failed", "missed"}:
+        return "failed"
+    return "not_qualified" if "not_measured" in results else "passed"
+
+
+class Site(NamedTuple):
+    """What is followed, and what is known about it before."""
+
+    synthetic: bool
+    captures: Path
+    description: str
+    recorder: recorders.Recorder
+    readers: int
+    file_seconds: float | None
+    # The ports of Modbus. Empty if there is none, and None if nobody said.
+    ports: list | None
+    # A profile of synthetic traffic.
+    profile: dict
+
+
+def modbus(recorder, contract):
+    if recorder.ports:
+        return list(recorder.ports)
+    said = recorder_contract.answer(contract, "traffic", "modbus_ports")
+    return [] if said == NOT_APPLICABLE else said
+
+
+def inapplicable(site):
+    """Without Modbus there is nothing to search for. A file that comes late on purpose is not
+    one that the program was slow with, and this writer drops no packets."""
+    names = ["repeated_search_p95_seconds"] if site.ports == [] else []
+    if any(site.profile.get(name) for name in recorder_contract.FAULTS):
         names += ["until_searchable_p95_files", "until_searchable_p95_seconds"]
+    if site.synthetic:
+        names += ["dropped_packets_per_million", "cut_packets_per_million"]
     return names
 
 
-def written(path):
-    """What the writer says about its files and, once it is done, about itself."""
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
-    return rows, rows.pop() if rows and "files" in rows[-1] else {}
+def prepare(args, contract, root):
+    if args.recorder is not None:
+        captures = args.capture_root.resolve()
+        recorder = recorders.load(captures, args.recorder)
+        seconds = recorder_contract.number(contract, "traffic", "file_seconds")
+        ports = modbus(recorder, contract)
+        return Site(False, captures, args.recorder, recorder, args.readers, seconds, ports, {})
+    profile = contract["profiles"][args.profile]
+    captures, description = root.resolve() / "captures", "recorder.json"
+    captures.mkdir()
+    described = dict(
+        schema=recorders.SCHEMA,
+        capture_point="synthetic",
+        recording="run",
+        files="{n}.pcap",
+        sealed="renamed",
+        first=1,
+        missing_after=recorder_traffic.GIVE_UP,
+        decode=[recorder_traffic.MODBUS] if profile["decode"] else [],
+    )
+    (captures / description).write_text(json.dumps(described))
+    recorder = recorders.load(captures, description)
+    return Site(
+        True,
+        captures,
+        description,
+        recorder,
+        profile["readers"],
+        profile["file_seconds"],
+        list(recorder.ports),
+        profile,
+    )
 
 
-def compare(rows, offered, imported, watch, measured, checks, found):
-    """Hold the writer's own list against what the server imported."""
-    given = [row for row in rows if row["fault"] != "missing"]
-    checks["every_file_is_imported"] = imported["files"] == len(given)
-    checks["every_packet_is_imported"] = imported["packets"] == sum(r["packets"] for r in given)
-    checks["missing_files_are_named"] = imported["files_missing"] == len(rows) - len(given)
-    checks["the_writer_kept_time"] = max(row["behind"] for row in rows) < 1
+class Written(NamedTuple):
+    """What the recorder wrote, from its own list or from its folder, by the place of a file."""
 
-    def waits(seen):
-        # The status names the last of the files that came together.
-        found = []
-        for row in rows:
-            if row["sealed"] is not None:
-                later = [t for place, t in seen.items() if place >= row["file"]]
-                if later:
-                    found.append(min(later) - row["sealed"])
-        return percentiles(found)
+    files: dict
+    # The files that never came on purpose, and those that came after the end.
+    lost: set
+    later: set
+    # Each poll, or None if nobody has a list of them.
+    polls: list | None
 
-    measured["seconds_until_searchable"] = waits(watch.searchable)
-    if watch.decoded:
-        measured["seconds_until_decoded"] = waits(watch.decoded)
-    if found:
-        lost = offered["polls_in_missing_files"]
-        checks["every_poll_is_found"] = found["polls"] == offered["polls"] - lost
+
+def of_writer(receipt, rows):
+    files = {
+        row["file"]: recorder_ledger.File(
+            recorder_ledger.Survey(row["bytes"], row["sha256"], row["packets"], 0, None),
+            row["sealed"],
+        )
+        for row in rows
+    }
+    lost = {row["file"] for row in rows if row["fault"] == "missing"}
+    ends = [row["until_ns"] for row in rows]
+    polls = recorder_ledger.asked(recorder_traffic.polls_of(receipt), ends, lost)
+    return Written({n: f for n, f in files.items() if n not in lost}, lost, set(), polls)
+
+
+def audit(root, site, binaries, watch, written):
+    """Read the workspace after the server has stopped, and compare."""
+    pin = watch.report["snapshot"]
+    workspace = Workspace(root / "workspace", site.captures, binaries)
+    repo, recorder = workspace.repo, site.recorder
+    with ownership(workspace.budget.root) as owner:
+        workspace.recover(owner)
+        manifest = repo.load()
+        _, inputs = repo.open_snapshot(manifest, pin)
+        stored = dict(files=0, packets=0)
+
+        def each():
+            for one in recorder_ledger.held(repo, inputs, recorder):
+                stored["files"] += 1
+                stored["packets"] += len(one.frames)
+                yield one
+
+        files, packets = recorder_ledger.compare_files(
+            written.files, each(), written.lost, written.later
+        )
+        found = dict(
+            files=files,
+            packets=packets,
+            stored=stored,
+            waits={},
+        )
+        for name, seen in (("searchable", watch.searchable), ("decoded", watch.decoded)):
+            arrived = recorder_ledger.arrivals(repo, manifest, recorder, seen)
+            found["waits"][name] = recorder_ledger.waits(written.files, arrived)
+        if written.polls is not None and site.ports and watch.report["decoded_snapshot"]:
+            exchanges, count, why = recorder_ledger.search(
+                workspace, watch.report["decoded_snapshot"], written.polls, site.ports
+            )
+            found["polls"] = recorder_ledger.compare_polls(written.polls, exchanges)
+            found["polls"]["counted_by_the_search"] = count
+            found["why"] = sorted({w for w in why if not (written.lost and w in LOST)})
+        workspace.close()
+    return found
+
+
+def intact(args, root, site):
+    done = subprocess.run(
+        [
+            *(sys.executable, "-B", "-m", "tools.desktop.workspace"),
+            *("--workspace", str(root / "workspace"), "--capture-root", str(site.captures)),
+            *("--bin-dir", str(args.bin.resolve()), "verify-workspace", "{}"),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode == 0 and json.loads(done.stdout)["intact"]
+
+
+def only(counts, *names):
+    """Whether none of these was found."""
+    return not any(counts[name] for name in names)
+
+
+def figures(report, lists):
+    """What the follower says about itself."""
+    return dict(
+        files=report["files"],
+        packets=report["packets"],
+        files_missing=report["missing"]["count"],
+        files_refused=report["refused"]["count"],
+        files_changed_later=report["changed_after_import"]["count"],
+        files_too_late=report["too_late"]["count"],
+        packets_dropped_by_recorder=(report["packets_dropped_by_recorder"] or {}).get("packets"),
+        packets_cut_by_snaplen=report["packets_cut_by_snaplen"],
+        stopped_by=report["stopped_by"] and reason(report["stopped_by"]["reason"]),
+        decode_error=report["decode_error"] and reason(report["decode_error"]["error"]),
+        **lists,
+    )
+
+
+def complete(site, written, found, imported):
+    """Whether each file, packet and poll that was written is there once and as it was. None
+    where nobody has a list to compare with."""
+    checks = {}
+    files, packets, polls = ((found or {}).get(name) for name in ("files", "packets", "polls"))
+    unread = files and files["unread"]
+    checks["every_file_is_imported"] = bool(
+        files and only(files, "missing", "changed", "duplicated", "unexpected")
+    )
+    checks["every_packet_is_indexed_once"] = bool(
+        packets and only(packets, "missing", "repeated", "unexpected")
+    )
+    if unread:
+        for name, passed in checks.items():
+            checks[name] = None if passed else False
+    stored = found and found["stored"]
+    checks["the_follower_counts_the_same"] = bool(
+        stored and all(imported[name] == stored[name] for name in ("files", "packets"))
+    )
+    listed = imported.get("packets_in_sessions", 0) + imported.get("packets_in_none", 0)
+    checks["every_packet_is_in_a_list"] = bool(stored and listed == stored["packets"])
+    waits = [n for each, _ in found["waits"].values() for n in each] if found else []
+    checks["no_wait_is_negative"] = min(waits, default=0) >= 0 if found else None
+    names = (
+        *("every_poll_is_found", "every_poll_is_right", "every_uncertain_poll_has_a_reason"),
+        "the_search_counts_the_same",
+    )
+    if site.ports == []:
+        return checks | dict.fromkeys(names, NOT_APPLICABLE)
+    if written.polls is None:
+        return checks | dict.fromkeys(names)
+    if polls is None:
+        return checks | dict.fromkeys(names, False)
+    each = (
+        only(polls, "missing", "duplicated", "unexpected") and not found["why"],
+        only(polls, "wrong_pair", "wrong_value"),
+        only(polls, "uncertain_without_a_loss"),
+        polls["counted_by_the_search"] == polls["answered"],
+    )
+    return checks | dict(zip(names, each, strict=True))
+
+
+def unanswered(refused):
+    """How many requests of each kind had no answer, whatever the reason. While this check has
+    killed the server there is nobody who could answer."""
+    found = collections.Counter()
+    for (name, why), count in refused.items():
+        if why != ON_PURPOSE:
+            found[name] += count
+    return found
+
+
+def searches(site, times, incomplete, refused):
+    """Whether each search was answered, found everything and gave the same rows again."""
+    if site.ports == []:
+        return NOT_APPLICABLE
+    without = unanswered(refused)
+    if incomplete or without["search"] or without["repeated_search"]:
+        return False
+    return True if times["repeated_search"] else None
+
+
+def lost_by_recorder(site, written, offered, dropped):
+    """What the recorder did not write, or not whole. Not known is something else than none."""
+    cuts = [file.survey and file.survey.cut for file in written.files.values()]
+    cut = None if None in cuts else sum(cuts)
+
+    def share(count, total):
+        rate = None if count is None or not total else round(1e6 * count / total, 3)
+        return dict(known=count is not None, packets=count, per_million=rate)
+
+    return dict(
+        dropped=share(dropped, offered["packets"] + (dropped or 0)),
+        cut=share(cut, offered["packets"]),
+    )
 
 
 def run(args, contract, root):
-    synthetic = args.recorder is None
-    profile = contract["profiles"][args.profile] if synthetic else dict(readers=args.readers)
-    file_seconds = (
-        profile["file_seconds"]
-        if synthetic
-        else contract["owner"].get("traffic", {}).get("file_seconds")
-    )
+    site = prepare(args, contract, root)
     factor = args.factor or contract["headroom"]
-    captures, description = args.capture_root, args.recorder
     receipt = root / "written.jsonl"
-    writer = None
-    if synthetic:
-        captures, description = root / "captures", "recorder.json"
-        captures.mkdir()
-        described = dict(
-            schema="pcap-evidence.recorder.v1",
-            capture_point="synthetic",
-            recording="run",
-            files="{n}.pcap",
-            sealed="renamed",
-            first=1,
-            missing_after=4,
-        )
-        if profile["decode"]:
-            described["decode"] = [recorder_traffic.MODBUS]
-        (captures / description).write_text(json.dumps(described))
+    writer = inventory = None
+    if site.synthetic:
         writer = multiprocessing.get_context("spawn").Process(
             target=recorder_traffic.write,
-            args=(captures, receipt, profile, factor, args.seconds),
+            args=(site.captures, receipt, site.profile, factor, args.seconds),
         )
+    else:
+        # It must see each file no later than the follower.
+        inventory = recorder_ledger.Inventory(site.captures, site.recorder)
+        inventory.start()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     server = Server(
         args.bin.resolve(),
         root,
-        captures.resolve(),
-        description,
+        site.captures,
+        site.description,
         args.disk_budget,
         args.decoders,
     )
-    watch, stopped = Watch(server), threading.Event()
-    times = collections.defaultdict(list)
-    errors, incomplete = collections.Counter(), collections.Counter()
-    people = [Person(watch, times, errors, incomplete, stopped) for _ in range(profile["readers"])]
-    killed = not profile.get("kill")
+    watch, stopped = Watch(server, site.file_seconds, inventory), threading.Event()
+    ahead = bool(site.recorder.ports)
+    people = [Person(watch, site.ports, ahead, stopped) for _ in range(site.readers)]
+    killed = not site.profile.get("kill")
     begin = time.monotonic()
+    # Correct or not does not depend on how fast the computer is.
+    correct, timely = {}, {}
     try:
         if writer:
             writer.start()
@@ -456,6 +768,8 @@ def run(args, contract, root):
                 server.kill()
                 killed = True
             time.sleep(0.1)
+        if inventory:
+            inventory.look(again=True)
         end = time.monotonic()
         seconds = end - begin
         behind = watch.behind[:]
@@ -465,74 +779,15 @@ def run(args, contract, root):
         while not watch.settled(end) and time.monotonic() - end < DRAIN:
             watch.look()
             time.sleep(0.1)
-        finished = watch.settled(end)
-        report, checks = watch.report, {}
+        settled = watch.settled(end)
+        report = watch.report
         if report is None:
             raise RuntimeError("nothing was imported: " + str(dict(watch.errors)))
-        imported = dict(
-            files=report["files"],
-            packets=report["packets"],
-            files_missing=report["missing"]["count"],
-            files_refused=report["refused"]["count"],
-            files_changed_later=report["changed_after_import"]["count"],
-            files_too_late=report["too_late"]["count"],
-            packets_dropped_by_recorder=(report["packets_dropped_by_recorder"] or {}).get(
-                "packets"
-            ),
-            packets_cut_by_snaplen=report["packets_cut_by_snaplen"],
-        )
-        decoding = report["decode_pending"] is not None
-        refused = collections.Counter()
-        for (name, _), number in errors.items():
-            refused[name] += number
-        measured = dict(
-            **{name: percentiles(times[name], refused[name]) for name in ASKED},
-            seconds_until_searchable={
-                k: v for k, v in report["seconds_to_searchable"].items() if k != "files"
-            },
-            most_files_waiting=max(row[1] for row in watch.behind),
-            files_undecoded_at_the_end=behind[-1][2] if decoding and behind else None,
-            seconds_to_finish_afterwards=round(finished - end, 1) if finished else None,
-        )
-        checks["everything_is_finished"] = finished is not None
-        imported_at = next((told for told in watch.imported if told > end), None)
-        for name, column, at in (
-            ("importing_keeps_up", 1, imported_at),
-            *([("decoding_keeps_up", 2, finished)] if decoding else []),
-        ):
-            left = None if at is None else at - end
-            checks[name] = keeps_up(behind, begin, seconds, column, left, file_seconds)
-        # An answer that says it lacks something may have come too easily.
-        checks["every_search_fits_its_limits"] = not any(BUDGET in why for why in incomplete)
-        imported["stopped_by"] = (report["stopped_by"] or {}).get("reason")
-        checks["nothing_holds_it_up"] = not (report["stopped_by"] or report["decode_error"])
-        checks["no_file_is_refused"] = not imported["files_refused"]
-        checks["no_file_changed_after_its_import"] = not imported["files_changed_later"]
-        checks["no_file_came_too_late"] = not imported["files_too_late"]
-        if not synthetic:
-            checks["no_file_is_missing"] = not imported["files_missing"]
-            people_wanted = contract["owner"].get("service", {}).get("people_at_the_same_time")
-            if people_wanted is not None:
-                checks["as_many_people_as_agreed"] = profile["readers"] >= people_wanted
         try:
-            imported |= counted(server, report["snapshot"])
-            unassigned = len(server.ask("unassigned", snapshot=report["snapshot"])["rows"])
-            imported["packets_in_none"] = unassigned
-            checks["every_packet_is_in_a_list"] = (
-                imported["packets_in_sessions"] + unassigned == imported["packets"]
-            )
-        except Refused as reason:
-            errors["count", str(reason)] += 1
-            checks["every_packet_is_in_a_list"] = False
-        found = None
-        if synthetic and report["decoded_snapshot"]:
-            begun = written(receipt)[1]["began_ns"]
-            per_second = factor * sum(
-                spec["per_second"] for spec in profile["traffic"] if spec["kind"] == "modbus"
-            )
-            found = polls(server, report["decoded_snapshot"], begun, seconds, per_second)
-            measured["polls_found"] = found["polls"]
-            measured["why_a_search_of_everything_is_incomplete"] = found["why_incomplete"]
+            lists = counted(server, report["snapshot"]) if report["snapshot"] else {}
+        except Refused as refused:
+            watch.errors[reason(str(refused))] += 1
+            lists = {}
     finally:
         stopped.set()
         if writer and writer.is_alive():
@@ -540,37 +795,115 @@ def run(args, contract, root):
         ended = server.stop()
         if writer and writer.pid:
             writer.join()
+    if writer and writer.exitcode:
+        raise RuntimeError("the writer of the traffic broke off, so there is nothing to compare")
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     used = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
-    offered = None
-    if synthetic:
-        rows, of_writer = written(receipt)
-        used -= of_writer.get("processor_seconds", 0)
-        total = {k: sum(row[k] for row in rows) for k in ("packets", "bytes")}
+    size = census(root / "workspace")
+
+    offered = dict(counted_by="writer" if site.synthetic else "this_check")
+    if site.synthetic:
+        rows, summary = recorder_traffic.written(receipt)
+        used -= summary.get("processor_seconds", 0)
+        written = of_writer(receipt, rows)
+        offered |= {k: sum(row[k] for row in rows) for k in ("packets", "bytes")}
         # A PCAP file has 24 bytes at its beginning, and 16 for each packet.
-        on_the_wire = total["bytes"] - 24 * len(rows) - 16 * total["packets"]
-        offered = dict(
+        on_the_wire = offered["bytes"] - 24 * len(rows) - 16 * offered["packets"]
+        offered |= dict(
             files=len(rows),
-            **total,
-            polls=sum(row["taken"].get("modbus", 0) for row in rows),
-            polls_in_missing_files=sum(
-                row["taken"].get("modbus", 0) for row in rows if row["fault"] == "missing"
-            ),
-            packets_per_second=round(total["packets"] / seconds),
+            polls=len(written.polls),
+            packets_per_second=round(offered["packets"] / seconds),
             megabits_per_second=round(8 * on_the_wire / seconds / 1e6, 2),
             factor=factor,
             faults=collections.Counter(row["fault"] for row in rows if row["fault"]),
         )
-        compare(rows, offered, imported, watch, measured, checks, found)
-    # For a real recorder this begins when the follower first sees a file, up to two seconds after
-    # it was finished.
-    waited = measured["seconds_until_searchable"].get("p95")
-    measured["until_searchable_p95_seconds"] = waited
-    if waited is not None and file_seconds:
-        measured["until_searchable_p95_files"] = round(waited / file_seconds, 3)
+        timely["the_writer_kept_time"] = max(row["behind"] for row in rows) < 1
+        gaps, dropped = len(written.lost), 0
+    else:
+        there, later = inventory.files(end)
+        written = Written(there, set(), later, None)
+        surveys = [file.survey for file in there.values() if file.survey]
+        came = inventory.came(begin, end)
+        offered |= dict(
+            files=len(there),
+            files_during_the_run=came,
+            packets=sum(found.packets or 0 for found in surveys),
+            bytes=sum(found.bytes for found in surveys),
+        )
+        timely["the_recorder_went_on"] = went_on(came, seconds, site.file_seconds)
+        gaps, dropped = inventory.gaps(), recorder_ledger.dropped(there)
+    correct["the_workspace_is_intact"] = intact(args, root, site)
+    try:
+        found = audit(root, site, args.bin.resolve(), watch, written)
+    except (Problem, OSError, ValueError, KeyError, TypeError) as error:
+        watch.errors[reason(getattr(error, "code", "internal_error"))] += 1
+        found = None
+
+    imported = figures(report, lists)
+    every = collections.Counter()
+    for person in people:
+        every.update(unanswered(person.refused))
+        every.update(person.short)
+    times = {name: [t for person in people for t in person.times[name]] for name in ASKED}
+    measured = {name: percentiles(times[name], every[name], "not_answered") for name in ASKED}
+    decoding = report["decode_pending"] is not None
+    how, finished = settled or (None, None)
+    measured |= dict(
+        # A wait begins when the writer gave the file its name, or when this check looked into
+        # the folder for the last time before it saw the file.
+        waits_begin_with="the_seal_of_the_writer" if site.synthetic else "the_look_before_it_came",
+        most_files_waiting=max((row[1] for row in watch.behind), default=None),
+        files_undecoded_at_the_end=behind[-1][2] if decoding and behind else None,
+        seconds_to_finish_afterwards=round(finished - end, 1) if finished else None,
+    )
+
+    correct["everything_is_finished"] = settled is not None
+    correct["nothing_is_left_undone"] = how == "complete"
+    correct["nothing_holds_it_up"] = not (report["stopped_by"] or report["decode_error"])
+    correct["no_file_is_refused"] = not imported["files_refused"]
+    correct["no_file_changed_after_its_import"] = not imported["files_changed_later"]
+    correct["no_file_came_too_late"] = not imported["files_too_late"]
+    known = gaps is not None
+    correct["missing_files_are_named"] = imported["files_missing"] == gaps if known else None
+    if not site.synthetic:
+        none = not (gaps or imported["files_missing"])
+        correct["no_file_is_missing"] = none if known or not none else None
+    correct |= complete(site, written, found, imported)
+    incomplete, refused = (
+        sum((getattr(person, name) for person in people), collections.Counter())
+        for name in ("incomplete", "refused")
+    )
+    correct["every_search_is_complete"] = searches(site, times, incomplete, refused)
+    correct["no_program_broke_off"] = not (
+        watch.errors["internal_error"] or refused["person", "internal_error"]
+    )
+    correct["the_server_stopped_when_told"] = ended == 0
+
+    for name, column, times_done in (
+        ("importing_keeps_up", 1, watch.imported),
+        ("decoding_keeps_up", 2, watch.done),
+    ):
+        at = next((t for t in times_done if t > end), None)
+        left = None if at is None else at - end
+        timely[name] = keeps_up(behind, begin, seconds, column, left, site.file_seconds)
+    if not decoding:
+        timely["decoding_keeps_up"] = NOT_APPLICABLE
+    if not site.synthetic:
+        wanted = recorder_contract.number(contract, "service", "people_at_the_same_time")
+        if wanted is not None:
+            timely["as_many_people_as_agreed"] = site.readers >= wanted
+
+    for name, (waits, never) in (found["waits"] if found else {}).items():
+        if name == "searchable" or decoding:
+            measured["seconds_until_" + name] = percentiles(waits, never, "never")
+    late = measured.get("seconds_until_searchable", {})
+    measured["until_searchable_p95_seconds"] = waited = late.get("p95")
+    if waited is not None and site.file_seconds:
+        measured["until_searchable_p95_files"] = round(waited / site.file_seconds, 3)
     for name in ASKED:
         measured[name + "_p95_seconds"] = measured[name].get("p95")
-    size = census(root / "workspace")
+    loss = lost_by_recorder(site, written, offered, dropped)
+    measured |= {f"{name}_packets_per_million": each["per_million"] for name, each in loss.items()}
     measured |= dict(
         workspace_bytes=size.bytes,
         workspace_entries=size.entries,
@@ -580,35 +913,21 @@ def run(args, contract, root):
         largest_process_bytes=1024 * after.ru_maxrss,
         processor_seconds=round(used, 1),
     )
-    verified = subprocess.run(
-        [
-            *(sys.executable, "-B", "-m", "tools.desktop.workspace"),
-            *("--workspace", str(root / "workspace"), "--capture-root", str(captures)),
-            *("--bin-dir", str(args.bin.resolve()), "verify-workspace", "{}"),
-        ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-    )
-    checks["the_workspace_is_intact"] = (
-        verified.returncode == 0 and json.loads(verified.stdout)["intact"]
-    )
-    checks["the_server_stopped_when_told"] = ended == 0
-    targets = judge(
-        agreed(contract),
-        measured,
-        [name + "_p95_seconds" for name in ASKED if refused[name]],
-        inapplicable(profile) if synthetic else (),
-    )
+    missed = [name + "_p95_seconds" for name in ASKED if every[name]]
+    if late.get("never"):
+        missed += ["until_searchable_p95_seconds", "until_searchable_p95_files"]
+    targets = judge(recorder_contract.agreed(contract), measured, missed, inapplicable(site))
+    correct, timely = told(correct), told(timely)
+    questions = recorder_contract.open_questions(contract)
     return dict(
         schema=SCHEMA,
-        profile=args.profile if synthetic else "recorder",
+        outcome=outcome(correct, timely, targets),
+        profile=args.profile if site.synthetic else "recorder",
         contract_sha256=digest(contract),
         # A target counts only when the owner has set it.
-        provisional=any(
-            value is None for part in contract["owner"].values() for value in part.values()
-        ),
-        traffic="synthetic" if synthetic else "recorder",
+        provisional=bool(questions),
+        open_questions=len(questions),
+        traffic="synthetic" if site.synthetic else "recorder",
         started=time.strftime(
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - time.monotonic() + begin)
         ),
@@ -616,23 +935,19 @@ def run(args, contract, root):
         build=build(args.bin),
         host=host(),
         offered=offered,
+        lost_by_the_recorder=loss,
         imported=imported,
+        left_undone=unfinished(report),
+        compared={k: v for k, v in (found or {}).items() if k in ("files", "packets", "polls")},
+        why_a_search_of_everything_is_incomplete=(found or {}).get("why"),
         measured=measured,
-        checks=checks,
+        correctness=correct,
+        performance=timely,
         targets=targets,
-        refused_requests={f"{name}: {reason}": n for (name, reason), n in errors.items()},
-        incomplete_searches=dict(incomplete),
+        refused_requests={f"{name}: {why}": n for (name, why), n in refused.items()},
+        incomplete_searches={f"{name}: {why}": n for (name, why), n in incomplete.items()},
         follower_errors=dict(watch.errors),
-        passed=all(checks.values())
-        and all(row["result"] in ("met", "not_applicable") for row in targets),
     )
-
-
-def load(path):
-    contract = json.loads(path.read_text())
-    if contract.get("schema") != "pcap-evidence.qualification-profile.v1":
-        raise ValueError("not a qualification profile")
-    return contract
 
 
 def main():
@@ -652,11 +967,14 @@ def main():
     args = p.parse_args()
     if (args.profile is None) == (args.recorder is None and args.capture_root is None):
         p.error("choose --profile, or --capture-root and --recorder")
-    contract = load(args.contract)
+    contract = recorder_contract.load(args.contract)
     args.scratch.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(args.scratch).free < 2 * args.disk_budget:
         p.error("--scratch needs twice the room of --disk-budget")
     root = Path(tempfile.mkdtemp(prefix="recorder-", dir=args.scratch))
+    if args.receipt:
+        # If this run breaks off, nobody should take the receipt of an earlier one for its own.
+        args.receipt.unlink(missing_ok=True)
     try:
         receipt = run(args, contract, root)
     finally:
@@ -665,7 +983,7 @@ def main():
     if args.receipt:
         args.receipt.write_text(text + "\n")
     print(text)
-    return 0 if receipt["passed"] else 1
+    return 0 if receipt["outcome"] == "passed" else 1
 
 
 if __name__ == "__main__":
