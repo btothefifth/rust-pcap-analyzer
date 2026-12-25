@@ -23,7 +23,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..storage import Owner, census, inherited, private_files
-from . import job_store, opening, quality_evidence, replay, semantic_search, transaction_rows
+from . import (
+    job_store,
+    opening,
+    quality_evidence,
+    replay,
+    row_outline,
+    semantic_search,
+    transaction_rows,
+)
 from .common import HEX, Native, Problem, check_cancel, confine, digest
 from .repository import Repository
 
@@ -178,7 +186,7 @@ def _kill(process):
 def _checked(answer):
     """What a helper made, or None if it is not what this program would have made."""
     try:
-        code, manifest, details, (projection, findings) = (
+        code, manifest, details, (projection, findings, outline) = (
             answer[name] for name in ("code", "manifest", "details", "rows")
         )
         right = (
@@ -190,6 +198,7 @@ def _checked(answer):
                 findings is None
                 or all(isinstance(findings[name], kind) for name, kind in _FINDINGS.items())
             )
+            and isinstance(outline, dict)
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -417,19 +426,20 @@ def ahead(workspace, wanted, budget, *, allowed):
 
 
 def rows(service, job, result, folder):
-    """What a search keeps of a result: its rows, and for the quality view and the topology
-    what it says about lost bytes, services and who opened the connection."""
+    """What a search keeps of a result: its rows, for the quality view and the topology what it
+    says about lost bytes, services and who opened the connection, and the outline of the rows."""
     snapshot, data = service.selection(job)
     projection = transaction_rows.build(result, data)
+    outline = row_outline.build(projection)
     row = semantic_search.sessions(data)[job["inputs"]["session"]]
     opened = opening.examine(service, snapshot, folder, result, row)
     try:
-        return projection, quality_evidence.findings(result, data, opened)
+        return projection, quality_evidence.findings(result, data, opened), outline
     except Problem as error:
         if error.code != "quality_replay_mismatch":
             raise
         # The view reads the result itself then, and says what is wrong with it.
-        return projection, None
+        return projection, None, outline
 
 
 def _make(service, job, stage):

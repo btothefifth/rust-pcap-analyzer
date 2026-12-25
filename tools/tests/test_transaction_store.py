@@ -424,7 +424,7 @@ class TransactionStore(unittest.TestCase):
         for session in sessions:
             session[2]["rows"][0]["extra"] = noise.randbytes(40 << 10).hex()
         with (
-            patch.object(transaction_store, "MAX_BYTES", 320 << 10),
+            patch.object(transaction_store, "MAX_BYTES", 328 << 10),
             patch.object(transaction_store, "ROOM", 64 << 10),
         ):
             for session in sessions:
@@ -439,7 +439,7 @@ class TransactionStore(unittest.TestCase):
                 self.assertIn(gone, ([1], [1, 2]))
                 self.assertEqual(len(tx.manifest()["inputs"][0]["results"]), 5 - len(gone))
                 # This search uses every entry that is left, so it has to stop here.
-                with patch.object(transaction_store, "ROOM", 319 << 10):
+                with patch.object(transaction_store, "ROOM", 327 << 10):
                     self.assertTrue(tx.full())
                 self.assertEqual(sum(held(tx, s) is None for s in sessions), len(gone))
 

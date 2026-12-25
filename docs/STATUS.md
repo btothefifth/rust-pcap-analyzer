@@ -554,6 +554,29 @@ are polls a second, from the middle one of three runs:
   twice as fast as four.
 - The runs in the section above were made with one program.
 
+### Searching decoded traffic again
+
+These runs searched rows that were decoded before, on the same host with release binaries
+(`python3 -B -m scripts.bench_outlines --bin target/release --scratch PATH`). There were 800,001
+values from 20 connections of 4,000 polls, in 240 parts, with one write, one rejected request and
+one request without a response. The time is the middle one of three runs:
+
+| Search | Found | Reading all rows | With [outlines](search/TRANSACTIONS.md#storage-and-rebuilding) |
+|---|---:|---:|---:|
+| Every value | 800,001 | 5.67 s | 5.68 s |
+| Every value of one register | 80,001 | 3.49 s | 3.35 s |
+| One register above a value | 1 | 2.73 s | 0.14 s |
+| An address that nobody reads | 0 | 2.64 s | 0.12 s |
+| A write | 1 | 2.65 s | 0.13 s |
+| A request without a response | 1 | 2.44 s | 0.12 s |
+| A rejected request | 1 | 2.47 s | 0.12 s |
+
+- Both ways gave the same answers and counts.
+- **A search that every part can answer is as slow as before**, because all rows are read.
+- Outlines help if the rare rows are in few parts. If every part has one, every part is read.
+- The first search after an update from an earlier version still reads all rows, and makes the
+  outlines.
+
 ### Following a recorder
 
 These runs used the [follower](product/RECORDER.md) with release binaries on the same host.

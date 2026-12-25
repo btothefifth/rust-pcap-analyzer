@@ -174,7 +174,7 @@ or an independent product.
 | Pairs after lost bytes when a client reuses one identifier | yes | yes | yes | no | Only for clients that wait for each response. Such pairs are marked, and a filter hides them. A device that is always one answer behind cannot be told from a normal one. [Rules](../streaming/CONTRACT.md#transactions) |
 | Results that later files do not make worthless | yes | yes | yes | no | [Replay jobs](replay-jobs.md). `test_replay_keys` |
 | Repeated searches that read only what they need | yes | yes | yes | no | A new process reads all packet headers once for the quality view. |
-| An index over single transactions | no | | | | Rows are stored for each connection, and a search reads those of the connections that it selects. |
+| Find rare transactions without reading all of them | yes | yes | yes | no | Each connection or part has an outline of its rows. A question that every part can answer still reads all of them. [Results](../STATUS.md#searching-decoded-traffic-again). `test_row_outline` |
 | Follow a recorder without help, with progress, delays and reasons | yes | yes | yes | no | [Guide](RECORDER.md). `test_follow` |
 | Decode with several processor cores | yes | yes | yes | no | A very dense network still talks faster. [Results](#measured-with-synthetic-traffic) |
 | Sessions of a period, also with more than 65,536 | yes | yes | | no | [Session queries](../search/SESSION_QUERIES.md). `test_session_query` |
@@ -190,6 +190,5 @@ or an independent product.
 
 1. Answer the questions above, or run the check next to the recorder and share the receipt.
 2. Let two people do the [pilot](PILOT.md) with approved captures.
-3. Meanwhile, without the owner: an index over single transactions, and search for DNP3 and
-   IEC 104.
+3. Meanwhile, without the owner: search for DNP3 and IEC 104.
 4. Only then decide about live capture and alerts.

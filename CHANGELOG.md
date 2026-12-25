@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A transaction search does not read the rows of connections in which nothing can match. It knows
+  that from a [short outline](docs/search/TRANSACTIONS.md#storage-and-rebuilding) of them, so one
+  write among 800,000 values is found in 0.1 s instead of 2.7 s.
 - The desktop [saves the open transaction as a case](docs/cases/PACKAGES.md#in-the-desktop), lists the
   saved ones, checks them, changes their notes and takes in cases from others. The new operation
   `case-list` does the first part on the command line.

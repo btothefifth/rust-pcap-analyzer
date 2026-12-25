@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
-from . import job_key, predicate, quality_evidence
+from . import job_key, predicate, quality_evidence, row_outline
 from .common import HEX, MAX_REPLAY, Problem, canonical, checked, digest, parse
 from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
@@ -26,7 +26,8 @@ _LISTS = ("rows", "exchanges", "maps", "gaps")
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
 # Views of different snapshots share the projection of one replay key. The findings are
-# what quality_evidence found in the same result, for the quality view and the topology.
+# what quality_evidence found in the same result, for the quality view and the topology. An
+# outline is what row_outline says of the rows in the document with that digest.
 _BEGIN = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS manifests(
@@ -53,7 +54,12 @@ CREATE TABLE IF NOT EXISTS findings(
     analysis_key TEXT PRIMARY KEY, builder TEXT NOT NULL, result_sha256 TEXT NOT NULL,
     findings_sha256 TEXT NOT NULL, document BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS outlines(
+    analysis_key TEXT PRIMARY KEY, builder TEXT NOT NULL, projection_sha256 TEXT NOT NULL,
+    outline_sha256 TEXT NOT NULL, document BLOB NOT NULL
+);
 """
+_BESIDE = ("findings", "outlines")
 
 
 # A connection that goes on in the next file has a new result, and so has the last part of a
@@ -190,10 +196,11 @@ class Store:
             db.execute(f"DELETE FROM projections WHERE {_UNSEEN}")
         else:
             db.execute(f"DELETE FROM projections WHERE {_SUPERSEDED}", (self.builder,))
-        db.execute(
-            "DELETE FROM findings WHERE NOT EXISTS (SELECT 1 FROM projections p WHERE "
-            "p.analysis_key=findings.analysis_key)"
-        )
+        for table in _BESIDE:
+            db.execute(
+                f"DELETE FROM {table} WHERE NOT EXISTS (SELECT 1 FROM projections p WHERE "
+                f"p.analysis_key={table}.analysis_key)"
+            )
 
     @contextmanager
     def reader(self):
@@ -356,7 +363,8 @@ class _Batch:
                 )
                 self.covered -= gone.rowcount
                 self.db.execute("DELETE FROM projections WHERE rowid=?", (rowid,))
-                self.db.execute("DELETE FROM findings WHERE analysis_key=?", (key,))
+                for table in _BESIDE:
+                    self.db.execute(f"DELETE FROM {table} WHERE analysis_key=?", (key,))
                 self.dirty = True
                 if newest:
                     self.db.execute(_DROPPED)
@@ -412,6 +420,19 @@ class _Batch:
             raise _invalid() from exc
         self._cover(key, data["entry"])
         return projection, row[3]
+
+    def without_match(self, job, data, relation, options):
+        """The digest of the replay result, and which of its regions were not decoded, if its
+        outline shows that no row can meet the filter. None if the rows have to be read."""
+        source, rows = self._made(job)
+        outline = self._outline(job, rows)
+        entry, inputs = data["entry"], job["inputs"]
+        known = {k: entry[k] for k in ("capture_point", "epoch", "revision")}
+        known |= dict(session=inputs["session"], analysis_key=job["key"])
+        if not outline or not row_outline.rules_out(outline, relation, options, known):
+            return None
+        self._cover(job["key"], entry)
+        return source, outline["undecoded"]
 
     def holds(self, job, data):
         """Whether the projection is there, without reading it. The view then has it."""
@@ -479,34 +500,64 @@ class _Batch:
                 self.divided[owner].append(parse(part.encode()))
         return self.divided.get(session, [])
 
+    def _made(self, job):
+        """The digests of the replay result that a projection came from, and of its own
+        document."""
+        query = "SELECT result_sha256,projection_sha256 FROM projections WHERE analysis_key=?"
+        return self.db.execute(
+            query + " AND builder=?", (checked(job["key"]), self.store.builder)
+        ).fetchone() or (None, None)
+
     def source(self, job):
         """The digest of the replay result that a projection came from."""
-        return self.db.execute(
-            "SELECT result_sha256 FROM projections WHERE analysis_key=? AND builder=?",
-            (checked(job["key"]), self.store.builder),
-        ).fetchone()[0]
+        return self._made(job)[0]
 
     def keep(self, job, result_sha256, findings):
-        """Remember what a result says about lost bytes and services. It goes with its
-        projection."""
-        raw = canonical(findings)
-        _bound(len(raw))
-        row = checked(job["key"]), quality_evidence.builder(), checked(result_sha256)
-        self.db.execute(
-            "INSERT OR REPLACE INTO findings VALUES (?,?,?,?,?)",
-            (*row, hashlib.sha256(raw).hexdigest(), zlib.compress(raw, 1)),
-        )
+        """Remember what a result says about lost bytes and services."""
+        self._put_beside("findings", job, quality_evidence.builder(), result_sha256, findings)
 
     def findings(self, job):
-        """The digest of the result and its findings. None if they are not kept or damaged, or
-        if the file is of an earlier version: they can be read from the result."""
+        """The digest of the result and its findings, or None."""
+        return self._beside("findings", job, quality_evidence.builder())
+
+    def sum_up(self, job, outline):
+        """Remember the outline of the rows of a projection. Another program can have made
+        other rows of the same result, so it is only good for exactly these."""
+        self._put_beside("outlines", job, row_outline.builder(), self._made(job)[1], outline)
+
+    def sum_up_again(self, job, projection):
+        """Make the outline of rows that were read and have none, or one of other rows."""
+        if self._outline(job, self._made(job)[1]) is None and not self._cramped():
+            self.sum_up(job, row_outline.build(projection))
+
+    def _outline(self, job, projection_sha256):
+        found = self._beside("outlines", job, row_outline.builder())
+        return found[1] if found and found[0] == projection_sha256 else None
+
+    def _put_beside(self, table, job, builder, made_of, item):
+        """It goes with its projection."""
+        raw = canonical(item)
+        _bound(len(raw))
+        self.db.execute(
+            f"INSERT OR REPLACE INTO {table} VALUES (?,?,?,?,?)",
+            (
+                checked(job["key"]),
+                builder,
+                checked(made_of),
+                hashlib.sha256(raw).hexdigest(),
+                zlib.compress(raw, 1),
+            ),
+        )
+
+    def _beside(self, table, job, builder):
+        """What is kept beside a projection. None if it is not there or damaged, or if the file
+        is of an earlier version: the result and the rows say the same."""
         try:
             row = self.db.execute(
-                "SELECT result_sha256,findings_sha256,document FROM findings "
-                "WHERE analysis_key=? AND builder=?",
-                (checked(job["key"]), quality_evidence.builder()),
+                f"SELECT * FROM {table} WHERE analysis_key=? AND builder=?",
+                (checked(job["key"]), builder),
             ).fetchone()
-            return row and (row[0], self._unpack(row[2], row[1]))
+            return row and (row[2], self._unpack(row[4], row[3]))
         except (sqlite3.DatabaseError, Problem):
             return None
 

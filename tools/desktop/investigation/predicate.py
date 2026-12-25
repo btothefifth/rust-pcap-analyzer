@@ -339,6 +339,68 @@ def compile_query(filters, relation="items"):
     return match
 
 
+# What a filter can give for a group of rows of which only the outline is known.
+FAILS = frozenset((False,))
+_ANY = frozenset((True, False, None))
+_MEMBERS = {
+    "covers": ("read", "write", "space"),
+    "device": ("capture_point", "scope", "server", "unit_id"),
+    "pairing_verified": ("pairing_status", "pairing_reason"),
+    "server_port": ("server",),
+    "client_port": ("client",),
+    **dict.fromkeys(("vlan", *_SCOPE), ("scope",)),
+}
+
+
+def _compare_options(field, op, literal):
+    evaluate = _compare(field, op, literal)
+    members = _MEMBERS.get(field, (field,))
+
+    def options(exact, spans):
+        if all(name in exact for name in members):
+            return frozenset((evaluate(exact, None),))
+        if field not in spans:
+            return _ANY
+        low, high, absent = spans[field]
+        found = {None} if absent else set()
+        if low is not None:
+            target, comparison = _literal(field, literal), _OPS[op]
+            found |= {comparison(low, target), comparison(high, target)}
+            if low < target < high:
+                found |= {True, False}
+        return frozenset(found)
+
+    return options
+
+
+def _combine_options(children, *, either):
+    def options(exact, spans):
+        found = {not either}
+        for child in children:
+            more = child(exact, spans)
+            found = {
+                either if either in (a, b) else None if None in (a, b) else not either
+                for a in found
+                for b in more
+            }
+        return frozenset(found)
+
+    return options
+
+
+def _negate_options(child):
+    def options(exact, spans):
+        return frozenset(None if a is None else not a for a in child(exact, spans))
+
+    return options
+
+
+def compile_options(filters):
+    """Like `compile_query`, which has to accept the filter first. What it gives for a group is
+    at least every result that a row of the group can have."""
+    return compile_expression(filters, _compare_options, _combine_options, _negate_options)
+
+
 def coverage(
     job,
     status,
