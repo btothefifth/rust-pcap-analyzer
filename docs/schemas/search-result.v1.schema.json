@@ -17,6 +17,7 @@
     "missing_members",
     "counts",
     "coverage",
+    "completeness",
     "reasons",
     "rows",
     "maps",
@@ -100,7 +101,9 @@
         "parts",
         "evaluated",
         "matched",
-        "unverified_pairs",
+        "verified_pairs",
+        "candidate_pairs",
+        "ambiguous_pairs",
         "pending",
         "unavailable",
         "stale_excluded",
@@ -126,8 +129,18 @@
           "type": "integer",
           "minimum": 0
         },
-        "unverified_pairs": {
-          "description": "The matched rows whose reply was matched to its request although the start of the connection or some of its packets are missing.",
+        "verified_pairs": {
+          "description": "The matched rows with a reply that is certainly theirs.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidate_pairs": {
+          "description": "Those with a reply that fits, although the start of the connection or some of its packets are missing.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "ambiguous_pairs": {
+          "description": "Those with several messages that fit.",
           "type": "integer",
           "minimum": 0
         },
@@ -159,10 +172,27 @@
       "additionalProperties": false
     },
     "coverage": {
+      "description": "Complete if execution and decoding are.",
       "enum": [
         "complete",
         "incomplete"
       ]
+    },
+    "completeness": {
+      "description": "Whether the search did all of its work, whether all bytes were decoded, whether the filter could be decided for each row, and whether each reply is certainly that of its request.",
+      "type": "object",
+      "required": [
+        "execution",
+        "decoding",
+        "predicate",
+        "association"
+      ],
+      "additionalProperties": {
+        "enum": [
+          "complete",
+          "incomplete"
+        ]
+      }
     },
     "reasons": {
       "type": "array",

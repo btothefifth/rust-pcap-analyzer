@@ -44,15 +44,15 @@ CSV_FIELDS = {
         schema id capture_point epoch revision session analysis_key flow transaction ordinal
         transaction_id operation source_function unit_id address address_basis address_reference
         starting_address start_reference first_frame member frame space value value_reference
-        request_time_ns response_time_ns request_reference response_reference pairing_status
-        pairing_reason pairing_reference unit_reference function_reference bundle_sha256
-        outcome exception_code
+        request_time_ns response_time_ns request_reference response_reference association
+        framing pairing_status pairing_reason pairing_reference unit_reference
+        function_reference bundle_sha256 outcome exception_code
     """.split()
     ),
     "coverage": frozenset(
         """
         schema session epoch revision analysis_key status reason undecoded_count
-        time_unknown matched unverified_pairs unknown_predicate
+        time_unknown matched verified_pairs candidate_pairs ambiguous_pairs unknown_predicate
     """.split()
     ),
     "quality": frozenset(
@@ -249,8 +249,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 reason=reason,
                 undecoded=projection["undecoded"] if projection else (),
                 time_unknown=unit.time_unknown,
-                matched=len(found),
-                unverified_pairs=sum(map(predicate.unverified_pair, found)),
+                matched=found,
             )
             add("coverage", key, coverage, link=token)
             if projection:

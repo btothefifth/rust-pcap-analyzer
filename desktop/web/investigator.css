@@ -305,6 +305,12 @@
   fill: var(--accent);
 }
 
+.pt-series[data-operation="candidate_read"] circle {
+  fill: transparent;
+  stroke: #beccff;
+  stroke-dasharray: 3 2;
+}
+
 .pt-chart circle:is(:hover, :focus-visible) {
   stroke: var(--text);
   stroke-width: 3;

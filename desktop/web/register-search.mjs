@@ -15,6 +15,9 @@ const OUTCOME_WORDS = {
   no_response_expected: 'No reply expected'
 };
 
+// A reply that is only a candidate may be the answer to another request.
+const CANDIDATE_WORDS = {answered: 'Possibly accepted', exception: 'Possibly rejected'};
+
 const LIMIT_WORDS = {
   candidates: 'sessions',
   projection_bytes: 'index size',
@@ -167,7 +170,7 @@ function registerQuery(fields, directory) {
     terms.push({['value_' + read.compare]: wholeNumber(read.value, 'Value', 65535)});
   }
   if (read.outcome) terms.push({outcome: read.outcome});
-  if (read.match) terms.push({pairing_verified: true});
+  if (read.match) terms.push({association: read.match});
   const {start, end, time_ns} = utcPeriod(read.from, read.until);
   if (start) terms.push({request_time_ns_ge: start});
   if (end) terms.push({request_time_ns_lt: end});
@@ -185,7 +188,9 @@ function registerPlace(space, start, size = 1) {
 
 function registerAction(row) {
   if ('value' in row) {
-    const verb = row.operation === 'write' ? ['Write', 'to'] : ['Read', 'from'];
+    // The address of a value that was read is the one in the request.
+    const verb = row.operation === 'write' ? ['Write', 'to']
+      : ['Read', row.association === 'candidate' ? 'possibly from' : 'from'];
     return `${verb[0]} ${row.value} ${verb[1]} ${registerPlace(row.space, row.address)}`;
   }
   if (!row.space) return 'Function ' + row.source_function + ', not decoded';
@@ -194,11 +199,13 @@ function registerAction(row) {
 }
 
 function registerRow(row, reading, open) {
+  const candidate = row.association === 'candidate';
   const accepted = row.outcome === 'answered';
-  const outcome = accepted && row.operation === 'read' ? 'Answered' : OUTCOME_WORDS[row.outcome];
+  const outcome = accepted && row.operation === 'read' ? (candidate ? 'Possibly answered' : 'Answered')
+    : (candidate && CANDIDATE_WORDS[row.outcome]) || OUTCOME_WORDS[row.outcome];
+  const colour = candidate ? 'candidate' : accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete';
   const asked = row.client ? row.client.address + ' → ' : '';
   const byOrder = row.pairing_reason?.startsWith('matched_by_order');
-  const unverified = row.pairing_status === 'paired' && row.pairing_reason.endsWith('unverified_boundary');
   return el('div', {class: 'register-row', 'data-row': row.id},
     el('time', {}, utcText(row.request_time_ns ?? row.response_time_ns)),
     el('div', {}, el('strong', {}, registerAction(row)),
@@ -207,9 +214,11 @@ function registerRow(row, reading, open) {
       el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function,
         byOrder ? el('span', {title: 'The client reuses one transaction ID. The reply is the next one after the request.'},
           ' · Matched by order') : '',
-        unverified ? el('span', {title: 'The start of the connection or some of its packets are missing. The reply could belong to another request.'},
-          ' · Reply not verified') : '')),
-    el('span', {class: 'badge ' + (accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete')},
+        candidate ? el('span', {title: 'The start of the connection or some of its packets are missing. The reply could belong to another request.'},
+          ' · Reply not verified') : '',
+        row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
+          ' · Start of message not verified') : '')),
+    el('span', {class: 'badge ' + colour},
       outcome, row.exception_code == null ? '' : ' · code ' + row.exception_code),
     button('Show evidence', () => open(row)));
 }
@@ -230,7 +239,8 @@ export function registerPanel(context) {
         ['gt', 'above'], ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']]}),
       value: input('value', 'Value · raw', {placeholder: 'Any'}),
       outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, 6)]}),
-      match: input('match', 'Reply match', {choices: [['', 'Any'], ['verified', 'Verified only']]}),
+      match: input('match', 'Reply match', {choices: [['', 'Any, or no reply'], ['verified', 'Verified only'],
+        ['candidate', 'Not verified only']]}),
       from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
       until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'})
     };
@@ -253,7 +263,10 @@ export function registerPanel(context) {
             : counts.candidates ? 'Nothing decoded yet.' : 'No TCP session involves this device and time.'),
           notes.length ? el('ul', {}, notes.map(text => el('li', {}, text)))
             : el('small', {}, quantity(counts.evaluated, counts.parts ? 'session part' : 'session'), ' searched in full.'),
-          counts.unverified_pairs ? el('small', {}, `${counts.unverified_pairs} of ${counts.matched} with a reply that is not verified.`) : null,
+          counts.candidate_pairs || counts.ambiguous_pairs ? el('small', {}, `Of ${counts.matched}, ` +
+            [[counts.verified_pairs, 'with a verified reply'], [counts.candidate_pairs, 'with a reply that is not verified'],
+              [counts.ambiguous_pairs, 'with several possible replies']]
+              .filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(', ') + '.') : null,
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
         ...data.rows.map(row => registerRow(row, readings.get(row.id), context.openTransaction)),
@@ -272,7 +285,8 @@ export function registerPanel(context) {
         search.click();
       }
     });
-    form.append(taskHint('Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes.'),
+    form.append(taskHint('Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes. ' +
+      'A reply is verified only if the start of its connection and all of its packets were captured.'),
       taskGrid(...Object.values(fields).map(item => item.label)), taskLine(search));
   });
   view.root.setAttribute('open', '');

@@ -59,10 +59,11 @@ Open **Investigator → Find register activity**. All fields are optional.
   the connection, or in this part of a long one, contradicts that order. If packets are
   missing, the other exchanges are still matched, provided that the client waits for each
   reply. The [pairing rules](../streaming/CONTRACT.md#transactions) say what this cannot rule out.
-- **Reply not verified** marks a reply that was matched although the start of the connection
-  or some of its packets are missing. It could belong to another request. The result says
-  how many there are, and **Reply match → Verified only** leaves them out. A connection that
-  was open before the capture began has no verified reply.
+- **Reply not verified** marks a reply that [may belong to another
+  request](#how-sure-a-reply-is). The outcome is then only possible, as in **Possibly
+  accepted**, and so is the address of a value that was read. The result says how many there
+  are. **Reply match** shows only the verified ones, or only the others. Both leave out
+  requests without a captured reply.
 - **From** and **Until** are UTC times, written as the date and time in the empty
   fields show. The end is not included.
 
@@ -75,6 +76,31 @@ packets, absent capture files, or messages that a filter could not test. Choose
 limit and keeps what it has done, so choose it again to continue. A large capture
 can hold hours of decoding, so name a device and a time first. **Search as
 sent** shows the request for use with the commands above.
+
+## How sure a reply is
+
+Modbus does not say which request a reply answers beyond a number that clients use again. So the
+workspace keeps two facts of every row, and all screens, exports and rules use the same two.
+
+| `association` | Meaning |
+| --- | --- |
+| `verified` | The capture has the start of the connection and all of its packets. The reply answers this request, by its number or by the order of a client that waits for each reply. |
+| `candidate` | It fits this request, but part of the connection is missing. It could answer a request that was not captured. |
+| `ambiguous` | Several requests or replies fit, and none is chosen. |
+| `none` | There is no reply, or a reply without its request. |
+
+`framing` is `candidate` if packets before the message are missing. Then it is also not certain
+that a message begins there, since the bytes could be the middle of a longer one.
+
+- A candidate is shown and can be searched, and nothing else rests on it. The
+  [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
+  and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
+  unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
+- One lost packet makes all replies in its connection candidates, also those before it, since the
+  lost bytes may hold another message with the same number. A connection that was open before
+  the capture began has no verified reply at all. In a long connection only the first
+  [part](#long-connections) can have verified replies, even if nothing was lost.
+- Verified says what the capture shows. It does not show that a device applied a write.
 
 ## Candidates and coverage
 
@@ -156,7 +182,9 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
     listed without a match, and its request as unanswered. At least 32 packets after
     the end are taken into account.
   - Pairs in all parts but the first say that the start of the connection was not
-    seen (`candidate_unverified_boundary`).
+    seen (`candidate_unverified_boundary`), so they are
+    [not verified](#how-sure-a-reply-is). Parts do not hand over to each other yet where the
+    messages stand.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,

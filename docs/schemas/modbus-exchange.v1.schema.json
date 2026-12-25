@@ -36,6 +36,8 @@
     "response_clock",
     "request_reference",
     "response_reference",
+    "association",
+    "framing",
     "pairing_status",
     "pairing_reason",
     "pairing_reference",
@@ -274,6 +276,22 @@
     "response_reference": {
       "$ref": "#/$defs/optionalHash"
     },
+    "association": {
+      "description": "How sure it is that the reply belongs to the request. It is verified only if the start of the connection and all of its packets were captured.",
+      "enum": [
+        "verified",
+        "candidate",
+        "ambiguous",
+        "none"
+      ]
+    },
+    "framing": {
+      "description": "Whether it is certain where the request begins, or the reply if there is no request.",
+      "enum": [
+        "verified",
+        "candidate"
+      ]
+    },
     "pairing_status": {
       "enum": [
         "paired",
@@ -360,6 +378,14 @@
           }
         }
       }
+    },
+    {
+      "if": {"properties": {"association": {"enum": ["verified", "candidate"]}}},
+      "then": {"properties": {"pairing_status": {"enum": ["paired"]}}}
+    },
+    {
+      "if": {"properties": {"association": {"enum": ["verified"]}}},
+      "then": {"properties": {"framing": {"enum": ["verified"]}}}
     },
     {
       "if": {

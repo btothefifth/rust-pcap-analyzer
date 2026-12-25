@@ -92,13 +92,15 @@ of each kind:
   The result counts what each one removed from each window. The first match counts.
 - `minimum_coverage` is the share of baseline bins that must be covered for an
   alert, such as `{"numerator":3,"denominator":4}`. Without it, all must be.
-- `"verified_pairs": true` makes `process_range` leave out values whose response was
-  [matched](../streaming/CONTRACT.md#transactions) although the start of the connection or
-  some of its packets are missing, because the value could belong to another request. They
-  are then omitted as `pairing_not_verified`, and their bins are not covered for that
-  register. Without it they count, and each result says how many there are
-  (`unverified_pairs`). In a capture that starts after its connections did, no pair is
-  verified.
+- `certainty` says what to do with a connection of which part is missing, because packets were lost
+  or it was open before the capture began. Its replies [could belong to other
+  requests](../search/TRANSACTIONS.md#how-sure-a-reply-is), and a request after the missing part
+  could be the middle of another message.
+  - Without it, or with `"verified"`, a rule leaves them out and counts them in `skipped`, as
+    `reply_not_verified` or `framing_not_verified`. Their bins are not covered for that register,
+    or for that client and server. So an alert never rests on them.
+  - With `"candidate"` they count. What would be an `alert` is then a `candidate_alert`, and a
+    `process_range` result says how many of its values are `candidates`.
 
 ## What counts as covered
 
@@ -116,6 +118,7 @@ things uncover a bin:
   recording, since they could be anyone's;
 - a connection that could not be evaluated;
 - for `process_range`, a response without its request or a register without a map;
+- a message that is not verified, unless the rule has the `certainty` `candidate`;
 - for the two novelty rules, an excluded interval of the baseline.
 
 Lost bytes in other services do not matter. Neither does a Modbus connection
@@ -129,6 +132,7 @@ with one outcome per bin of the held-out window:
 | Outcome | Meaning |
 | --- | --- |
 | `alert` | The condition is met and enough of the baseline is covered. |
+| `candidate_alert` | The same for a rule that also uses what is not verified. |
 | `no_alert` | The bin is covered and the condition is not met. |
 | `partial_scope` | The condition is met but too little of the baseline is covered, or an observation without an exact time could change the answer. |
 | `insufficient_data` | The bin or the whole baseline is not covered, has no value to compare, or lies where two files overlap. |
@@ -181,9 +185,10 @@ analyst's note. The run and the earlier revision do not change. A later
 - A long connection is decoded in [parts](../search/TRANSACTIONS.md#long-connections), and
   only those within the two windows. A part that was not decoded uncovers its own time. An
   alert links to the part that holds the transaction.
-- A connection that lost bytes keeps its pairs, with the pairing reason
-  `candidate_unverified_boundary`. A response whose request was lost has no
-  address, so its value is not compared.
+- A connection that lost bytes keeps its pairs, but none of them is verified. A
+  response whose request was lost has no address, so its value is not compared.
+- In a connection that is decoded in parts, only the first part is verified. For a connection that
+  stays open for days, ask for candidate alerts or import captures that contain its start.
 - One run decodes for at most two minutes. The rest is listed as `replay_budget`. Run it
   again to continue, or decode the connections with a search first.
 - A final segment that the capture lost, and that nothing after it reveals, is not detected.

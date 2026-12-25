@@ -120,7 +120,7 @@ def operate(workspace, op, request):
     if specs.get("timeline") != timeline.identity():
         raise Problem("projection_mismatch", "timeline", "refresh")
     extra = {"timeline-page": {"cursor", "page_size"}, "timeline-point": {"point"}}.get(op, set())
-    allowed = {"snapshot", "selector", "filters", "bin_ns", "limits"} | extra
+    allowed = {"snapshot", "selector", "filters", "bin_ns", "limits", "candidates"} | extra
     timeline._require(request.keys() <= allowed, "request")
     link = request.get("cursor") if op == "timeline-page" else request.get("point")
     if op == "timeline-point" or link is not None:
@@ -138,6 +138,7 @@ def operate(workspace, op, request):
         filters=request.get("filters", {}),
         bin_ns=request.get("bin_ns", 1_000_000_000),
         limits=request.get("limits", {}),
+        candidates=request.get("candidates", False),
     )
     timeline._validate(selector, params["filters"], params["bin_ns"], params["limits"], inputs)
     if workspace.replays is None:

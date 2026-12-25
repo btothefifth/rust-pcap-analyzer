@@ -11,7 +11,7 @@ const CHECK_BASES = [
 
 export function evidenceState(value) {
   const tone = ['span', 'derived'].includes(value) ? ''
-    : value === 'interpreted' ? 'candidate'
+    : ['interpreted', 'candidate'].includes(value) ? 'candidate'
     : ['verified', 'observed', 'paired'].includes(value) ? 'observed'
     : ['contradicted', 'conflicting'].includes(value) ? 'rejected' : 'incomplete';
   return el('span', {class: 'badge ' + tone}, value);

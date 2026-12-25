@@ -446,6 +446,7 @@ def verify(snapshot, manifest, files, call, root):
         selector=request["selector"],
         filters=request["filters"],
         bin_ns=request["bin_ns"],
+        candidates=request["candidates"],
         limits=dict.fromkeys(timeline.DEFAULTS, 16384),
         omitted=report["omitted"],
     )

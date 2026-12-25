@@ -133,6 +133,7 @@ def _messages(bundle, candidate, analysis, packets):
                 client=packet["source" if role == "request" else "destination"],
                 reference=values["transaction_id"][0]["reference"],
                 reported=reported is None or str(i) in reported,
+                framing="verified" if msg["boundary_verified"] else "candidate",
             )
 
 
@@ -203,6 +204,15 @@ def _first(fields, name):
     return fields[name][0]["value"] if name in fields else None
 
 
+def _association(pair):
+    """How sure it is that this reply belongs to this request. It is verified only if the start
+    of the connection and all of its packets were captured. Otherwise the reply is a candidate,
+    because it could belong to a request that nobody saw."""
+    if pair["status"] != "paired":
+        return "ambiguous" if pair["status"] == "ambiguous" else "none"
+    return "candidate" if pair["reason"].endswith("unverified_boundary") else "verified"
+
+
 def _outcome(pair, request, response):
     """An exception rejects the request. An echo or a value reports success."""
     code = _first(response["fields"], "exception_code") if response else None
@@ -266,6 +276,8 @@ def _exchanges(bundle, messages, matched, base):
             write=write,
             first_frame=str(min(m["first"] for m in (request, response) if m)),
             **_times(request, response),
+            association=_association(pair),
+            framing=msg["framing"],
             pairing_status=pair["status"],
             pairing_reason=pair["reason"],
             pairing_reference=pair["reference"],
@@ -339,6 +351,8 @@ def _items(bundle, messages, matched, candidate, packets, base):
                 value_reference=word["reference"],
                 **_times(request, response),
                 **outcome,
+                association=_association(pair),
+                framing=msg["framing"],
                 pairing_status=pair["status"],
                 pairing_reason=pair["reason"],
                 pairing_reference=pair["reference"],

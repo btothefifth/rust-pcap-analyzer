@@ -17,7 +17,7 @@ from . import (
     retention,
     snapshots,
 )
-from .baseline_rules import RUN, SCHEMAS, Budget, comparisons, evaluate, overlaps, validate
+from .baseline_rules import ALERTS, RUN, SCHEMAS, Budget, comparisons, evaluate, overlaps, validate
 from .common import Problem, canonical, checked, digest, need, read, seal, sync
 from .repository import file_hash
 
@@ -103,7 +103,7 @@ def _check(run, version):
     for row in comparisons(run):
         rule = row["rule"]
         need(rule == rules[rule["id"]], "rule")
-        need(("alert" in row) == (row["outcome"] == "alert"), "alert")
+        need(("alert" in row) == (row["outcome"] in ALERTS), "alert")
         if "alert" in row:
             expected = digest(
                 [run["key"], rule["id"], rule["version"], row["feature_key"], row["start_ns"]]

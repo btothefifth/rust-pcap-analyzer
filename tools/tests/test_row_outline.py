@@ -67,13 +67,14 @@ def condition(rng, rows):
     exact = {
         "scope": row["scope"],
         "device": {k: row[k] for k in ("capture_point", "scope", "server", "unit_id")},
-        "pairing_verified": rng.random() < 0.5,
         endpoint: rng.choice([row[endpoint]["address"], "198.51.100.1"]),
         scope: 7 if scope == "vlan" else row["scope"][scope],
     }
     if "covers" not in row and "read" in row:
         exact["covers"] = rng.choice([10, 11, 100, 102, 300, 401])
-    for name in ("operation", "space", "outcome", "pairing_status", "pairing_reason", "session"):
+    for name in ("operation", "space", "outcome", "session"):
+        exact[name] = row[name]
+    for name in ("association", "framing", "pairing_status", "pairing_reason"):
         exact[name] = row[name]
     for name in ("analysis_key", "epoch", "capture_point", "address_basis"):
         if name in row:
