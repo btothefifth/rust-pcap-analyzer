@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from tools.desktop.investigation import derivations, replay, topology, transaction_rows
+from tools.desktop.investigation import derivations, replay, row_index, topology, transaction_rows
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.tests import ROOT
 from tools.tests.captures import CLIENT, SERVER, Plant, Site
@@ -155,7 +155,7 @@ class RegisterSearch(unittest.TestCase):
             # A slow machine may finish on the next attempt.
             ("job_time_budget", "pending"),
         ):
-            with patch.object(replay.drilldown, "replay", side_effect=Problem(code, "", "")):
+            with patch.object(replay.drilldown, "export", side_effect=Problem(code, "", "")):
                 found.search()
             self.assertEqual(found.search("available")["reasons"], [reason])
         self.assertEqual(found.search()["coverage"], "complete")
@@ -176,7 +176,9 @@ class RegisterSearch(unittest.TestCase):
                         raise Problem("transaction_evidence_mismatch", "replay", "verify_job")
                     return made
 
-                with patch.object(transaction_rows, "build", side_effect=refuse):
+                failed = Problem("native_failure", "", "")
+                native = patch.object(row_index, "make", side_effect=failed)
+                with native, patch.object(transaction_rows, "build", side_effect=refuse):
                     result = found.search()
                     read = found.search("available")
                 for one in (result, read):

@@ -14,7 +14,6 @@ from scripts import timeline_fixture
 from tools.desktop.investigation import (
     baseline,
     baseline_inputs,
-    case_operations,
     case_reader,
     casefile,
     retention,
@@ -1060,9 +1059,6 @@ class Rules(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "baseline_limit") as issue:
                 budget.charge(name)
             self.assertEqual(issue.exception.artifact, name)
-        self.assertLessEqual(
-            case_operations.PEAK, semantic_search.peak({})[0] + rules.DEFAULTS["output_bytes"]
-        )
 
 
 if __name__ == "__main__":

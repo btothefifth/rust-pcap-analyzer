@@ -49,7 +49,7 @@ def export_indexes(data, manifest):
     }
 
 
-def build(call, out, pin, indexes, model=None, omit=False, point="local"):
+def _flags(model, omit, point):
     flags = []
     if model:
         flags.extend(
@@ -64,7 +64,23 @@ def build(call, out, pin, indexes, model=None, omit=False, point="local"):
         )
     if omit:
         flags.append("--omit-payload")
+    return flags
+
+
+def build(call, out, pin, indexes, model=None, omit=False, point="local"):
+    flags = _flags(model, omit, point)
     return drilldown.bundle(call, "build", out, pin, indexes, *flags)["bundles"]
+
+
+def rows(call, out, pin, indexes, model, omit, point, base):
+    """What a search keeps of these bundles, without them."""
+    path = out.parent / "base.json"
+    path.write_bytes(canonical(base))
+    flags = "--base", path, *_flags(model, omit, point)
+    try:
+        return drilldown.bundle(call, "rows", out, pin, indexes, *flags)
+    finally:
+        path.unlink()
 
 
 def _fitting(files, indexes, sizes, cited, limit, room):

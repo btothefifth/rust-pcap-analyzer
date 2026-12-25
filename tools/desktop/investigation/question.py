@@ -320,7 +320,6 @@ class Session:
             limits=dict(
                 semantic_search.MAXIMUM,
                 replay_jobs=0,
-                replay_bytes=0,
                 time_ms=self.limits["time_ms"],
             ),
         )

@@ -202,9 +202,10 @@ class Jobs:
         with self.lock:
             return self.store.load(job)
 
-    def run(self, job, *, limits=None):
-        """Query budgets constrain this attempt, never the saved replay recipe."""
-        return self._join(job, False, limits)
+    def run(self, job, *, limits=None, expected=None):
+        """Query budgets constrain this attempt, never the saved replay recipe. A new result with
+        another digest than the `expected` one is not kept."""
+        return self._join(job, False, limits, expected)
 
     def verify(self, job):
         """Require a fresh byte-for-byte reproduction against the pinned result."""
@@ -217,7 +218,7 @@ class Jobs:
             return check
         return result
 
-    def _join(self, job, verify, limits=None):
+    def _join(self, job, verify, limits=None, expected=None):
         attempt = job
         if limits is not None:
             attempt = dict(job, limits=dict(limits))
@@ -236,7 +237,7 @@ class Jobs:
         try:
             with self.slots:
                 state["envelope_sha256"] = digest(job)
-                result = self._execute(attempt, state, stop, verify)
+                result = self._execute(attempt, state, stop, verify, expected)
         except BaseException as exc:
             with self.lock:
                 del self.pending[key]
@@ -294,7 +295,7 @@ class Jobs:
             result.update(reproduction="reproduction_unavailable", reason=code)
         return dict(result, cache_hit=False)
 
-    def _execute(self, job, state, stop, verify):
+    def _execute(self, job, state, stop, verify, expected=None):
         key = job["key"]
         original = None
         with self.lock:
@@ -343,6 +344,8 @@ class Jobs:
                 checkpoint()
                 manifest = job_store.finish(stage, job, details)
                 with self.lock:
+                    if original is None and expected not in (None, digest(manifest)):
+                        return self._failed(state, "reproduction_mismatch")
                     checkpoint()
                     if original is not None:
                         if manifest != original:

@@ -11,7 +11,7 @@ from tools.desktop.investigation import drilldown, parts, semantic_search
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import SECOND, START, Plant, Site
+from tools.tests.captures import SECOND, START, Plant, Site, open_all
 
 # What a part cannot change. Its analysis has its own key, bundles and references.
 SAME = """session member frame first_frame ordinal operation space address starting_address value
@@ -505,19 +505,15 @@ class Parts(unittest.TestCase):
         reasons = {bundle["pairing"]["reason"] for bundle in bundles["bundles"]}
         self.assertEqual(reasons, {"candidate_unverified_boundary"})
 
-    def test_old_results_make_room_and_can_be_opened_again(self):
+    def test_a_search_leaves_no_results_and_each_row_opens(self):
         site = Site(self, {("x.pcap", "local"): plant()})
         results = site.workspace.repo.path / "results"
         with small():
-            site.search(limits=dict(replay_jobs=1))
-            (first,) = results.iterdir()
-            size = sum(p.stat().st_size for p in first.rglob("*") if p.is_file())
-            found = site.search(page_size=200, limits=dict(replay_bytes=2 * size))
+            found = site.search(page_size=200)
             self.assertEqual((found["coverage"], found["exhausted"]), ("complete", []))
             self.assertEqual([row["value"] for row in found["rows"]], list(range(1000, 1060)))
-            kept = {path.name for path in results.iterdir()}
-            self.assertLess(len(kept), found["counts"]["candidates"])
-            gone = next(row for row in found["rows"] if row["analysis_key"] not in kept)
+            self.assertEqual(list(results.glob("*")), [])
+            gone = found["rows"][30]
             # Nothing is decoded again to search, only to open the evidence.
             self.assertEqual(site.search("available", page_size=200)["rows"], found["rows"])
             opened = site.call("open-job", dict(snapshot=site.pin, key=gone["analysis_key"]))
@@ -527,12 +523,9 @@ class Parts(unittest.TestCase):
             newer = site.call("refresh", dict(register_map=None))["snapshot"]
             again = site.search("available", snapshot=newer, page_size=200)
         self.assertEqual(content(again), content(found))
-        # The jobs of evicted results are not left waiting for the next start.
-        states = {
-            site.call("job-status", dict(key=row["analysis_key"]))["state"]
-            for row in found["sessions"]
-        }
-        self.assertEqual(states, {"complete"})
+        # There is one job, for the row that was opened.
+        jobs = [path.name for path in results.parent.glob("replay-jobs/*") if path.is_dir()]
+        self.assertEqual(jobs, [gone["analysis_key"]])
 
     def test_long_connections_are_divided_together(self):
         built = plant()
@@ -602,7 +595,7 @@ class Parts(unittest.TestCase):
     def test_results_with_parts_match_their_schemas(self):
         site = Site(self, {("x.pcap", "local"): plant()})
         with small():
-            found = site.search(include_quality=False)
+            found = open_all(site.call, site.search(include_quality=False))
         result = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
         self.assertEqual(result.errors(found), [])
         self.assertEqual(found["counts"]["parts"], len(found["sessions"]))
@@ -669,7 +662,7 @@ class Fits(unittest.TestCase):
             for n in range(60):
                 built.at(1 + n).read("a", 100, *[(n * 77 + k) % 65536 for k in range(count)])
             site = Site(self, {("x.pcap", "local"): built.close("a")})
-            found = site.search(page_size=1)
+            found = open_all(site.call, site.search(page_size=1))
             path = site.workspace.repo.path / "results" / found["sessions"][0]["analysis_key"]
             _, inputs = site.workspace.repo.open_snapshot(site.workspace.repo.load(), site.pin)
             (data,) = inputs.values()

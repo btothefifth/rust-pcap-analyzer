@@ -34,7 +34,7 @@ def _report(ws, pin):
         if state["state"] != "complete":
             raise AssertionError(state)
         job = job_key.envelope(snapshot, inputs[name], row["identity"])
-        results.append((name, ws.replays.read_result(job)))
+        results.append((name, ws.replays.opened(job)[1]))
     views = {name: quality.build(ws, snapshot, data) for name, data in inputs.items()}
     return snapshot, inputs, timeline.build(snapshot, inputs, results, views), views
 
@@ -198,7 +198,7 @@ class TimelineCases(unittest.TestCase):
         self.assertEqual(state["state"], "complete")
         job = job_key.envelope(snapshot, inputs[name], sid)
         views = {name: quality.build(ws, snapshot, inputs[name])}
-        report = timeline.build(snapshot, inputs, [(name, ws.replays.read_result(job))], views)
+        report = timeline.build(snapshot, inputs, [(name, ws.replays.opened(job)[1])], views)
         receipt = timeline_cases.export(ws, snapshot, inputs, report, views)
         raw = (root / "sender" / receipt["file"]).read_bytes()
         checked = case_reader.verify(raw, receipt["manifest_sha256"], call=ws.native, root=root)

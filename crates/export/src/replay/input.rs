@@ -26,6 +26,8 @@ pub struct Boundary {
 /// Which export frames a part of a longer session answers for.
 #[derive(Clone, Debug)]
 pub struct Part {
+    /// The number of its first packet in the session.
+    pub first: u64,
     pub owned: std::ops::RangeInclusive<u64>,
     /// The last frame that the previous part shows, or 0 without one.
     pub previous: u64,
@@ -33,6 +35,13 @@ pub struct Part {
     pub next: u64,
     /// What the packets of the session before the first one say about these.
     pub start: Option<Start>,
+    /// The same as it is written, and what the packets after the last one say.
+    pub declared: Option<String>,
+    pub later: Option<String>,
+    /// Whether the session goes on after it.
+    pub continues: bool,
+    /// What the start of the session can be.
+    pub protocols: Vec<String>,
 }
 
 pub struct Input {
@@ -204,23 +213,35 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
     if let Some(last) = frames.last_mut() {
         last.replay.continues = continues;
     }
-    let start = match r.raw("part.start")? {
-        "null" => None,
-        _ if before == 0 => return Err(bad("manifest_part")),
-        _ => {
-            let text = r.string("part.start")?;
-            Some(text.parse().map_err(|()| bad("manifest_part"))?)
-        }
+    let text = |path| match r.raw(path)? {
+        "null" => Ok(None),
+        _ => r.string(path).map(Some),
     };
-    // Nothing here depends on it, but a damaged one is not passed on.
-    if r.raw("part.later")? != "null" && !crate::parts::is_later(&r.string("part.later")?) {
+    let (declared, later) = (text("part.start")?, text("part.later")?);
+    if before == 0 && declared.is_some() {
         return Err(bad("manifest_part"));
     }
+    let start = declared.as_deref().map(str::parse).transpose();
+    let start = start.map_err(|()| bad("manifest_part"))?;
+    if later
+        .as_deref()
+        .is_some_and(|text| !crate::parts::is_later(text))
+    {
+        return Err(bad("manifest_part"));
+    }
+    let protocols = (0..r.array_len("part.protocols")?)
+        .map(|i| r.string(&format!("part.protocols.{i}")))
+        .collect::<Result<_>>()?;
     Ok(Part {
+        first,
         owned,
         previous,
         next,
         start,
+        declared,
+        later,
+        continues,
+        protocols,
     })
 }
 

@@ -38,10 +38,9 @@ def shown(service, source, sha256, row, producer):
     )
 
 
-def examine(service, snapshot, folder, result, row):
+def examine(service, snapshot, folder, export, row):
     """What a search keeps of this, so that it is still known when the result is gone. None if
     the result is of a part, or if the program is not the one that the snapshot names."""
-    export = result["export"]
     if "part" in export:
         return None
     program = service.workspace.native.paths[PROGRAM]
