@@ -43,6 +43,7 @@ test('an answer shows each write with its label beside it, and what is left out'
     /2 sessions with lost or undecoded packets/, /provider left out this evidence/]) assert.match(ui.text(), note);
   await ui.press('Show evidence', 1);
   assert.equal(ui.opened[0].row, data.claims[1].citation.row);
+  assert.deepEqual(ui.searches[0], {operation: 'search-transactions', ...data.query});
   ui.fill('ws-question-unit', '2');
   assert.doesNotMatch(ui.text(), /incomplete|fabricated/);
 });

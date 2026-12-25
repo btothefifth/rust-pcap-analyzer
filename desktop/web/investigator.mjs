@@ -204,8 +204,9 @@ export async function investigator(main, binding) {
     clearSelection();
   }
 
-  // A session can hold more transactions than one response. `starts` has the first of each page so far.
-  async function openSession(row, pageGuard, starts = []) {
+  // A session can hold more transactions than one response. `starts` has the first of each page so far,
+  // and `query` the search that showed the session, if one did.
+  async function openSession(row, pageGuard, query, starts = []) {
     pageGuard();
     clearSelection();
     const request = subject;
@@ -236,11 +237,11 @@ export async function investigator(main, binding) {
       if (first || data.next_offset) {
         selected.append(el('div', {class: 'ws-actions'},
           el('span', {}, `Transactions ${first + 1} to ${first + data.bundles.length} of ${data.transactions.length}`),
-          first ? button('Earlier transactions', () => openSession(row, pageGuard, starts.slice(0, -1))) : null,
+          first ? button('Earlier transactions', () => openSession(row, pageGuard, query, starts.slice(0, -1))) : null,
           data.next_offset ? button('Later transactions', () =>
-            openSession(row, pageGuard, [...starts, data.next_offset])) : null));
+            openSession(row, pageGuard, query, [...starts, data.next_offset])) : null));
       }
-      showTransactions(data, link, guard);
+      showTransactions(data, link, guard, query);
     } catch (error) {
       guard();
       clearSelection();
@@ -251,14 +252,14 @@ export async function investigator(main, binding) {
     }
   }
 
-  function showTransactions(data, link, guard, pins = {}) {
+  function showTransactions(data, link, guard, query, pins = {}) {
     // The replay already applied its register map, if the workspace had one.
     const [applied] = data.bundles.flatMap(b => b.interpretations);
     transactionList(selected, binding, data.bundles, {
       payload_bytes_omitted: false, register_map_sha256: applied?.map_sha256
     }, {
       link, verification: data.verification, guard,
-      below: ({bundle_sha256}) => caseForm({snapshot, link, bundle_sha256, ...pins, send: async (op, args) => {
+      below: ({bundle_sha256}) => caseForm({snapshot, link, bundle_sha256, query, ...pins, send: async (op, args) => {
         const saved = await workspaceRequest(binding, op, args, guard);
         guard();
         return saved;
@@ -274,7 +275,7 @@ export async function investigator(main, binding) {
 
   // Open the one transaction behind a search row or an answer. Its session may be too
   // large to show whole.
-  async function openTransaction({analysis_key, bundle_sha256, session, part}) {
+  async function openTransaction({analysis_key, bundle_sha256, session, part}, query) {
     current();
     clearSelection();
     const request = subject;
@@ -293,8 +294,8 @@ export async function investigator(main, binding) {
           bundle.snapshot_sha256 !== analysis_key) throw Error('snapshot_mismatch');
       selected.replaceChildren(panel('Transaction evidence', data.verification),
         el('div', {class: 'ws-actions'}, button(data.link.part ? 'Open this part of the session' : 'Open the whole session', () =>
-          openSession({identity: session, input: data.link.input, link: data.link}, current))));
-      showTransactions(data, data.link, guard, {analysis_key});
+          openSession({identity: session, input: data.link.input, link: data.link}, current, query))));
+      showTransactions(data, data.link, guard, query, {analysis_key});
     } catch (error) {
       guard();
       clearSelection();
@@ -302,14 +303,14 @@ export async function investigator(main, binding) {
     }
   }
 
-  function scopeRows(sessions, guard) {
+  function scopeRows(sessions, guard, query) {
     return sessions.map(row => {
       verifyWorkspaceLink(row.link, snapshot, row.input, row.identity);
       return el('div', {class: 'ws-result'},
         el('div', {}, el('code', {title: row.identity}, row.identity.slice(0, 20) + '…'),
           el('small', {}, 'Members ', row.members.join(', '), ' · ', row.frame_count, ' frames'),
           el('small', {}, row.first_timestamp_ns ?? 'Unknown', ' – ', row.last_timestamp_ns ?? 'Unknown', ' ns')),
-        button('Open session', () => openSession(row, guard), {'data-session': row.identity}));
+        button('Open session', () => openSession(row, guard, query), {'data-session': row.identity}));
     });
   }
 
@@ -326,7 +327,9 @@ export async function investigator(main, binding) {
       const args = {snapshot, ...selectors};
       if (cursors.length) args.cursor = cursors.at(-1);
       const indexed = filters === explorer;
-      const data = await workspaceRequest(binding, indexed ? 'search-sessions' : 'query', args, guard);
+      const operation = indexed ? 'search-sessions' : 'query';
+      const query = {operation, snapshot, ...selectors};
+      const data = await workspaceRequest(binding, operation, args, guard);
       guard();
       const drill = (value, name) => {
         guard();
@@ -340,8 +343,8 @@ export async function investigator(main, binding) {
         for (const row of data.rows) verifyWorkspaceLink(row.link, snapshot, row.input, row.session);
       }
       const rows = indexed
-        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard), drill, selectors)
-        : scopeRows(data.sessions, guard);
+        ? explorerRows(data, row => openSession({...row, identity: row.session}, guard, query), drill, selectors)
+        : scopeRows(data.sessions, guard, query);
       const paging = el('div', {class: 'ws-actions'});
       if (parent) paging.append(button('← Back to groups', () => {
         guard();

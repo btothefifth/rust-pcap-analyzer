@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.evidence.incoming import Held, beside
 from tools.research.adapters import execute
 from tools.research.contract import canonical, decode_json, file_identity
 
@@ -39,9 +41,10 @@ def configure_map(path, capture_point):
     if not isinstance(point, str) or not 1 <= len(point.encode("utf-8")) <= 4096 or "\0" in point:
         raise ValueError("invalid capture point")
     path = Path(path).resolve(strict=True)
-    if not path.is_file() or not 0 < path.stat().st_size <= MAP_BYTES:
-        raise ValueError("register map must be a regular file of 1 to 1048576 bytes")
-    digest = file_identity(path, max_bytes=MAP_BYTES)["sha256"]
+    with beside(path).held() as file:
+        if not 0 < file.stat().st_size <= MAP_BYTES:
+            raise ValueError("register map must be a regular file of 1 to 1048576 bytes")
+        digest = file_identity(file, max_bytes=MAP_BYTES)["sha256"]
     return RegisterMap(path, digest, point)
 
 
@@ -133,6 +136,7 @@ def _result(item):
 
 
 def run(binary, source, state, omitted, request_path, register_map=None):
+    """`source` is the open capture."""
     digest = state.get("source_sha256")
     if (
         state.get("state") != "complete"
@@ -146,25 +150,26 @@ def run(binary, source, state, omitted, request_path, register_map=None):
     if state.get("source_bytes") != str(size):
         raise ValueError("bundle source length changed")
     check = request_path is not None
-    command = [str(binary), "check" if check else "build", str(source), "--source-sha256", digest]
+    command = [binary, "check" if check else "build", source, "--source-sha256", digest]
     if omitted:
         command.append("--omit-payload")
-    if register_map is not None:
-        # The producer checks the digest against exactly the bytes it parses.
-        # Reopening the file here would leave a replacement race.
-        command.extend(
-            [
-                "--register-map",
-                str(register_map.path),
-                "--register-map-sha256",
-                register_map.sha256,
-                "--capture-point",
-                register_map.capture_point,
-            ]
-        )
-    if check:
-        command.extend(["--request", str(request_path)])
-    result = execute(command, timeout=25, output_limit=OUTPUT_BYTES)
+    with nullcontext() if register_map is None else beside(register_map.path).held() as model:
+        if model:
+            # The producer checks the digest against exactly the bytes it parses.
+            command.extend(
+                [
+                    "--register-map",
+                    model,
+                    "--register-map-sha256",
+                    register_map.sha256,
+                    "--capture-point",
+                    register_map.capture_point,
+                ]
+            )
+        if check:
+            command.extend(["--request", request_path])
+        files = [item for item in command if isinstance(item, Held)]
+        result = execute(command, timeout=25, output_limit=OUTPUT_BYTES, files=files)
     if result.status != "PASS":
         raise _failure(result)
     doc = decode_json(result.stdout, limit=OUTPUT_BYTES)

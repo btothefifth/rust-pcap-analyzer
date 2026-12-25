@@ -225,7 +225,10 @@ def empty(directory):
 
 
 def signature(path):
-    info = path.stat()
+    return numbers(path.stat())
+
+
+def numbers(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 

@@ -2,6 +2,20 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A case can be saved from any session of a snapshot. Before, only the first 100 sessions worked.
+- Before a case is saved, the desktop [shows what it would have](docs/cases/PACKAGES.md#in-the-desktop):
+  packets, sessions, other transactions, indexes, names and size. You choose the whole connection, the
+  packets of the transaction or no packets, and agree to packets and names separately. Names of other
+  devices stay out unless you ask for them. It also shows what the recorder wrote beside the
+  packets, the names of the other captures, and the other devices in the run of a cited alert. The new
+  operation is `case-preview`.
+- A case says how sure it is that a reply belongs to its request, and a check says
+  [one by one](docs/cases/PACKAGES.md#what-a-check-shows) what it showed. Cases from before have to be saved
+  again.
+- Files in the capture root and in the source of a backup are
+  [opened](docs/product/DEPLOYMENT.md#capture-folders-where-other-people-can-write) without following links or
+  waiting at a pipe, also if somebody swaps them at the last moment. A backup checks its records once more
+  in the copy.
 - An object name [keeps its bytes](docs/adr/0006-rotation-store.md#one-name-one-content) for as long as an
   input, a snapshot or a saved case uses it. Other bytes under that name are refused, also under another
   capture point and after a restart or a restore. `discard-snapshots` frees names that nothing uses, and

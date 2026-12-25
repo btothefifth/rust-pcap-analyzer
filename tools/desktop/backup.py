@@ -1,11 +1,14 @@
 """Copy an idle investigation to a new directory, checking all evidence before and after."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
 import sys
 from pathlib import Path
+
+from tools.evidence.incoming import Incoming
 
 from .investigation import integrity, recovery, views
 from .investigation.common import MIB, Problem, digest, sync
@@ -22,17 +25,27 @@ def require(ok, code, artifact, action="check_request", **details):
         raise Problem(code, str(artifact), action, **details)
 
 
+def stored(repo, name):
+    """A file of a workspace. A backup to restore can lie where other people can write."""
+    way = Incoming(repo.path.parent) / repo.path.name
+    for part in Path(name).parts:
+        way /= part
+    return way
+
+
 def inventory(repo):
     """Every file to copy. The search catalogs hold absolute paths and are rebuilt instead."""
     require(not repo.path.is_symlink(), "invalid_path", repo.path)
     rows = []
-    for path, size in sorted(census(repo.path).files.items()):
+    for path in sorted(census(repo.path).files):
         name = path.relative_to(repo.path)
         if name.parts[0] in SKIPPED:
             continue
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
             continue
-        rows.append(dict(path=name.as_posix(), bytes=size, sha256=file_hash(path)))
+        with stored(repo, name).open() as file:
+            sha = hashlib.file_digest(file, "sha256").hexdigest()
+            rows.append(dict(path=name.as_posix(), bytes=file.tell(), sha256=sha))
     return rows
 
 
@@ -115,8 +128,16 @@ def transfer(source, destination, binary, expected=None):
             for row in rows:
                 name = row["path"]
                 copy_file(
-                    repo.path / name, pending if name == "current" else target.path / name, row
+                    stored(repo, name),
+                    pending if name == "current" else target.path / name,
+                    row,
                 )
+            # Somebody could have changed the source since it was checked. Nobody else can
+            # write in the copy, so what is checked there is what stays.
+            copied = Repository(destination)
+            copied.pointer = pending
+            require(copied.load() == state, "source_changed", source, "retry")
+            intact(copied, state)
             restage(workspace.native, integrity.datasets(target, state))
             for pin in state["snapshots"]:
                 snapshot, inputs = target.open_snapshot(state, pin)

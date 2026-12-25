@@ -830,6 +830,11 @@ class Runs(Case):
         (bundle,) = [b for b in opened["bundles"] if int(b["transaction"]) == first["transaction"]]
         ref = dict(run=self.run1["run"], alert=alert["alert"])
         selection = dict(link=first["link"], bundle_sha256=bundle["bundle_sha256"], baseline=ref)
+        # The whole run comes along, and with it the addresses of devices without any packet.
+        seen = call("case-preview", dict(snapshot=self.site.pin, selections=[selection]))
+        cited = seen["findings"][0]["cites"]["baseline"]
+        expected = dict(documents=3, other_addresses=[OTHER, INTRUDER], other_sessions=2)
+        self.assertEqual(cited, expected)
         note = "Pump 3 was in maintenance."
         receipt = call(
             "case-export",

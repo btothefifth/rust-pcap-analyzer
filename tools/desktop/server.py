@@ -21,6 +21,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tools.evidence.incoming import Incoming
 from tools.product.comparison import validate as validate_interpretation
 from tools.research import adapters, bundle, cases
 from tools.research.contract import (
@@ -29,7 +30,6 @@ from tools.research.contract import (
     decode_json,
     file_identity,
     read_json,
-    safe_file,
 )
 
 from . import event_archive, frames, providers, quick, store, transactions
@@ -74,6 +74,7 @@ PAGE_FILES = (
     "quality.mjs",
     "questions.mjs",
     "cases.mjs",
+    "case-form.mjs",
     "register-search.mjs",
     "investigation-tools.mjs",
     "topology.mjs",
@@ -248,7 +249,8 @@ class Manager:
         return p
 
     def source(self, job):
-        return safe_file(self.capture_root, read_json(self.path(job) / "job.json")["source"])
+        """The capture of a job. It is opened below the capture root each time."""
+        return Incoming(self.capture_root, read_json(self.path(job) / "job.json")["source"])
 
     def status(self, job):
         p = self.path(job)
@@ -333,10 +335,10 @@ class Manager:
             raise ValueError("invalid layout")
         if type(paused) is not bool or (paused and layout != "progressive"):
             raise ValueError("invalid pause request")
-        preview = layout in ("quick", "progressive")
-        if preview and (mode != "rust" or self.investigation.bin_dir is None):
+        if layout in ("quick", "progressive") and (
+            mode != "rust" or self.investigation.bin_dir is None
+        ):
             raise ValueError("preview requires native index and session tools")
-        source = safe_file(self.capture_root, relative)
         if mode not in {"rust", "container"} or profile not in {
             "it-light",
             "it-full",
@@ -346,6 +348,13 @@ class Manager:
             raise ValueError("invalid mode/profile")
         if mode == "rust" and self.engine is None:
             raise ValueError("Rust engine not configured; build product and launch with --engine")
+        with Incoming(self.capture_root, relative).held() as source:
+            job = self._launch(source, relative, mode, profile, layout, paused)
+        return self.status(job)
+
+    def _launch(self, source, relative, mode, profile, layout, paused):
+        """Start a worker for an open capture, which the worker keeps open."""
+        preview = layout in ("quick", "progressive")
         with self.lock:
             if self.closing:
                 raise StorageDenied("workspace manager is closing")
@@ -403,7 +412,8 @@ class Manager:
                     "-m",
                     "tools.desktop.worker",
                     str(p),
-                    str(source),
+                    os.fspath(source),
+                    f"--source-name={source.name}",
                     "--mode",
                     mode,
                     "--layout",
@@ -434,7 +444,7 @@ class Manager:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     shell=False,
-                    **inherited(),
+                    **inherited(source),
                     **flags,
                 )
             except Exception:
@@ -443,7 +453,7 @@ class Manager:
                 self.claims.pop(job).release()
                 self.interrupted.add(job)
                 raise
-        return self.status(job)
+        return job
 
     def cancel(self, job):
         p = self.path(job)
@@ -601,7 +611,6 @@ class Manager:
             raise ValueError("research job already running")
         try:
             status = self.status(job)
-            source = self.source(job)
             with self.lock:
                 if self.closing:
                     raise StorageDenied("workspace manager is closing")
@@ -609,16 +618,18 @@ class Manager:
                 claim = self.budget.reserve(path, len(request or b""), entries=int(check))
             try:
                 if not check:
-                    return transactions.run(
-                        self.bundle_engine, source, status, omitted, None, selected
-                    )
+                    with self.source(job).held() as source:
+                        return transactions.run(
+                            self.bundle_engine, source, status, omitted, None, selected
+                        )
                 fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 try:
                     with os.fdopen(fd, "wb") as out:
                         out.write(request)
-                    return transactions.run(
-                        self.bundle_engine, source, status, omitted, path, selected
-                    )
+                    with self.source(job).held() as source:
+                        return transactions.run(
+                            self.bundle_engine, source, status, omitted, path, selected
+                        )
                 finally:
                     path.unlink(missing_ok=True)
             finally:
@@ -649,7 +660,8 @@ class Manager:
                 if adapter == "tshark"
                 else None
             )
-            result = adapters.run_adapter(adapter, self.source(job), binary, timeout=30)
+            with self.source(job).held() as source:
+                result = adapters.run_adapter(adapter, source, binary, timeout=30)
             return self.save_research(job, result, _claim=claim)
         finally:
             if claim:
@@ -658,7 +670,9 @@ class Manager:
 
     def import_research(self, job, value):
         validate_interpretation(value)
-        if value["source"] != file_identity(self.source(job)):
+        with self.source(job).held() as source:
+            identity = file_identity(source)
+        if value["source"] != identity:
             raise ValueError("import source identity does not match selected capture")
         return self.save_research(
             job,
@@ -743,7 +757,8 @@ class Manager:
                             raise StorageDenied("export retention count budget")
         try:
             folder.mkdir(exist_ok=True)
-            proof = bundle.create(folder / name, self.source(job), a, b, specifications=specs)
+            with self.source(job).held() as source:
+                proof = bundle.create(folder / name, source, a, b, specifications=specs)
             return {"name": name, "proof": proof, "contains_raw_capture": True}
         finally:
             claim.release()

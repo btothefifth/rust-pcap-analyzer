@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tools.evidence.common import canonical
 from tools.evidence.containers import Reader
+from tools.evidence.incoming import Held, received
 from tools.evidence.index import INSPECTION_DOMAIN, INSPECTION_SCHEMA, ChainReader, _project
 
 from . import compact, providers, quick
@@ -184,10 +185,11 @@ def run(
 ):
     if layout not in providers.LAYOUTS:
         raise ValueError("unknown desktop event layout")
+    if not isinstance(source, Held):
+        # The capture stays open, so all that reads it below reads the same file.
+        with received(source) as held:
+            return run(directory, held, mode, engine, profile, disk_budget, timeout_seconds, layout)
     directory = Path(directory)
-    source = Path(source).resolve(strict=True)
-    if not source.is_file():
-        raise ValueError("regular input required")
     if type(disk_budget) is not int or disk_budget < MIN_JOB_BUDGET:
         raise ValueError("worker requires minimum 512 KiB admitted envelope")
     # Main DB + one bounded WAL transaction + spool + checkpoint/init margin.
@@ -292,7 +294,7 @@ def run(
                 command = [
                     str(Path(engine).resolve()),
                     "analyze",
-                    str(source),
+                    os.fspath(source),
                     "--profile",
                     profile,
                     "--format",
@@ -317,6 +319,7 @@ def run(
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     shell=False,
+                    pass_fds=source.fds,
                 )
                 guard.attach(proc)
 
@@ -509,7 +512,8 @@ def run(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("directory", type=Path)
-    parser.add_argument("source", type=Path)
+    parser.add_argument("source")
+    parser.add_argument("--source-name", help="what the capture is called, if it was passed on")
     parser.add_argument("--layout", default="legacy")
     parser.add_argument("--mode", choices=["container", "rust"], default="rust")
     parser.add_argument("--engine", type=Path)
@@ -517,10 +521,10 @@ if __name__ == "__main__":
     parser.add_argument("--disk-budget", type=int, default=DISK_BUDGET)
     parser.add_argument("--timeout-seconds", type=float, default=86400)
     args = parser.parse_args()
-    raise SystemExit(
-        run(
+    with received(args.source, args.source_name) as capture:
+        code = run(
             args.directory,
-            args.source,
+            capture,
             args.mode,
             args.engine,
             args.profile,
@@ -528,4 +532,4 @@ if __name__ == "__main__":
             args.timeout_seconds,
             args.layout,
         )
-    )
+    raise SystemExit(code)

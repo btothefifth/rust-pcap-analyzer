@@ -488,7 +488,7 @@ def packet_bytes(path, source, frame, start=0, count=256):
     offset, length, digest = row
     if length > 1024 * 1024 or start > length:
         raise ValueError("packet length/range budget")
-    with Path(source).open("rb") as file:
+    with source.open("rb") as file:
         file.seek(int(offset))
         raw = file.read(length)
     if len(raw) != length or hashlib.sha256(raw).hexdigest() != digest:

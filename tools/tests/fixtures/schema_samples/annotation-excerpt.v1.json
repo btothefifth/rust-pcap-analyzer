@@ -1,0 +1,1 @@
+{"assets":[],"labels":[{"aliases":["A"],"endpoint":"01cafab780b7ec332e55ee8a603f07d93ba0936c9d3c8e497142c71d12a27c18","name":"Panel","roles":["operator label"]}],"left_out":{"assets":1,"labels":3},"revision":"1","revision_sha256":"5555555555555555555555555555555555555555555555555555555555555555","schema":"pcap-evidence.annotation-excerpt.v1"}
