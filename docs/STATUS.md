@@ -660,9 +660,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   them. For a device that is one reply behind, and for a client that always has several requests under
   way, these are the wrong requests. Nothing uses the time between a request and its reply to
   tell these apart.
-- DNP3 has 16 application sequence numbers, so a connection with more than 16
-  exchanges between two stations repeats them. Exchanges that share a number
-  stay `identifier_reuse`. Pairing by order covers Modbus only.
+- A DNP3 request without a response leaves all later exchanges with its sequence number, every 16th
+  one, only a candidate until the connection ends, also if the station answered all others.
+  An IEC 104 connection has no pairs after a lost packet or after bytes that cannot be read.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with

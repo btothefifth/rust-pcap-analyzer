@@ -101,7 +101,7 @@ use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
 use pcap_evidence_protocols::iec104::pairing::Iec104Pairing;
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 pub use pcap_evidence_protocols::transaction::Verdict;
-use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Context, Input};
+use pcap_evidence_protocols::transaction::{self, Budget, Competitor, Context, Input, Place};
 use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -279,13 +279,25 @@ pub(crate) fn transactions_with_flows(
             .collect::<Result<_>>()?,
         BoundaryEvidence::AttestedByCaller => vec![None; applications.len()],
     };
-    // Modbus bytes that may be part of an unseen message can hold the missing side
-    // of any transaction of their flow, in either direction, like lost bytes.
+    // Bytes that may be part of an unseen message can hold the missing side of any
+    // transaction of their flow, in either direction, like lost bytes.
     let unread: BTreeSet<usize> = applications
         .iter()
         .filter(|a| matches!(&a.data, ApplicationData::Modbus(result) if result.unread.is_some()))
         .map(|a| a.flow)
         .collect();
+    let mut unread_dnp3: BTreeMap<usize, [Vec<(i64, i64)>; 2]> = BTreeMap::new();
+    for application in applications {
+        let ApplicationData::Dnp3(result) = &application.data else {
+            continue;
+        };
+        if !result.unread().is_empty() {
+            let directions = unread_dnp3.entry(application.flow).or_default();
+            if let Some(unread) = directions.get_mut(application.direction) {
+                unread.extend_from_slice(result.unread());
+            }
+        }
+    }
     for (ai, application) in applications.iter().enumerate() {
         let (boundary_verified, loss, anomalous, untimed) = match boundaries {
             BoundaryEvidence::Flows(_) => match bound[ai] {
@@ -321,6 +333,42 @@ pub(crate) fn transactions_with_flows(
             // The stream engine's rule: a SYN anchor and no gap, conflict or
             // reconstruction error. Modbus messages carry their own boundary.
             boundary_verified,
+            next_unseen: false,
+            goes_on: [false; 2],
+        };
+        let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
+        let missing = bound[ai].and_then(FlowResult::missing);
+        // In DNP3 each frame has its place, so what could not be read has one too.
+        let unread_dnp3 = unread_dnp3
+            .get(&application.flow)
+            .filter(|_| matches!(application.data, ApplicationData::Dnp3(_)));
+        let loss = loss || unread_dnp3.is_some();
+        let missing = match unread_dnp3 {
+            Some([a, b]) => missing.map(|m| m.with_unread(0, a).with_unread(1, b)),
+            None => missing,
+        };
+        // The start of the connection was seen, and its bytes agree.
+        let begins = bound[ai].is_some_and(|flow| {
+            let stream = flow.streams.get(application.direction);
+            flow.reconstruction_errors.is_empty()
+                && stream.is_some_and(|s| s.as_ref().is_some_and(|s| s.anchored))
+        });
+        // What the packets around a message say of its order.
+        let ordered = |protocol, place: Option<Place>, packets: &mut dyn Iterator<Item = _>| {
+            let context = context(protocol, loss);
+            let direction = application.direction;
+            let acknowledged = transaction::acknowledged(packets, told);
+            let missing = place.zip(missing.as_ref()).and_then(|(place, missing)| {
+                transaction::missing(missing, direction, place.end, acknowledged)
+            });
+            Context {
+                acknowledged,
+                missing,
+                next_unseen: transaction::next_unseen(place, told, false),
+                // A loss with a known place says nothing about what came before it.
+                boundary_verified: context.boundary_verified || begins && missing == Some([0; 2]),
+                ..context
+            }
         };
         match &application.data {
             ApplicationData::Dnp3(result) => {
@@ -329,13 +377,16 @@ pub(crate) fn transactions_with_flows(
                         flow: application.flow,
                         capture: unfinished.capture,
                         prefix: unfinished.prefix.clone(),
+                        at: Some((application.direction, unfinished.start)),
                         witness: Some((ai, "issue", unfinished.issue)),
                     });
                 }
-                for index in 0..result.messages().len() {
+                for (index, message) in result.messages().iter().enumerate() {
+                    let at = MessageAt { result, index };
+                    let mut packets = message.packets().iter().copied();
                     dnp3.push(Input {
-                        context: context(ProtocolId::Dnp3, loss),
-                        message: MessageAt { result, index },
+                        context: ordered(ProtocolId::Dnp3, at.place(), &mut packets),
+                        message: at,
                         reference: MessageRef {
                             application: ai,
                             message: index,
@@ -349,13 +400,12 @@ pub(crate) fn transactions_with_flows(
                         flow: application.flow,
                         capture: *capture,
                         prefix: prefix.clone(),
+                        at: None,
                         witness: Some((ai, "issue", *index)),
                     });
                 }
                 let unread = unread.contains(&application.flow);
                 let loss = loss || unread;
-                let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
-                let missing = bound[ai].and_then(FlowResult::missing);
                 // In a stream with a known start, bytes that cannot be read follow a gap.
                 let placed = !unread
                     || bound[ai].is_some_and(|flow| {
@@ -363,7 +413,7 @@ pub(crate) fn transactions_with_flows(
                     });
                 for (mi, message) in result.messages.iter().enumerate() {
                     let acknowledged = message.acknowledged(told);
-                    let missing = missing
+                    let lacks = missing
                         .as_ref()
                         .and_then(|missing| {
                             message.missing(missing, application.direction, acknowledged)
@@ -372,7 +422,8 @@ pub(crate) fn transactions_with_flows(
                     modbus.push(Input {
                         context: Context {
                             acknowledged,
-                            missing,
+                            missing: lacks,
+                            next_unseen: transaction::next_unseen(message.place(), told, false),
                             ..context(ProtocolId::Modbus, loss)
                         },
                         message,
@@ -389,12 +440,17 @@ pub(crate) fn transactions_with_flows(
                         flow: application.flow,
                         capture: *capture,
                         prefix: String::new(),
+                        at: result
+                            .issues
+                            .get(*index)
+                            .map(|issue| (application.direction, issue.since)),
                         witness: Some((ai, "issue", *index)),
                     });
                 }
                 for (mi, message) in result.messages.iter().enumerate() {
+                    let mut packets = message.raw().spans().iter().map(|span| span.packet);
                     iec104.push(Input {
-                        context: context(ProtocolId::Iec104, loss),
+                        context: ordered(ProtocolId::Iec104, message.place(), &mut packets),
                         message,
                         reference: MessageRef {
                             application: ai,
@@ -412,6 +468,7 @@ pub(crate) fn transactions_with_flows(
                     flow: application.flow,
                     capture: *capture,
                     prefix: String::new(),
+                    at: None,
                     witness: None,
                 };
                 match protocol {
@@ -430,7 +487,7 @@ pub(crate) fn transactions_with_flows(
     let modbus =
         transaction::correlate(&ModbusPairing, &modbus, &competitors, witness, &mut budget)?;
     let iec104 = transaction::correlate(
-        &Iec104Pairing,
+        &Iec104Pairing::over(&iec104),
         &iec104,
         &iec104_competitors,
         witness,

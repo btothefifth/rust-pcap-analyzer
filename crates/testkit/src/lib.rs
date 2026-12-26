@@ -14,6 +14,7 @@
 //! | [`json`] | strict JSON parser, path accessor and assertion helpers |
 //! | [`mod@scratch`] | unique temporary directories removed on drop |
 //! | [`mod@sha256`] | SHA-256 written independently of the production one |
+//! | [`talk`] | a random TCP connection, and a capture of it with losses and disorder |
 //! | [`cli`] | run a binary and capture exit code, stdout and stderr |
 //! | [`hex`] | hexadecimal text to bytes and back |
 
@@ -27,4 +28,5 @@ pub mod modbus;
 pub mod packet;
 pub mod scratch;
 pub mod sha256;
+pub mod talk;
 pub mod tiny_capture;

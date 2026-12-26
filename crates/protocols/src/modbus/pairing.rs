@@ -14,7 +14,7 @@
 use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
 use crate::tcp::{Acknowledgement, Missing};
 use crate::transaction::{
-    Admission, Admitted, Budget, Context, Evidence, Pairing, Place, Side, Single,
+    self, Admission, Admitted, Budget, Competes, Context, Evidence, Pairing, Place, Side, Single,
 };
 use crate::Result;
 
@@ -24,13 +24,14 @@ impl ModbusMessage {
         self.stream_offset
             .checked_add_unsigned(self.raw.len() as u64)
     }
+    pub fn place(&self) -> Option<Place> {
+        Place::of(&self.raw, self.stream_offset)
+    }
     /// How much of the other direction the sender had when it first sent some of this
     /// message, by the `acknowledgements` of the flow.
     pub fn acknowledged(&self, acknowledgements: &[Acknowledgement]) -> Option<i64> {
-        let frames = self.raw.spans().iter().map(|span| span.packet.frame);
-        frames
-            .filter_map(|frame| Acknowledgement::find(acknowledgements, frame))
-            .min()
+        let packets = self.raw.spans().iter().map(|span| span.packet);
+        transaction::acknowledged(packets, acknowledgements)
     }
     /// [`Context::missing`] of this message of one `direction`, which acknowledged the
     /// other one up to `acknowledged`.
@@ -40,11 +41,7 @@ impl ModbusMessage {
         direction: usize,
         acknowledged: Option<i64>,
     ) -> Option<[u64; 2]> {
-        let other = 1usize.checked_sub(direction)?;
-        Some([
-            missing.before(direction, self.stream_end()?),
-            missing.before(other, acknowledged?),
-        ])
+        transaction::missing(missing, direction, self.stream_end()?, acknowledged)
     }
 }
 
@@ -151,7 +148,10 @@ impl Pairing for ModbusPairing {
             // With a capture, a kept-out message competes through its
             // observed MBAP prefix (`competing_prefix`), not its decoded key,
             // which a metadata mismatch leaves untrusted.
-            counterpart: capture.is_none(),
+            competes: match side {
+                Some(side) if capture.is_none() => Competes::With(side),
+                _ => Competes::No,
+            },
         })
     }
 
@@ -175,14 +175,13 @@ impl Pairing for ModbusPairing {
         true
     }
 
+    /// Some clients send every request with one identifier.
+    fn order_decides(&self) -> bool {
+        true
+    }
+
     fn place(&self, message: &&ModbusMessage) -> Option<Place> {
-        let frames = || message.raw.spans().iter().map(|span| span.packet.frame);
-        Some(Place {
-            first: frames().min()?,
-            last: frames().max()?,
-            start: message.stream_offset,
-            end: message.stream_end()?,
-        })
+        message.place()
     }
 
     fn sizes(&self, side: Side) -> (u64, u64) {

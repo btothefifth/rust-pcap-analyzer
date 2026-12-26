@@ -5,6 +5,7 @@ use pcap_evidence_core::tcp::{StreamChunk, StreamResult};
 use pcap_evidence_core::Limits;
 use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
 use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
+use pcap_evidence_protocols::iec104::{self, pairing::Iec104Pairing, pairing::Key};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
 use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
 use pcap_evidence_protocols::transaction::{
@@ -12,6 +13,7 @@ use pcap_evidence_protocols::transaction::{
     Verdict,
 };
 use pcap_evidence_testkit::{dnp3 as frames, modbus};
+use std::collections::BTreeSet;
 
 const MASTER: u16 = 1;
 const OUTSTATION: u16 = 10;
@@ -29,16 +31,7 @@ fn bytes(data: &[u8], frame: u64) -> EvidenceBytes {
 }
 
 fn context(direction: usize) -> Context {
-    Context {
-        flow: 0,
-        direction,
-        ambiguous: false,
-        order_uncertain: false,
-        acknowledged: None,
-        missing: None,
-        transport_loss: false,
-        boundary_verified: true,
-    }
+    Context::whole(0, direction)
 }
 
 /// One DNP3 application message in one link frame. A request travels from the
@@ -162,6 +155,7 @@ fn an_unfinished_transport_fragment_competes_with_a_group_it_could_complete() {
         flow: 0,
         capture: unfinished.capture,
         prefix: prefix.into(),
+        at: None,
         witness: Some(99),
     };
     let lone = [(&request, context(0))];
@@ -875,4 +869,172 @@ fn messages_that_cannot_be_paired_are_listed_in_pieces() {
         sizes(&responses, context),
         [(2, 10), (0, 12), (0, 12), (0, 6)]
     );
+}
+
+/// Bytes that can belong to a message which the decode does not name. The start of a fragment
+/// is another matter: it names its number.
+#[test]
+fn a_dnp3_decode_says_which_bytes_nobody_could_read() {
+    let request = |number: u8| frames::link_frame(0xc4, OUTSTATION, MASTER, &[0xc0, number, 1]);
+    let mut damaged = request(0xc2);
+    damaged[11] ^= 1;
+    let pieces = [
+        (request(0xc1), false),
+        // Noise, and a frame whose data is damaged.
+        (vec![1, 2, 3], true),
+        (damaged, true),
+        // Whether the link is there: no data at all.
+        (frames::link_frame(0xc9, OUTSTATION, MASTER, &[]), false),
+        // The end of a fragment without its start, and a start without its end.
+        (
+            frames::link_frame(0xc4, OUTSTATION, MASTER, &[0x83, 7]),
+            true,
+        ),
+        (
+            frames::link_frame(0xc4, OUTSTATION, MASTER, &[0x41, 0xc3, 1]),
+            false,
+        ),
+        (request(0xc4), false),
+        // The second fragment of a response whose first one nobody has, and half a frame.
+        (
+            frames::link_frame(0x44, MASTER, OUTSTATION, &[0xc0, 0x45, 129, 0, 0]),
+            true,
+        ),
+        (request(0xc5), false),
+        (request(0xc6)[..12].to_vec(), true),
+    ];
+    let mut at = 100;
+    let mut unread: Vec<(i64, i64)> = Vec::new();
+    for (piece, unknown) in &pieces {
+        let end = at + piece.len() as i64;
+        match unread.last_mut() {
+            Some(last) if *unknown && last.1 == at => last.1 = end,
+            _ if *unknown => unread.push((at, end)),
+            _ => {}
+        }
+        at = end;
+    }
+    let wire: Vec<u8> = pieces.iter().flat_map(|(piece, _)| piece.clone()).collect();
+    let stream = StreamResult {
+        base_sequence: None,
+        anchored: true,
+        chunks: vec![StreamChunk {
+            offset: 100,
+            bytes: bytes(&wire, 1),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    };
+    let result = dnp3::decode(&stream, &Limits::default()).unwrap();
+    let mut found = result.unread().to_vec();
+    found.sort_unstable();
+    assert_eq!(found, unread);
+    let before = pieces[..5].iter().map(|(piece, _)| piece.len() as i64);
+    assert_eq!(result.unfinished()[0].start, 100 + before.sum::<i64>());
+}
+
+/// So many commands to one point, each confirmed, with something that nobody could read before
+/// those with these numbers. It is numbered from 1,000 on.
+fn commands(
+    count: usize,
+    unreadable: &[usize],
+    placed: bool,
+) -> Vec<Transaction<Key, usize, usize>> {
+    let message = |index: usize| {
+        let cause = [6, 7][index % 2];
+        let apdu = [0x68, 14, 0, 0, 0, 0, 45, 1, cause, 0, 1, 0, 9, 0, 0, 1];
+        let start = (index / 2) as i64 * 16;
+        iec104::decode_apdu(bytes(&apdu, index as u64), start, true).unwrap()
+    };
+    let messages: Vec<_> = (0..2 * count).map(message).collect();
+    let inputs = messages
+        .iter()
+        .enumerate()
+        .map(|(reference, message)| Input {
+            // Each side has got all that was sent before.
+            context: Context {
+                acknowledged: Some((reference as i64 + 1) / 2 * 16),
+                ..context(reference % 2)
+            },
+            message,
+            reference,
+        });
+    let inputs: Vec<Input<'_, Iec104Pairing, usize>> = inputs.collect();
+    let competitors = unreadable
+        .iter()
+        .enumerate()
+        .map(|(index, before)| Competitor {
+            flow: 0,
+            capture: [7; 32],
+            prefix: String::new(),
+            at: placed.then_some((0, *before as i64 * 16)),
+            witness: Some(1000 + index),
+        });
+    let competitors: Vec<_> = competitors.collect();
+    let limits = Limits::default();
+    let mut budget = Budget::new(&limits);
+    correlate(
+        &Iec104Pairing::over(&inputs),
+        &inputs,
+        &competitors,
+        |r| *r,
+        &mut budget,
+    )
+    .unwrap()
+}
+
+/// What cannot be read says nothing about what was complete before it.
+#[test]
+fn an_unreadable_range_competes_from_its_place_on() {
+    let competing = Verdict::Ambiguous(Ambiguity::CompetingObservation);
+    let found = commands(20, &[7], true);
+    let (before, after) = found.split_at(7);
+    assert!(before
+        .iter()
+        .all(|t| t.verdict == Verdict::PairByOrder && t.competing.is_empty()));
+    assert!(after
+        .iter()
+        .all(|t| t.verdict == competing && t.competing == [1000]));
+    let listed: usize = after
+        .iter()
+        .map(|t| t.requests.len() + t.responses.len())
+        .sum();
+    assert_eq!(listed, 2 * (20 - 7));
+    // Without a place it can belong to all of them.
+    let found = commands(20, &[7], false);
+    assert!(found
+        .iter()
+        .all(|t| t.verdict == competing && t.competing == [1000]));
+}
+
+/// A long group is listed in pieces. Each names the unreadable ranges near it, and not all.
+#[test]
+fn a_piece_names_the_unreadable_ranges_near_it() {
+    let unreadable: Vec<usize> = (0..400).step_by(4).collect();
+    let found = commands(400, &unreadable, true);
+    assert!(found.len() > 60);
+    for one in &found {
+        let near = |witness: &usize| {
+            let place = unreadable[*witness - 1000];
+            let [first, last] = [one.requests[0] / 2, one.requests.last().unwrap() / 2];
+            (first.saturating_sub(5)..=last + 5).contains(&place)
+        };
+        assert!((1..=12).contains(&one.competing.len()), "{one:?}");
+        assert!(one.competing.iter().all(near), "{one:?}");
+    }
+    let named: BTreeSet<_> = found.iter().flat_map(|t| t.competing.clone()).collect();
+    assert_eq!(named.len(), unreadable.len());
+    // If there are many in one place, a piece names only the last ones.
+    let found = commands(40, &[3; 30], true);
+    let last: Vec<usize> = (1018..1030).collect();
+    assert_eq!(found[3].competing, last);
+    // Those without a place have to be named with every piece. If that is too much, the group is
+    // listed as one.
+    assert!(commands(400, &unreadable[..20], false).len() > 60);
+    let everywhere: Vec<usize> = (0..400).collect();
+    let [whole] = &commands(400, &everywhere, false)[..] else {
+        panic!("in pieces")
+    };
+    assert_eq!((whole.requests.len(), whole.competing.len()), (400, 400));
 }

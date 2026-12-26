@@ -88,6 +88,8 @@ pub struct MessageRecord {
     pub boundary_verified: bool,
     /// [`Context::transport_loss`] of the message's flow.
     pub transport_loss: bool,
+    /// [`Context::goes_on`]
+    pub goes_on: [bool; 2],
 }
 
 #[derive(Clone, Debug)]
@@ -114,9 +116,14 @@ pub struct Context {
     /// [`FlowResult::missing`](pcap_evidence_core::tcp::FlowResult::missing) of the flow.
     pub missing: Option<Arc<Missing>>,
     pub boundary_verified: bool,
+    /// The SYN of the direction was seen, and its stream could be put together. A
+    /// loss can follow, so this alone says nothing about one message.
+    pub anchored: bool,
     /// The flow lost or rejected transport bytes in this window: a gap, a
     /// rejected overlap, uncertain payload or a reconstruction error.
     pub transport_loss: bool,
+    /// Whether an earlier window can hold packets of the same connection, and a later one.
+    pub goes_on: [bool; 2],
 }
 pub struct StreamInput<'a> {
     pub offset: i64,
@@ -155,6 +162,8 @@ pub struct IssueEvidence {
     pub context: Context,
     /// The capture the issue's bytes are bound to, if they are.
     pub capture: Option<[u8; 32]>,
+    /// Where they begin in their stream, if the plugin says so ([`Output::issue_at`]).
+    pub at: Option<i64>,
 }
 
 /// A unit an analyzer defers until every direction of the flow is framed, so that
@@ -356,6 +365,7 @@ impl Output<'_> {
                 ambiguous: self.context.ambiguous,
                 boundary_verified: self.context.boundary_verified,
                 transport_loss: self.context.transport_loss,
+                goes_on: self.context.goes_on,
             });
         }
         Ok(id)
@@ -393,6 +403,25 @@ impl Output<'_> {
         fields: Vec<(&'static str, Json)>,
     ) -> Result<()> {
         self.issue_event(protocol, code, bytes, fields).map(drop)
+    }
+    /// [`Output::issue_with`] for bytes that begin at the stream offset `at`, so that the
+    /// issue does not compete with what was complete before them.
+    pub fn issue_at(
+        &mut self,
+        protocol: &'static str,
+        code: impl Into<String>,
+        bytes: &EvidenceBytes,
+        at: i64,
+        fields: Vec<(&'static str, Json)>,
+    ) -> Result<()> {
+        let retained = self.retained.len();
+        self.issue_with(protocol, code, bytes, fields)?;
+        for kept in &mut self.retained[retained..] {
+            if let Some(evidence) = kept.state.downcast_mut::<IssueEvidence>() {
+                evidence.at = Some(at);
+            }
+        }
+        Ok(())
     }
     /// [`Output::issue_with`], returning the issue's event id for a state the
     /// plugin retains ([`Output::retain`]).
@@ -441,6 +470,7 @@ impl Output<'_> {
                 key,
                 context: self.context.clone(),
                 capture: bytes.capture_scope(),
+                at: None,
             };
             self.retain(vec![event], Box::new(evidence));
         }
@@ -469,6 +499,11 @@ pub trait AnalyzerPlugin: ProtocolDetector {
     /// Whether the plugin can read a chunk that starts or ends inside a message. It
     /// then also reads the chunks of its connection that its probe does not match.
     fn resumes(&self) -> bool {
+        false
+    }
+    /// Whether nothing else begins like this protocol, so that a direction which does has
+    /// no other one, whatever its port says.
+    fn names_itself(&self) -> bool {
         false
     }
     /// The key under which a protocol issue of this plugin is [`Retained`] as
@@ -512,6 +547,15 @@ pub trait TransactionCorrelator: Send + Sync {
         limits: &Limits,
         spent: &mut Spent,
     ) -> Result<()>;
+}
+
+/// What the chunks of a connection show about all of them: plugins that match one.
+#[derive(Clone, Default)]
+struct Connection {
+    /// Those that can go on after a loss ([`AnalyzerPlugin::resumes`]).
+    resuming: BTreeSet<usize>,
+    /// Those that match on their own port.
+    on_their_port: BTreeSet<usize>,
 }
 
 /// The stream engine's plugins, kept in the protocol registry, with the
@@ -608,6 +652,16 @@ impl Registry {
     fn ports<'c>(&self, index: usize, c: &'c StreamConfig) -> &'c [u16] {
         ProtocolId::from_name(self.plugin(index).protocol()).map_or(&[], |id| c.base.ports(id))
     }
+    /// Those of `plugins` whose configured port one of both sides has. None where ports
+    /// are not to be used.
+    fn on_their_port(&self, plugins: &[usize], ctx: &Context, c: &StreamConfig) -> Vec<usize> {
+        let sides = [ctx.source.port, ctx.destination.port];
+        let own = |i: &usize| {
+            let ports = self.ports(*i, c);
+            c.allow_port_hints && sides.iter().any(|port| ports.contains(port))
+        };
+        plugins.iter().copied().filter(own).collect()
+    }
     /// Every detector's answer for a chunk, and the plugins that match.
     fn detect(
         &self,
@@ -670,42 +724,38 @@ impl Registry {
         }
         Ok((observations, selected))
     }
-    /// The plugins that read a chunk: those that match, then those of `connection`,
-    /// then the configured ports' where allowed. Of several, those on their configured
-    /// port come first.
+    /// The plugins that read a chunk: those that match and those that go on after a loss.
+    /// Bytes of one protocol can look like a frame of another, so a match on its own port
+    /// decides, whichever chunk of the connection has it, as in the snapshot engine. Without
+    /// any plugin, the configured ports name them.
     fn selection(
         &self,
         ctx: &Context,
         bytes: &EvidenceBytes,
-        (observations, mut selected): (Vec<DetectorResult>, Vec<usize>),
-        connection: &BTreeSet<usize>,
+        (observations, matching): (Vec<DetectorResult>, Vec<usize>),
+        connection: &Connection,
         c: &StreamConfig,
         sink: &mut dyn EventSink,
     ) -> Result<Vec<usize>> {
         let prefix = bytes.len().min(c.max_probe_bytes);
-        let resumed: Vec<usize> = connection
+        let mut found: BTreeSet<usize> =
+            self.on_their_port(&matching, ctx, c).into_iter().collect();
+        found.extend(&connection.on_their_port);
+        if found.is_empty() {
+            found.extend(&matching);
+            found.extend(&connection.resuming);
+        }
+        let mut selected: Vec<usize> = found.into_iter().collect();
+        let resumed: Vec<usize> = selected
             .iter()
             .copied()
-            .filter(|i| !selected.contains(i))
+            .filter(|i| !matching.contains(i))
             .collect();
-        selected.extend(&resumed);
-        selected.sort_unstable();
         let mut hinted = false;
-        if selected.len() != 1 && c.allow_port_hints {
-            let ports: Vec<usize> = (0..self.plugins.entries().len())
-                .filter(|&i| {
-                    let ports = self.ports(i, c);
-                    ports.contains(&ctx.source.port) || ports.contains(&ctx.destination.port)
-                })
-                .collect();
-            if selected.is_empty() {
-                hinted = !ports.is_empty();
-                selected = ports;
-            } else if selected.iter().any(|i| ports.contains(i)) {
-                // Bytes of one protocol can look like a frame of another. A match on its
-                // own port decides, as in the snapshot engine.
-                selected.retain(|i| ports.contains(i));
-            }
+        if selected.is_empty() {
+            let all: Vec<usize> = (0..self.plugins.entries().len()).collect();
+            selected = self.on_their_port(&all, ctx, c);
+            hinted = !selected.is_empty();
         }
         let status = if selected.len() > 1 {
             EvidenceStatus::Ambiguous
@@ -784,12 +834,19 @@ impl Registry {
         let mut analyses = Vec::new();
         let mut buffered_bytes = 0usize;
         let mut detected = Vec::new();
-        let mut connection = BTreeSet::new();
+        let mut connection = Connection::default();
         for (ctx, stream) in inputs {
+            let mut named = false;
             for chunk in &stream.chunks {
                 let found = self.detect(ctx, &chunk.bytes, c)?;
                 let resuming = found.1.iter().filter(|i| self.plugin(**i).resumes());
-                connection.extend(resuming.copied());
+                connection.resuming.extend(resuming.copied());
+                let first = stream.anchored && chunk.offset == 0;
+                named |= first && found.1.iter().any(|i| self.plugin(*i).names_itself());
+                if !named {
+                    let own = self.on_their_port(&found.1, ctx, c);
+                    connection.on_their_port.extend(own);
+                }
                 detected.push(found);
             }
         }
@@ -799,10 +856,12 @@ impl Registry {
                 let found = detected.next().unwrap_or_default();
                 // A match at a direction's first byte shows what it carries.
                 let settled = stream.anchored && chunk.offset == 0 && !found.1.is_empty();
-                let none = BTreeSet::new();
-                let connection = if settled { &none } else { &connection };
+                let mut connection = connection.clone();
+                if settled {
+                    connection.resuming.clear();
+                }
                 let indices =
-                    self.selection(ctx, &chunk.bytes, found, connection, c, output.sink)?;
+                    self.selection(ctx, &chunk.bytes, found, &connection, c, output.sink)?;
                 let mut context = ctx.clone();
                 context.ambiguous = ctx.ambiguous || indices.len() > 1;
                 context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
@@ -1019,7 +1078,7 @@ impl Registry {
         output: &mut RegistryOutput<'_>,
     ) -> Result<()> {
         let found = self.detect(ctx, bytes, c)?;
-        let indices = self.selection(ctx, bytes, found, &BTreeSet::new(), c, output.sink)?;
+        let indices = self.selection(ctx, bytes, found, &Connection::default(), c, output.sink)?;
         let mut context = ctx.clone();
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
         context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;

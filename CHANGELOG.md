@@ -27,6 +27,23 @@
 - A quality view with `active_flows` works for busy and long connections. Before, it failed with
   `quality_stream_failed` if one window had about 40 polls or 4,000 packets. `pcap-stream` has
   `--no-protocols` for it.
+- DNP3 and IEC 104 exchanges that repeat an identifier are [told apart by their
+  order](docs/streaming/CONTRACT.md#transactions), as those of Modbus are. DNP3 has only 16 numbers, and IEC 104
+  commands and test frames have none. Before, every request of a DNP3 connection with more than 16 polls
+  could be `identifier_reuse`, without its response. A lost packet no longer hides the IEC 104 pairs before it,
+  and DNP3 pairs before it are no longer marked as unsure. A response that was sent before its request had
+  arrived is not taken for its answer.
+- A damaged DNP3 or IEC 104 message counts like a lost one. A request is no longer called unanswered if the
+  answer can lie in bytes that nobody could read, and exchanges that were complete before these bytes stay
+  certain. An IEC 104 confirmation has to repeat the values of its command, and those to a request to every station
+  (65535) are not taken for the confirmation of another one. A refusal is no longer always taken for one of an
+  activation, and a DNP3 answer of a kind that the decoder does not know is one.
+- `pcap-stream` calls a request unanswered only if the capture shows it. If the window ends before the answer,
+  the reason is `response_may_lie_in_another_flow`. If a capture without the start of a connection
+  shows that it lacks the first answer, it is `response_may_lie_in_transport_loss`, as in the other programs.
+- `pcap-stream` reads all of a connection as DNP3 or IEC 104 if a part of it shows that protocol, as it
+  does for Modbus. So a damaged first answer is reported without `--allow-port-hints` too. With that option, it
+  no longer reads the bytes after a gap as another protocol if the connection has shown the protocol of its port.
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with

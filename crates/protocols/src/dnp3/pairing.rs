@@ -5,12 +5,16 @@
 //! controller, outstation and first application sequence. Confirmations are
 //! correlated separately ([`super::confirm`]); unsolicited responses, requests
 //! whose function suppresses a response and other classes are single-message
-//! transactions. Link frames delimit themselves and carry CRCs, so transport
+//! transactions. There are only 16 sequence numbers, so every longer connection
+//! repeats them; exchanges with one number are told apart by the order of their
+//! messages. Link frames delimit themselves and carry CRCs, so transport
 //! loss on the flow does not keep complete messages out of pairing. A transport
 //! fragment dropped before its final segment competes with a group of its key
 //! that it could complete.
 use super::{Dnp3Result, FunctionCode, MessageClass};
-use crate::transaction::{Admission, Admitted, Budget, Context, Evidence, Pairing, Side, Single};
+use crate::transaction::{
+    Admission, Admitted, Budget, Competes, Context, Evidence, Pairing, Place, Side, Single,
+};
 use crate::{Error, ErrorCode, Result};
 
 /// One application message of a decode.
@@ -19,6 +23,18 @@ pub struct MessageAt<'a> {
     pub result: &'a Dnp3Result,
     /// Index in [`Dnp3Result::messages`].
     pub index: usize,
+}
+impl MessageAt<'_> {
+    /// Where the link frames that carry the message lie in their stream.
+    pub fn place(&self) -> Option<Place> {
+        let message = self.result.messages().get(self.index)?;
+        let fragments = message.fragments().iter();
+        let frames = fragments.flat_map(|&i| self.result.fragments().get(i).map(|f| f.frames()));
+        Place::around(frames.flatten().map(|&i| {
+            let frame = self.result.frames().get(i)?;
+            Place::of(frame.raw(), frame.stream_offset())
+        }))
+    }
 }
 
 /// Transaction identity: controller and outstation addresses and the first
@@ -63,7 +79,14 @@ impl Pairing for Dnp3Pairing {
             )
         })?;
         let class = message.class();
-        let (controller, outstation) = if class == MessageClass::Request {
+        // The codes of responses have the highest bit.
+        let asks = class == MessageClass::Request
+            || class == MessageClass::Unknown && message.function() < 0x80;
+        let authenticates = matches!(
+            FunctionCode::from_wire(message.function()),
+            FunctionCode::AuthRequest | FunctionCode::AuthRequestNoAck
+        );
+        let (controller, outstation) = if asks {
             (message.source(), message.destination())
         } else {
             (message.destination(), message.source())
@@ -102,6 +125,8 @@ impl Pairing for Dnp3Pairing {
             && FunctionCode::from_wire(message.function()).suppresses_response();
         let admitted = if !message.complete() {
             Err(Single::Incomplete)
+        } else if class == MessageClass::Unknown {
+            Err(Single::UnsupportedFunctionOrRole)
         } else if let Err(error) = verified {
             Err(Single::Unverified(error.field))
         } else if no_response {
@@ -134,14 +159,28 @@ impl Pairing for Dnp3Pairing {
             side,
             admitted,
             capture,
-            // An unsolicited response or a confirmation has its own sequence
-            // space; even incomplete it answers no request of this key.
-            counterpart: matches!(class, MessageClass::Request | MessageClass::Response),
+            competes: match class {
+                MessageClass::Request => Competes::With(Side::Request),
+                MessageClass::Response => Competes::With(Side::Response),
+                // An unsolicited response or a confirmation has its own sequence
+                // space; even incomplete it answers no request of this key.
+                MessageClass::Unsolicited | MessageClass::Confirm => Competes::No,
+                // A station also answers a request that it does not know. But one to
+                // prove who asks comes in the middle of another exchange.
+                MessageClass::Unknown if authenticates => Competes::WithoutPartner(Side::Request),
+                MessageClass::Unknown if asks => Competes::With(Side::Request),
+                MessageClass::Unknown => Competes::WithoutPartner(Side::Response),
+            },
         })
     }
 
     fn compatible(&self, _request: &(), _response: &()) -> bool {
         true
+    }
+
+    /// There are only 16 sequence numbers, so every connection uses them again.
+    fn place(&self, at: &MessageAt<'_>) -> Option<Place> {
+        at.place()
     }
 
     /// Unfinished transport fragments ([`super::UnfinishedFragment`]) that

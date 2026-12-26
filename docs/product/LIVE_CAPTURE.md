@@ -189,7 +189,8 @@ The OS or interface can still drop packets.
   or end of input. `--idle-frames` uses subsequent records.
   `--idle-ns` checks capture time on later activity for that flow. Neither
   is a wall-clock wakeup for a quiet connection. Reducing
-  `--window-packets` or `--window-bytes` can cut an exchange.
+  `--window-packets` or `--window-bytes` can cut an exchange, which then has the reason
+  [`response_may_lie_in_another_flow`](../streaming/CONTRACT.md#transactions).
 - Only `receipt.json` commits the run. The provider must exit successfully,
   the analyzer must finish, and `capture.pcapng` and `events.ndjson` must
   publish first. One section, one interface and packet and interface

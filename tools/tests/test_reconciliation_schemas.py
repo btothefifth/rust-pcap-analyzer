@@ -1,25 +1,30 @@
 """Shape and disposition checks against depth event documents produced by the Rust writers."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 from tools.schemas import Validator
 from tools.tests import ROOT
+from tools.tests.native import require_binary, run
 
 
 def schema(name):
     return Validator(json.loads((ROOT / "docs/schemas" / f"{name}.schema.json").read_text()))
 
 
-def depth_record(fixture, field):
-    path = ROOT / "golden/depth/analyze" / f"{fixture}-pcap.json"
-    lines = json.loads(path.read_text())["files"]["events.ndjson"].splitlines()
-    rows = (json.loads(line)["event"]["data"] for line in lines)
-    (record,) = (row[field] for row in rows if field in row)
-    return record
-
-
 class ReconciliationSchemas(unittest.TestCase):
+    def record(self, capture, field):
+        """The first record of this kind that `pcap-depth` writes for a capture."""
+        program = require_binary(self)
+        with tempfile.TemporaryDirectory() as folder:
+            made = Path(folder, "made")
+            run(program, "analyze", ROOT / "crates" / capture, "--workspace", made)
+            lines = (made / "events.ndjson").read_text().splitlines()
+        rows = (json.loads(line)["event"]["data"] for line in lines)
+        return next(row[field] for row in rows if field in row)
+
     def assert_closed_record(self, validator, record):
         self.assertEqual(validator.errors(record), [])
         self.assertTrue(validator.errors(dict(record, unknown=True)))
@@ -31,8 +36,10 @@ class ReconciliationSchemas(unittest.TestCase):
 
     def test_dnp3_diagnostic_and_transfer_have_distinct_required_members(self):
         validator = schema("dnp3-file-reconciliation.v1")
-        diagnostic = depth_record("tests__fixtures__dnp3_bad_crc", "depth_file_transfer")
-        transfer = depth_record("product__tests__fixtures__dnp3_file_status", "depth_file_transfer")
+        diagnostic = self.record("snapshot/tests/fixtures/dnp3_bad_crc.pcap", "depth_file_transfer")
+        transfer = self.record(
+            "product/tests/fixtures/dnp3_file_status.pcap", "depth_file_transfer"
+        )
         self.assertEqual(diagnostic["status"], transfer["status"])
         for record in (diagnostic, transfer):
             self.assert_closed_record(validator, record)
@@ -47,7 +54,9 @@ class ReconciliationSchemas(unittest.TestCase):
 
     def test_dnp3_coverage_and_conflict_require_supporting_fields(self):
         validator = schema("dnp3-file-reconciliation.v1")
-        transfer = depth_record("product__tests__fixtures__dnp3_file_status", "depth_file_transfer")
+        transfer = self.record(
+            "product/tests/fixtures/dnp3_file_status.pcap", "depth_file_transfer"
+        )
         transport_status = dict(
             transfer,
             variations=[6],
@@ -93,7 +102,7 @@ class ReconciliationSchemas(unittest.TestCase):
 
     def test_bgp_pipeline_variants_cannot_mix_receipts(self):
         validator = schema("bgp.pipeline-receipt.v2")
-        applied = depth_record("product__tests__fixtures__bgp", "depth_bgp_pipeline")
+        applied = self.record("product/tests/fixtures/bgp.pcap", "depth_bgp_pipeline")
         common = {key: applied[key] for key in ("schema", "record_id", "endpoint_state_claimed")}
         unscoped = dict(common, status="unscoped", session=None)
         rejected = dict(
