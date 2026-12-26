@@ -130,6 +130,7 @@ build and run offline. Python is used for the local gate
 - [Check capture quality and coverage](docs/product/QUALITY.md)
 - [Open the desktop packet inspector](desktop/README.md)
 - [Search decoded register items and inspect coverage](docs/search/TRANSACTIONS.md)
+- [Search the points of DNP3 and IEC 104 stations](docs/search/POINTS.md)
 - [Run and compare pinned replay jobs](docs/product/replay-jobs.md)
 - [Export a portable case and check it offline](docs/cases/PACKAGES.md)
 - [Compare saved Arkime queries](docs/product/ARKIME.md) and [Zeek logs](docs/product/ZEEK.md)

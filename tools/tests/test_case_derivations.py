@@ -177,7 +177,7 @@ class CaseDerivations(unittest.TestCase):
         self.tamper(self.bundle, "payload_bytes_omitted", False, "payload_bytes_omitted")
         for suffix in ("conflict", "gap"):
             self.build("dnp3_split_" + suffix, omit=True)
-            row = self.bundle["undecoded"][0]
+            row = next(r for r in self.bundle["undecoded"] if r["reason"] != "no_framed_message")
             self.tamper(row, "reason", "no_framed_message", "reason")
             self.tamper(row, "ranges", [-1], "ranges")
             self.tamper(self.bundle, "undecoded", [])

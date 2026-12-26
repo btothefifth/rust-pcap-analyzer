@@ -39,7 +39,7 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `first` | The first number to expect. Without it, the first file that is there. |
 | `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
-| `decode` | TCP ports of Modbus servers to decode in advance, so that a search does not have to. See [below](#decode-in-advance). |
+| `decode` | TCP ports of Modbus, DNP3 and IEC 104 servers to decode in advance, so that a search does not have to. See [below](#decode-in-advance). |
 
 The files, their folder and the description must not be
 [links](DEPLOYMENT.md#capture-folders-where-other-people-can-write).
@@ -102,7 +102,7 @@ connection, or one part of a long one, is finished first.
 
 ## Decode in advance
 
-A search for registers and transactions needs the messages in the traffic, not only the list of
+A search for registers, transactions and [points](../search/POINTS.md) needs the messages in the traffic, not only the list of
 sessions. Without `decode`, the first search of new files decodes them, which can take long. With
 `decode`, the follower does it whenever there is nothing to import. If you add `decode` or a port
 later, the files that are there already are decoded too.

@@ -37,6 +37,8 @@ pub const MAX_OUTPUT: usize = 64 << 20;
 pub const MAX_REQUEST: usize = 1 << 20;
 /// Stream ranges and witnesses swept for one flow. A bundle keeps a few.
 const MAX_FLOW_RANGES: usize = 1 << 18;
+/// References in one bundle.
+const MAX_REFERENCES: usize = 4096;
 pub const PRODUCER: &str = "pcap-evidence-bundle";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

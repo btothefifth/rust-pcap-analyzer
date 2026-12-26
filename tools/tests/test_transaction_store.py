@@ -66,7 +66,20 @@ def items(view, data, session="first", *, empty=False, part=None, options=OPTION
     rows = []
     maps = []
     exchanges = []
+    points = []
     if not empty:
+        points.append(
+            dict(
+                schema=transaction_store.POINT,
+                id=digest([job["key"], "point"]),
+                session=digest(session),
+                analysis_key=job["key"],
+                value="1.5",
+                epoch=entry["epoch"],
+                revision=entry["revision"],
+                capture_point=entry["capture_point"],
+            )
+        )
         exchanges.append(
             dict(
                 schema=transaction_rows.EXCHANGE,
@@ -104,9 +117,9 @@ def items(view, data, session="first", *, empty=False, part=None, options=OPTION
     undecoded = ["missing_capture_bytes"] if empty else []
     coverage = predicate.coverage(job, "projected", entry=entry, undecoded=undecoded)
     gaps = [dict(reason=reason, start_ns=None, end_ns=None) for reason in undecoded]
-    projection = dict(
-        rows=rows, exchanges=exchanges, replied=[], maps=maps, gaps=gaps, undecoded=undecoded
-    )
+    unread = [*undecoded, "asdu_type_not_implemented"]
+    projection = dict(rows=rows, exchanges=exchanges, replied=[], maps=maps, gaps=gaps)
+    projection |= dict(undecoded=undecoded, points=points, unread=unread)
     return job, data, projection, coverage, digest([job["key"], "result"])
 
 
@@ -513,7 +526,7 @@ class TransactionStore(unittest.TestCase):
     def test_content_digest_refuses_an_edited_document_and_a_changed_digest(self):
         with self.store.batch() as tx:
             tx.put(*self.first)
-        empty = dict.fromkeys(("rows", "exchanges", "replied", "maps", "gaps"), [])
+        empty = dict.fromkeys((*transaction_store._LISTS, "unread"), [])
         raw = canonical(dict(empty, coverage=self.first[3]))
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("UPDATE projections SET document=?", (zlib.compress(raw),))

@@ -330,7 +330,7 @@ class Replay:
         else:
             shown = {
                 name: [row for row in shown[name] if row["bundle_sha256"] == wanted]
-                for name in ("rows", "exchanges", "replied")
+                for name in ("rows", "exchanges", "replied", "points")
             } | dict(maps=shown["maps"])
             ids = {row["id"] for row in shown["rows"]}
             shown["maps"] = [item for item in shown["maps"] if item["row_id"] in ids]

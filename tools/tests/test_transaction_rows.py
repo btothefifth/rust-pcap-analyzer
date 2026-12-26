@@ -35,7 +35,7 @@ def committed(workspace, pin, row):
     return workspace.call("open-job", dict(snapshot=pin, key=job["key"]))
 
 
-def sample(workspace, snapshot, data, session, folder):
+def stable(workspace, snapshot, data, session, folder):
     # Fixed example executable IDs keep local compiler and debug paths out of the
     # sample. The same native export and evidence producers provide all references.
     snapshot = deepcopy(snapshot)
@@ -54,7 +54,11 @@ def sample(workspace, snapshot, data, session, folder):
         replay=drilldown.replay(native, folder, key),
         bundles=case_writer.build(native, folder, key, {0: index}),
     )
-    projection = transaction_rows.build(result, data)
+    return transaction_rows.build(result, data)
+
+
+def sample(*args):
+    projection = stable(*args)
     return projection["rows"][1], projection["exchanges"][0]
 
 

@@ -251,6 +251,16 @@ impl<'a> Report<'a> {
     pub fn source(&self) -> &EvidenceBytes {
         self.source
     }
+    /// Where the decoder stopped, and why. That is the end of its input if more should follow.
+    pub fn stopped(&self) -> Option<(usize, &'static str)> {
+        let rest = self.consumed..self.source.len();
+        let whole = rest.is_empty() && self.status != Status::Incomplete;
+        if self.status == Status::DecodedSubset || whole {
+            return None;
+        }
+        let issue = self.issues.iter().find(|issue| issue.range == rest);
+        Some((rest.start, issue.map_or("semantic_output", |i| i.code)))
+    }
     pub(crate) fn new(
         source: &'a EvidenceBytes,
         protocol: &'static str,

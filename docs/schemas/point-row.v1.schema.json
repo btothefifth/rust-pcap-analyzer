@@ -1,0 +1,943 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.point-row.v1",
+  "title": "What a DNP3 or IEC 104 message says about one point, v1",
+  "$comment": "A row says what a message carries, not what a station did. Every message has at least one row, except IEC 104 frames that only acknowledge others. Frames are decimal strings and first_frame refers to export order.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "id",
+    "capture_point",
+    "epoch",
+    "revision",
+    "session",
+    "analysis_key",
+    "scope",
+    "flow",
+    "transaction",
+    "message",
+    "role",
+    "ordinal",
+    "protocol",
+    "source",
+    "destination",
+    "station",
+    "partner",
+    "function",
+    "sequence",
+    "iin",
+    "item",
+    "type",
+    "kind",
+    "operation",
+    "point",
+    "last_point",
+    "value",
+    "value_type",
+    "quality",
+    "command_status",
+    "device_time",
+    "details",
+    "outcome",
+    "association",
+    "framing",
+    "pairing_status",
+    "pairing_reason",
+    "pairing_reference",
+    "first_frame",
+    "offset",
+    "member",
+    "frame",
+    "time_ns",
+    "clock",
+    "request_time_ns",
+    "response_time_ns",
+    "reference",
+    "station_reference",
+    "function_reference",
+    "request_reference",
+    "response_reference",
+    "bundle_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.point-row.v1"
+    },
+    "id": {
+      "description": "Names the row. It follows from the packet and the place of the first byte of the message, and from the ordinal.",
+      "$ref": "#/$defs/hash"
+    },
+    "capture_point": {
+      "anyOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "$ref": "#/$defs/object"
+        }
+      ]
+    },
+    "epoch": {
+      "$ref": "#/$defs/hash"
+    },
+    "revision": {
+      "$ref": "#/$defs/positive"
+    },
+    "session": {
+      "$ref": "#/$defs/hash"
+    },
+    "analysis_key": {
+      "$ref": "#/$defs/hash"
+    },
+    "part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "first",
+        "last"
+      ],
+      "properties": {
+        "first": {
+          "$ref": "#/$defs/positive"
+        },
+        "last": {
+          "$ref": "#/$defs/positive"
+        },
+        "start": {
+          "type": "string",
+          "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"
+        },
+        "later": {
+          "type": "string",
+          "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+        }
+      }
+    },
+    "scope": {
+      "$ref": "#/$defs/scope"
+    },
+    "flow": {
+      "$ref": "#/$defs/u32"
+    },
+    "transaction": {
+      "$ref": "#/$defs/u32"
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "application",
+        "message"
+      ],
+      "properties": {
+        "application": {
+          "$ref": "#/$defs/decimal"
+        },
+        "message": {
+          "$ref": "#/$defs/decimal"
+        }
+      }
+    },
+    "role": {
+      "description": "unknown: the capture does not say which side sent the message.",
+      "enum": [
+        "request",
+        "response",
+        "unknown"
+      ]
+    },
+    "ordinal": {
+      "description": "The place of the row among those of its message.",
+      "$ref": "#/$defs/u32"
+    },
+    "protocol": {
+      "enum": [
+        "dnp3",
+        "iec104"
+      ]
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "$ref": "#/$defs/u16"
+        }
+      }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "address",
+        "port"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port": {
+          "$ref": "#/$defs/u16"
+        }
+      }
+    },
+    "station": {
+      "description": "The number of the station in the protocol: the link address of the DNP3 outstation, or the common address of IEC 104. Null for a frame that only controls the transfer.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u16"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "partner": {
+      "description": "The number of the other side: the link address of the DNP3 master, or the originator address of IEC 104.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u16"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "function": {
+      "description": "The function code of DNP3. For IEC 104 the cause of transmission, or the function of a frame that controls the transfer (type U).",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sequence": {
+      "description": "The application sequence number of DNP3, 0 to 15, or the send sequence number of IEC 104.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 32767
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "iin": {
+      "description": "The internal indications of a DNP3 response, the first octet in the low bits.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u16"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "item": {
+      "description": "point: one numbered object, or one without a number. range: a header that names objects without their values. message: a message that names none.",
+      "enum": [
+        "point",
+        "range",
+        "message"
+      ]
+    },
+    "type": {
+      "description": "Group and variation of DNP3, or the type number of IEC 104, or U for a frame that controls the transfer. Null for a DNP3 message without objects.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(g[0-9]{1,3}v[0-9]{1,3}|[0-9]{1,3}|U)$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "enum": [
+        "analog_command",
+        "analog_input",
+        "analog_output",
+        "attribute",
+        "binary_command",
+        "binary_input",
+        "binary_output",
+        "bitstring",
+        "bitstring_command",
+        "class",
+        "counter",
+        "double_bit_input",
+        "file",
+        "frozen_analog_input",
+        "frozen_counter",
+        "initialization",
+        "internal_indication",
+        "interrogation",
+        "link",
+        "message",
+        "octets",
+        "other",
+        "parameter",
+        "protection",
+        "reset",
+        "step_position",
+        "test",
+        "time"
+      ]
+    },
+    "operation": {
+      "enum": [
+        "read",
+        "write",
+        "select",
+        "command",
+        "cancel",
+        "report",
+        "answer",
+        "confirm",
+        "other"
+      ]
+    },
+    "point": {
+      "description": "The first number that the row names.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_point": {
+      "description": "The last one. The same as point unless this is a range.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/u32"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "value": {
+      "description": "The exact number, without an exponent. A floating-point value has the fewest digits that are read back as the same one, and none if it is infinite or not a number. A normalized value is a share of the full range.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^-?(0|[1-9][0-9]{0,308})(\\.[0-9]{1,400})?$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "value_type": {
+      "enum": [
+        "boolean",
+        "unsigned",
+        "signed",
+        "float32",
+        "float64",
+        "normalized",
+        "control_code",
+        "octets",
+        null
+      ]
+    },
+    "quality": {
+      "description": "The names of the flags that are set. An empty list if the point has flags and all is well. Null if the message has no flags for it.",
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "enum": [
+              "offline",
+              "restart",
+              "comm_lost",
+              "remote_forced",
+              "local_forced",
+              "chatter_filter",
+              "rollover",
+              "discontinuity",
+              "over_range",
+              "reference_error",
+              "overflow",
+              "blocked",
+              "substituted",
+              "not_topical",
+              "invalid"
+            ]
+          },
+          "uniqueItems": true
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "command_status": {
+      "description": "What a DNP3 station said about a command. The row of the request has it too, if the matched response names the same point once.",
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "device_time": {
+      "description": "The time that the station gave to the value. utc_ms: milliseconds since 1970. common_time_ms: the same, made of a common time in the message and an offset. relative_ms: an offset without a common time. station_clock: the date and time of an IEC 104 station, whose time zone is not known. minute_of_hour: only minute and second.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "basis",
+            "value",
+            "invalid",
+            "summer"
+          ],
+          "properties": {
+            "basis": {
+              "enum": [
+                "utc_ms",
+                "common_time_ms",
+                "relative_ms",
+                "station_clock",
+                "minute_of_hour"
+              ]
+            },
+            "value": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "invalid": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "summer": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "details": {
+      "description": "Everything else that the message says about this item, by the name of the decoded field.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "value": {}
+        }
+      }
+    },
+    "outcome": {
+      "description": "reported: a message that needs no request. rejected: the reply refuses the request or this command. unresolved: missing packets or an unclear reply leave it open.",
+      "enum": [
+        "answered",
+        "rejected",
+        "unanswered",
+        "no_response_expected",
+        "reported",
+        "no_request",
+        "ambiguous",
+        "unresolved"
+      ]
+    },
+    "association": {
+      "description": "How sure it is that the reply belongs to the request. It is verified only if the start of the connection and all packets before the reply were captured.",
+      "enum": [
+        "verified",
+        "candidate",
+        "ambiguous",
+        "none"
+      ]
+    },
+    "framing": {
+      "description": "Whether it is certain where the message begins.",
+      "enum": [
+        "verified",
+        "candidate"
+      ]
+    },
+    "pairing_status": {
+      "enum": [
+        "paired",
+        "unpaired",
+        "ambiguous"
+      ]
+    },
+    "pairing_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pairing_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "first_frame": {
+      "description": "The first packet of the message, in export order.",
+      "$ref": "#/$defs/positive"
+    },
+    "offset": {
+      "description": "The place of the first byte of the message in its packet.",
+      "$ref": "#/$defs/u32"
+    },
+    "member": {
+      "description": "The file with the packet that holds the value.",
+      "$ref": "#/$defs/u32"
+    },
+    "frame": {
+      "description": "The number of that packet in its file.",
+      "$ref": "#/$defs/positive"
+    },
+    "time_ns": {
+      "$ref": "#/$defs/time"
+    },
+    "clock": {
+      "$ref": "#/$defs/clock"
+    },
+    "request_time_ns": {
+      "$ref": "#/$defs/time"
+    },
+    "response_time_ns": {
+      "$ref": "#/$defs/time"
+    },
+    "reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "station_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "function_reference": {
+      "$ref": "#/$defs/hash"
+    },
+    "request_reference": {
+      "$ref": "#/$defs/optionalHash"
+    },
+    "response_reference": {
+      "$ref": "#/$defs/optionalHash"
+    },
+    "bundle_sha256": {
+      "$ref": "#/$defs/hash"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "item": {
+            "enum": [
+              "message"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "point": {
+            "type": "null"
+          },
+          "last_point": {
+            "type": "null"
+          },
+          "value": {
+            "type": "null"
+          },
+          "quality": {
+            "type": "null"
+          },
+          "command_status": {
+            "type": "null"
+          },
+          "device_time": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "item": {
+            "enum": [
+              "range"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "null"
+          },
+          "quality": {
+            "type": "null"
+          },
+          "command_status": {
+            "type": "null"
+          },
+          "device_time": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "protocol": {
+            "enum": [
+              "iec104"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "iin": {
+            "type": "null"
+          },
+          "command_status": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "value_type": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "association": {
+            "enum": [
+              "verified",
+              "candidate"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pairing_status": {
+            "enum": [
+              "paired"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "association": {
+            "enum": [
+              "verified"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "framing": {
+            "enum": [
+              "verified"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "answered"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "pairing_status": {
+            "enum": [
+              "paired"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "unanswered"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "response_reference": {
+            "type": "null"
+          },
+          "association": {
+            "enum": [
+              "none"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "no_request"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "request_reference": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "role": {
+            "enum": [
+              "request"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "request_reference": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "role": {
+            "enum": [
+              "response"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "response_reference": {
+            "$ref": "#/$defs/hash"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "optionalHash": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hash"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "u16": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$"
+    },
+    "decimal": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "time": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^(0|-?[1-9][0-9]{0,38})$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "clock": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ticks",
+            "resolution_code",
+            "offset_seconds"
+          ],
+          "properties": {
+            "ticks": {
+              "$ref": "#/$defs/decimal"
+            },
+            "resolution_code": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "offset_seconds": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]{0,19})$"
+            }
+          }
+        }
+      ]
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "section",
+        "interface",
+        "link_interface",
+        "vlans",
+        "tunnel_path"
+      ],
+      "properties": {
+        "section": {
+          "$ref": "#/$defs/u32"
+        },
+        "interface": {
+          "$ref": "#/$defs/u32"
+        },
+        "link_interface": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u32"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "vlans": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/u16"
+          }
+        },
+        "tunnel_path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "store",
+        "key",
+        "version"
+      ],
+      "properties": {
+        "store": {
+          "type": "string",
+          "minLength": 1
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

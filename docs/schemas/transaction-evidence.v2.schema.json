@@ -27,7 +27,8 @@
     "protocol": {
       "enum": [
         "modbus",
-        "dnp3"
+        "dnp3",
+        "iec104"
       ]
     },
     "flow": {

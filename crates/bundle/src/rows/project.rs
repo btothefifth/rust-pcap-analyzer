@@ -1,7 +1,7 @@
 //! What a search shows of a result: `transaction_rows.build` in another language. The two
 //! share nothing, and the tests compare them.
 use super::{
-    canonical,
+    canonical, points,
     tree::{origin, Origin, Tree},
     Base,
 };
@@ -53,12 +53,18 @@ fn writes(function: i64) -> Option<Names> {
     }
 }
 
-fn require(ok: bool) -> Result<()> {
+pub(super) fn require(ok: bool) -> Result<()> {
     ok.then_some(()).ok_or_else(|| bad("rows"))
 }
 
-fn optional(value: Option<&J>) -> J {
+pub(super) fn optional(value: Option<&J>) -> J {
     value.cloned().unwrap_or(J::Null)
+}
+
+/// Whether this part has the rows of a message, and not one of the parts next to it.
+pub(super) fn reported(bundle: &J, side: &str, message: usize) -> Result<bool> {
+    let all = bundle.get("reported").and_then(|r| r.get(side));
+    all.map_or(Ok(true), |all| Ok(all.list()?.contains(&J::int(message))))
 }
 
 /// What the planner knows about the packets that a part of a connection does not show.
@@ -169,9 +175,9 @@ struct Matched<'a, 'm> {
     response: Option<&'m Message<'a>>,
 }
 
-struct Pair<'a> {
-    status: &'a J,
-    reason: &'a J,
+pub(super) struct Pair<'a> {
+    pub status: &'a J,
+    pub reason: &'a J,
     reference: &'a J,
     association: &'static str,
 }
@@ -226,7 +232,7 @@ impl<'a> Pair<'a> {
         ])
     }
 
-    fn json(&self) -> [(&'static str, J); 4] {
+    pub(super) fn json(&self) -> [(&'static str, J); 4] {
         [
             ("association", self.association.into()),
             ("pairing_status", self.status.clone()),
@@ -236,7 +242,7 @@ impl<'a> Pair<'a> {
     }
 }
 
-type Members = Vec<(&'static str, J)>;
+pub(super) type Members = Vec<(&'static str, J)>;
 
 fn times(
     request: Option<&Message<'_>>,
@@ -265,26 +271,35 @@ fn times(
 }
 
 /// The same name for the same message or item, whatever part or program shows it.
-fn identity(schema: &str, base: &Members, message: &Message<'_>, ordinal: Option<usize>) -> J {
+pub(super) fn identity(
+    schema: &str,
+    base: &Members,
+    role: &str,
+    place: &[(&'static str, J); 3],
+    ordinal: Option<usize>,
+) -> J {
     let mut seen = vec![
         ("schema", schema.into()),
-        ("role", message.role().into()),
+        ("role", role.into()),
         ("ordinal", ordinal.map_or(J::Null, |n| J::Number(n as u64))),
     ];
     let same = |(k, _): &&(&str, J)| matches!(*k, "capture_point" | "epoch" | "session");
     seen.extend(base.iter().filter(same).cloned());
-    seen.extend(message.place.iter().cloned());
+    seen.extend(place.iter().cloned());
     name(&hash(J::Object(seen).canonical().as_bytes())).into()
 }
 
-struct Packets<'a>(HashMap<Origin, (i64, &'a J)>);
+pub(super) struct Packets<'a>(HashMap<Origin, (i64, &'a J)>);
 
 impl<'a> Packets<'a> {
-    fn at(&self, packet: &J) -> Result<(i64, &'a J)> {
+    pub(super) fn at(&self, packet: &J) -> Result<(i64, &'a J)> {
         let found = self.0.get(&origin(packet)?);
         found.copied().ok_or_else(|| bad("rows_packet"))
     }
-    fn earliest<'p>(&self, packets: impl Iterator<Item = Result<&'p J>>) -> Result<(&'p J, i64)> {
+    pub(super) fn earliest<'p>(
+        &self,
+        packets: impl Iterator<Item = Result<&'p J>>,
+    ) -> Result<(&'p J, i64)> {
         let mut found: Option<(&J, i64)> = None;
         for packet in packets {
             let packet = packet?;
@@ -320,11 +335,14 @@ pub(super) struct Projection {
     pub maps: Vec<J>,
     pub gaps: Vec<J>,
     pub undecoded: Vec<J>,
+    pub points: Vec<J>,
+    /// Why a search of the points is not complete.
+    pub unread: Vec<J>,
     pub units: Vec<J>,
 }
 
 /// Values in the order in which their keys came first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Kept(HashMap<String, usize>, Vec<J>);
 
 impl Kept {
@@ -373,12 +391,8 @@ impl<'a> Projector<'a> {
             let events = candidate.at(side)?.list()?;
             let all = std::mem::take(&mut groups[usize::from(!asking)]);
             require(events.len() == all.len())?;
-            let reported = bundle.get("reported").and_then(|r| r.get(side));
             for (i, (fields, event)) in all.into_iter().zip(events).enumerate() {
-                let reported = match reported {
-                    Some(places) => places.list()?.contains(&J::int(i)),
-                    None => true,
-                };
+                let reported = reported(bundle, side, i)?;
                 found.push(self.message(bundle, asking, fields, event, reported)?);
             }
         }
@@ -657,7 +671,10 @@ impl<'a> Transaction<'a> {
                 number(self.bundle.at("transaction")?.int()?)?,
             ),
             ("message", message.event.clone()),
-            ("id", identity(schema, &self.base, message, ordinal)),
+            (
+                "id",
+                identity(schema, &self.base, message.role(), &message.place, ordinal),
+            ),
             ("transaction_id", message.value("transaction_id")?.clone()),
             ("server", message.server.clone()),
             ("unit_id", message.value("unit_id")?.clone()),
@@ -805,7 +822,10 @@ pub(super) fn build(
     let analysis = replay.at("analysis")?;
     let mut candidates = HashMap::<&str, Vec<&J>>::new();
     for candidate in analysis.at("transaction_candidates")?.list()? {
-        if matches!(candidate.at("protocol")?.text()?, "modbus" | "dnp3") {
+        if matches!(
+            candidate.at("protocol")?.text()?,
+            "modbus" | "dnp3" | "iec104"
+        ) {
             let flow = candidate.at("flow")?.text()?;
             candidates.entry(flow).or_default().push(candidate);
         }
@@ -848,6 +868,8 @@ pub(super) fn build(
             regions.put(reason.text()?.into(), reason.clone());
         }
     }
+    let mut unread = regions.clone();
+    let mut points = vec![];
     let mut project = Projector {
         analysis,
         packets: Packets(packets),
@@ -860,13 +882,43 @@ pub(super) fn build(
     let (mut replied, mut maps) = (vec![], vec![]);
     for bundle in bundles {
         let bundle = bundle.json();
-        if bundle.at("protocol")?.text()? != "modbus" {
-            continue;
-        }
         require(*bundle.at("snapshot_sha256")? == base.key)?;
+        let protocol = bundle.at("protocol")?;
         let mut refs = HashMap::new();
         for reference in bundle.at("references")?.list()? {
             refs.insert(reference.at("sha256")?.text()?, reference);
+        }
+        let flow = bundle.at("flow")?.text()?;
+        let candidate = || -> Result<&J> {
+            let ordinal = usize::try_from(bundle.at("transaction")?.int()?).ok();
+            let candidate = candidates
+                .get(flow)
+                .zip(ordinal)
+                .and_then(|(all, n)| all.get(n).copied())
+                .ok_or_else(|| bad("rows_candidate"))?;
+            require(candidate.at("protocol")? == protocol)?;
+            Ok(candidate)
+        };
+        let mut own = base.members.clone();
+        let scope = scopes.get(flow).ok_or_else(|| bad("rows_scope"))?;
+        own.push(("scope", scope.clone()));
+        if protocol.text()? != "modbus" {
+            for item in bundle.at("undecoded")?.list()? {
+                let id = item.at("reference")?.text()?;
+                unread.put(id.into(), item.at("reason")?.clone());
+            }
+            if !bundle.at("fields")?.list()?.is_empty() {
+                let reader = points::Reader {
+                    analysis,
+                    packets: &project.packets,
+                };
+                let found = reader.rows(bundle, candidate()?, &refs, &Pair::new(bundle)?, &own)?;
+                for row in found {
+                    project.charge(&row)?;
+                    points.push(row);
+                }
+            }
+            continue;
         }
         let of = Region { bundle, refs };
         for item in bundle.at("undecoded")?.list()? {
@@ -877,14 +929,7 @@ pub(super) fn build(
         if bundle.at("fields")?.list()?.is_empty() {
             continue;
         }
-        let flow = bundle.at("flow")?.text()?;
-        let ordinal = usize::try_from(bundle.at("transaction")?.int()?).ok();
-        let candidate = candidates
-            .get(flow)
-            .zip(ordinal)
-            .and_then(|(all, n)| all.get(n))
-            .ok_or_else(|| bad("rows_candidate"))?;
-        require(candidate.at("protocol")?.text()? == "modbus")?;
+        let candidate = candidate()?;
         let pair = Pair::new(bundle)?;
         let unclassified = candidate.get("unclassified_messages").and_then(Tree::known);
         if unclassified.is_some_and(|all| all.list().is_ok_and(|all| !all.is_empty())) {
@@ -898,9 +943,6 @@ pub(super) fn build(
             require(messages.len() == 2)?;
             require(matched.request.is_some() && matched.response.is_some())?;
         }
-        let mut own = base.members.clone();
-        let scope = scopes.get(flow).ok_or_else(|| bad("rows_scope"))?;
-        own.push(("scope", scope.clone()));
         let of = Transaction {
             bundle,
             candidate,
@@ -969,6 +1011,8 @@ pub(super) fn build(
         maps,
         gaps: gaps.1,
         undecoded: regions.1,
+        points: sorted(points)?,
+        unread: unread.1,
         units: units.1,
     })
 }
@@ -977,8 +1021,9 @@ pub(super) fn build(
 fn sorted(rows: Vec<J>) -> Result<Vec<J>> {
     let mut keyed = vec![];
     for row in rows {
-        let ordinal = row.get("ordinal").map_or(Ok(0), Tree::int)?;
-        let place = (row.at("first_frame")?.int()?, ordinal);
+        let number = |name| row.get(name).map_or(Ok(0), Tree::int);
+        let first = row.at("first_frame")?.int()?;
+        let place = (first, number("offset")?, number("ordinal")?);
         keyed.push(((place, row.at("id")?.text()?.to_owned()), row));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));

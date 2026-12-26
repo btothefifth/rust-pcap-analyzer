@@ -282,6 +282,18 @@ pub fn decode_report(raw: &EvidenceBytes, limits: Limits) -> Result<Report<'_>> 
     Ok(report)
 }
 
+/// The qualifier of a set point, of which the highest bit is that of a select, or the whole one
+/// of a parameter.
+fn push_qualifier(kind: &str, at: usize, byte: u8, fields: &mut Vec<Field>) {
+    let command = kind.starts_with("set_");
+    let number = if command { byte & 0x7f } else { byte };
+    let number = Value::Unsigned(u64::from(number));
+    fields.push(Field::new("qualifier", number, at..at + 1));
+    if command {
+        fields.push(Field::bit_field("select", byte & 0x80 != 0, at, 7));
+    }
+}
+
 fn push_qds(byte_at: usize, byte: u8, fields: &mut Vec<Field>) {
     fields.push(Field::new(
         "quality_raw",
@@ -364,11 +376,7 @@ fn push_value_fields(
                 if kind == "normalized" {
                     push_qds(at + 2, b[at + 2], fields);
                 } else {
-                    fields.push(Field::new(
-                        "qualifier",
-                        Value::Unsigned(u64::from(b[at + 2])),
-                        at + 2..at + 3,
-                    ));
+                    push_qualifier(kind, at + 2, b[at + 2], fields);
                 }
             }
         }
@@ -382,11 +390,7 @@ fn push_value_fields(
             if kind == "scaled" {
                 push_qds(at + 2, b[at + 2], fields);
             } else {
-                fields.push(Field::new(
-                    "qualifier",
-                    Value::Unsigned(u64::from(b[at + 2])),
-                    at + 2..at + 3,
-                ));
+                push_qualifier(kind, at + 2, b[at + 2], fields);
             }
         }
         "float32" | "set_float32" | "param_float32" => {
@@ -399,11 +403,7 @@ fn push_value_fields(
             if kind == "float32" {
                 push_qds(at + 4, b[at + 4], fields);
             } else {
-                fields.push(Field::new(
-                    "qualifier",
-                    Value::Unsigned(u64::from(b[at + 4])),
-                    at + 4..at + 5,
-                ));
+                push_qualifier(kind, at + 4, b[at + 4], fields);
             }
         }
         "integrated_total" => {
