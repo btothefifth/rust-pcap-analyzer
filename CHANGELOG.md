@@ -11,6 +11,13 @@
 - In a long connection a request is no longer called unanswered beside its reply, if the client sent
   it once more in one packet with an earlier one that was lost, if the capture has its packets in another order, or
   if a DNP3 message to another station went on around it.
+- A request is no longer called unanswered if its reply can lie in a missing file of a rotation, or beyond another
+  [cut in the connection](docs/export/CONTRACT.md#how-replay-treats-missing-observations). Its `outcome` is `unresolved`, as is
+  that of a reply whose request can lie there. In a long connection this also holds for the parts before the cut,
+  and the replies in the parts after it are candidates.
+- If the network delivers a packet of the handshake once more in a later part of a long connection, the exchanges
+  after it are no longer missing in a search. They still are if the connection was cut before that packet, or if the
+  capture does not have the first handshake.
 - A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
   Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
   happened although it was in the file (`unassigned_frame`).

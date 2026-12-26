@@ -16,6 +16,38 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [
     (
+        "crates/core/src/pipeline.rs",
+        "let begun = self.begun.contains(&segment.source);",
+        "let begun = !self.begun.is_empty();",
+        "pcap-evidence",
+        "dnp3_confirmations",
+        "an_old_handshake_does_not_set_the_place_of_its_sender",
+    ),
+    (
+        "crates/core/src/pipeline.rs",
+        "self.resumed && segment.syn()",
+        "false && segment.syn()",
+        "pcap-evidence",
+        "engine::replay::tests",
+        "a_copy_of_the_handshake_in_a_later_part_begins_no_connection",
+    ),
+    (
+        "crates/snapshot/src/engine/replay.rs",
+        "is_some_and(|f| f.cut)",
+        "is_some_and(|_| false)",
+        "pcap-evidence",
+        "engine::replay::tests",
+        "a_message_beside_a_cut_can_have_its_partner_there",
+    ),
+    (
+        "crates/export/src/parts.rs",
+        "            continuity.cut();\n",
+        "",
+        "pcap-evidence-export",
+        "parts::tests",
+        "nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there",
+    ),
+    (
         "crates/bundle/src/scope.rs",
         "told.is_some_and(|to| to > reached[asking])",
         "told.is_some_and(|to| reached[asking] == 0 || to > reached[asking])",

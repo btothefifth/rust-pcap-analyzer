@@ -171,6 +171,7 @@ impl Scan<'_> {
         id: &str,
         row: &Receipt<'_>,
         gaps: Gaps,
+        boundary: Option<&'static str>,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
         let (number, start) = at;
@@ -192,6 +193,10 @@ impl Scan<'_> {
                 for missing in first..number {
                     self.mark(budget, missing, 0, id, "chain_gap")?;
                 }
+            }
+            // The same if the clock was set back before this member.
+            if let Some(boundary) = boundary.filter(|_| !linked) {
+                self.mark(budget, number, 0, id, boundary)?;
             }
         }
         if linked {
@@ -300,7 +305,7 @@ impl Scan<'_> {
                             .checked_sub(input.base)
                             .filter(|f| *f > 0)
                             .ok_or_else(|| bad("export_session_birth"))?;
-                        self.birth((number, start), &id, row, gaps, budget)?;
+                        self.birth((number, start), &id, row, gaps, input.boundary, budget)?;
                     }
                 }
                 if number > 0 && row.raw("coverage")? == "\"sequence_gap\"" {

@@ -115,6 +115,11 @@ impl Requests {
         self.hear(self.packets, events);
     }
 
+    /// What a [cut](pcap_evidence_protocols::continuity::Continuity::cut) after the last packet says.
+    pub(crate) fn cut(&mut self, events: &[Event]) {
+        self.hear(self.packets, events);
+    }
+
     fn hear(&mut self, now: u64, events: &[Event]) {
         for event in events {
             match *event {

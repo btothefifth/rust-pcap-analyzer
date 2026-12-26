@@ -78,12 +78,14 @@ impl FromStr for Start {
 const LOST: &str = "missing_capture_bytes";
 const CUT: &str = "packet_not_complete";
 const RESTART: &str = "another_handshake";
+const SEVERED: &str = "connection_cut";
 const NO_ROLES: &str = "role_unknown";
 /// Why there is no certain start inside a message.
 pub const INSIDE: &str = "inside_a_message";
-/// Whether a reason is a loss, which any decoder of these packets notices and can place.
+/// Whether a reason is a loss, which any decoder of these packets notices and can place, or a
+/// [cut](Continuity::cut), of which it is told.
 pub fn is_loss(reason: &str) -> bool {
-    matches!(reason, LOST | CUT)
+    matches!(reason, LOST | CUT | SEVERED)
 }
 
 /// Bytes of each direction that are kept to compare a later copy with.
@@ -336,6 +338,29 @@ impl Continuity {
             self.stop(reason);
             // It can be from either side.
             [0, 1].map(|at| self.unread(at, self.packets));
+        }
+    }
+
+    /// Packets can be missing here, and nobody can tell how many. Or the capture has some of which
+    /// nobody can tell whether they belong to this connection.
+    pub fn cut(&mut self) {
+        self.moved.clear();
+        self.events.clear();
+        self.weight = 0;
+        if self.broken == Some(NO_ROLES) {
+            return;
+        }
+        let begun = |side: &Side| !(side.ahead.is_empty() && side.message.is_empty());
+        let held = self.sides.iter().any(begun);
+        self.stop(SEVERED);
+        // What is only half here never becomes whole.
+        while self.sides.iter().any(begun) {
+            self.stop(SEVERED);
+        }
+        if held {
+            // Requests that waited for a missing packet are read by now, and they were before this
+            // place as well.
+            self.events.push(Event::Interrupted);
         }
     }
 
@@ -1332,6 +1357,38 @@ pub(crate) mod tests {
         link.send(0, &message(2));
         assert_eq!(link.reader.events()[1..], [answered(2, 25)]);
         assert_eq!(link.state(), Ok([25, 25]));
+    }
+
+    /// The first request waits, the second one is half there, and the third one came before the
+    /// rest of that.
+    #[test]
+    fn a_cut_leaves_nothing_certain_and_no_half_message() {
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        link.packet(0, ACK, 0, &message(2)[..5]);
+        link.packet(0, ACK, 12, &message(3));
+        let packets = link.reader.packets;
+        link.reader.cut();
+        assert_eq!(link.reader.packets, packets);
+        assert_eq!(link.reader.broken(), Some(SEVERED));
+        assert_eq!(link.state(), Err(SEVERED));
+        let events = link.reader.events();
+        assert!(events.contains(&Event::Interrupted));
+        assert!(events.contains(&Event::Unread {
+            packet: packets - 1
+        }));
+        let asked = |event: &&Event| matches!(event, Event::Asked { .. });
+        assert_eq!(events.iter().filter(asked).count(), 1);
+        // The answer to that one can lie beyond the cut as well.
+        assert_eq!(events.last(), Some(&Event::Interrupted));
+        let empty = |side: &Side| side.ahead.is_empty() && side.message.is_empty();
+        assert!(link.reader.sides.iter().all(empty));
+        // It reads on from the next message.
+        link.next[0] += 24;
+        link.send(0, &message(4));
+        assert!(matches!(link.reader.events(), [Event::Asked { .. }]));
+        link.reader.cut();
+        assert_eq!(link.reader.events(), [Event::Interrupted]);
     }
 
     #[test]

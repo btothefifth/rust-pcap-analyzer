@@ -198,7 +198,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     there, and then `start_unverified` has the reason: for example `missing_capture_bytes` after a
     loss, `start_not_captured`, `not_modbus`, `not_dnp3` or `not_iec104` after bytes that are no such message, `bytes_out_of_order` where the capture has packets in
     another order than they were sent, `inside_a_message` where only a part of a message came
-    before, or `too_many_open_requests` above 256.
+    before, `connection_cut` after a place where the [replay starts again](#how-replay-treats-missing-observations), or
+    `too_many_open_requests` above 256.
   - These are the forms of an identifier. A direction is 0 or 1, as in the order of the sequence numbers.
 
     | Form | Requests |
@@ -211,8 +212,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     `start` that begins inside a message cannot be read in that direction.
 - `later` says what the packets after a part show about its requests: the sequence number
   of the first byte of each one that got a response after everything the part shows, or `none`. With
-  `?` before it nobody can tell, because packets are missing or several requests with the same
-  identifiers wait. Give it back with `--later`. The manifest keeps it as `part.later`, and nothing in
+  `?` before it nobody can tell, because packets are missing, also where the session ends, or several
+  requests with the same identifiers wait. Give it back with `--later`. The manifest keeps it as `part.later`, and nothing in
   the replay depends on it. It is for whoever lists the requests of the part: without it a
   request with a late response looks unanswered. The workspace checks it as it checks `start`.
   - `later` is null if nothing is known, and then `later_unverified` has the reason:
@@ -226,12 +227,16 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   identifier that it acknowledges. Any other message belongs to the first part that
   shows it whole. So all parts together report every message once. The last points
   below have the exceptions.
+- In a part without the first packet, a packet with SYN is one of the handshake that the network
+  delivered once more, or that the capture has late. It begins no connection, and counts like any other old packet that
+  comes again. Without data, and before every other packet of its sender in the part, it is left out, and the packet map calls it `handshake_copy`.
 - These things can differ from a replay of the whole session:
   - A response that comes after everything that the part of its request shows is
     not paired there, and `later` names its request. The next part reports the
     response, and pairs it if it shows the request too.
   - Without a `start`, all pairs in a part that does not show the first packet say that the
     boundary is unverified. With one, so do pairs whose identifiers it names.
+  - An unassigned fragment that may belong to the session cuts it only in the parts that show it.
   - Lost bytes leave the pairs after them unverified, in their part and in all later ones. Bytes that the other side
     [acknowledged](../streaming/CONTRACT.md#transactions) and the capture does not hold
     are lost.
@@ -288,6 +293,13 @@ logical and original section in the packet map.
 | `member_boundary`, `sequence_gap` | Report the position. The TCP engine still determines actual missing sequence ranges. |
 | `midstream_start` | Allow reconstruction to continue. Separate requests and responses by the position of their last contributing packet. |
 | `chain_gap`, `time_reversal`, `session_link`, `cut_by_budget`, `fragment_unassigned`, `ambiguous_excluded` | Restart reconstruction and pairing. The missing length is unknown even if sequence numbers look contiguous. |
+
+A request without a response before such a restart is `incomplete`, for the reason
+`response_may_lie_in_another_flow`. A response without a request after it has
+`request_may_lie_in_another_flow`. A flow with its own handshake has nothing before it, and
+a closed one has nothing after it. The [parts](#parts-of-a-long-session) of a long session do not ask whether it was closed. A
+connection that was already open when the capture first has it gets the boundary of a missing file before it, or
+of a clock that was set back there. This counts only directly before the first file that has the connection.
 
 Unassigned fragment candidates inside the session frame span are verified
 and compared with the known packet scope, addresses and IP protocol.

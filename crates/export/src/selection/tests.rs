@@ -240,6 +240,27 @@ fn a_zero_frame_closure_carries_the_time_reversal_boundary() {
     assert!(markers(&selected).contains(&(2, 0, "time_reversal")));
 }
 
+/// Another connection has the first member alone. This one was open before the capture has it, so
+/// that a part of it can be missing where the clock went back.
+#[test]
+fn a_connection_that_was_open_when_the_clock_went_back_has_that_boundary() {
+    let dir = Scratch::new("selection-reversal-birth");
+    let chain = chain(&dir);
+    let a = source(&dir, 1, 2, &udp(1));
+    let b = source(&dir, 2, 1, &data(100));
+    assert!(chain.prepare(1, &a).unwrap().commit().unwrap());
+    assert!(chain.prepare(2, &b).unwrap().commit().unwrap());
+    let rows = fs::read(chain.resolve(1, 2).unwrap().directory.join(SESSIONS)).unwrap();
+    let rows = json::lines(rows);
+    let row = rows.iter().find(|row| row.str_at("transport") == "tcp");
+    let request = options(row.unwrap().str_at("identity").into());
+    let selected = Selection::chain(&chain, 1, None, &request, &Limits::default()).unwrap();
+    assert_eq!(
+        markers(&selected),
+        [(2, 0, "time_reversal"), (2, 1, "midstream_start")]
+    );
+}
+
 #[test]
 fn cut_predecessors_are_ordered_and_linked_without_exporting_the_evicting_tuple() {
     let dir = Scratch::new("selection-cut");
