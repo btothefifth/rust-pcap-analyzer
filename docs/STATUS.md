@@ -535,7 +535,12 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
 - The decoded results took 4.5 GB in those 40 searches, three times the captures. They are
   only a cache. The workspace removes old ones when it needs the room.
 - There is no quality view above 1 GiB of captures or 4,096 connections, counted once
-  for each file that contains them. A search then says that its view is missing.
+  for each file that contains them. A search then says that its view is missing. A timeline then has
+  the coverage of its own connections only.
+- In 90,002 connections in three captures, one of them to a Modbus device with 60 polls, a search of its registers took
+  2 to 5 s, a timeline of it 9 to 12 s, and a map of the devices in two minutes 6 to 8 s. A map of all is
+  refused after 1 s, because it has at most 65,536. Before, no timeline of that device was possible and no map
+  of any time.
 - One evidence export takes at most 512 files.
 - No run used a real recorder, a network disk or a second program that reads at the same
   time. The captures were in the page cache of the host, so reading from a slow disk was

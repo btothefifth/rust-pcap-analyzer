@@ -27,21 +27,25 @@ def endpoint_id(point, scope, address):
     return digest(["observed_endpoint", point, scope, address])
 
 
-def _sessions(inputs):
-    total = 0
+def _bounded(sessions):
+    if sessions > MAX_SESSIONS:
+        raise Problem("view_limit", "sessions", "choose_period", limit=MAX_SESSIONS)
+
+
+def _sessions(inputs, flag):
     for key, data in sorted(inputs.items()):
-        current = semantic_search.sessions(data)
-        total += len(current)
-        if total > MAX_SESSIONS:
-            raise Problem("view_limit", "sessions", "reduce_input", limit=MAX_SESSIONS)
-        for session, row in sorted(current.items()):
+        for session, row in sorted(semantic_search.sessions(data).items()):
+            if flag is not None:
+                check_cancel(flag)
             yield key, data, session, row
 
 
-def endpoints(inputs):
+def endpoints(inputs, flag=None):
     """Every observed address by endpoint, with the TCP ports it was the responder on."""
     found = {}
-    for _, data, _, row in _sessions(inputs):
+    for _, data, _, row in _sessions(inputs, flag):
+        if len(found) > 2 * MAX_SESSIONS:
+            raise Problem("view_limit", "endpoints", "reduce_input", limit=2 * MAX_SESSIONS)
         point = data["entry"]["capture_point"]
         for side in ("initiator", "responder"):
             address = row[side]["address"]
@@ -54,14 +58,26 @@ def endpoints(inputs):
                     capture_point=point,
                     scope=row["scope"],
                     sessions=0,
-                    services=[],
+                    services={},
                 ),
             )
             node["sessions"] += 1
             port = row[side]["port"]
-            if side == "responder" and row["transport"] == "tcp" and port not in node["services"]:
-                node["services"].append(port)
+            if side == "responder" and row["transport"] == "tcp":
+                node["services"][port] = None
+    for node in found.values():
+        node["services"] = list(node["services"])
     return found
+
+
+def beside(sessions, names):
+    """These sessions, and all others between the same addresses."""
+
+    def pair(row):
+        return frozenset(row[side]["address"] for side in ("initiator", "responder"))
+
+    pairs = {pair(sessions[name]) for name in names}
+    return {name: row for name, row in sessions.items() if pair(row) in pairs}
 
 
 def _need(condition, field):
@@ -288,8 +304,8 @@ class Graph:
         protocol = "modbus" if decoded else "undecided"
         (job, findings, source), *_ = found
         if "part" in job["inputs"]:
-            # No single replay shows it.
-            known = digest([job["key"] for job, _, _ in found])
+            # No single replay shows it. They can come in any order.
+            known = digest(sorted(job["key"] for job, _, _ in found))
             return None, len(found), known, units, FIRST, protocol
         basis = "opening_syn" if self._opened(job, findings["opening"], source, row) else FIRST
         return job["key"], 0, job["key"], units, basis, protocol
@@ -327,13 +343,20 @@ class Graph:
             ):
                 raise Problem("projection_mismatch", "transaction", "refresh")
 
+    def check_size(self, query):
+        """Without a filter all sessions count. Do not read all about them to find too many."""
+        if not query.filters:
+            _bounded(sum(len(semantic_search.sessions(data)) for data in self.inputs.values()))
+
     def build(self, query, traversal=None):
         index = topology_index.Index()
         gaps = {key: _uncertain(view, query.window) for key, view in self.quality.items()}
         edges = {}
         nodes = index.nodes
         observed, absent = set(), set()
-        for key, data, session, row in _sessions(self.inputs):
+        total = 0
+        flag = self.service and self.service.workspace.native.flag
+        for key, data, session, row in _sessions(self.inputs, flag):
             if traversal:
                 traversal.check()
             entry, scope = data["entry"], row["scope"]
@@ -359,6 +382,9 @@ class Graph:
             device = query.filters.get("device")
             if device and device not in pair and device not in services and device not in assets:
                 continue
+            # One outside the period is only named, because of a missing file.
+            total += not outside
+            _bounded(total)
             link = dict(snapshot=self.pin, input=key, session=session)
             observation = topology_index.Observation(
                 link,
@@ -383,6 +409,8 @@ class Graph:
                     scope=scope,
                     label=self.labels.get(node),
                 )
+            if len(nodes) > 2 * MAX_SESSIONS:
+                raise Problem("view_limit", "endpoints", "reduce_input", limit=2 * MAX_SESSIONS)
             if outside:
                 absent.update(pair)
                 continue
@@ -400,6 +428,7 @@ class Graph:
     def render(self, request):
         query = Request(self.pin, request)
         self.verify_producers()
+        self.check_size(query)
         index = self.build(query)
         self.session_edges = index.session_edges
         return self.display(query, index)

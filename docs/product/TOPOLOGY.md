@@ -47,7 +47,7 @@ sort by descending session count and then ID. Check the overflow counts
 before interpreting the visible subset. The default view shows at most
 100 nodes and 100 edges. Each limit can rise to 500. Drill-down defaults
 to 50 entries per page with a maximum of 200. Use `offset` to continue.
-The graph accepts up to 65,536 indexed sessions.
+A map has at most 65,536 sessions, counted [after the filters](#common-neighbors-and-two-hops).
 
 ## Name a device
 
@@ -132,7 +132,9 @@ separate source-record and reproduction check.
 A result limit returns an exact `overflow` count. Other exhausted budgets
 fail with `view_limit`. The deadline is cooperative between input checks,
 grouping and expansion steps. An in-flight native call keeps its own timeout.
-Session and document limits still apply. The traversal holds one set of
+Session and document limits still apply. A map or a traversal has at most 65,536 sessions, and only
+those count that the filters leave: with more, choose a period or a device. A session outside the period does not count, but if a file is missing,
+its addresses stay in the map without edges, and these can be at most 131,072. The traversal holds one set of
 result IDs and at most two edge iterators. It never stores the full path
 cross product.
 

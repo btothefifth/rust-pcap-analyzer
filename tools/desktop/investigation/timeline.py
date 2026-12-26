@@ -180,7 +180,12 @@ def build(
     for name, data in sorted(inputs.items()):
         if data["entry"] not in snapshot["inputs"] or data["entry"] != quality[name]["entry"]:
             raise Problem("snapshot_mismatch", "quality", "reopen_under_snapshot")
-        bindings.append(dict(input=name, entry=data["entry"], view_sha256=digest(quality[name])))
+        view = quality[name]
+        binding = dict(input=name, entry=data["entry"], view_sha256=digest(view))
+        if "limit" in view:
+            # It covers only the connections of this timeline.
+            binding["limit"] = view["limit"]
+        bindings.append(binding)
     jobs = set()
     observed = []
     # The writes to which a reply is known. A later part of the connection can have it.
