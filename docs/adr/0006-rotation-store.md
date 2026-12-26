@@ -17,7 +17,7 @@ All versions of a rotation share one store in `investigation/work/`:
 | --- | --- | --- |
 | `sources/N.pcap` | The workspace's own copy of file N | Never |
 | `ledger/` | The [native ledger](../index/CHAIN.md) | New files only |
-| `steps/N.json` | What import N added: declaration rows, member receipts, the index of each and the SHA-256 of every new ledger file | Never |
+| `steps/N.json` | What import N added: declaration rows, member receipts, the index of each, the SHA-256 of every new ledger file and, for the file of a [followed recorder](../product/RECORDER.md#what-the-recorder-lost), its counts of packets and losses | Never |
 | `catalog/` | Search documents, the declaration as one file and what the recorder's files looked like | Made again from the rest |
 
 Each step names the SHA-256 of the step before it. A version of the rotation is a
@@ -35,6 +35,36 @@ An import writes files with new names, then one step, then the version, and
 publishes by replacing the manifest pointer. The steps of the published version say
 which files belong to the store. After a failed or killed import, every other file
 is a leftover and is removed, first from the catalog and then from the store.
+
+### One name, one content
+
+Everything here cites a capture by its object name: store, key and version. So a name
+never gets other bytes while anything still uses it. `identities/<sha256>` holds every
+name in use, with the SHA-256, the length and, for a verified recording, the digest of
+its live receipt. The manifest cites this record by its digest. One replacement of the pointer
+publishes both, so a process that is killed leaves the old pair or the new one, and
+perhaps a record that no manifest cites. The next commit removes that.
+
+- An import looks up its names in the record, whatever its capture point. Other bytes
+  are refused with `source_mismatch`, field `object_version`, and another receipt with
+  field `live_receipt`. The same bytes under another capture point stay allowed. A
+  file that was declared missing gets a name only when it comes.
+- A name is given up by `discard-snapshots` and by nothing else, and only if no input, no
+  snapshot that stays and no saved case uses it. A case that was saved here
+  counts for as long as its file is in `cases/`, also after its pin was released.
+  A case from another workspace names the captures there and does not count.
+  `remove-inputs` gives up nothing.
+- If a case cannot be read, nobody can tell which names it uses. Then the discard
+  gives up none, and `names_kept` in its answer says why.
+- A workspace from before the record gets it with its next import or discard, from
+  all that it keeps. If one name has two contents there, every import is refused with
+  `object_conflict`, which lists the inputs, snapshots and cases of each content.
+  Everything else still works. Discard the snapshots of one of them to go on.
+- The manifest also says for which revision the record was written. A program from before the record
+  opens such a workspace and works with it, but does not check names and does not write the record.
+  After that the record no longer counts, and is made again in the same way.
+- `verify-workspace` and the backup compare the record with all that is kept. A lost or
+  damaged record refuses every import. `discard-snapshots` with an empty list makes it again.
 
 The catalog is never evidence. A native command checks what it reads there. If a
 search document is damaged, the snapshot is `pending` instead of answering from it,
@@ -67,6 +97,13 @@ file makes the catalog again.
 
 ## Alternatives
 
+- Reading all that is kept at each import, instead of a record of names, needs nothing
+  new on disk. But a new process would then read the steps of every rotation, the
+  description of every other version and every case before each import. The record
+  is one file with about 260 bytes for each name. It is written again with each import,
+  which takes 0.2 seconds with 60,000 names. It ends at 16 MiB, or about 64,000 names. That is close to
+  the most that a workspace can hold today, and then an import is refused until names are given up.
+  Larger workspaces need a record in several files.
 - Hard links from each version to shared files keep one directory for each import. The
   number of names still grows with the square, and a backup, a copy or a filesystem
   without links turns them back into copies.

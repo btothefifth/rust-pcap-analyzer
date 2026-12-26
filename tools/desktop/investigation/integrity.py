@@ -9,6 +9,7 @@ from . import (
     case_reader,
     case_writer,
     casefile,
+    identities,
     replay,
     retention,
     rotation,
@@ -85,6 +86,19 @@ class _Audit:
             for directory, name, sha in sorted(files - seen):
                 self.matches(confined(directory, name), sha)
             seen |= files
+
+    def names(self, state):
+        """The record of names has to say the same as all that is kept."""
+        key = state.get("identities")
+        known = identities.unpack(self.repo.record("identities", key)) if key else {}
+        if self.damage:
+            return  # What is damaged cannot be compared.
+        for name, row in identities.gather(self.repo, state, known).items():
+            old = known.get(name, {})
+            if key and old | row != old:
+                raise Problem(
+                    "identity_mismatch", "identities", "discard_snapshots", object=row["object"]
+                )
 
     def snapshot(self, state, pin):
         snapshot, _ = self.repo.open_snapshot(state, pin)
@@ -171,6 +185,10 @@ def operate(workspace, request):
     audit = _Audit(repo, lambda: check_cancel(workspace.native.flag))
     state = repo.load()
     found = _run(audit, state)
+    if "identities" not in state:
+        # Such a workspace is from before the record. A backup does without it.
+        audit.run("identities", audit.names, state)
+        found = _items(audit)
     if not found:
         # Only what can be made again, so a backup does without this.
         for data in repo.stores(state):
@@ -191,8 +209,14 @@ def _run(audit, state):
     repo = audit.repo
     audit.inputs(state)
     audit.records()
+    if "identities" in state:
+        audit.run(f"identities/{state['identities']}", audit.names, state)
     for pin in state["snapshots"]:
         audit.run(f"snapshots/{pin}", audit.snapshot, state, pin)
     for pin_id, event in audit.run("retention", retention.active, repo.path) or []:
         audit.run(f"retention/{pin_id}", audit.pin, pin_id, event)
+    return _items(audit)
+
+
+def _items(audit):
     return [audit.damage[name] for name in sorted(audit.damage)]

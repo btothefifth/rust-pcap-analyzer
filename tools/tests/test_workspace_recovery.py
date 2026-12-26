@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from tools.desktop import storage
 from tools.desktop.investigation import integrity, recovery, repository
-from tools.desktop.investigation.common import MIB, Native, Problem, seal
+from tools.desktop.investigation.common import MIB, Native, Problem, read, seal
 from tools.desktop.server import Manager
 from tools.desktop.storage import OWNER, WorkspaceBusy, census, ownership, take
 from tools.tests import ROOT
@@ -153,6 +153,34 @@ class KilledOwner(unittest.TestCase):
                 receipt = self.cli("status")["recovery"]
                 self.assertEqual(receipt["schema"], recovery.SCHEMA)
                 self.assertIsNone(receipt["refused"])
+
+    def test_a_kill_leaves_the_name_of_a_capture_free_or_taken(self):
+        """The record of names becomes valid with the state it belongs to, never before or after."""
+        for step, taken in (
+            ("common:os.link:2:before", False),  # The record of names is written.
+            ("common:os.link:2:after", False),
+            ("common:os.link:3:after", False),  # The state that cites it is sealed.
+            ("repository:publish_state:1:before", False),
+            ("repository:publish_state:1:after", True),
+        ):
+            with self.subTest(step=step):
+                self.setUp()
+                two = self.site.sources / "two.pcap"
+                self.cli("import", dict(path="one.pcap"))
+                two.write_bytes(capture(2))
+                self.killed(step, "import", dict(path="two.pcap"))
+                two.write_bytes(capture(3))
+                request = dict(path="two.pcap", capture_point="other")
+                if taken:
+                    self.assertEqual(self.refused("import", request)["field"], "object_version")
+                    two.write_bytes(capture(2))
+                self.assertTrue(self.cli("import", request)["changed"])
+                # Only what the last two states cite is left.
+                states = [read(path) for path in self.repo.path.glob("manifests/*")]
+                left = {path.name for path in self.repo.path.glob("identities/*")}
+                self.assertEqual(left, {state["identities"] for state in states})
+                self.assertEqual(len(self.repo.identities(self.repo.load())), 2)
+                self.assertEqual(integrity.damage(self.repo), [])
 
     def test_a_killed_search_is_finished_by_the_next_one(self):
         self.cli("import", dict(path="one.pcap", capture_point="tap"))

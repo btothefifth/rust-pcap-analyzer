@@ -486,7 +486,7 @@ class WorkspaceHttpTests(unittest.TestCase):
 
     def test_the_server_follows_recorders_while_it_answers(self):
         self.assertEqual(self.ok("/api/config", method="GET")["recorders"], 0)
-        self.assertEqual(self.ok("recorders"), dict(recorders=[]))
+        self.assertEqual(self.ok("recorders"), dict(recorders=[], snapshot=None, error=None))
         raw = recorded(3)
         for name in ("one", "two"):
             folder = self.captures / name
@@ -516,6 +516,9 @@ class WorkspaceHttpTests(unittest.TestCase):
         pin = self.ok("refresh")["snapshot"]
         rows = self.ok("search-sessions", dict(snapshot=pin))["rows"]
         self.assertEqual(len({row["input"] for row in rows}), 3)
+        # Which snapshot is current does not depend on what a recorder reported last.
+        found = self.ok("recorders")
+        self.assertEqual((found["snapshot"], found["error"]), (pin, None))
         # While a step runs, the last report gets older, and the page can say so.
         started, go_on = threading.Event(), threading.Event()
         step = self.manager.investigation._run
@@ -544,3 +547,11 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertEqual(broken["two/recorder.json"]["error"]["error"], "recorder_missing")
         self.manager.close()
         self.assertFalse(any(thread.is_alive() for _, thread in self.manager.investigation.loops))
+        endpoint = self.manager.investigation
+        current = endpoint.service.repo.load()["current_snapshot"]
+        self.assertEqual(endpoint.call("recorders", {})["snapshot"], current)
+        # The reports stay visible when the workspace cannot say what its state is.
+        endpoint.service.repo.pointer.write_bytes(b"{")
+        found = endpoint.call("recorders", {})
+        self.assertEqual((found["snapshot"], len(found["recorders"])), (None, 2))
+        self.assertEqual(found["error"]["error"], "identity_mismatch")

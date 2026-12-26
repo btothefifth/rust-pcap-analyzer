@@ -142,7 +142,8 @@ class Endpoint:
 
     def _following(self):
         """The last report for each recorder, without the details of its last step. A report
-        says nothing about a step that still runs, or that waits for a person's work."""
+        says nothing about a step that still runs, or that waits for a person's work. So which
+        snapshot is the current one comes from the workspace itself, and not from any of them."""
         now = time.monotonic()
 
         def row(path, report, told, began):
@@ -153,7 +154,18 @@ class Endpoint:
                 seconds_in_step=None if began is None else round(max(0, now - began), 3),
             )
 
-        return dict(recorders=[row(path, **seen) for path, seen in list(self.recorders.items())])
+        found = dict(
+            recorders=[row(path, **seen) for path, seen in list(self.recorders.items())],
+            snapshot=None,
+            error=None,
+        )
+        if self.service is not None:
+            try:
+                state = self.service.repo.published()
+                found["snapshot"] = state and state["current_snapshot"]
+            except Problem as problem:
+                found["error"] = problem.as_dict()
+        return found
 
     def call(self, operation, request):
         if operation == "recorders":

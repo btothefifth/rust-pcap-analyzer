@@ -13,8 +13,8 @@ from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
 from ..storage import MAX_ENTRIES, census
+from . import identities, rotation, snapshots, views
 from . import ingest as producers
-from . import rotation, snapshots, views
 from .common import (
     HEX,
     MAX_BYTES,
@@ -53,7 +53,8 @@ def stored(manifest):
         removed = sorted(before.keys() - inputs.keys())
         rows.append(dict(snapshot=pin, changed=changed, removed=removed))
         before = inputs
-    return dict(manifest, snapshots=rows)
+    named = dict(identities_revision=manifest["revision"]) if "identities" in manifest else {}
+    return dict(manifest, snapshots=rows, **named)
 
 
 def _unpack(packed):
@@ -62,7 +63,11 @@ def _unpack(packed):
         found[row["snapshot"]] = before = before | row["changed"]
         for key in row["removed"]:
             del before[key]
-    return dict(packed, snapshots=found)
+    state = dict(packed, snapshots=found)
+    # An older program copies the citation into its own states, and leaves the record as it is.
+    if state.pop("identities_revision", None) != state["revision"]:
+        state.pop("identities", None)
+    return state
 
 
 def state_name(manifest):
@@ -118,9 +123,10 @@ class Repository:
         self.pointer = self.path / "current"
         self.before_publish = lambda: None
         self._opened = None
-        # Both hold facts about files that no longer change.
+        # All of them hold facts about files that no longer change.
         self._steps = {}
         self._hashes = {}
+        self._names = None, {}
 
     @contextmanager
     def held(self):
@@ -132,7 +138,7 @@ class Repository:
             self._opened = previous
 
     def prepare(self):
-        for name in ("manifests", "datasets", "snapshots", "work"):
+        for name in ("manifests", "identities", "datasets", "snapshots", "work"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
 
     def record(self, kind, key):
@@ -202,8 +208,28 @@ class Repository:
         if manifest["revision"] and not self.pointer.exists():
             publish_state(self.pointer, dict(manifest=state_name(manifest)))
 
-    def commit(self, manifest):
-        before = self._selected()
+    def identities(self, manifest):
+        """The bytes behind each object name in use. A workspace from before this record gets it
+        with its next import, from all that is kept. So does one that an older program changed."""
+        key = manifest.get("identities")
+        if key is None:
+            return identities.gather(self, manifest)
+        names = self._names
+        if names[0] != key:
+            names = self._names = key, identities.unpack(self.record("identities", key))
+        return names[1]
+
+    def commit(self, manifest, names=None):
+        """Publish a state, and with it the names in use if they are given."""
+        before, cited = self._selected(), manifest.get("identities")
+        if names is not None:
+            packed = identities.pack(names)
+            key = manifest["identities"] = digest(packed)
+            path = self.path / "identities" / key
+            if not path.is_file():
+                path.parent.mkdir(exist_ok=True)
+                seal(path, packed)
+            self._names = key, names
         manifest["revision"] += 1
         packed = stored(manifest)
         key = digest(packed)
@@ -211,10 +237,14 @@ class Repository:
         self.before_publish()
         publish_state(self.pointer, dict(manifest=key))
         # Each state names every snapshot, so only the last two are worth their space.
-        for name in self._sealed("manifests"):
-            if name not in (before, key):
-                with suppress(OSError):
-                    (self.path / "manifests" / name).unlink()
+        for folder, kept in (
+            ("manifests", (before, key)),
+            ("identities", (cited, manifest.get("identities"))),
+        ):
+            for name in self._sealed(folder):
+                if name not in kept:
+                    with suppress(OSError):
+                        (self.path / folder / name).unlink()
 
     def _described(self, version):
         path = self.path / "datasets" / checked(version) / "descriptor.json"
@@ -468,7 +498,10 @@ def size(repo, root, request, maximum):
     return Work(added, sum(again), moved, len(new) + len(again))
 
 
-Collected = namedtuple("Collected", "key declaration objects files receipt seen")
+# `figures` has the counts of new files, which a rotation keeps with them.
+Collected = namedtuple(
+    "Collected", "key declaration objects files receipt seen figures", defaults=[None]
+)
 
 
 def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {})):
@@ -563,28 +596,19 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
 
 
 def _check(manifest, repo, found):
-    """One object name means the same bytes in every input. Return the stored version."""
-    names = {tuple(sorted(row["object"].items())): row for row in found.objects}
-    previous = None
-    latest = {found.key: repo.latest(manifest, found.key)}
-    for key, version in (manifest["inputs"] | latest).items():
-        if version is None:
-            continue
-        data = repo.dataset(version)
-        if key == found.key:
-            previous = data
-        for item in data["objects"]:
-            row = names.get(tuple(sorted(item["object"].items())))
-            if not item["sha256"] or row is None:
-                continue
-            problem = partial(
-                Problem, "source_mismatch", "member", "replace_member", member=row["member"]
+    """One object name means the same bytes in all that is kept. Return the stored version and
+    the names with those of this import."""
+    version = repo.latest(manifest, found.key)
+    previous = None if version is None else repo.dataset(version)
+    names = repo.identities(manifest).copy()
+    live = None if found.receipt is None else digest(found.receipt)
+    for row in found.objects:
+        if row["sha256"] and (
+            field := identities.add(names, row["object"], row["sha256"], row["bytes"], live)
+        ):
+            raise Problem(
+                "source_mismatch", "member", "replace_member", member=row["member"], field=field
             )
-            if item["sha256"] != row["sha256"]:
-                raise problem(field="object_version")
-            if found.receipt is not None and "live" in data:
-                if data["live"]["receipt_sha256"] != digest(found.receipt):
-                    raise problem(field="live_receipt")
     if found.declaration:
         for m, row in zip(found.declaration["members"], found.objects, strict=True):
             expected = m.get("expected_sha256")
@@ -596,7 +620,7 @@ def _check(manifest, repo, found):
                     field="source_sha256",
                     member=row["member"],
                 )
-    return previous
+    return previous, names
 
 
 def _clear(repo, manifest, directory):
@@ -652,9 +676,7 @@ def ingest_rotation(repo, manifest, found, previous, native, call):
         undo = partial(shutil.rmtree, directory)
         _clear(repo, manifest, directory)
     try:
-        data = rotation.extend(
-            repo, found.key, found.declaration, found.objects, found.files, previous, native, call
-        )
+        data = rotation.extend(repo, found, previous, native, call)
     except BaseException:
         if directory.exists():
             undo()
@@ -670,7 +692,7 @@ def ingest(repo, manifest, root, request, native, maximum=MAX_SOURCE):
 def add(repo, manifest, found, native, point=None):
     """Import what was collected and publish it."""
     key = found.key
-    previous = _check(manifest, repo, found)
+    previous, names = _check(manifest, repo, found)
     if key not in manifest["inputs"] and len(manifest["inputs"]) >= MAX_DATASETS:
         raise Problem("input_limit", "workspace", "reduce_input")
     if previous:
@@ -686,7 +708,7 @@ def add(repo, manifest, found, native, point=None):
             if found.receipt is not None and "live" not in previous:
                 # Upgrade a file-only import by sealing a new descriptor for the same bytes.
                 data = {k: v for k, v in previous.items() if k != "directory"}
-                return _publish(repo, manifest, key, data, found.receipt, native.flag)
+                return _publish(repo, manifest, key, data, found.receipt, native.flag, names=names)
             if "step" in previous:
                 rotation.remember(repo, key, found.seen)
                 if not views.staged(native, previous):
@@ -694,7 +716,7 @@ def add(repo, manifest, found, native, point=None):
             returns = key not in manifest["inputs"]
             if returns:
                 manifest["inputs"][key] = repo.latest(manifest, key)
-                repo.commit(manifest)
+                repo.commit(manifest, names)
             return dict(input=key, changed=returns, revision=manifest["revision"])
     total = sum(row["bytes"] for row in found.objects)
     call = producers.counted(partial(native, seconds=patience(total, len(found.objects))))
@@ -702,13 +724,13 @@ def add(repo, manifest, found, native, point=None):
         data, undo = ingest_capture(repo, manifest, found, point, native, call)
     else:
         data, undo = ingest_rotation(repo, manifest, found, previous, native, call)
-    result = _publish(repo, manifest, key, data, found.receipt, native.flag, undo)
+    result = _publish(repo, manifest, key, data, found.receipt, native.flag, undo, names)
     if found.declaration is not None:
         rotation.remember(repo, key, found.seen)
     return result
 
 
-def _publish(repo, manifest, key, data, receipt, flag, undo=None):
+def _publish(repo, manifest, key, data, receipt, flag, undo=None, names=None):
     retained = False
     location = None
     try:
@@ -751,7 +773,7 @@ def _publish(repo, manifest, key, data, receipt, flag, undo=None):
         # unless we can read back a manifest that does not use them.
         retained = True
         try:
-            repo.commit(manifest)
+            repo.commit(manifest, names)
         finally:
             retained = (repo.published() or initial())["inputs"].get(key) == version
         return dict(input=key, changed=True, revision=manifest["revision"])

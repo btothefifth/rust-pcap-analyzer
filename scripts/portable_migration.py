@@ -27,6 +27,7 @@ TOP_LEVEL = {
     "datasets": "version_binding",
     "current": "workspace_pointer",
     "manifests": "workspace_manifest",
+    "identities": "object_identities",
     "snapshots": "snapshot",
     "cases": "case_package",
     "annotations": "annotation_revision",

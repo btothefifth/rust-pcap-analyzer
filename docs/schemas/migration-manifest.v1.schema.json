@@ -49,6 +49,7 @@
               "export_manifest",
               "history_page",
               "map",
+              "object_identities",
               "object_version",
               "range_index",
               "receipt",

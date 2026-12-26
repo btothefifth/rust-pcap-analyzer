@@ -16,12 +16,16 @@ function report(changed = {}) {
     snapshot: PIN, ...changed};
 }
 
-async function opened(recorders, following = true) {
+// `recorders` returns the reports. `current` is the snapshot that the workspace points to, which
+// is the one on screen unless a test says otherwise.
+async function opened(recorders, {following = true, current = () => PIN, error = null} = {}) {
   const asked = [];
   let snapshot = PIN;
   const ui = harness(async (path, args) => {
     asked.push([path, args.snapshot]);
-    if (path === 'workspace/recorders') return {recorders: await recorders()};
+    if (path === 'workspace/recorders') {
+      return {recorders: await recorders(), snapshot: current(), error};
+    }
     if (path === 'workspace/status') return {snapshot, inputs: []};
     if (path === 'workspace/search-sessions') {
       return {snapshot: args.snapshot, rows: [], next_cursor: null, group_by: null,
@@ -30,28 +34,55 @@ async function opened(recorders, following = true) {
     if (path === 'workspace/unassigned') return {snapshot: args.snapshot, rows: []};
     throw Error('unexpected ' + path);
   });
-  await ui.run(`S.recorders=${following}; S.view='Investigator'; render()`);
+  await ui.run(`var later = []; globalThis.setTimeout = look => later.push(look);
+    S.recorders=${following}; S.view='Investigator'; render()`);
   const root = () => walk(ui.roots.get('main')).find(node => node.attrs?.id === 'ws-recorders');
-  return {ui, asked, root, text: () => root().textContent, move: pin => { snapshot = pin; }};
+  const buttons = () => walk(root()).filter(node => node.tag === 'button');
+  return {ui, asked, root, buttons, text: () => root().textContent, move: pin => { snapshot = pin; },
+    labels: () => buttons().map(node => node.textContent),
+    lookAgain: () => ui.run('later.splice(0).reduce((done, look) => done.then(look), Promise.resolve())'),
+    shown: () => asked.filter(([path]) => path === 'workspace/search-sessions').map(([, pin]) => pin)};
 }
 
 test('a page without a recorder asks for none', async () => {
-  const {asked, text} = await opened(() => [], false);
+  const {asked, text} = await opened(() => [], {following: false});
   assert.equal(text(), '');
   assert.ok(!asked.some(([path]) => path === 'workspace/recorders'));
 });
 
-test('the panel shows progress, delays and what the recorder dropped', async () => {
+test('the panel shows progress and delays', async () => {
   const {text} = await opened(() => [
     {path: 'line4/recorder.json', report: report({decode_pending: 3, decoded_through: 9,
-      condition: 'decoding', pending: {files: 2, bytes: 10, oldest_seconds: 130},
-      packets_dropped_by_recorder: {file: 't', packets: 1234}})},
+      condition: 'decoding', pending: {files: 2, bytes: 10, oldest_seconds: 130}})},
     {path: 'other.json', report: null}
   ]);
   for (const part of ['line-4 · run-1', 'Up to date · decoding Modbus', '2 · oldest 2 min',
-    'median 0.4 s · longest 3 min', '1,234 packets', 'other.json · starting']) {
+    'median 0.4 s · longest 3 min', 'Lost by the recorder itselfNot reported', 'other.json · starting']) {
     assert.ok(text().includes(part), part + ' in ' + text());
   }
+  for (const part of ['started again', 'without counts', 'trouble so far']) assert.ok(!text().includes(part), part);
+});
+
+test('what the recorder lost is shown for each interface and never added up', async () => {
+  const fell = {interface: 'eth1', counter: 'ifdrop', before: 30, after: 8};
+  const {text} = await opened(() => [{path: 'a', report: report({files_without_counts: 2,
+    packets_dropped_by_recorder: {packets: 1234, restarts: {count: 2, latest: [{place: 7, fell: [fell]}]},
+      interfaces: [{interface: 'eth1', ifdrop: 1204, osdrop: 0}, {interface: null, ifdrop: null, osdrop: null}]}})}]);
+  for (const part of ['At least 1,234 packets', 'eth1: 1,204 at the interface, 0 in the system',
+    'unnamed: not reported', 'Recorder started again2 × · last in file 7, where its count fell: eth1 30 to 8',
+    'Files without counts2']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+});
+
+test('trouble stays on the page after its file has gone', async () => {
+  const none = {count: 0, latest: []};
+  const history = {since: 1, refused: {count: 3, latest: [{file: 't5', error: 'truncated'}]},
+    changed: {count: 1, latest: [{file: 't1'}]}, crashed: none};
+  const {text} = await opened(() => [{path: 'a', report: report({history})},
+    {path: 'b', report: report({history: {since: 1, refused: none, changed: none, crashed: none}})}]);
+  assert.equal(text().split('Files with trouble so far').length, 2);
+  assert.ok(text().includes('3 refused (last t5) · 1 written again after the import (last t1)'), text());
 });
 
 test('an old report is not shown as if it were new', async () => {
@@ -92,31 +123,76 @@ test('everything that holds up a recorder is named', async () => {
   }
 });
 
+const NEWEST = 'Show the newest files';
+const DECODED = 'Show the newest decoded files';
+const [OLD, OTHER] = ['c'.repeat(64), 'd'.repeat(64)];
+
 test('newer files are shown only when asked for', async () => {
-  let pin = PIN;
-  const page = await opened(() => [{path: 'a', report: report({snapshot: pin})}]);
-  assert.ok(!page.text().includes('Show the newest files'));
-  pin = NEXT;
-  const again = await opened(() => [{path: 'a', report: report({snapshot: pin})}]);
-  assert.ok(again.asked.every(([, used]) => used !== NEXT));
-  again.move(NEXT);
-  await again.ui.click(again.ui.button('main', 'Show the newest files'));
-  assert.ok(again.asked.some(([path, used]) => path === 'workspace/search-sessions' && used === NEXT));
+  let current = PIN;
+  const page = await opened(() => [{path: 'a', report: report({snapshot: current})}],
+    {current: () => current});
+  assert.deepEqual(page.labels(), []);
+  current = NEXT;
+  for (let i = 0; i < 3; i++) await page.lookAgain();
+  assert.deepEqual(page.labels(), [NEWEST]);
+  assert.deepEqual(page.shown(), [PIN]);
+  page.move(NEXT);
+  await page.ui.click(page.ui.button('main', NEWEST));
+  assert.deepEqual(page.shown(), [PIN, NEXT]);
+  assert.deepEqual(page.labels(), []);
 });
 
-test('the newest files that are decoded can be shown instead', async () => {
-  const DECODED = 'c'.repeat(64);
-  const label = 'Show the newest decoded files';
-  for (const [decoded, offered] of [[null, false], [PIN, false], [NEXT, false], [DECODED, true]]) {
-    const page = await opened(() => [
-      {path: 'a', report: report({snapshot: NEXT, decoded_snapshot: decoded})}]);
-    assert.equal(page.text().includes(label), offered, String(decoded));
-    if (!offered) continue;
-    page.move(DECODED);
-    await page.ui.click(page.ui.button('main', label));
-    assert.ok(page.asked.some(([path, used]) =>
-      path === 'workspace/search-sessions' && used === DECODED));
+test('a recorder that rests does not hide the files of another one', async () => {
+  // The first report is from before the second recorder went on, and names what is on screen.
+  const page = await opened(() => [
+    {path: 'rests', report: report({recording: 'old', snapshot: PIN}), seconds_since_report: 90},
+    {path: 'works', report: report({recording: 'new', snapshot: NEXT}), seconds_since_report: 1}
+  ], {current: () => NEXT});
+  assert.deepEqual(page.labels(), [NEWEST]);
+  page.move(NEXT);
+  await page.ui.click(page.ui.button('main', NEWEST));
+  assert.deepEqual(page.shown(), [PIN, NEXT]);
+  // The report of the first one is still the old one. Nothing newer is there.
+  await page.lookAgain();
+  assert.deepEqual(page.labels(), []);
+});
+
+test('of two snapshots at once the one that the server points to is offered', async () => {
+  for (const pair of [[OLD, NEXT], [NEXT, OLD], [OLD, OTHER]]) {
+    const page = await opened(() => pair.map((snapshot, i) => ({path: 'r' + i, report: report({snapshot})})),
+      {current: () => NEXT});
+    page.move(NEXT);
+    await page.ui.click(page.ui.button('main', NEWEST));
+    assert.deepEqual(page.shown(), [PIN, NEXT]);
   }
+  // Older reports are no reason to leave the current one.
+  const page = await opened(() => [{path: 'a', report: report({snapshot: OLD})}]);
+  assert.deepEqual(page.labels(), []);
+});
+
+test('the newest decoded files of each recorder can be shown instead', async () => {
+  const at = (...decoded) => opened(() => decoded.map((pin, i) => ({path: 'r' + i,
+    report: report({recording: 'run-' + i, snapshot: NEXT, decoded_snapshot: pin})})), {current: () => NEXT});
+  // Not decoded at all, decoded as far as the page or as the newest files.
+  for (const pin of [null, PIN, NEXT]) assert.deepEqual((await at(pin)).labels(), [NEWEST], String(pin));
+  const page = await at(NEXT, OLD, OTHER);
+  assert.deepEqual(page.labels(), [DECODED, DECODED, NEWEST]);
+  for (const [name, pin] of [['run-1', OLD], ['run-2', OTHER]]) {
+    const section = page.buttons().find(node => node.parent.textContent.includes(name));
+    page.move(pin);
+    await page.ui.click(section);
+    assert.equal(page.shown().at(-1), pin);
+    // It is on screen now, and still not the newest.
+    assert.deepEqual(page.labels(), [DECODED, NEWEST]);
+  }
+});
+
+test('a workspace that cannot name its snapshot says so', async () => {
+  const page = await opened(() => [{path: 'a', report: report({snapshot: NEXT})}], {current: () => null,
+    error: {error: 'identity_mismatch', artifact: 'current', action: 'restore_dependency'}});
+  assert.ok(page.text().includes('identity_mismatch · current · restore_dependency'));
+  assert.ok(page.text().includes('line-4 · run-1'));
+  assert.deepEqual(page.labels(), []);
 });
 
 test('a failed look is shown and a page that was left stays quiet', async () => {

@@ -25,7 +25,7 @@ stop, end the program. Do not let it be the only copy of a capture.
 
 | Gate | Needed | State |
 |---|---|---|
-| 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Open again.** The first three are built and tested. A later review showed that a file could get the name of another one that an older snapshot still uses. |
+| 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now, and its fix still needs an independent review. |
 | 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. A long connection is decoded again after each file, the stored results are up to 49 times as large as the captures, and nothing is removed by a rule. |
 | 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). Only the first part of a long connection can have verified pairs, and a session of more than 16,384 packets does not open. |
 | 3. A real network | The owner's recorder, traffic, targets, comparison and users. | **Blocked.** Needs the owner. |
@@ -245,6 +245,8 @@ or an independent product.
 | Objective | Built | Tested | Measured | Outside | Limits and where it is described |
 |---|---|---|---|---|---|
 | Cleaning up never deletes what is still needed | yes | yes | | no | [Free space](INVESTIGATOR.md#free-space-from-old-snapshots). `test_discard`, `test_workspace_recovery` |
+| One name never stands for two contents, also in old snapshots, saved cases and backups | yes | yes | | no | [ADR 0006](../adr/0006-rotation-store.md#one-name-one-content). About 64,000 files in one workspace. `test_object_identities` |
+| What a recorder lost, in the order of the recording and for each interface | yes | yes | | no | [Guide](RECORDER.md#what-the-recorder-lost). Not tried with a real recorder that loses packets. `test_follow` |
 | Recovery after a kill, private files, limits on time, output and memory | yes | yes | | no | An empty marker after a power cut is deleted by hand. The memory limit works on Linux only. |
 | A rotation is stored once and read once | yes | yes | yes | no | [ADR 0006](../adr/0006-rotation-store.md). An import still takes a little longer for every file that is there. `test_rotation_store` |
 | Automatic retention | no | | | | People remove old inputs and snapshots. Pinned cases stay. |
@@ -269,12 +271,11 @@ or an independent product.
 
 Without the owner of a network, in this order:
 
-1. Close gate 0 again.
-2. Keep the state of a connection from one file to the next, so that nothing is decoded twice and
+1. Keep the state of a connection from one file to the next, so that nothing is decoded twice and
    later parts can have verified pairs. Store decoded values in less space, and remove old ones by a rule.
-3. Search for DNP3 and IEC 104, and open sessions of any length.
-4. Repeat the measurements above with the new check, also on a smaller computer and for longer.
-5. Run Arkime, Zeek and TShark on the same captures.
+2. Search for DNP3 and IEC 104, and open sessions of any length.
+3. Repeat the measurements above with the new check, also on a smaller computer and for longer.
+4. Run Arkime, Zeek and TShark on the same captures.
 
 With the owner: answer the questions above, run the check next to the recorder, and let two people
 do the [pilot](PILOT.md) with approved captures. Only then decide about live capture and alerts.

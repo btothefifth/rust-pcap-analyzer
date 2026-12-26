@@ -10,7 +10,7 @@ import shutil
 from collections import defaultdict
 
 from ..storage import census
-from . import job_key, job_store, retention, rotation
+from . import identities, job_key, job_store, retention, rotation
 from .common import HEX, Problem, checked, read, sync
 from .repository import versions
 
@@ -133,9 +133,10 @@ def discard(repo, state, chosen):
     # This looks at every store that stays, and refuses before anything has changed.
     repo.unfinished(state)
     unused = repo.unused(state)
-    if chosen:
+    names, freed, unclear = identities.settle(repo, state)
+    if chosen or names is not None:
         # From here on nothing opens them. A later run finishes an interrupted cleanup.
-        repo.commit(state)
+        repo.commit(state, names)
     for path in unused:
         shutil.rmtree(path)
     # A store that only older snapshots need gives up what came after them.
@@ -158,6 +159,8 @@ def discard(repo, state, chosen):
         discarded=sorted(chosen),
         generations=_captures(unused) + unfinished,
         replay_results=evicted,
+        freed_names=freed,
+        names_kept=unclear,
         freed_bytes=before - census(repo.path).bytes,
     )
 

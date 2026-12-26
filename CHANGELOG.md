@@ -2,6 +2,17 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- An object name [keeps its bytes](docs/adr/0006-rotation-store.md#one-name-one-content) for as long as an
+  input, a snapshot or a saved case uses it. Other bytes under that name are refused, also under another
+  capture point and after a restart or a restore. `discard-snapshots` frees names that nothing uses, and
+  reports `freed_names` and `names_kept`.
+- [What a recorder lost](docs/product/RECORDER.md#what-the-recorder-lost) is counted in the order of the
+  recording, for each interface, with the losses of the interface and of the system apart. A late file no
+  longer turns the number back, a restart of the recorder is shown, and "not reported" differs from 0.
+- The packet counts of a followed recorder survive the loss of its notes and a restore. Files that were
+  refused, changed or crashed a program stay in a bounded `history`.
+- With several recorders, **Show the newest files** opens the current snapshot of the workspace whenever
+  another one is on screen.
 - The [recorder check](docs/product/READINESS.md#run-the-check) says `passed`, `failed` or
   `not_qualified`. Work that will never be done, missing or old samples and incomplete searches no longer
   pass. It compares every file, packet and synthetic Modbus poll with an independent list, and counts

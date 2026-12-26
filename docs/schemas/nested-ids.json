@@ -323,6 +323,7 @@
     "pcap-evidence.semantic-subset.v2"
   ],
   "pcap-evidence.modbus-exchange.v1": [],
+  "pcap-evidence.object-identities.v1": [],
   "pcap-evidence.packet-retrieval-plan.v1": [],
   "pcap-evidence.packet.v2": [],
   "pcap-evidence.process-timeline.v1": [],

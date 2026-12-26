@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import threading
@@ -17,6 +18,8 @@ import unittest
 from contextlib import closing, redirect_stderr
 from unittest.mock import patch
 
+from scripts import make_fixtures as pcapng
+from scripts import recorder_ledger
 from tools.desktop import backup
 from tools.desktop import workspace as workspace_module
 from tools.desktop.follow import Loop, Teller
@@ -27,6 +30,7 @@ from tools.desktop.investigation import (
     integrity,
     parts,
     recorder,
+    recorder_counts,
     repository,
     rotation,
     semantic_search,
@@ -548,6 +552,18 @@ class Inputs(Following):
         report = self.step()
         self.assertEqual((self.through(report), report["condition"]), ((3, 3, 3), "current"))
 
+    def test_a_much_larger_file_in_place_of_an_imported_one(self):
+        self.write(1)
+        self.step()
+        # Nothing is read of it, so it can be larger than any file that may be imported.
+        with (self.folder / "trace_00001.pcap").open("wb") as file:
+            file.truncate(5 << 30)
+        with patch.object(follow.repository, "inspect_file") as inspect:
+            for _ in range(2):
+                self.assertEqual(self.step()["changed_after_import"]["count"], 1)
+            inspect.assert_not_called()
+        self.assertEqual(self.step()["history"]["changed"]["count"], 1)
+
 
 class Trouble(Following):
     def test_a_full_workspace_is_reported_and_nothing_is_refused(self):
@@ -699,7 +715,8 @@ class Trouble(Following):
             path.write_bytes(damage)
             self.assertEqual(self.through(self.step()), (2, 2, 2))
         path.unlink()
-        self.assertEqual(self.status()["condition"], "current")
+        report = self.status()
+        self.assertEqual((report["condition"], report["packets"]), ("current", 86))
         self.assertFalse(path.exists())
         self.assertIn(follow.FOLDER, integrity.UNCITED)
         self.assertIn(follow.FOLDER, backup.SKIPPED)
@@ -807,6 +824,253 @@ class Removed(Following):
         report, done = self.drain()
         self.assertEqual((len(done), report["refused"]["count"]), (1, 0))
         self.assertEqual(self.through(report), (10, 10, 10))
+
+
+def counted(n, *reports, packets=1):
+    """A file of a recorder with several interfaces. Each report is a name, how many packets the
+    interface dropped and how many the system did, where None says nothing."""
+    interfaces = list(dict.fromkeys(name for name, *_ in reports))
+    raw = pcapng.shb()
+    for name in interfaces:
+        options = pcapng.opt(2, name.encode()) + pcapng.opt(0, b"")
+        raw += pcapng.block(1, struct.pack("<HHI", 1, 0, 65535) + options)
+    frame = pcapng.eth(pcapng.ipv4(pcapng.udp(b"packet"), 17))
+    for i in range(packets):
+        raw += pcapng.epb(0, n * 1_000_000 + i, frame)
+    for name, *said in reports:
+        options = b"".join(
+            pcapng.opt(code, struct.pack("<Q", value))
+            for code, value in zip((5, 7), said, strict=True)
+            if value is not None
+        )
+        body = struct.pack("<III", interfaces.index(name), 0, n) + options
+        raw += pcapng.block(5, body + pcapng.opt(0, b""))
+    return raw
+
+
+class Counts(Following):
+    """What the recorder says about its losses, and the totals of its files."""
+
+    FIGURES = (
+        "files",
+        "packets",
+        "packets_cut_by_snaplen",
+        "files_without_counts",
+        "packets_dropped_by_recorder",
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.describe(files="trace_{n}.pcapng", missing_after=1)
+
+    def take(self, n, *reports, **options):
+        self.write(n, pattern="trace_{:05}.pcapng", raw=counted(n, *reports, **options))
+        return self.drain()[0]
+
+    def dropped(self, report):
+        """The least that was lost, and what each interface said last and in which file."""
+        found = report["packets_dropped_by_recorder"]
+        # The recorder check counts for itself, from the files.
+        there = {
+            int(path.stem[-5:]): recorder_ledger.File(recorder_ledger.survey(path), None)
+            for path in self.folder.glob("trace_*.pcapng")
+        }
+        if len(there) == report["files"]:
+            self.assertEqual(recorder_ledger.dropped(there), found["packets"])
+        return found["packets"], {
+            row["interface"]: (row["ifdrop"], row["osdrop"], row["place"])
+            for row in found["interfaces"]
+        }
+
+    def figures(self, report):
+        return {name: report[name] for name in self.FIGURES}
+
+    def test_a_file_that_comes_late_does_not_turn_the_count_back(self):
+        self.take(1, ("eth1", 10, None))
+        report = self.take(3, ("eth1", 30, None), packets=5)
+        self.assertEqual(self.dropped(report), (30, {"eth1": (30, None, 3)}))
+        report = self.take(2, ("eth1", 20, None), packets=3)
+        self.assertEqual((report["files"], report["packets"]), (3, 9))
+        self.assertEqual(self.dropped(report), (30, {"eth1": (30, None, 3)}))
+        self.assertEqual(report["packets_dropped_by_recorder"]["restarts"]["count"], 0)
+
+    def test_a_smaller_count_means_that_the_recorder_was_started_again(self):
+        self.take(1, ("eth1", 30, 2), ("eth2", 5, None))
+        self.take(3, ("eth1", 8, 9), ("eth2", 7, None))
+        report = self.take(4, ("eth1", 9, 9), ("eth2", 7, None))
+        restarts = report["packets_dropped_by_recorder"]["restarts"]
+        fell = dict(interface="eth1", counter="ifdrop", before=30, after=8)
+        self.assertEqual(restarts, dict(count=1, latest=[dict(place=3, fell=[fell])]))
+        # 30 before it and 9 since then, and 7 at the other one, whose count went on.
+        self.assertEqual(self.dropped(report), (46, {"eth1": (9, 9, 4), "eth2": (7, None, 4)}))
+        # The file in between says that it was earlier.
+        report = self.take(2, ("eth1", 4, 0), ("eth2", 6, None))
+        restarts = report["packets_dropped_by_recorder"]["restarts"]
+        self.assertEqual((restarts["count"], restarts["latest"][0]["place"]), (1, 2))
+        self.assertEqual(
+            {
+                (row["counter"], row["before"], row["after"])
+                for row in restarts["latest"][0]["fell"]
+            },
+            {("ifdrop", 30, 4), ("osdrop", 2, 0)},
+        )
+        self.assertEqual(self.dropped(report)[0], 46)
+
+    def test_no_report_is_not_zero_and_the_two_counts_are_not_added(self):
+        report = self.take(1, ("eth1", None, None), ("eth2", None, None))
+        self.assertIsNone(report["packets_dropped_by_recorder"])
+        report = self.take(2, ("eth1", 0, None), ("eth2", None, None))
+        said = {"eth1": (0, None, 2), "eth2": (None, None, None)}
+        self.assertEqual(self.dropped(report), (0, said))
+        report = self.take(3, ("eth1", 5, 3), ("eth2", None, 1))
+        self.assertEqual(self.dropped(report), (6, {"eth1": (5, 3, 3), "eth2": (None, 1, 3)}))
+        # A file without a report takes nothing back, and says itself how old the last one is.
+        report = self.take(4, ("eth1", None, None), ("eth2", None, 2))
+        self.assertEqual(self.dropped(report), (7, {"eth1": (5, 3, 3), "eth2": (None, 2, 4)}))
+
+    def test_the_totals_do_not_need_the_notes(self):
+        with patch.object(follow.Follower, "_save"):
+            self.take(1, ("eth1", 30, 1), packets=4)
+        self.take(3, ("eth1", 2, 1), packets=2)
+        # A new interface needs a new input, and the count goes on there.
+        self.take(4, ("eth1", 6, 1), ("eth2", 1, None))
+        expected = self.figures(self.take(2, ("eth1", 31, 1), packets=3))
+        self.assertEqual((expected["files"], expected["packets"]), (4, 10))
+        self.assertEqual(expected["packets_dropped_by_recorder"]["packets"], 31 + 6 + 1)
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        for damage in (None, b"", b"{", b'{"schema":"pcap-evidence.recorder-state.v1"}'):
+            path.unlink() if damage is None else path.write_bytes(damage)
+            fresh = Workspace(self.repo.path.parent, self.site.sources, binary().parent)
+            report = fresh.call("follow", dict(path="line4/recorder.json"))
+            self.assertEqual(self.figures(report), expected)
+        # A backup leaves the notes out.
+        copy = self.site.root / "copy"
+        backup.transfer(self.repo.path.parent, copy, binary().parent)
+        restored = Workspace(copy, self.site.sources, binary().parent)
+        report = restored.call("follow-status", dict(path="line4/recorder.json"))
+        self.assertEqual(self.figures(report), expected)
+        self.assertTrue(restored.call("verify-workspace", {})["intact"])
+
+    def test_files_without_counts_are_not_taken_for_empty_ones(self):
+        """An earlier version did not keep the counts with the file."""
+        add = repository.add
+
+        def earlier(repo, manifest, found, *rest):
+            return add(repo, manifest, found._replace(figures=None), *rest)
+
+        with patch.object(repository, "add", earlier):
+            report = self.take(1, ("eth1", 1, 1), packets=5)
+        self.assertEqual((report["files"], report["packets"]), (1, 0))
+        self.assertEqual(report["files_without_counts"], 1)
+        self.assertIsNone(report["packets_dropped_by_recorder"])
+        report = self.take(2, ("eth1", 2, 1), packets=3)
+        self.assertEqual((report["packets"], report["files_without_counts"]), (3, 1))
+        self.assertEqual(self.dropped(report)[0], 2)
+
+    def test_a_sum_has_a_limit_of_restarts_that_it_shows(self):
+        data = dict(
+            declared=dict(header=dict(interfaces=[dict(id=0, link_type=1, name="eth1")])),
+            objects=[dict(status="committed")] * 60,
+            figures={
+                n: dict(
+                    packets="1",
+                    cut="0",
+                    interfaces=[
+                        dict(section=0, name="eth1", link_type=1, nth=0, osdrop=None)
+                        | dict(ifdrop=str(n % 2))
+                    ],
+                )
+                for n in range(1, 61)
+            },
+        )
+        found = recorder_counts.totals([follow.Input("key", data, list(range(1, 61)))], 20)
+        restarts = found.dropped["restarts"]
+        self.assertEqual((restarts["count"], len(restarts["latest"])), (30, 20))
+        self.assertEqual([row["place"] for row in restarts["latest"][:2]], [60, 58])
+        self.assertEqual((found.packets, found.dropped["packets"]), (60, 30))
+
+
+class History(Following):
+    """What went wrong stays in the report when the file has gone."""
+
+    def past(self, report):
+        return {
+            kind: (kept["count"], [row["file"] for row in kept["latest"]])
+            for kind, kept in report["history"].items()
+            if kind != "since"
+        }
+
+    def test_a_trouble_stays_known_after_the_file_has_left(self):
+        self.write(1)
+        self.assertEqual(
+            self.past(self.step()), dict(refused=(0, []), changed=(0, []), crashed=(0, []))
+        )
+        self.write(1, raw=self.raw[1])
+        self.write(2, raw=b"no capture")
+        report = self.step()
+        expected = dict(
+            refused=(1, ["trace_00002.pcap"]), changed=(1, ["trace_00001.pcap"]), crashed=(0, [])
+        )
+        self.assertEqual(self.past(report), expected)
+        (refused,), (changed,) = (
+            report["history"][kind]["latest"] for kind in ("refused", "changed")
+        )
+        self.assertEqual((refused["error"], refused["times"]), ("bad_magic", 1))
+        self.assertEqual((changed["bytes"], changed["sha256"]), (len(self.raw[1]), None))
+        self.assertEqual(changed["imported_sha256"], hashlib.sha256(self.raw[0]).hexdigest())
+        self.assertLessEqual(report["history"]["since"], refused["first"])
+        for name in ("trace_00001.pcap", "trace_00002.pcap"):
+            (self.folder / name).unlink()
+        report = self.step()
+        self.assertEqual(
+            (report["refused"]["count"], report["changed_after_import"]["count"]), (0, 0)
+        )
+        self.assertEqual(self.past(report), expected)
+        fresh = Workspace(self.repo.path.parent, self.site.sources, binary().parent)
+        self.assertEqual(
+            self.past(fresh.call("follow", dict(path="line4/recorder.json"))), expected
+        )
+
+    def test_the_same_trouble_counts_once(self):
+        self.write(1)
+        self.step()
+        self.write(1, raw=self.raw[1])
+        self.write(2, raw=b"no capture")
+        self.step()
+        # Other programs try it again, and somebody touches the other one.
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        state = json.loads(path.read_bytes())
+        state["refused"]["trace_00002.pcap"]["programs"] = "earlier"
+        path.write_bytes(canonical(state))
+        os.utime(self.folder / "trace_00001.pcap", (1, 1))
+        report = self.step()
+        once = dict(refused=1, changed=1, crashed=0)
+        self.assertEqual({k: n for k, (n, _) in self.past(report).items()}, once)
+        self.assertEqual(
+            [report["history"][kind]["latest"][0]["times"] for kind in ("refused", "changed")],
+            [2, 2],
+        )
+        # Another content is another trouble.
+        self.write(2, raw=b"no capture either")
+        self.assertEqual(self.past(self.step())["refused"], (2, ["trace_00002.pcap"] * 2))
+
+    def test_many_troubles_are_counted_but_not_all_kept(self):
+        with patch.object(follow, "TROUBLES", 3), patch.object(follow, "SHOWN", 2):
+            for n in range(1, 6):
+                self.write(1, raw=b"no capture %d" % n)
+                report = self.step()
+        self.assertEqual(report["history"]["refused"]["count"], 5)
+        self.assertEqual(len(report["history"]["refused"]["latest"]), 2)
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        kept = json.loads(path.read_bytes())["history"]["kinds"]["refused"]
+        self.assertEqual((kept["count"], len(kept["files"])), (5, 3))
+        # An unreadable file is tried every minute, also when there is no room to note it.
+        follower = follow.Follower(self.site.workspace, dict(path="line4/recorder.json"))
+        with patch.object(follow, "TROUBLES", 1):
+            for _ in range(3):
+                for name in ("a", "b"):
+                    follower._refuse(name, Problem("file_unreadable", "member", "retry"), [1])
+        self.assertEqual(follower.state["history"]["kinds"]["refused"]["count"], 5 + 2)
 
 
 class Decoding(Following):
