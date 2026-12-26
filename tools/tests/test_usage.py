@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from scripts import demo, qualify
 from tools.desktop import backup
 from tools.desktop import workspace as workspace_module
+from tools.desktop.follow import Loop
 from tools.desktop.investigation import snapshots, usage
 from tools.desktop.investigation.common import Problem
 from tools.desktop.storage import census, ownership
@@ -485,7 +486,7 @@ class Room(Following):
             report = self.step()
         self.assertEqual(self.through(report), (2, 2, None))
         self.write(3)
-        denied = workspace_module._denied()
+        denied = workspace_module.denied()
         with patch.object(workspace, "admit", side_effect=denied):
             report = self.step()
             self.refused(report)
@@ -498,7 +499,7 @@ class Room(Following):
         def admits(work, ingest, **options):
             asked.append(work.files)
             if work.files > limit:
-                raise workspace_module._denied()
+                raise workspace_module.denied()
             return admit(work, ingest, **options)
 
         self.write(1, 2, 3, 4, 5)
@@ -525,12 +526,26 @@ class Room(Following):
 
         def admits(work, ingest, **options):
             if work.again:
-                raise workspace_module._denied()
+                raise workspace_module.denied()
             return admit(work, ingest, **options)
 
         with patch.object(workspace, "admit", admits):
             report = self.step()
-        self.refused(report)
-        self.assertEqual((self.through(report), report["missing"]["count"]), ((4, 4, 4), 1))
+            self.assertEqual(report["error"]["error"], "workspace_disk_budget")
+            self.assertEqual((self.through(report), report["missing"]["count"]), ((4, 4, 4), 1))
+            self.describe(missing_after=1, decode=[502])
+            told, waits = [], []
+            path = f"{self.folder.name}/recorder.json"
+            loop = Loop(workspace.follow, path, interval=1.0, tell=told.append)
+            loop.pause = loop.interval
+            for n in (5, 6, None, None, None):
+                if n:
+                    self.write(n)
+                waits.append(loop.once())
+            # It goes on at once as long as there is something to import or to decode.
+            self.assertEqual(waits, [0.02, 0.02, 2.0, 4.0, 8.0])
+            self.assertEqual([r["indexed_through"] for r in told], [5, 6, 6, 6, 6])
+            self.assertEqual([r["decoded_through"] for r in told], [None, None, 6, 6, 6])
+            self.assertEqual({r["error"]["error"] for r in told}, {"workspace_disk_budget"})
         report, _ = self.drain()
         self.assertEqual((report["error"], report["missing"]["count"]), (None, 0))

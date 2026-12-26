@@ -21,8 +21,9 @@
   what it can be made again from, and when it goes. The files of a recorder no longer fill a workspace of
   1 GiB or more so far that nobody can save a case any more.
 - When a workspace is nearly full, a follower takes fewer files at a time. What it has is still published and decoded,
-  and `follow-status` says why the last step stopped. An operation that does not fit, whatever is dropped
-  for it, no longer drops anything.
+  and `follow-status` says why the last step or the decoding stopped. A late file without room no longer slows
+  down the import of new files or keeps them from being decoded. An operation that does not fit, whatever is
+  dropped for it, no longer drops anything.
 - A quality view with `active_flows` works for busy and long connections. Before, it failed with
   `quality_stream_failed` if one window had about 40 polls or 4,000 packets. `pcap-stream` has
   `--no-protocols` for it.

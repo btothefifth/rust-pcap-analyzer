@@ -141,6 +141,9 @@ python3 -B -m tools.desktop.workspace --workspace workspace --capture-root captu
   --bin-dir target/release follow-status '{"path":"line4/recorder.json"}'
 ```
 
+It also says why the last step stopped. Only if the disk had no room for that note either, just the status
+file, or what the follower itself printed, can tell.
+
 | Field | Meaning |
 | --- | --- |
 | `sealed_through` | The last file that the recorder finished. |
@@ -150,7 +153,9 @@ python3 -B -m tools.desktop.workspace --workspace workspace --capture-root captu
 | `decode_pending` | How many imported files are not decoded yet. All of them count again if the decoded results were deleted, or if a port or the programs changed. What is still there is then found quickly. |
 | `not_decoded` | Connections that could not be decoded, with the reason. At most 4,096 are kept. |
 | `decoded_dropped` | The store of decoded results was full, so the oldest had to go for newer ones. A search in the mode `complete` decodes them again. It stays set until the [store](#make-room) is made anew. |
+| `error` | Why the last step stopped, or could not do all of its work. |
 | `decode_error` | What stops the decoding altogether. Files are imported meanwhile, and it is tried again. |
+| `decode_storage_full` | There was no room to decode more. It is tried again. |
 | `pending` | Files that are finished and not yet imported, their size and how long the oldest has waited. |
 | `seconds_to_searchable` | How long the last 1,000 files took from when the follower first saw them. It looks every two seconds, and about every second while it decodes. |
 | `files`, `packets` | The files of this recording in the workspace, and the packets in them. If you remove an input, its files no longer count. |
@@ -208,7 +213,7 @@ a look.
 | `waiting`, `numbers_jump` | More than 1,024 numbers are missing. | The recorder counts differently now. Start a new `recording`. |
 | `failing`, `recorder_missing` | The description or the folder is not there. | Check the path and whether the storage is mounted. |
 | `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
-| `failing`, `workspace_disk_budget`, `workspace_denied` | The workspace or the disk is full. | [Make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. |
+| `failing`, `workspace_disk_budget`, `workspace_denied` | The workspace or the disk is full. | [Make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
 | `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
 
