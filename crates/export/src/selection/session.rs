@@ -1,5 +1,8 @@
 //! Where the packets of some sessions lie, without holding them.
-use super::{scan::rows, *};
+use super::{
+    scan::{packets, rows},
+    *,
+};
 use crate::retrieval::frame_numbers;
 use std::ops::{Range, RangeInclusive};
 
@@ -18,11 +21,17 @@ pub(crate) struct Frames {
     /// have open.
     file: Option<File>,
     packets: u64,
-    /// The place of each session in that file.
-    ranges: BTreeMap<usize, Range<u64>>,
+    /// The place of each session in that file, and its packets in earlier members.
+    ranges: BTreeMap<usize, (Range<u64>, u64)>,
 }
 
 impl Frames {
+    /// How many packets the session has before this member, and how many in it.
+    pub(crate) fn places(&self, session: usize) -> (u64, u64) {
+        let known = self.ranges.get(&session);
+        known.map_or((0, 0), |(range, before)| (*before, range.end - range.start))
+    }
+
     /// Up to `count` frames of the session in this member, from a position in its list.
     pub(crate) fn frames(
         &mut self,
@@ -30,7 +39,7 @@ impl Frames {
         position: u64,
         count: usize,
     ) -> Result<Vec<u64>> {
-        let Some(range) = self.ranges.get(&session) else {
+        let Some((range, _)) = self.ranges.get(&session) else {
             return Ok(Vec::new());
         };
         let first = range.start + position;
@@ -97,8 +106,12 @@ impl Sessions {
                 |_, row| {
                     if let Some(&i) = wanted.get(&*row.string("identity")?) {
                         let start = decimal(row, "frames.offset")?;
-                        let end = start.checked_add(decimal(row, "frames.count")?);
-                        ranges.insert(i, start..end.ok_or_else(|| bad("export_frames"))?);
+                        let count = decimal(row, "frames.count")?;
+                        let end = start.checked_add(count);
+                        let end = end.ok_or_else(|| bad("export_frames"))?;
+                        let before = packets(row)?.checked_sub(count);
+                        let before = before.ok_or_else(|| bad("export_session_packets"))?;
+                        ranges.insert(i, (start..end, before));
                         missing.remove(&i);
                     }
                     Ok(())

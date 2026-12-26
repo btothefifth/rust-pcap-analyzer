@@ -22,6 +22,7 @@ READS = frozenset(
         "search-sessions",
         "query",
         "session-parts",
+        "session-packets",
         "unassigned",
         "open",
         "evidence",

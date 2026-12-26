@@ -24,6 +24,7 @@ from .investigation import (
     replay,
     repository,
     service_ports,
+    session_packets,
     snapshots,
     transaction_store,
     usage,
@@ -429,6 +430,7 @@ class Workspace:
                 "query",
                 "open",
                 "session-parts",
+                "session-packets",
                 "unassigned",
                 "quality",
                 "topology",
@@ -686,6 +688,7 @@ class Workspace:
             "unassigned",
             "open",
             "session-parts",
+            "session-packets",
             "evidence",
             "replay",
             "case-export",
@@ -735,6 +738,8 @@ class Workspace:
             return reserved(case_operations.PEAK)
         if op in ("query", "unassigned"):
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
+        if op == "session-packets":
+            return session_packets.listing(self, snapshot, inputs, request)
         with self.reserve(EXPORT_PEAK):
             if op == "session-parts":
                 return parts.listing(self, snapshot, inputs, request)

@@ -28,14 +28,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-struct Run {
-    root: Scratch,
-    run: PathBuf,
-    store: Local,
-    sessions: Vec<String>,
+pub(crate) struct Run {
+    pub root: Scratch,
+    pub run: PathBuf,
+    pub store: Local,
+    pub sessions: Vec<String>,
 }
 
-fn object() -> ObjectIdentity {
+pub(crate) fn object() -> ObjectIdentity {
     ObjectIdentity {
         store: "local".into(),
         key: "capture".into(),
@@ -44,7 +44,7 @@ fn object() -> ObjectIdentity {
 }
 
 impl Run {
-    fn new(name: &str, source: &[u8]) -> Self {
+    pub(crate) fn new(name: &str, source: &[u8]) -> Self {
         let root = Scratch::new(name);
         let source = root.write("source", source);
         let run = build(&source, &root, &IndexConfig::new(object()))
