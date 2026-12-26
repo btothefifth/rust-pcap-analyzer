@@ -182,8 +182,8 @@ analyst's note. The run and the earlier revision do not change. A later
 
 ## Limits
 
-- Only Modbus/TCP on port 502 has a known client and server. Connections on other
-  ports that look like Modbus are listed in `not_evaluated`.
+- Only Modbus/TCP on port 502, or on the [ports that the snapshot knows](INVESTIGATOR.md#devices-on-other-ports),
+  has a known client and server. Connections on other ports that look like Modbus are listed in `not_evaluated`.
 - A long connection is decoded in [parts](../search/TRANSACTIONS.md#long-connections), and
   only those within the two windows. A part that was not decoded uncovers its own time. An
   alert links to the part that holds the transaction.

@@ -132,7 +132,10 @@ fn build(
     if bytes.len() > MAX_BYTES {
         return Err(Error::limit("producer_input_bytes"));
     }
-    let config = Config::default();
+    let config = match replay {
+        Some(input) => input.ports.config()?,
+        None => Config::default(),
+    };
     let (packets, metadata) = source::packets(bytes, &config, replay, ranges)?;
     let scopes = replay.map(replay_input::Input::scopes);
     let mut raw = BTreeMap::<usize, Vec<Input>>::new();

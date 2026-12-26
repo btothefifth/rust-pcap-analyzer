@@ -103,6 +103,8 @@ Checked by `python3 scripts/check.py full` on the current tree (see
 - **Point search** ([guide](search/POINTS.md)). The local workspace can search the values, states and commands
   of DNP3 and IEC 104 stations by station, point, value, quality and outcome. What the decoder reads in each kind of
   object agrees with TShark in captures made for that test. Traffic of real stations was not compared.
+- **Other ports.** Devices that do not use port 502, 20000 or 2404 are decoded like others once the workspace or
+  the recorder [names their ports](product/INVESTIGATOR.md#devices-on-other-ports).
 - **Local replay** ([jobs](product/replay-jobs.md)). Reuse a committed
   analysis when its inputs match and compare old and new interpretations
   against the same packet bytes.

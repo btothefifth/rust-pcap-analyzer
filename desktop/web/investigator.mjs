@@ -137,6 +137,24 @@ async function workspaceResponse(binding, operation, args, guard) {
   return result;
 }
 
+/** The ports in these inputs, by protocol. An empty one means the usual port. */
+function devicePorts(inputs) {
+  const given = inputs.map(({name, input}) => [name,
+    input.value.split(/[\s,]+/).filter(Boolean).map(port => investigationNumber(port, 65535))]);
+  return Object.fromEntries(given.filter(([, own]) => own.length));
+}
+
+const changedPorts = inputs => inputs.filter(own => own.input.value.trim() !== own.kept);
+
+/** Show the ports that the workspace has now, but keep what somebody typed. */
+function showPorts(inputs, ports) {
+  const changed = changedPorts(inputs);
+  for (const own of ports ? inputs : []) {
+    own.kept = (ports[own.name] ?? []).join(', ');
+    if (!changed.includes(own)) own.input.value = own.kept;
+  }
+}
+
 export async function investigator(main, binding) {
   const workspace = el('div', {id: 'investigator'});
   main.append(workspace);
@@ -145,6 +163,9 @@ export async function investigator(main, binding) {
   const point = investigationInput('point', 'Capture point · file or live directory', 'Optional name');
   const map = investigationInput('map', 'Register map · on refresh', 'Keep current map');
   const gaps = investigationInput('gaps', 'Commit gaps · member numbers', 'None');
+  // The port of a device says which protocol it speaks.
+  const ports = Object.entries({modbus: 'Modbus', dnp3: 'DNP3', iec104: 'IEC 104'}).map(([name, title]) =>
+    ({name, kept: '', ...investigationInput(`${name}-ports`, `${title} ports · on refresh`, 'The usual port')}));
   const inputs = el('div');
   const message = el('p', {class: 'ws-message', role: 'status'});
   const pin = el('div', {class: 'ws-pin'});
@@ -462,6 +483,7 @@ export async function investigator(main, binding) {
     ingest.disabled = refresh.disabled = true;
     const importing = op === 'import';
     message.textContent = importing ? 'Importing and indexing…' : 'Creating snapshot…';
+    let sent = [];
     try {
       const args = {};
       if (importing) {
@@ -469,8 +491,16 @@ export async function investigator(main, binding) {
         if (!args.path.trim()) throw Error('Enter a path relative to the capture directory.');
         if (point.input.value.trim()) args.capture_point = point.input.value.trim();
         if (gaps.input.value.trim()) args.gaps = gaps.input.value.split(',').map(v => investigationNumber(v.trim()));
-      } else if (map.input.value.trim()) {
-        args.register_map = map.input.value.trim();
+      } else {
+        if (map.input.value.trim()) args.register_map = map.input.value.trim();
+        if (changedPorts(ports).length) {
+          devicePorts(ports);
+          // All are sent together, and those that nobody changed here can have been changed elsewhere.
+          showPorts(ports, (await workspaceRequest(binding, 'status', {})).ports);
+          current();
+          args.ports = devicePorts(ports);
+          sent = ports.map(own => own.input.value.trim());
+        }
       }
       const data = await workspaceRequest(binding, op, args, current, active => {
         cancelImport = importing && active;
@@ -481,9 +511,13 @@ export async function investigator(main, binding) {
         cancel.disabled = true;
         gaps.input.value = point.input.value = '';
         message.textContent = 'Import verified. Refresh to include committed changes in a snapshot.';
-        showCatalog(await workspaceRequest(binding, 'status', {}));
+        const data = await workspaceRequest(binding, 'status', {});
+        showCatalog(data);
+        showPorts(ports, data.ports);
       } else {
         map.input.value = '';
+        // Somebody can have typed another one since.
+        sent.forEach((text, n) => { ports[n].kept = text; });
         message.textContent = 'Snapshot ready.';
         await adopt(data.snapshot);
       }
@@ -546,7 +580,7 @@ export async function investigator(main, binding) {
   ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
   workspace.append(recorders.root, panel('Local inputs', 'OFFLINE'),
     el('section', {class: 'ws-section'},
-      el('div', {class: 'ws-grid'}, source.control, point.control, gaps.control, map.control),
+      el('div', {class: 'ws-grid'}, source.control, point.control, gaps.control, map.control, ...ports.map(own => own.control)),
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
     panel('Investigation snapshot', 'SHA-256'), pin,
     ...snapshotPanels.map(view => view.root),
@@ -558,6 +592,7 @@ export async function investigator(main, binding) {
     const data = await workspaceRequest(binding, 'status', {});
     current();
     showCatalog(data);
+    showPorts(ports, data.ports);
     await adopt(data.snapshot, data.snapshot_inputs);
     ingest.disabled = refresh.disabled = false;
     await recorders.look();

@@ -15,6 +15,7 @@ from . import (
     quality,
     quality_replay,
     semantic_search,
+    service_ports,
     snapshots,
     transaction_rows,
     views,
@@ -306,7 +307,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                     "session" in kinds or ("coverage" in kinds and s["transport"] == "tcp")
                 ):
                     token = link(workspace, pin, key, data, s)
-                add("session", key, s, link=token)
+                add("session", key, service_ports.without(s), link=token)
                 if s["transport"] == "tcp" and replayed:
                     connection(key, data, s, token, readings, units[session])
     need(wanted is None or seen == wanted, "sessions")

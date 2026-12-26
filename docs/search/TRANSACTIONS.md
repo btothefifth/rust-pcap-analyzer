@@ -49,7 +49,8 @@ Open **Investigator → Find register activity**. All fields are optional.
 - **Device** takes a [name](../product/TOPOLOGY.md#name-a-device) or an IP
   address. It matches the Modbus server.
 - **TCP port** limits the search to connections with this port at either end. Give
-  it if a device speaks Modbus on another port than 502.
+  it if a device speaks Modbus on another port than 502. Its registers are found once the
+  workspace [knows that port](../product/INVESTIGATOR.md#devices-on-other-ports).
 - **Address** counts from 0. For requests it matches any request whose range
   includes the address. **Value** is the raw register value. Both also accept
   hexadecimal, such as `0x1f4`.
@@ -192,7 +193,7 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
 
 - Decoding takes about one second for 100 to 170 polls of 10 registers. See the
   [measurements](../STATUS.md#large-captures-in-the-investigator).
-- Candidates that look like Modbus come first: port 502 at either end, or a first
+- Candidates that look like Modbus come first: port 502 or a [known other one](../product/INVESTIGATOR.md#devices-on-other-ports) at either end, or a first
   message that reads as Modbus. A long connection without either is most often a
   file transfer. It stays `unavailable` with the reason `no_modbus_sign` unless
   `selector` names its `port` or its session ID.

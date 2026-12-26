@@ -33,6 +33,15 @@ function checkedPackets(findings) {
   return 'The packets have the digests that it names, and each value is in its packet at the position that it gives.';
 }
 
+/** The sender names the ports. Those of Modbus say which end of a connection is the device. */
+function portsText(ports) {
+  if (!ports) return null;
+  const named = [['modbus', 'Modbus'], ['dnp3', 'DNP3'], ['iec104', 'IEC 104']]
+    .map(([name, title]) => `${title} ${(ports[name] ?? []).join(', ')}`);
+  return `The case says on which ports the devices listen: ${named.join(' · ')}. For Modbus they decide which end of a ` +
+    'connection is the device. Nothing in the packets shows whether they are right.';
+}
+
 export function checkedCase(data) {
   const {findings, workspace} = data;
   const whole = findings.every(row => row.closure === WHOLE);
@@ -46,6 +55,7 @@ export function checkedCase(data) {
     ...new Set(findings.map(row => 'Request and reply: ' + pairText(row.pairing))),
     findings.some(row => row.declared_start) && 'It is from a later part of a long connection. The case says what the packets ' +
       'before that part showed, and how sure its replies are rests on it. Only somebody with the capture files can check that.',
+    ...new Set(findings.map(row => portsText(row.declared_ports))),
     workspace && (KEPT[workspace.outcome] ?? workspace.outcome),
     workspace && workspace.outcome !== 'available' && whole && 'The case itself has what it needs.',
     'Nothing shows who made it. Anybody can make a case whose checks all pass.'

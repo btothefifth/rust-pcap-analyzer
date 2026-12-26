@@ -119,6 +119,10 @@ the packets before it. Its link says under `start` what they showed: where the f
 which requests still waited. The certainty of its pairs rests on that, and only somebody with the capture
 files can check it. A check gives such a finding `declared_start`: true, and the desktop says it too.
 
+If the devices listen on [other ports than usual](../product/INVESTIGATOR.md#devices-on-other-ports), the case names
+them, and a check gives them as `declared_ports`. For Modbus they decide which end of a connection is the
+device, so with a wrong port the case can call the client a device. The packets do not show that.
+
 If the packets are there, a check also compares each value with the bytes at the position that the
 case gives. That does not show that these bytes mean this value, or that a reply belongs to a
 request. Decoding again does.

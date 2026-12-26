@@ -1,7 +1,10 @@
 //! Decode the committed coordinates and validate them before opening the
 //! capture. Never interpret a path supplied by a manifest.
 use super::*;
-use crate::manifest::{self, kind};
+use crate::{
+    manifest::{self, kind},
+    ports::Ports,
+};
 use pcap_evidence::engine::Start;
 use pcap_evidence::protocol::ProtocolId;
 use pcap_evidence_core::{hex, publish};
@@ -50,6 +53,7 @@ pub struct Input {
     pub frames: Vec<Frame>,
     pub boundaries: Vec<Boundary>,
     pub manifest: String,
+    pub ports: Ports,
 }
 impl Input {
     pub fn scopes(&self) -> Vec<ReplayFrame> {
@@ -321,6 +325,7 @@ pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Inp
         return Err(bad("export_digest"));
     }
     Ok(Input {
+        ports: Ports::read(&r)?,
         part,
         frames,
         boundaries,

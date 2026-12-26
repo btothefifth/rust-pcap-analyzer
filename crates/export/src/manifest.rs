@@ -256,6 +256,9 @@ pub fn export_session(
         ("boundaries", J::Array(boundaries)),
         ("packets", J::Array(rows)),
     ];
+    if !selection.ports.is_usual() {
+        fields.push(("ports", selection.ports.json()));
+    }
     if let Some(owned) = owned {
         let through = |at| packets.partition_point(|p| (p.member, p.entry.frame) <= at);
         let [previous, next] = [owned.previous, owned.next].map(|at| at.map_or(0, through));

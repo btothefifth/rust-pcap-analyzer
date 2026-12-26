@@ -39,7 +39,7 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `first` | The first number to expect. Without it, the first file that is there. |
 | `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
-| `decode` | TCP ports of Modbus, DNP3 and IEC 104 servers to decode in advance, so that a search does not have to. See [below](#decode-in-advance). |
+| `decode` | TCP ports of Modbus, DNP3 and IEC 104 servers to decode in advance, so that a search does not have to. A list, or the ports of each protocol. See [below](#decode-in-advance). |
 
 The files, their folder and the description must not be
 [links](DEPLOYMENT.md#capture-folders-where-other-people-can-write).
@@ -106,6 +106,17 @@ A search for registers, transactions and [points](../search/POINTS.md) needs the
 sessions. Without `decode`, the first search of new files decodes them, which can take long. With
 `decode`, the follower does it whenever there is nothing to import. If you add `decode` or a port
 later, the files that are there already are decoded too.
+
+If the devices of your network do not use the usual ports, say which protocol each port has:
+
+```json
+"decode": {"modbus": [502, 5020], "dnp3": [20100]}
+```
+
+The follower then adds them to the [ports that the workspace knows](INVESTIGATOR.md#devices-on-other-ports). It
+never takes one away. If a device uses the usual port of another protocol, for example DNP3 on 502, a person has to
+name the ports of the workspace first. With a list such as `[5020]` it decodes the connections on that port, but
+without the protocol it cannot tell the requests of Modbus from the replies.
 
 A connection that stays open for hours has more packets in every new file, so what it decodes to
 changes with every file. The follower therefore takes one snapshot, decodes everything new in it, and
@@ -215,6 +226,7 @@ a look.
 | `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
 | `failing`, `workspace_disk_budget`, `workspace_denied` | The workspace or the disk is full. | [Make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
 | `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
+| `failing`, `port_of_two_protocols` as `decode_error` | A port of this recorder has another protocol in the workspace. New files are imported as before, but not decoded as this description says. With `too_many_ports` there would be more than 128. | Correct the description, or the [ports of the workspace](INVESTIGATOR.md#devices-on-other-ports). |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
 
 A file that arrives late takes its place if its gap is known and the files after it can
@@ -278,7 +290,7 @@ then decode what they need.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
   of a recorder takes about 25 of them. That is about 10,000 files.
 - A new input also starts when the interfaces of a file differ from those before.
-- Only Modbus over TCP can be decoded in advance.
+- Only Modbus over TCP, DNP3 over TCP and IEC 104 can be decoded in advance.
 - The follower needs a local workspace. A [shared one](SHARED.md) has its own workers.
 - It prints file names, counts and reasons, and never the content of packets.
 

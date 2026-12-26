@@ -8,6 +8,7 @@ pub struct Sessions {
     /// The members that were looked at. Not all of them have packets of the sessions.
     pub(crate) range: RangeInclusive<u32>,
     pub(crate) members: Vec<Frames>,
+    pub(crate) ports: Ports,
 }
 
 /// The frame numbers of the sessions in one member, read as they are needed.
@@ -47,6 +48,11 @@ impl Frames {
 }
 
 impl Sessions {
+    /// In a network where the devices have these ports.
+    pub fn on(self, ports: Ports) -> Self {
+        Self { ports, ..self }
+    }
+
     pub fn members(&self) -> impl Iterator<Item = &Member> {
         self.members.iter().map(|frames| &frames.member)
     }
@@ -114,6 +120,7 @@ impl Sessions {
             ids: ids.into(),
             range,
             members,
+            ports: Ports::default(),
         })
     }
 }

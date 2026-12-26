@@ -42,7 +42,8 @@
         "with_predecessors": {"type": "boolean"},
         "include_ambiguous": {"type": "boolean"},
         "payload_bytes_omitted": {"type": "boolean"},
-        "part": {"$ref": "#/$defs/part", "description": "The packets of the session, counted from 1, when it is not replayed whole."}
+        "part": {"$ref": "#/$defs/part", "description": "The packets of the session, counted from 1, when it is not replayed whole."},
+        "ports": {"$ref": "#/$defs/service_ports", "description": "Where the devices listen, in ascending order. Only if that is not the usual port of each protocol."}
       },
       "allOf": [{
         "if": {"required": ["part"]},
@@ -64,6 +65,22 @@
     }
   },
   "$defs": {
+    "ports": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "integer", "minimum": 1, "maximum": 65535}
+    },
+    "service_ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dnp3", "iec104", "modbus"],
+      "properties": {
+        "dnp3": {"$ref": "#/$defs/ports"},
+        "iec104": {"$ref": "#/$defs/ports"},
+        "modbus": {"$ref": "#/$defs/ports"}
+      }
+    },
     "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "limit": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
     "ordinal": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},

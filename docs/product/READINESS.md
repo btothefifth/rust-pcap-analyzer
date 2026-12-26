@@ -146,7 +146,7 @@ The check reads these fields of the [profile](qualification.json), and only keep
 | Field of `owner` | Use |
 |---|---|
 | `traffic.file_seconds` | Needed for a real recorder. Without it nobody can say whether a file is searchable before the next one. |
-| `traffic.modbus_ports` | A list of ports, if the description of the recorder has no `decode`. With `not_applicable` there is nothing to search for. So far the program finds Modbus only on port 502, so with another port the searches are incomplete and fail. |
+| `traffic.modbus_ports` | A list of ports, if the description of the recorder has no `decode`. With `not_applicable` there is nothing to search for. For another port than 502 the description needs a [`decode` that names the protocol](RECORDER.md#decode-in-advance), or the searches are incomplete and fail. |
 | `service.seconds_until_searchable` | A target of its own. |
 | `service.dropped_packets_per_million`, `service.cut_packets_per_million` | How many packets the recorder may lose, or keep only in part. A PCAP file does not say how many were lost, so then it is not known. A PCAPNG file has the losses since the recorder was started, so start it again before the check if it lost many before. |
 | `service.people_at_the_same_time` | At least so many `--readers`. |

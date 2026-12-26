@@ -498,7 +498,9 @@ class Site(NamedTuple):
 
 
 def modbus(recorder, contract):
-    if recorder.ports:
+    if "modbus" in recorder.protocols:
+        return recorder.protocols["modbus"]
+    if recorder.ports and not recorder.protocols:
         return list(recorder.ports)
     said = recorder_contract.answer(contract, "traffic", "modbus_ports")
     return [] if said == NOT_APPLICABLE else said

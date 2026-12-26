@@ -17,6 +17,7 @@ from . import (
     parts,
     replay,
     semantic_search,
+    service_ports,
     transaction_rows,
     transaction_store,
     views,
@@ -38,6 +39,7 @@ def peak():
 def results(root, ports, analysis):
     """What the results in the workspace were made with and for, and which file has them."""
     made = {name: analysis[name] for name in ("executables", "profile_sha256", "maps")}
+    made |= service_ports.member(analysis.get("ports"))
     made = digest([made, transaction_rows.identity()])
     return dict(ports=list(ports), programs=made, store=transaction_store.identity(root))
 
@@ -93,21 +95,24 @@ def _candidates(data, since, ports):
     """The connections with another replay since a file, the oldest first, so that the results
     of the newest stay when there is no space for all."""
     wanted = basis.changed(data, since)
+    # As a search reads them, so that both divide the same connections.
+    member = service_ports.member(data.get("ports"))
     found = []
-    for row in reversed(data["projection"]["members"]):
+    for file in reversed(data["projection"]["members"]):
         if not wanted:
             break
-        if row["status"] == "gap":
+        if file["status"] == "gap":
             continue
         segments = "pcap-evidence.session-segment.v1"
-        for session in views._read_rows(data, row["member"], "sessions", segments):
+        for session in views._read_rows(data, file["member"], "sessions", segments):
             if session["identity"] not in wanted:
                 continue
             # The last one has the figures of the whole connection.
             wanted.remove(session["identity"])
             ends = {session[side]["port"] for side in ("initiator", "responder")}
             if session["transport"] == "tcp" and not ends.isdisjoint(ports):
-                found.append(semantic_search.Candidate(session["identity"], "", False, session))
+                row = session | member
+                found.append(semantic_search.Candidate(row["identity"], "", False, row))
     return sorted(found, key=lambda c: (int(c.row["last_timestamp_ns"] or 0), c.session))
 
 

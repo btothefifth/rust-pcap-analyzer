@@ -45,6 +45,7 @@ mod edges;
 mod fragments;
 mod later;
 pub mod parts;
+pub mod ports;
 pub mod selection;
 
 mod manifest;

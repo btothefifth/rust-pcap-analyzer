@@ -3,7 +3,16 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import case_contents, case_writer, casefile, closure, derivations, drilldown, records
+from . import (
+    case_contents,
+    case_writer,
+    casefile,
+    closure,
+    derivations,
+    drilldown,
+    records,
+    service_ports,
+)
 from .casefile import checksum, document, require
 from .common import Problem, canonical, digest
 from .repository import file_hash
@@ -90,6 +99,7 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
     require(
         entry in snapshot["inputs"]
         and manifest["snapshot_sha256"] == pin
+        and manifest.get("ports") == snapshot["analysis"].get("ports")
         and link["snapshot"] == snapshot_id
         and manifest["sessions"] == [link["session"]]
         and drilldown.owned(manifest) == link.get("part")
@@ -278,6 +288,8 @@ def _finding(snapshot, mode, claim, files, call, root, external, *, job=None, qu
         pairing=claim["pairing"],
         # What the packets before a later part showed is only what the sender says.
         declared_start="start" in link.get("part", {}),
+        # So is which ports have devices, if they are not the usual ones.
+        declared_ports=snapshot["analysis"].get("ports"),
         interpretation="verified" if model else "not_applicable",
         reproduction=reproduction,
         closure=claim["closure"],
@@ -290,6 +302,7 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
         identity, manifest, files = casefile.unpack(raw, expected)
         snapshot = document(files, "snapshot.json")
         require(digest(snapshot) == manifest["snapshot"], "snapshot.json")
+        require(service_ports.sound(snapshot["analysis"]), "snapshot.json")
         extra = {}
         if "notes" in manifest:
             extra["notes"] = manifest["notes"]

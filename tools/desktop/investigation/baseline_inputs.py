@@ -4,12 +4,10 @@ import math
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import quality_frames, semantic_search
+from . import quality_frames, semantic_search, service_ports
 from .common import MAX_SOURCE, canonical, confined
 from .quality_headers import Pass
 
-# Replays name the client and the server of a conversation by this port alone.
-PORT = 502
 SAMPLE = 8
 
 
@@ -45,6 +43,11 @@ def _nanoseconds(row, name):
 
 def _ends(row, names=("initiator", "responder")):
     return tuple((row[k]["address"], row[k]["port"]) for k in names)
+
+
+def _known_role(row):
+    """Replays name the client and the server of a conversation by the port alone."""
+    return any(port in service_ports.of(row)["modbus"] for _, port in _ends(row))
 
 
 def _lose(point, reason, start, end, row, **options):
@@ -87,7 +90,7 @@ def _captures(data, name, sessions, point):
                     # Its bytes ended before a connection could be named: it may be anyone's.
                     point.losses.add(Loss("cut_frame", at, at))
                 for session in unassigned[frame]["candidate_sessions"]:
-                    if PORT in (port for _, port in _ends(sessions[session])):
+                    if _known_role(sessions[session]):
                         _lose(point, "unassigned_frame", at, at, sessions[session])
         if first is None:
             point.missing.append(dict(input=name, file=key, reason="no_packet_time"))
@@ -122,7 +125,7 @@ def _selected(sessions, window):
         timed = first is not None and not int(row["packets_without_timestamp"])
         if row["transport"] != "tcp" or timed and (first >= end or last < start):
             continue
-        if PORT in (port for _, port in _ends(row)):
+        if _known_role(row):
             # A connection without payload carries no request.
             if any(map(int, row["payload_bytes"].values())):
                 readable[key] = row

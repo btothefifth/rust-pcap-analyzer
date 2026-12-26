@@ -6,7 +6,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import drilldown, job_key, parts, replay, semantic_search, snapshots, transaction_rows
+from . import (
+    drilldown,
+    job_key,
+    parts,
+    replay,
+    semantic_search,
+    service_ports,
+    snapshots,
+    transaction_rows,
+)
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need, sync
 from .repository import file_hash
 
@@ -81,7 +90,7 @@ def link(
         input=key,
         session=row["identity"],
         entry=data["entry"],
-        record_sha256=digest(row),
+        record_sha256=digest(service_ports.without(row)),
         target=target,
         identifier=identifier,
         analysis_manifest_sha256=manifest,
@@ -146,7 +155,7 @@ def resolve(workspace, snapshot, inputs, request):
     )
     if canonical(expected) != canonical(token):
         raise Problem("identity_mismatch", "evidence_link", "reopen_under_snapshot")
-    base = dict(snapshot=pin, entry=data["entry"], session=row, link=token)
+    base = dict(snapshot=pin, entry=data["entry"], session=service_ports.without(row), link=token)
     if target == "session":
         with exported(workspace, snapshot, data, session) as (export, out):
             return dict(base, export=export, manifest_sha256=file_hash(out / "manifest.json"))

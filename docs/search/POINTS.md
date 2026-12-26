@@ -150,7 +150,8 @@ request names its session or port.
 - **What is not decoded.** [DNP3 workflows](../DNP3_WORKFLOWS.md) lists the DNP3 objects that are. File
   contents, secure authentication and pattern controls are not. Of IEC 104, the types for files (120 to 127)
   and private ones are not.
-- **Ports.** A connection on another port is decoded if its first bytes tell the protocol.
+- **Ports.** A connection on another port is decoded if its first bytes tell the protocol, or if the workspace
+  [knows the port](../product/INVESTIGATOR.md#devices-on-other-ports).
 
 ## Compared with TShark
 

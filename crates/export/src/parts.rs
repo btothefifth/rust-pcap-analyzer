@@ -4,6 +4,7 @@ use crate::{
     bad,
     edges::{self, Seen, LOOK, MARGIN},
     later::{Later, Requests},
+    ports::Ports,
     retrieval::{each_packet, Packet},
     selection::Sessions,
     source::Store,
@@ -59,7 +60,7 @@ impl Default for Size {
 const STRETCH: u64 = 3;
 
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 2;
+const STATE: u16 = 3;
 
 /// What one packet changed.
 struct Step {
@@ -81,14 +82,17 @@ struct Reader {
 }
 
 /// The direction of a packet, what its ports say of the protocol, and its segment.
-fn segment(datagram: Option<&Datagram>) -> Option<(usize, Option<Wire>, TcpSegment)> {
+fn segment(
+    datagram: Option<&Datagram>,
+    ports: &Ports,
+) -> Option<(usize, Option<Wire>, TcpSegment)> {
     let datagram = datagram.filter(|d| d.fragment.is_none())?;
     let Ok(Transport::Tcp(segment)) = decode_transport(datagram, ChecksumPolicy::Observe) else {
         return None;
     };
     let scope = datagram.scope.clone();
     let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
-    Some((direction, edges::wire_on([key.a.port, key.b.port]), segment))
+    Some((direction, ports.wire([key.a.port, key.b.port]), segment))
 }
 
 impl Step {
@@ -127,8 +131,8 @@ impl Step {
 }
 
 impl Reader {
-    fn push(&mut self, datagram: Option<&Datagram>) {
-        let read = segment(datagram);
+    fn push(&mut self, datagram: Option<&Datagram>, ports: &Ports) {
+        let read = segment(datagram, ports);
         let wire = read.as_ref().and_then(|(_, wire, _)| *wire);
         let continuity = self.continuity.get_or_insert_with(|| Continuity::new(wire));
         let before = continuity.sequences();
@@ -276,6 +280,7 @@ impl Row {
 /// Divides packets as they come. It holds those of one part and its surroundings.
 struct Divider {
     size: Size,
+    ports: Ports,
     packets: Vec<Seen>,
     /// One step for each of `packets`.
     reader: Reader,
@@ -293,6 +298,7 @@ impl Divider {
     fn new(size: Size) -> Self {
         Self {
             size,
+            ports: Ports::default(),
             packets: Vec::new(),
             reader: Reader::default(),
             gone: 0,
@@ -306,8 +312,9 @@ impl Divider {
 
     fn push(&mut self, packet: &Packet) {
         let datagram = edges::datagram(packet);
-        self.packets.push(Seen::new(packet, datagram.as_ref()));
-        self.reader.push(datagram.as_ref());
+        self.packets
+            .push(Seen::new(packet, datagram.as_ref(), &self.ports));
+        self.reader.push(datagram.as_ref(), &self.ports);
         self.close(false);
     }
 
@@ -380,6 +387,7 @@ impl Divider {
         // Every field, so that a new one cannot be forgotten.
         let Self {
             size,
+            ports,
             packets,
             reader,
             gone,
@@ -398,6 +406,7 @@ impl Divider {
         out.u16(STATE);
         out.u64(size.packets);
         out.u64(size.payload_bytes);
+        out.text(&ports.json().encode())?;
         out.text(session)?;
         out.u32(through);
         for place in [gone, start, shown, full] {
@@ -420,17 +429,19 @@ impl Divider {
     }
 
     /// Go on after an earlier plan of the same session. Returns the last member that it read.
-    fn load(bytes: &[u8], session: &str, size: Size) -> Result<(Self, u32)> {
+    fn load(self, bytes: &[u8], session: &str) -> Result<(Self, u32)> {
         let mut from = Decoder::new(bytes);
-        let divider = Self::read(&mut from, session, size)?;
+        let divider = self.read(&mut from, session)?;
         from.finish()?;
         Ok(divider)
     }
 
-    fn read(from: &mut Decoder<'_>, session: &str, size: Size) -> Result<(Self, u32)> {
+    fn read(self, from: &mut Decoder<'_>, session: &str) -> Result<(Self, u32)> {
+        let size = self.size;
         let known = from.u16()? == STATE
             && from.u64()? == size.packets
             && from.u64()? == size.payload_bytes
+            && from.text(1 << 12)? == self.ports.json().encode()
             && from.text(64)? == session;
         if !known {
             return Err(malformed("another plan"));
@@ -447,7 +458,7 @@ impl Divider {
             shown,
             full,
             payload: from.u64()?,
-            ..Self::new(size)
+            ..self
         };
         // The open part and what lies around it. A longer one would have been closed.
         let count = from.u32()?;
@@ -551,10 +562,14 @@ fn plan(
     let through = *sessions.range.end();
     let mut dividers = Vec::new();
     for (id, state) in sessions.ids.iter().zip(states) {
+        let new = Divider {
+            ports: sessions.ports.clone(),
+            ..Divider::new(size)
+        };
         dividers.push(match state {
-            None => (Divider::new(size), None),
+            None => (new, None),
             Some(state) => {
-                let (divider, read) = Divider::load(state, id, size)?;
+                let (divider, read) = new.load(state, id)?;
                 // It ends within the members at hand, and none is missing after it.
                 if read > through || read.saturating_add(1) < *sessions.range.start() {
                     return Err(malformed("other members"));

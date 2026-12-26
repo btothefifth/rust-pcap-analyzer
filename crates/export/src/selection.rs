@@ -8,6 +8,7 @@ mod session;
 #[cfg(test)]
 mod tests;
 
+use crate::ports::Ports;
 use crate::{bad, Limits};
 use input::Input;
 pub use part::Part;
@@ -36,6 +37,8 @@ pub struct Options {
     /// Read only these members of a rotation, as if it ended with the last of them.
     /// Whatever the selection needs from before the first is an error.
     pub members: Option<Members>,
+    /// They decide how a part begins and ends, and the manifest passes them on to the replay.
+    pub ports: Ports,
 }
 
 /// A run of members, by number.
@@ -50,6 +53,7 @@ pub struct Selection {
     pub(crate) excluded: Vec<Boundary>,
     /// A part, before its edges are settled.
     window: Option<Window>,
+    pub(crate) ports: Ports,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]

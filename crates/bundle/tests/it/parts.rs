@@ -7,6 +7,7 @@ use pcap_evidence_bundle::{
 use pcap_evidence_export::{
     export_session,
     parts::{session_parts, Size},
+    ports::Ports,
     replay_session,
     selection::{Options, Part, Selection, Sessions},
     source::Local,
@@ -249,6 +250,7 @@ pub(crate) struct Run {
     run: PathBuf,
     store: Local,
     session: String,
+    ports: Ports,
 }
 
 impl Run {
@@ -272,6 +274,7 @@ impl Run {
             run,
             store,
             session,
+            ports: Ports::default(),
         }
     }
 
@@ -279,6 +282,7 @@ impl Run {
         let limits = Limits::default();
         let ids = std::slice::from_ref(&self.session);
         let sessions = Sessions::single(&self.run, ids, &limits).unwrap();
+        let sessions = sessions.on(self.ports.clone());
         let size = Size {
             packets,
             payload_bytes,
@@ -306,6 +310,7 @@ impl Run {
         let options = Options {
             sessions: vec![self.session.clone()],
             part,
+            ports: self.ports.clone(),
             ..Default::default()
         };
         let limits = Limits::default();
@@ -595,6 +600,37 @@ fn bytes_lost_inside_a_part_are_not_taken_for_its_edge() {
     let whole = unanswered(&run, 60, None);
     assert_eq!(whole.len(), 1);
     assert_eq!(unanswered(&run, 60, Some(part)), whole);
+}
+
+#[test]
+fn a_device_on_another_port_says_the_same_once_that_port_is_known() {
+    let run = |port: u16| {
+        let mut link = Link::to(port);
+        for round in 0..60 {
+            link.poll(round % 7, round);
+        }
+        Run::new(&link.source.bytes())
+    };
+    let usual = run(502);
+    let mut other = run(5020);
+    let unknown = statements(other.bundles(None));
+    assert!(!unknown.iter().any(|s| is_sure(&s)), "{unknown:?}");
+    assert!(other
+        .ports
+        .option("--modbus-port", "502,5020", true)
+        .unwrap());
+    let said = statements(usual.bundles(None));
+    assert_eq!(said.iter().filter(is_sure).count(), 120);
+    assert_eq!(statements(other.bundles(None)), said);
+    let parts = usual.parts(20, ANY);
+    let ours = other.parts(20, ANY);
+    assert!(parts.len() > 5);
+    assert_eq!(ours.len(), parts.len());
+    for (part, ours) in parts.into_iter().zip(ours) {
+        assert_eq!(format!("{ours:?}"), format!("{part:?}"));
+        let said = statements(usual.bundles(Some(part)));
+        assert_eq!(statements(other.bundles(Some(ours))), said);
+    }
 }
 
 /// The evidence for one transaction has a limit, and a client can send all requests with one

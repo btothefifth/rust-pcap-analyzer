@@ -8,7 +8,16 @@ from typing import NamedTuple
 from tools.evidence import process
 from tools.evidence.index import ChainReader
 
-from . import drilldown, job_key, part_streams, parts, quality_evidence, replay, transaction_rows
+from . import (
+    drilldown,
+    job_key,
+    part_streams,
+    parts,
+    quality_evidence,
+    replay,
+    service_ports,
+    transaction_rows,
+)
 from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, digest, read
 from .quality_evidence import require
 from .quality_frames import row
@@ -276,7 +285,11 @@ class Readings:
         if not self.kept and not (results.exists() and any(results.iterdir())):
             return {}
         rows = semantic_search.sessions(self.data).items()
-        long = {name: parts.suggests(row, parts.PORTS) for name, row in rows if not parts.fits(row)}
+        long = {
+            name: parts.suggests(row, service_ports.USUAL)
+            for name, row in rows
+            if not parts.fits(row)
+        }
         # A search leaves out those without any sign of a protocol that it can read, unless it is
         # asked for one of them. Then it knows the parts.
         signs = [name for name, sign in long.items() if sign]
