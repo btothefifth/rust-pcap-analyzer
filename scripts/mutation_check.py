@@ -16,6 +16,30 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [
     (
+        "crates/bundle/src/scope.rs",
+        "told.is_some_and(|to| to > reached[asking])",
+        "told.is_some_and(|to| reached[asking] == 0 || to > reached[asking])",
+        "pcap-evidence-bundle",
+        "truth",
+        "an_answer_after_packets_without_data_is_reported_once",
+    ),
+    (
+        "crates/protocols/src/modbus/continuity.rs",
+        "segment.doubted = true;",
+        "segment.doubted = false;",
+        "pcap-evidence-bundle",
+        "truth",
+        "an_answer_that_nobody_can_read_may_be_the_one_to_a_request_that_waits",
+    ),
+    (
+        "crates/export/src/later.rs",
+        "partition_point(sent)",
+        "partition_point(|_| true)",
+        "pcap-evidence-bundle",
+        "truth",
+        "an_answer_belongs_to_no_request_that_was_sent_after_it",
+    ),
+    (
         "crates/core/src/time.rs",
         "value & 0x80 == 0",
         "value & 0x70 == 0",

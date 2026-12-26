@@ -199,6 +199,14 @@ fn statements(docs: Vec<Value>) -> Vec<Statement> {
     all
 }
 
+/// The messages that the bundles report, with the packets of each.
+pub(crate) fn messages(docs: Vec<Value>) -> Vec<String> {
+    statements(docs)
+        .into_iter()
+        .map(|(message, ..)| message)
+        .collect()
+}
+
 fn exactly(statement: Statement) -> Statement {
     statement
 }
@@ -272,6 +280,7 @@ impl Run {
                 first: row.dec_at("first"),
                 last: row.dec_at("last"),
                 start: row.at("start").as_str().map(|text| text.parse().unwrap()),
+                later: row.at("later").as_str().map(str::to_owned),
             })
             .collect()
     }
@@ -551,6 +560,7 @@ fn bytes_lost_inside_a_part_are_not_taken_for_its_edge() {
         first: 100,
         last: 280,
         start: None,
+        later: None,
     };
     let whole = unanswered(&run, 60, None);
     assert_eq!(whole.len(), 1);

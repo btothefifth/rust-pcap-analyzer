@@ -3,6 +3,7 @@
 use crate::{
     bad,
     edges::{self, Seen, LOOK, MARGIN},
+    later::{Later, Requests},
     retrieval::{each_packet, Packet},
     selection::Sessions,
     source::Store,
@@ -23,6 +24,11 @@ use pcap_evidence_protocols::{
     ProtocolId,
 };
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Whether a text is what [`session_parts`] says of the packets after a part.
+pub fn is_later(text: &str) -> bool {
+    Later::is_text(text)
+}
 
 const SCHEMA: &str = "pcap-evidence.session-parts.v1";
 /// The most requests without a response that a start names.
@@ -59,6 +65,7 @@ struct Reader {
     /// Since the first packet, which says who the server is.
     continuity: Option<Continuity>,
     steps: Vec<Step>,
+    requests: Requests,
 }
 
 /// The direction of a packet, and which one is that of the server, with its segment.
@@ -89,13 +96,14 @@ impl Reader {
         let before = continuity.sequences();
         match read {
             Some((direction, _, s)) => continuity.push(direction, &s.header(), s.payload.data()),
-            None => continuity.stop("packet_not_readable"),
+            None => continuity.skip("packet_not_readable"),
         }
         self.steps.push(Step {
             before,
             moved: continuity.moved().to_vec(),
             broken: continuity.broken(),
         });
+        self.requests.push(continuity.events());
     }
 
     /// What the packets before place `from` say about those from it up to `to`.
@@ -153,7 +161,7 @@ struct Divider {
     shown: usize,
     full: usize,
     payload: u64,
-    parts: Vec<J>,
+    parts: Vec<Vec<(&'static str, J)>>,
 }
 
 impl Divider {
@@ -195,6 +203,7 @@ impl Divider {
     fn row(&mut self, end: usize) {
         // The end of an exchange can lie in the margin, so its times count as well.
         let shown = self.shown..edges::shown_to(&self.packets, end);
+        let shown_to = shown.end;
         // The first one shows the start of the session itself.
         let start =
             (self.gone + shown.start > 0).then(|| self.reader.start(shown.start, shown.end));
@@ -206,7 +215,11 @@ impl Divider {
             Some(Ok(start)) => (start.to_string().into(), J::Null),
             Some(Err(reason)) => (J::Null, reason.into()),
         };
-        self.parts.push(J::object([
+        let last = (self.gone + end) as u64;
+        self.reader
+            .requests
+            .close(last, last + (shown_to - end) as u64);
+        self.parts.push(vec![
             ("first", J::int(self.gone + self.start + 1)),
             ("last", J::int(self.gone + end)),
             (
@@ -221,7 +234,7 @@ impl Divider {
             ),
             ("start", start),
             ("start_unverified", unverified),
-        ]));
+        ]);
     }
 
     /// Close the parts that are full, once the packets which decide their edges are here.
@@ -247,13 +260,29 @@ impl Divider {
         if self.start < self.packets.len() {
             self.row(self.packets.len());
         }
+        let continuity = self.reader.continuity.as_mut();
+        let later = continuity.filter(|c| c.has_roles()).map(|continuity| {
+            continuity.finish();
+            self.reader.requests.finish(continuity.events())
+        });
+        let mut later = later.into_iter().flatten();
+        let parts = self.parts.into_iter().map(|mut row| {
+            let next = later.next().unwrap_or(Later::Unknown("role_unknown"));
+            let (later, unverified) = match next {
+                Later::Known(all) => (Later::text(&all).into(), J::Null),
+                Later::Unknown(reason) => (J::Null, reason.into()),
+            };
+            row.push(("later", later));
+            row.push(("later_unverified", unverified));
+            J::object(row)
+        });
         J::object([
             ("schema", SCHEMA.into()),
             ("verification", "record_verified".into()),
             ("session", session.into()),
             ("packets", J::int(self.gone + self.packets.len())),
             ("margin_packets", J::int(MARGIN)),
-            ("parts", J::Array(self.parts)),
+            ("parts", J::array(parts)),
         ])
     }
 }

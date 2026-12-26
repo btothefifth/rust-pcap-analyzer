@@ -203,7 +203,11 @@ def _requests(projection, link, point):
                     verified=row["framing"] == "verified",
                 )
             )
-        elif row["outcome"] == "no_request":
+        # Another part of the connection counts the request that it knows of.
+        elif row["pairing_reason"] == "request_not_observed" and row["outcome"] in (
+            "no_request",
+            "unresolved",
+        ):
             at = _nanoseconds(row, "response_time_ns")
             _lose(point, "request_not_observed", at, at, row)
             point.skipped.append(("request_not_observed", at))

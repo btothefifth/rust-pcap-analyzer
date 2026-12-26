@@ -21,13 +21,16 @@ _OPS = {
 }
 _ENUM = {
     "operation": ("read", "write", "read_write", "other"),
+    "role": ("request", "response"),
     "space": ("holding_register", "input_register", "coil", "discrete_input"),
     "outcome": (
         "answered",
         "exception",
         "unanswered",
+        "answered_later",
         "no_response_expected",
         "no_request",
+        "asked_earlier",
         "ambiguous",
         "unresolved",
     ),
@@ -86,7 +89,7 @@ _ITEM = {
     "frame",
 } | {f"map_{k}" for k in ("id", "version", "sha256", "name", "unit", "reason", "value")}
 _ITEM |= {"map_conversion", "map_status"}
-_EXCHANGE = {"client", "client_port", "covers"}
+_EXCHANGE = {"client", "client_port", "covers", "role"}
 
 
 def _need(ok, code="invalid_query"):

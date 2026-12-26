@@ -44,6 +44,21 @@ test('the form sends the searches that the workspace test runs on a capture', as
   }
 });
 
+test('a late reply has a row of its own, and both say so', async () => {
+  const exchange = {operation: 'write', space: 'holding_register', read: null, write: {start: 7, quantity: 1},
+    client: {address: '192.0.2.1', port: 42000}};
+  const asked = row(2, {...exchange, role: 'request', outcome: 'answered_later', association: 'none'});
+  const answered = row(3, {...exchange, role: 'response'});
+  const alone = row(4, {...exchange, role: 'response', outcome: 'asked_earlier', association: 'none',
+    request_time_ns: null, response_time_ns: '1700000000005000009', write: null});
+  const ui = form(() => result([asked, answered, alone]));
+  await ui.press('Search');
+  const [first, second, third] = ui.text().split('192.0.2.1 → ').slice(1);
+  assert.match(first, /Its reply is a row of its own.*Replied much later/);
+  assert.match(second, /Its request is a row of its own.*Accepted/);
+  assert.match(third, /Its request is a row of its own.*Asked much earlier/);
+});
+
 test('a row says when, who, what and the outcome, and opens its own evidence', async () => {
   const rejected = row(2, {exception_code: 2, outcome: 'exception'});
   const request = row(3, {source_function: 23, operation: 'read_write', client: {address: '192.0.2.1', port: 42000},

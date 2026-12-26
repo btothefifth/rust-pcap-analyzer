@@ -619,8 +619,10 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 - After a lost packet no later reply in that connection is
   [verified](search/TRANSACTIONS.md#how-sure-a-reply-is), however long it stays open. A connection that
   was open before the capture began has no verified reply at all.
-- A response that comes after everything its part shows stays unmatched, and its request
-  counts as unanswered. The next part can show the same request with its response.
+- A response that comes long after its request, in another
+  [part](search/TRANSACTIONS.md#long-connections) of the connection, has a row of its own. If that part does
+  not show the request any more, the row has no register address, and a written value stays
+  unconfirmed in the timeline.
 - Live recordings, shared workspaces and one exported part or session still take
   16 MiB each in the Investigator.
 - A Modbus client that sends every request with one transaction identifier is

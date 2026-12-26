@@ -297,6 +297,7 @@ fn an_export_follows_from_the_files_that_its_receipts_name() {
                     first: row.dec_at("first"),
                     last: row.dec_at("last"),
                     start: None,
+                    later: None,
                 }),
                 ..Default::default()
             };

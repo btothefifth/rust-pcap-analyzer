@@ -53,7 +53,8 @@ Open **Investigator → Find register activity**. All fields are optional.
   hexadecimal, such as `0x1f4`.
 - **Outcome** tells apart requests that were accepted, rejected with an exception
   code or left without a captured reply. **Reply uncertain** means that several
-  messages share a transaction ID, and **Reply unknown** that packets are missing.
+  messages share a transaction ID. **Reply unknown** means that packets are missing, or that
+  several requests with one transaction ID waited for a reply that came much later.
 - **Matched by order** marks a reply from a client that sends every request with
   one transaction ID. It is the first reply after its request, and nothing in
   the connection, or in this part of a long one, contradicts that order. If packets are
@@ -127,8 +128,8 @@ service. Provide a snapshot and optionally these inputs.
 - `relation` selects what `where` tests and what a row is. `items`
   (default) has one row per register or coil. `exchanges` has one row per
   request with its response, whatever the function, and one per response
-  without a request. Use it to find an unanswered or rejected request, a
-  diagnostic function, or which client spoke to a server.
+  without a request or with one that is [far before it](#long-connections). Use it to find an
+  unanswered or rejected request, a diagnostic function, or which client spoke to a server.
 - `where` tests individual rows. Conditions are evaluated after
   candidate selection. Interpretations have their own relation keyed by
   wire item and map version. They do not overwrite addresses or values.
@@ -161,9 +162,12 @@ service. Provide a snapshot and optionally these inputs.
   as `cursor` with the same query. A changed snapshot, projection manifest or
   session coverage requires a restart.
 - `order` sorts all matches before paging. `session` (default) follows capture
-  point, epoch, revision, session, first frame, item ordinal and row ID. A row ID stays
-  the same as long as the [replay of its session](../product/replay-jobs.md) does. `time`
-  puts the oldest request first and `latest` the newest. A row without a
+  point, epoch, revision, session, first frame, item ordinal and row ID. A row ID names
+  the message by the packet and the place of its first byte. It stays the same when later files
+  come, when the connection is divided in another way and when a later version decodes it. Only a
+  missing file that comes after its followers changes the IDs behind it, because the
+  connection does not begin again there any more. `time` puts the oldest request first and
+  `latest` the newest. A row without a
   request time uses its response time, and rows without either come last.
 
 The cursor binds the available sessions, including changes after eviction.
@@ -184,11 +188,18 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
   message that reads as Modbus. A long connection without either is most often a
   file transfer. It stays `unavailable` with the reason `no_modbus_sign` unless
   `selector` names its `port` or its session ID.
-- Every message is reported once, but a part cannot see all of the connection. So
-  these things can differ from decoding it whole:
-  - A reply that comes long after its request, with the end of a part between them, is
-    listed without a match, and its request as unanswered. At least 32 packets after
-    the end are taken into account.
+- Every message has one row, with the same ID as if the connection had been decoded whole. A part
+  shows its own packets and at least 32 after them. A reply that comes later has a row of its own
+  (`role` is `response`), and that of its request says `answered_later`. So a request is called
+  unanswered only if the whole connection has no reply to it.
+  - If the part with the reply still shows the request, the row of the reply has everything:
+    both times, the address and how sure the match is.
+  - Otherwise its `outcome` is `asked_earlier`, and the addresses of its values are not known there.
+  - If packets are missing, or several requests with the same number wait, nobody can say
+    whether a request got a late reply. Its `outcome` is then `unresolved`.
+  - Count requests by `role: request`, or replies by `outcome: answered`. Either way each one
+    counts once.
+- A part cannot see all of the connection. So these things can differ from decoding it whole:
   - Some replies are [not verified](#how-sure-a-reply-is) although they would be in the
     whole connection: those for which an earlier request with the same number still waits, and all
     of a part that begins inside a message, or where packets were captured in another order than

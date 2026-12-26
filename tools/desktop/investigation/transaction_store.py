@@ -21,7 +21,8 @@ MAX_RESULTS = 16384
 MAX_VIEWS = 8
 # Stop a search before its next projection could overfill the file.
 ROOM = 8 << 20
-_LISTS = ("rows", "exchanges", "maps", "gaps")
+# The first three hold rows.
+_LISTS = ("rows", "exchanges", "replied", "maps", "gaps")
 
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
@@ -411,7 +412,7 @@ class _Batch:
             _require(HEX.fullmatch(row[3]))
             doc = self._unpack(row[5], row[4])
             projection = {name: list(_restore(doc[name])) for name in _LISTS}
-            for item in projection["rows"] + projection["exchanges"]:
+            for item in (row for name in _LISTS[:3] for row in projection[name]):
                 item["revision"] = data["entry"]["revision"]
             projection["undecoded"] = doc["coverage"]["undecoded"]
         except Problem:

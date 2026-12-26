@@ -171,6 +171,14 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     loss, `start_not_captured`, `not_modbus`, `bytes_out_of_order` where the capture has packets in
     another order than they were sent, `inside_a_message` where only a part of a message came
     before, or `too_many_open_requests` above 256.
+- `later` says what the packets after a part show about its requests, for Modbus: the sequence number
+  of the first byte of each one that got a response after everything the part shows, or `none`. With
+  `?` before it nobody can tell, because packets are missing or several requests with the same
+  identifiers wait. Give it back with `--later`. The manifest keeps it as `part.later`, and nothing in
+  the replay depends on it. It is for whoever lists the requests of the part: without it a
+  request with a late response looks unanswered. The workspace checks it as it checks `start`.
+  - `later` is null if nothing is known, and then `later_unverified` has the reason:
+    `role_unknown`, `request_not_readable`, or `too_many_open_requests` above 256.
 - A replay treats the two edges as cuts by the exporter. A message cut off there
   is not a lost one. Every other rule for missing observations still applies.
 - Two parts can both show a message. A [transaction bundle](../bundle/CONTRACT.md)
@@ -182,7 +190,7 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   below have the exceptions.
 - These things can differ from a replay of the whole session:
   - A response that comes after everything that the part of its request shows is
-    not paired there. Its request is listed as unanswered. The next part reports the
+    not paired there, and `later` names its request. The next part reports the
     response, and pairs it if it shows the request too.
   - Without a `start`, all pairs in a part that does not show the first packet say that the
     boundary is unverified. With one, so do pairs whose identifiers it names.

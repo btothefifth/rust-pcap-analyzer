@@ -39,8 +39,8 @@ _WAYS = {
         ((*_BOTH, "address_basis"), None, ("address", *_VALUES)),
     ),
     "exchanges": (
-        ((*_BOTH, "client", "read", "write"), None, _TIMES),
-        ((*_BOTH, "client"), None, _TIMES),
+        ((*_BOTH, "role", "client", "read", "write"), None, _TIMES),
+        ((*_BOTH, "role", "client"), None, _TIMES),
     ),
 }
 # With more groups than this, reading them would take as long as reading the rows.

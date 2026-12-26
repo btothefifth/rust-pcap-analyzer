@@ -50,7 +50,7 @@ MOST = 16
 IDLE = 60.0
 # How long the last writes of a stopped helper may take.
 _STOPPING = 5.0
-_PROJECTION = ("rows", "exchanges", "maps", "gaps", "undecoded")
+_PROJECTION = ("rows", "exchanges", "replied", "maps", "gaps", "undecoded")
 _FINDINGS = dict(observed=list, streams=list, opening=(dict, type(None)), modbus=bool, units=list)
 
 

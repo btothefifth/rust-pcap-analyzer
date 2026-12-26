@@ -251,6 +251,7 @@ fn a_part_exports_its_packets_and_a_margin() {
             first,
             last,
             start: None,
+            later: None,
         });
         let doc = run.export(&options).unwrap();
         assert_eq!(doc.array_at("packets"), &packets[shown.clone()]);
@@ -267,6 +268,7 @@ fn a_part_exports_its_packets_and_a_margin() {
             first,
             last,
             start: None,
+            later: None,
         });
         assert_eq!(run.export(&options).unwrap_err().field, "export_part");
     }
@@ -280,6 +282,7 @@ fn a_part_exports_its_packets_and_a_margin() {
             first: 1,
             last: 2,
             start: None,
+            later: None,
         });
         change(&mut options, &run.sessions[1]);
         assert_eq!(run.export(&options).unwrap_err().field, "export_part");
@@ -327,6 +330,7 @@ fn the_plan_and_the_export_choose_the_same_edges() {
                 first,
                 last,
                 start: None,
+                later: None,
             });
             let part = run.export(&options).unwrap();
             // The session is the whole capture, so a frame is a place in it.
@@ -360,6 +364,7 @@ fn a_part_whose_numbers_disagree_is_refused() {
         first: 91,
         last: 180,
         start: None,
+        later: None,
     });
     let limits = Limits::default();
     let selection = Selection::single(&run.run, &options, &limits).unwrap();
@@ -443,6 +448,7 @@ fn a_part_can_cross_a_rotation() {
             first,
             last,
             start: None,
+            later: None,
         });
         let part = export(&root, &select(&options), &store).unwrap();
         // The whole session is shorter than the margin.
@@ -452,25 +458,114 @@ fn a_part_can_cross_a_rotation() {
     }
 }
 
+/// A packet between a Modbus client and a server.
+fn frame(answer: bool, sequence: u32, acknowledgment: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
+    let mut ends = [([10, 0, 0, 1], 41000), ([10, 0, 0, 2], 502)];
+    if answer {
+        ends.reverse();
+    }
+    let [(from, port), (to, to_port)] = ends;
+    let segment = Tcp {
+        sequence,
+        acknowledgment,
+        flags,
+        ..Tcp::new(port, to_port)
+    }
+    .segment_ipv4(from, to, payload);
+    Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment))
+}
+
+/// Polls with an identifier each. The response to number 10 comes after number 60, and the one
+/// to number 12 never. If `lost`, the capture lacks the response to number 90.
+#[test]
+fn a_part_says_which_of_its_requests_got_a_response_after_it() {
+    let capture = |lost: bool| {
+        let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
+        let mut at = 0;
+        let mut packet = |frame: Vec<u8>| {
+            at += 100;
+            source = std::mem::take(&mut source).packet(0, at, &frame);
+        };
+        let (mut asked, mut answered) = (101, 501);
+        packet(frame(false, 100, 0, 2, &[]));
+        packet(frame(true, 500, 101, 0x12, &[]));
+        for round in 0..150u8 {
+            let request = [0, round, 0, 0, 0, 6, 1, 3, 0, round, 0, 1];
+            packet(frame(false, asked, answered, 0x18, &request));
+            asked += 12;
+            let due: &[u8] = match round {
+                10 | 12 => &[],
+                60 => &[60, 10],
+                _ => &[round],
+            };
+            for id in due {
+                let response = [0, *id, 0, 0, 0, 5, 1, 3, 2, 0, *id];
+                if !(lost && round == 90) {
+                    packet(frame(true, answered, asked, 0x18, &response));
+                }
+                answered += 11;
+            }
+        }
+        source.bytes()
+    };
+    let limits = Limits::default();
+    let sequence = |round: u32| 101 + 12 * round;
+    let planned = |lost: bool| {
+        let run = Run::new("parts-later", &capture(lost));
+        let doc = run.parts(0, size(40, 1 << 20), &limits);
+        let rows = doc.array_at("parts").iter().map(|row| {
+            assert_eq!(row.at("later_unverified"), &Value::Null);
+            let numbers = ["first", "last"].map(|k| row.dec_at(k));
+            (numbers, row.str_at("later").to_owned())
+        });
+        let rows: Vec<_> = rows.collect();
+        (run, rows)
+    };
+    let (run, rows) = planned(false);
+    assert!(rows.len() > 5);
+    let mut expected = vec!["none".to_owned(); rows.len()];
+    expected[0] = sequence(10).to_string();
+    let texts: Vec<_> = rows.iter().map(|(_, later)| later.clone()).collect();
+    assert_eq!(texts, expected);
+
+    // An export passes it on, and a reader refuses a damaged one.
+    let ([first, last], later) = rows[0].clone();
+    let mut options = run.whole(0);
+    options.part = Some(Part {
+        first,
+        last,
+        start: None,
+        later: Some(later.clone()),
+    });
+    let selection = Selection::single(&run.run, &options, &limits).unwrap();
+    let dest = run.root.join("export");
+    fs::create_dir(&dest).unwrap();
+    let doc = export_session(&selection, &run.store, &dest, Format::PcapNg, None, &limits);
+    let manifest = doc.unwrap().encode();
+    assert_eq!(json::document(&manifest).str_at("part.later"), later);
+    assert!(replay_input::read(&dest, None, &limits).is_ok());
+    let changed = manifest.replace(&format!("\"{later}\""), &format!("\"0{later}\""));
+    assert_ne!(changed, manifest);
+    fs::write(dest.join("manifest.json"), changed).unwrap();
+    let error = replay_input::read(&dest, None, &limits).err().unwrap();
+    assert_eq!(error.field, "manifest_part");
+
+    // The missing bytes can hold a response to each request that waited then.
+    let (_, rows) = planned(true);
+    assert_eq!(rows[0].1, format!("{},?{}", sequence(10), sequence(12)));
+    let place = 3 + 2 * 90;
+    let mut parts = rows.iter();
+    let part = parts.find(|([first, last], _)| (*first..=*last).contains(&place));
+    let doubted: Vec<_> = part.unwrap().1.split(',').collect();
+    assert!(doubted.contains(&format!("?{}", sequence(90)).as_str()));
+    assert!(doubted.iter().all(|item| item.starts_with('?')));
+    assert_eq!(rows.last().unwrap().1, "none");
+}
+
 /// Modbus polls with one identifier, one of them without a response, and what a later part
 /// needs to know about them.
 #[test]
 fn a_part_says_where_its_first_message_begins() {
-    let frame = |answer: bool, sequence, acknowledgment, flags, payload: &[u8]| {
-        let mut ends = [([10, 0, 0, 1], 41000), ([10, 0, 0, 2], 502)];
-        if answer {
-            ends.reverse();
-        }
-        let [(from, port), (to, to_port)] = ends;
-        let segment = Tcp {
-            sequence,
-            acknowledgment,
-            flags,
-            ..Tcp::new(port, to_port)
-        }
-        .segment_ipv4(from, to, payload);
-        Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment))
-    };
     let capture = |broken: bool| {
         let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
         let mut at = 0;
@@ -514,6 +609,7 @@ fn a_part_says_where_its_first_message_begins() {
             first: row.dec_at("first"),
             last: row.dec_at("last"),
             start: Some(start.as_str().unwrap().parse().unwrap()),
+            later: None,
         });
         let part = run.export(&options).unwrap();
         assert_eq!(part.at("part.start"), *start);
@@ -532,6 +628,7 @@ fn a_part_says_where_its_first_message_begins() {
         first: 1,
         last: 60,
         start: Some("1,2".parse().unwrap()),
+        later: None,
     });
     assert_eq!(run.export(&options).unwrap_err().field, "export_part");
 

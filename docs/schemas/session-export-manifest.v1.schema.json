@@ -201,6 +201,18 @@
             }
           ]
         },
+        "later": {
+          "description": "What session-parts said of the requests of the part and the packets after the shown ones. The export passes it on and does not check it.",
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "protocols": {
           "type": "array",
           "items": {
@@ -218,6 +230,7 @@
         "previous_last_frame",
         "next_first_frame",
         "start",
+        "later",
         "protocols"
       ],
       "additionalProperties": false

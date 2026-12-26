@@ -53,7 +53,7 @@
   ],
   "properties": {
     "schema": {"const": "pcap-evidence.transaction-row.v1"},
-    "id": {"$ref": "#/$defs/hash"},
+    "id": {"description": "Names this item of the message. It follows from the packet and the place of the first byte of the message, and is the same in every division of the connection.", "$ref": "#/$defs/hash"},
     "capture_point": {"anyOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/object"}]},
     "epoch": {"$ref": "#/$defs/hash"},
     "revision": {"$ref": "#/$defs/positive"},
@@ -63,7 +63,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["first", "last"],
-      "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}, "start": {"type": "string", "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"}}
+      "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}, "start": {"type": "string", "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"}, "later": {"type": "string", "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"}}
     },
     "scope": {"$ref": "#/$defs/scope"},
     "flow": {"$ref": "#/$defs/u32"},
@@ -110,12 +110,15 @@
     "request_reference": {"$ref": "#/$defs/optionalHash"},
     "response_reference": {"$ref": "#/$defs/optionalHash"},
     "outcome": {
+      "description": "answered_later: a write whose response is decoded in a later part of the connection. asked_earlier: a value whose request is in an earlier part.",
       "enum": [
         "answered",
         "exception",
         "unanswered",
+        "answered_later",
         "no_response_expected",
         "no_request",
+        "asked_earlier",
         "ambiguous",
         "unresolved"
       ]

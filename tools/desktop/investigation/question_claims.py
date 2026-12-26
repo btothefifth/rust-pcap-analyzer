@@ -25,8 +25,11 @@ _EXCEPTIONS = {
 _REPLIES = {
     "answered": "The device replied that it accepted the request.",
     "unanswered": "No reply was captured.",
+    "answered_later": "The device replied, but so much later that a search lists that reply on "
+    "its own.",
     "ambiguous": "Other messages share its transaction ID, so its reply is uncertain.",
-    "unresolved": "Missing or undecoded packets leave its reply unknown.",
+    "unresolved": "Its reply is unknown, because packets are missing or could not be decoded, or "
+    "because several requests with its transaction ID waited at the same time.",
 }
 _SHOWN = 8
 

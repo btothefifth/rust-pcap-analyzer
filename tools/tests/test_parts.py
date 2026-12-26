@@ -83,6 +83,29 @@ def overlapping(seed):
     return built.close("a")
 
 
+def late(by, polls=120):
+    """A client that does not wait. Some replies come `by` polls later and some never. Every
+    fourth request is a write."""
+    built = Plant().connect("a")
+    owed = []
+    for n in range(polls):
+        built.at(1 + n)
+        ask, tell = struct.pack(">BHH", 3, n, 1), struct.pack(">BBH", 3, 2, 1000 + n)
+        if n % 4 == 1:
+            ask = tell = struct.pack(">BHH", 6, n, n)
+        if n % 40 in (13, 34):
+            tell = bytes([ask[0] | 0x80, 2])
+        built.send("a", 0, modbus_adu(ask, n))
+        if n % 10 != 9:
+            owed.append((n + by * (n % 7 == 6), modbus_adu(tell, n)))
+        for due in sorted(item for item in owed if item[0] <= n):
+            built.send("a", 1, due[1])
+            owed.remove(due)
+    for _, reply in owed:
+        built.send("a", 1, reply)
+    return built.close("a")
+
+
 def shifted(polls, side, by, tid=None):
     """One poll after the other. The capture holds each packet of this side after `by` more
     packets of the connection."""
@@ -125,6 +148,81 @@ class Parts(unittest.TestCase):
                     self.assertEqual(set(answers.values()), {1})
                     asked = {row["request_time_ns"] for row in rows} - {None}
                     self.assertEqual(len(asked), 150)
+
+    def test_a_message_has_one_row_with_one_name_in_every_division(self):
+        apart = Counter()
+        for by in (1, 20, 45):
+            captures = {("x.pcap", "local"): late(by)}
+            whole, split = Site(self, captures), Site(self, captures)
+            asked = {row["id"]: row for row in pages(whole, relation="exchanges")}
+            items = {row["id"]: row for row in pages(whole)}
+            self.assertEqual(
+                Counter(row["outcome"] for row in asked.values()),
+                dict(answered=102, exception=6, unanswered=12),
+            )
+            self.assertEqual((len(asked), len(items)), (120, 30 + 81))
+            for size in (33, 47, 80):
+                with self.subTest(by=by, size=size), small(size):
+                    rows = pages(split, relation="exchanges")
+                    self.assertEqual(len({row["id"] for row in rows}), len(rows))
+                    requests = {row["id"]: row for row in rows if row["role"] == "request"}
+                    self.assertEqual(requests.keys(), asked.keys())
+                    replies = Counter(row["response_time_ns"] for row in rows)
+                    del replies[None]
+                    self.assertEqual(
+                        replies,
+                        Counter(
+                            r["response_time_ns"] for r in asked.values() if r["response_time_ns"]
+                        ),
+                    )
+                    for uid, row in requests.items():
+                        want = asked[uid]["outcome"]
+                        if row["outcome"] == "answered_later":
+                            self.assertIn(want, ("answered", "exception"))
+                            apart["requests"] += 1
+                        else:
+                            self.assertEqual(row["outcome"], want)
+                    alone = [row for row in rows if row["role"] == "response"]
+                    apart.update(row["outcome"] for row in alone)
+                    where = dict(relation="exchanges", where=dict(role="response"))
+                    self.assertEqual(pages(split, **where), alone)
+                    found = pages(split)
+                    self.assertEqual({row["id"] for row in found}, items.keys())
+                    self.assertEqual(len(found), len(items))
+                    for row in found:
+                        want = items[row["id"]]
+                        self.assertEqual(row["value"], want["value"])
+                        self.assertIn(row["address"], (want["address"], None))
+        self.assertEqual(apart.keys(), {"requests", "answered", "exception", "asked_earlier"})
+        self.assertEqual(apart.total(), 2 * apart["requests"])
+        self.assertGreater(apart["requests"], 30)
+
+    def test_a_request_is_not_called_unanswered_if_packets_beside_its_part_are_missing(self):
+        """The second connection loses one packet with a reply, long before its end."""
+        built = Plant().connect("a").connect("b")
+        for n in range(120):
+            built.at(1 + n)
+            for name in "ab":
+                lost = (1,) if (name, n) == ("b", 70) else ()
+                answer = None if n % 20 == 3 else "0302000a"
+                built.exchange(name, "0300640001", answer, lost=lost)
+        site = Site(self, {("x.pcap", "local"): built.close("a").close("b")})
+        with small():
+            rows = pages(site, relation="exchanges")
+        found = []
+        for port in (42000, 42001):
+            mine = [
+                row for row in rows if (row["client"]["port"], row["role"]) == (port, "request")
+            ]
+            mine.sort(key=lambda row: int(row["request_time_ns"]))
+            self.assertEqual(len(mine), 120)
+            outcomes = enumerate(row["outcome"] for row in mine)
+            found.append({n: outcome for n, outcome in outcomes if outcome != "answered"})
+        self.assertEqual(found[0], dict.fromkeys(range(3, 120, 20), "unanswered"))
+        # The lost bytes can hold the reply to any request that waited then. The last part shows
+        # everything after its requests.
+        waited = dict.fromkeys((3, 23, 43, 63, 70, 83), "unresolved")
+        self.assertEqual(found[1], waited | {103: "unanswered"})
 
     def test_answers_captured_before_their_requests_are_paired_once(self):
         # A tap that merges both directions can swap a request with its quick answer.
@@ -337,11 +435,18 @@ class Parts(unittest.TestCase):
             row = found["rows"][-1]
             good = row["part"]
             self.assertRegex(good["start"], "^[0-9]+,[0-9]+$")
+            self.assertEqual(good["later"], "none")
             (name,) = site.workspace.repo.load()["inputs"]
             link = dict(snapshot=site.pin, session=row["session"], input=name)
             first, second = good["start"].split(",")
-            for start in (f"{second},{first}", good["start"] + ",1:1:3", "1,1"):
-                forged = dict(link, part=dict(good, start=start))
+            for wrong in (
+                dict(start=f"{second},{first}"),
+                dict(start=good["start"] + ",1:1:3"),
+                dict(start="1,1"),
+                dict(later="7"),
+                dict(later="?7"),
+            ):
+                forged = dict(link, part=good | wrong)
                 selection = dict(link=forged, bundle_sha256=row["bundle_sha256"])
                 for call, request in (
                     ("run-job", dict(link=forged)),
@@ -350,7 +455,7 @@ class Parts(unittest.TestCase):
                     ("open-job", dict(key=row["analysis_key"], **forged)),
                     ("case-export", dict(include_raw_bytes=True, selections=[selection])),
                 ):
-                    with self.subTest(start=start, call=call), self.assertRaises(Problem) as told:
+                    with self.subTest(wrong, call=call), self.assertRaises(Problem) as told:
                         site.call(call, dict(request, snapshot=site.pin))
                     self.assertEqual(told.exception.code, "snapshot_mismatch")
             # Without a start the same packets are only as good as before.
@@ -487,8 +592,8 @@ class Parts(unittest.TestCase):
         named = dict(first="5", last="9")
         self.assertEqual(drilldown.owned(dict(part=part)), named)
         self.assertEqual(drilldown.owned(dict(part=dict(part, start=None))), named)
-        known = dict(part, start="1,2")
-        self.assertEqual(drilldown.owned(dict(part=known)), dict(named, start="1,2"))
+        known = dict(start="1,2", later="none")
+        self.assertEqual(drilldown.owned(dict(part=part | known)), named | known)
         self.assertIsNone(drilldown.owned({}))
 
     def test_a_part_takes_one_session_alone(self):

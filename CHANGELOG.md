@@ -2,6 +2,21 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Every message of a long connection has [one row](docs/search/TRANSACTIONS.md#long-connections). A request
+  whose reply comes much later says `answered_later`, and no longer `unanswered`. The reply has a row
+  of its own and no longer repeats the request, so requests are counted once in searches, baselines and
+  answers. The timeline confirms such a write with its late reply.
+- A row ID names the message by its first byte. It no longer changes with the division of the
+  connection, with later files or with the version of the decoder. Rows are made again when they are
+  first needed.
+- A long quiet stretch in a connection that was open before the capture began no longer makes the search,
+  the timeline and the quality view fail for the whole snapshot.
+- The timeline and written answers say that a reply is unknown, and why, if several requests with one
+  number waited for it. Before, they named missing packets, or said that there was no reply.
+- `pcap-session parts` says in `later` which requests of a part got a response after it, and
+  `--later` gives that to an export. Searches of requests can test `role`.
+- [ADR 0007](docs/adr/0007-long-recordings.md) proposes how long recordings are decoded once, searched
+  without limits on the number of connections, and removed by a policy.
 - Replies in every part of a long connection can be
   [verified](docs/search/TRANSACTIONS.md#how-sure-a-reply-is), and after a lost packet the replies before
   it stay verified. Before, only the first part of a connection without any loss had verified replies.
