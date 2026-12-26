@@ -114,6 +114,30 @@ class ReplayKeyTests(unittest.TestCase):
                 with self.assertRaises(Problem):
                     job_key.validate(dict(job, inputs=modified))
 
+    def test_other_ports_of_the_devices_have_their_own_key(self):
+        inputs = example()["inputs"]
+        ports = dict(dnp3=[20000], iec104=[2404], modbus=[502, 5020])
+        keys = {
+            job_key.key(inputs | dict(ports=changed))
+            for changed in (
+                ports,
+                ports | dict(modbus=[5020]),
+                ports | dict(dnp3=[502, 20000], modbus=[5020]),
+            )
+        }
+        self.assertEqual(len(keys | {job_key.key(inputs)}), 4)
+        # The usual ones are left out, and others have one form.
+        for wrong in (
+            None,
+            {},
+            ports | dict(modbus=[502]),
+            ports | dict(modbus=[5020, 502]),
+            ports | dict(modbus=[2404]),
+            dict(modbus=[5020]),
+        ):
+            with self.subTest(wrong), self.assertRaises(Problem):
+                job_key.key(inputs | dict(ports=wrong))
+
     def test_what_is_beside_a_part_has_one_key_each(self):
         inputs = example()["inputs"] | dict(with_predecessors=False)
         parts = [

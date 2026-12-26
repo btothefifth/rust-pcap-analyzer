@@ -13,7 +13,7 @@ from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
 from ..storage import MAX_ENTRIES, census
-from . import identities, rotation, snapshots, views
+from . import identities, rotation, service_ports, snapshots, views
 from . import ingest as producers
 from .common import (
     HEX,
@@ -361,6 +361,7 @@ class Repository:
         missing = []
         for name, version in manifest["snapshots"][key].items():
             data = self.dataset(version)
+            data = data | service_ports.member(snapshot["analysis"].get("ports"))
             datasets[name] = data
             for row in data["objects"]:
                 source = f"sources/{row['member']}.pcap"
@@ -386,7 +387,13 @@ class Repository:
             raise Problem("snapshot_mismatch", "live", "reopen_under_snapshot")
         return snapshot, datasets
 
-    def refresh(self, manifest, native, profile, maps=None):
+    def ports(self, manifest):
+        """Where the devices of the current snapshot listen."""
+        current = manifest["current_snapshot"]
+        analysis = self.record("snapshots", current)["analysis"] if current else {}
+        return service_ports.of(analysis)
+
+    def refresh(self, manifest, native, profile, maps=None, ports=()):
         data = [self.dataset(v) for v in manifest["inputs"].values()]
         if not data:
             raise Problem("no_inputs", "workspace", "import_capture")
@@ -396,6 +403,8 @@ class Repository:
         if current := manifest["current_snapshot"]:
             previous = self.record("snapshots", current)
             annotations = topology.load(self, previous)
+            if ports == ():
+                ports = self.ports(manifest)
             if maps is None:
                 replay.model(self, previous)
                 maps = previous["analysis"]["maps"]
@@ -404,6 +413,7 @@ class Repository:
             digest(profile),
             maps or (),
             annotation_revision=annotations["revision"] if annotations else "0",
+            ports=ports,
         )
         projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
         if any(p != projections[0] for p in projections):

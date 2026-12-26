@@ -226,6 +226,27 @@ After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an
 The next command after a killed one removes what an unfinished import left. So
 does a retry of that import.
 
+## Devices on other ports
+
+Modbus is usually on TCP port 502, DNP3 on 20000 and IEC 104 on 2404. The port says which end of a Modbus
+connection is the device. Without that nobody can tell a request from a reply, and a search shows no
+register but the reason `message_role_unknown`. If the devices of your network listen on other ports, say so
+once in **Modbus ports**, **DNP3 ports** or **IEC 104 ports** beside **Refresh snapshot**, or with
+
+```console
+"${ws[@]}" refresh '{"ports":{"modbus":[502,5020],"dnp3":[20000,20100]}}'
+```
+
+- The list replaces the usual port. A protocol that is not named has its usual one. `{"ports":null}` goes
+  back to the usual ports for all three.
+- The ports belong to the snapshot, as the register map does. Later refreshes keep them, and an
+  earlier snapshot goes on without them. What was decoded for it is not used again, so the next search decodes
+  what it needs once more.
+- Cases contain them. Who checks a case does not have to know them, and is told that the sender
+  [named them](../cases/PACKAGES.md#what-a-check-shows).
+- One port can have one protocol only, and all three together can have 128 ports.
+- A [recorder](RECORDER.md#decode-in-advance) can name them in its description.
+
 ## See what takes the space
 
 ```bash

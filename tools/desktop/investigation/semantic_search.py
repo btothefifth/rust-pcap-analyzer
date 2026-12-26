@@ -15,6 +15,7 @@ from . import (
     predicate,
     replay,
     row_outline,
+    service_ports,
     transaction_rows,
     transaction_store,
     views,
@@ -84,11 +85,12 @@ def sessions(data):
     result = {}
     chain = data["entry"]["header_sha256"] is not None
     schema = "pcap-evidence.session-segment.v1" if chain else "pcap-evidence.session-record.v1"
+    ports = service_ports.member(data.get("ports"))
     for member in sorted(map(int, data["runs"])):
         if chain and data["projection"]["members"][member - 1]["status"] == "gap":
             continue
         for row in views._read_rows(data, member, "sessions", schema):
-            result[row["identity"]] = row
+            result[row["identity"]] = row | ports
             if len(result) > views.MAX_ROWS:
                 raise Problem("view_limit", "sessions", "reduce_input")
     return result

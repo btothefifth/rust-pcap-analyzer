@@ -54,6 +54,11 @@
   on to its end. Before, all replies after the first part were only candidates. A connection just below the
   limit for one replay with many values could not be decoded at all. An earlier program does not read these
   texts, and the kept divisions of long connections (`investigation/plans.v1`) are made again once.
+- Devices that listen on [other ports than usual](docs/product/INVESTIGATOR.md#devices-on-other-ports) can be named:
+  in the desktop beside **Refresh snapshot**, with `refresh` and `ports`, or in the `decode` of a recorder. Before, no
+  register of a Modbus device on another port than 502 was found. `pcap-session` has `--modbus-port`, `--dnp3-port` and
+  `--iec104-port`. Snapshots, exports and cases have the member `ports` only if the ports are unusual. Read
+  those with this version or a later one: an earlier one goes by the usual ports without a word. The kept divisions of long connections are made again once.
 - [Commands to analog outputs](docs/DNP3_WORKFLOWS.md#application-workflows) of DNP3 (Group 41) are decoded with
   their value. Before, only those to binary outputs were, and the rest of such a request was left as undecoded bytes.
   A write of an internal indication, a deadband, an attribute, a binary output, a number or text is decoded too, and

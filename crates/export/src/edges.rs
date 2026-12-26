@@ -1,7 +1,6 @@
 //! Where a long session can be divided without separating what belongs together.
 //! The packets around a place decide, so a planner and an exporter agree on it.
-use crate::{fragments, retrieval::Packet};
-use pcap_evidence::engine::Config;
+use crate::{fragments, ports::Ports, retrieval::Packet};
 use pcap_evidence_core::{
     layers::{self, Decoded},
     wire::{self, Datagram},
@@ -10,10 +9,8 @@ use pcap_evidence_core::{
 use pcap_evidence_protocols::continuity::{
     self,
     state::{malformed, Decoder, Encoder},
-    Wire,
 };
-use pcap_evidence_protocols::ProtocolId;
-use std::{net::IpAddr, sync::LazyLock};
+use std::net::IpAddr;
 
 /// The fewest packets a part shows on either side of its own.
 pub(crate) const MARGIN: usize = 32;
@@ -51,20 +48,6 @@ pub(crate) struct Seen {
     pub inside: bool,
 }
 
-/// The protocol that only one of these ports has.
-pub(crate) fn wire_on(ports: [u16; 2]) -> Option<Wire> {
-    static CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
-    let mut wires = ProtocolId::ALL.into_iter().filter_map(|protocol| {
-        let own = CONFIG.ports(protocol);
-        match ports.map(|port| own.contains(&port)) {
-            [true, false] => Some(Wire::on(protocol, 0)),
-            [false, true] => Some(Wire::on(protocol, 1)),
-            _ => None,
-        }
-    });
-    wires.next().filter(|_| wires.next().is_none())
-}
-
 /// The datagram of a packet, without the tunnels around it.
 pub(crate) fn datagram(p: &Packet) -> Option<Datagram> {
     let mut d = fragments::decode(p, (p.interface.section, p.interface.interface))?;
@@ -85,7 +68,7 @@ impl Seen {
     };
 
     /// A packet and its [`datagram`].
-    pub(crate) fn new(p: &Packet, d: Option<&Datagram>) -> Self {
+    pub(crate) fn new(p: &Packet, d: Option<&Datagram>, ports: &Ports) -> Self {
         let mut seen = Self {
             time: p.time.and_then(|t| t.unix_nanos().ok()),
             // Whatever a tunnel or a fragment carries counts whole.
@@ -104,9 +87,13 @@ impl Seen {
             .as_ref()
             .filter(|tcp| tcp.flags & 0x10 != 0)
             .map(|tcp| (tcp.destination.port < tcp.source.port, tcp.acknowledgement));
-        let protocol = tcp
-            .as_ref()
-            .and_then(|tcp| Some(wire_on([tcp.source.port, tcp.destination.port])?.protocol()));
+        let protocol = tcp.as_ref().and_then(|tcp| {
+            Some(
+                ports
+                    .wire([tcp.source.port, tcp.destination.port])?
+                    .protocol(),
+            )
+        });
         seen.syn = tcp.as_ref().is_some_and(|tcp| tcp.flags & 2 != 0);
         let bytes = length.and_then(|n| {
             let before = d.declared_payload_len.checked_sub(n)?;

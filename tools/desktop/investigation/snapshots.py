@@ -11,6 +11,7 @@ import hashlib
 import re
 from pathlib import Path
 
+from . import service_ports
 from .common import Problem, canonical, digest
 
 SCHEMA = "pcap-evidence.investigation-snapshot.v1"
@@ -109,7 +110,9 @@ def executable_hashes(paths: dict[str, Path]) -> dict[str, str]:
     return result
 
 
-def analysis(executables: dict, profile_sha256: str, maps=(), annotation_revision="0") -> dict:
+def analysis(
+    executables: dict, profile_sha256: str, maps=(), annotation_revision="0", ports=None
+) -> dict:
     """Select stable identities only. A map revision must bind to exactly one file."""
     _need(executables)
     roles = {}
@@ -126,6 +129,7 @@ def analysis(executables: dict, profile_sha256: str, maps=(), annotation_revisio
         profile_sha256=_hash(profile_sha256),
         maps=[versions[key] for key in sorted(versions)],
         annotation_revision=_revision(annotation_revision, zero=True),
+        **service_ports.member(ports and service_ports.checked(ports)),
     )
 
 
@@ -195,7 +199,11 @@ def build(entries, analysis: dict, session_search=None, derived=None) -> dict:
 
 def _copy_analysis(item):
     return analysis(
-        item["executables"], item["profile_sha256"], item["maps"], item["annotation_revision"]
+        item["executables"],
+        item["profile_sha256"],
+        item["maps"],
+        item["annotation_revision"],
+        item.get("ports"),
     )
 
 

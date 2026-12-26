@@ -3,11 +3,13 @@
 import hashlib
 import struct
 
-from . import basis, snapshots
-from .common import HEX, LATER, MAX_MEMBERS, MAX_RESULT, START, Problem, digest
+from . import basis, service_ports, snapshots
+from .common import HEX, LATER, MAX_MEMBERS, MAX_RESULT, START, Problem, canonical, digest
 
 SCHEMA = "pcap-evidence.replay-job.v1"
 DOMAIN = b"pcap-evidence.replay-key.v1\0"
+# Before the ports of the devices, if they are not the usual ones.
+WITH_PORTS = b"pcap-evidence.replay-key.v1+ports\0"
 ROLES = ("pcap-bundle", "pcap-session")
 FLAGS = ("with_predecessors", "include_ambiguous", "payload_bytes_omitted")
 _FIELDS = {
@@ -76,8 +78,13 @@ def _part(inputs):
 def encode(inputs):
     """core::codec order, including the version domain. Hashes are raw 32-byte arrays.
     A whole session has no member `part`."""
-    _shape(inputs, _FIELDS | (inputs.keys() & {"part"} if isinstance(inputs, dict) else set()))
+    extra = {"part", "ports"}
+    _shape(inputs, _FIELDS | (inputs.keys() & extra if isinstance(inputs, dict) else set()))
     raw = bytearray(DOMAIN)
+    if "ports" in inputs:
+        ports = inputs["ports"]
+        _need(ports is not None and service_ports.checked(ports) == ports)
+        raw = bytearray(WITH_PORTS) + _text(canonical(ports).decode())
     raw += _hash(inputs["session"])
     header = inputs["header_sha256"]
     raw.append(header is not None)
@@ -208,6 +215,7 @@ def envelope(
             with_predecessors=with_predecessors,
             include_ambiguous=include_ambiguous,
             payload_bytes_omitted=payload_bytes_omitted,
+            **service_ports.member(analysis.get("ports")),
         )
         if part is not None:
             inputs["part"] = dict(part)

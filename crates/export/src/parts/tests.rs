@@ -266,7 +266,7 @@ fn size(random: &mut Random) -> Size {
 
 fn reload(divider: &Divider) -> Divider {
     let state = divider.save(SESSION, 7).unwrap();
-    let (again, through) = Divider::load(&state, SESSION, divider.size).unwrap();
+    let (again, through) = Divider::new(divider.size).load(&state, SESSION).unwrap();
     assert_eq!(through, 7);
     assert_eq!(again.save(SESSION, 7).unwrap(), state);
     again
@@ -333,7 +333,7 @@ fn a_damaged_state_is_refused_or_harmless() {
                     .for_each(|byte| *byte = 255),
                 _ => state[at] ^= 1 << random.below(8),
             }
-            match Divider::load(&state, SESSION, size) {
+            match Divider::new(size).load(&state, SESSION) {
                 Err(_) => refused += 1,
                 Ok((mut divider, _)) => {
                     after.iter().for_each(|packet| divider.push(packet));
@@ -360,7 +360,7 @@ fn the_largest_numbers_are_refused_or_harmless() {
     for at in 0..whole.len() - 8 {
         let mut state = whole.clone();
         state[at..at + 8].fill(255);
-        if let Ok((mut divider, _)) = Divider::load(&state, SESSION, size) {
+        if let Ok((mut divider, _)) = Divider::new(size).load(&state, SESSION) {
             after.iter().for_each(|packet| divider.push(packet));
             divider.document(SESSION);
         }
@@ -373,16 +373,19 @@ fn a_state_belongs_to_one_plan() {
     let mut divider = Divider::new(Size::default());
     line.packets.iter().for_each(|packet| divider.push(packet));
     let state = divider.save(SESSION, 7).unwrap();
-    assert!(Divider::load(&state, SESSION, Size::default()).is_ok());
+    assert!(Divider::new(Size::default()).load(&state, SESSION).is_ok());
     let other = SESSION.replace('0', "1");
-    assert!(Divider::load(&state, &other, Size::default()).is_err());
+    assert!(Divider::new(Size::default()).load(&state, &other).is_err());
     for (packets, payload_bytes) in [(4095, 14_000), (4096, 14_001)] {
         let size = Size {
             packets,
             payload_bytes,
         };
-        assert!(Divider::load(&state, SESSION, size).is_err());
+        assert!(Divider::new(size).load(&state, SESSION).is_err());
     }
+    let mut other = Divider::new(Size::default());
+    assert!(other.ports.option("--modbus-port", "5020", true).unwrap());
+    assert!(other.load(&state, SESSION).is_err());
 }
 
 /// The side with the port of the protocol answers, whichever address is the lower one.
@@ -421,7 +424,7 @@ fn the_port_says_what_a_packet_can_begin_with() {
         line.send(1, &[0, 1, 0, 0, 0, 6, 1, 3]);
         let packet = line.packets.last().unwrap();
         let datagram = edges::datagram(packet);
-        let seen = Seen::new(packet, datagram.as_ref());
+        let seen = Seen::new(packet, datagram.as_ref(), &Default::default());
         assert_eq!(seen.inside, inside, "{}", line.port);
     }
 }

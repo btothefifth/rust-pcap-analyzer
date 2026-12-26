@@ -7,11 +7,9 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import basis, drilldown, job_store, plan_store
+from . import basis, drilldown, job_store, plan_store, service_ports
 from .common import MAX_REPLAY, MIB, Problem, digest
 
-# Where each protocol is spoken as a rule.
-PORTS = dict(modbus=502, dnp3=20000, iec104=2404)
 # The most JSON a replay writes for one packet and for one byte of TCP payload,
 # measured on Modbus polls of 1 to 125 registers, also with lost requests or responses.
 _PACKET, _REPLAY, _BUNDLE = 1300, 970, 1450
@@ -71,7 +69,8 @@ def suggests(row, protocols):
     """Whether the port or the first bytes of a session suggest one of these protocols."""
     ends = (row["initiator"]["port"], row["responder"]["port"])
     likely = row["application_probe"]["candidates"]
-    return any(PORTS[name] in ends or name in likely for name in protocols)
+    own = service_ports.of(row)
+    return any(not set(own[name]).isdisjoint(ends) or name in likely for name in protocols)
 
 
 def modbus(row):
@@ -124,11 +123,12 @@ def _batches(sessions, weigh):
 def _files(data, session, first, through):
     """What a division follows from: the files with packets of the session. The planner only
     looks at others between them."""
+    ports = service_ports.member(data.get("ports")).values()
     if data["projection"] is None:
-        return digest([data["entry"], session])
+        return digest([data["entry"], session, *ports])
     receipts = data["projection"]["members"][first - 1 : through]
     receipts = [row["receipt_sha256"] for row in receipts]
-    return digest([data["entry"]["header_sha256"], receipts, session])
+    return digest([data["entry"]["header_sha256"], receipts, session, *ports])
 
 
 class Plans:

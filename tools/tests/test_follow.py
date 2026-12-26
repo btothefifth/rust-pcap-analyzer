@@ -780,6 +780,12 @@ class Trouble(Following):
             ("missing_after", dict(missing_after=0)),
             ("files_per_input", dict(files_per_input=2000)),
             ("decode", dict(decode=[0])),
+            ("decode", dict(decode=dict(modbus=[0]))),
+            ("decode", dict(decode=dict(modbus=[2404]))),
+            ("decode", dict(decode=dict(modbus=[]))),
+            ("decode", dict(decode=dict(modbus=5020))),
+            ("decode", dict(decode=dict(modbus=list(range(1, 18))))),
+            ("decode", dict(decode=dict(http=[80]))),
             ("capture_point", dict(capture_point="")),
             ("recording", dict(recording="a\nb")),
         )
@@ -1223,6 +1229,62 @@ class Decoding(Following):
         self.assertEqual((report["decoded_through"], report["not_decoded"]["count"]), (1, 0))
         self.assertEqual(self.ready(report["snapshot"]), 1)
         self.assertEqual(self.ready(report["snapshot"], relation="points"), 2)
+
+    def test_a_recorder_says_which_protocol_a_port_has(self):
+        plant = Plant().connect("a", service=5020).read("a").close("a")
+        plant.connect("b", service=20100)
+        plant.send("b", 1, stations.dnp3(129, stations.points(30, 2, 7, b"\1\2\0")))
+        self.raw = [plant.close("b").pcap()] * 2
+        self.describe(decode=[5020, 20100])
+        self.write(1)
+        before, _ = self.drain()
+        question = dict(snapshot=before["snapshot"], mode="available", relation="items")
+        found = self.site.call("search-transactions", question)
+        self.assertEqual((found["coverage"], found["counts"]["matched"]), ("incomplete", 0))
+        # Also of files that it has already.
+        self.describe(decode=dict(modbus=[5020], dnp3=[20100]))
+        report, _ = self.drain()
+        self.assertNotEqual(report["snapshot"], before["snapshot"])
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (1, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 1)
+        self.assertEqual(self.ready(report["snapshot"], relation="points"), 1)
+        ports = dict(modbus=[502, 5020], dnp3=[20000, 20100], iec104=[2404])
+        self.assertEqual(self.site.call("status", {})["ports"], ports)
+        self.assertEqual(self.drain()[0]["snapshot"], report["snapshot"])
+
+    def test_a_long_connection_on_a_named_port_is_divided_as_a_search_divides_it(self):
+        """The index has no sign of its protocol, because it was open when the capture began."""
+        plant = Plant().connect("a", service=20100)
+        plant.records.clear()
+        for n in range(500):
+            answer = stations.dnp3(129, stations.points(30, 2, 7, b"\1\2\0"), sequence=n % 16)
+            plant.at(1 + n / 10).send("a", 1, answer)
+        self.raw = [plant.pcap()]
+        self.describe(decode=dict(dnp3=[20100]))
+        self.write(1)
+        report, _ = self.drain()
+        self.assertEqual((report["decoded_through"], report["decode_pending"]), (1, 0))
+        self.assertEqual(self.ready(report["snapshot"], relation="points"), 500)
+
+    def test_two_that_do_not_agree_about_a_port_are_both_imported(self):
+        self.describe(decode=dict(modbus=[5020]))
+        self.write(1)
+        first, _ = self.drain()
+        self.describe(decode=dict(dnp3=[5020]))
+        self.write(2)
+        report = self.step()
+        self.assertEqual(report["decode_error"]["error"], "port_of_two_protocols")
+        # The next files do not wait for the correction.
+        self.assertIsNone(report["error"])
+        self.assertEqual((report["condition"], report["searchable_through"]), ("failing", 2))
+        self.assertNotEqual(report["snapshot"], first["snapshot"])
+        self.assertEqual(self.status()["snapshot"], report["snapshot"])
+        # A person decides.
+        self.site.call("refresh", dict(ports=dict(modbus=[502])))
+        report, _ = self.drain()
+        self.assertIsNone(report["decode_error"])
+        ports = dict(modbus=[502], dnp3=[5020, 20000], iec104=[2404])
+        self.assertEqual(self.site.call("status", {})["ports"], ports)
 
     def test_only_the_rows_stay_and_they_stay(self):
         """A connection that ended long ago is not decoded again in a later snapshot. The rows
