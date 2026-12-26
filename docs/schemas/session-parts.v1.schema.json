@@ -60,6 +60,29 @@
               }
             ]
           },
+          "own_first_timestamp_ns": {
+            "description": "The earliest time of the packets that the part owns, without those around them that an export of it shows as well.",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]*)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "own_last_timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]*)$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "packets_without_timestamp": {
             "type": "string",
             "pattern": "^(0|[1-9][0-9]*)$"
@@ -109,6 +132,8 @@
           "payload_bytes",
           "first_timestamp_ns",
           "last_timestamp_ns",
+          "own_first_timestamp_ns",
+          "own_last_timestamp_ns",
           "packets_without_timestamp",
           "start",
           "start_unverified",

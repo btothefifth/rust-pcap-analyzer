@@ -4,13 +4,16 @@ import random
 import struct
 import unittest
 from collections import Counter
-from unittest.mock import patch
+from dataclasses import replace
+from ipaddress import ip_address
+from unittest.mock import Mock, patch
 
+from scripts import fixture_builder as build
 from scripts.fixture_builder import modbus_adu
 from tools.desktop.investigation import drilldown, parts, predicate, semantic_search
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.schemas import Validator
-from tools.tests import ROOT
+from tools.tests import ROOT, stations
 from tools.tests.captures import SECOND, START, Plant, Site, open_all
 
 # What a part cannot change. Its analysis has its own key, bundles and references.
@@ -548,6 +551,126 @@ class Parts(unittest.TestCase):
             bundles = site.call("open", dict(snapshot=site.pin, link=dict(link, part=weak)))
         reasons = {bundle["pairing"]["reason"] for bundle in bundles["bundles"]}
         self.assertEqual(reasons, {"candidate_unverified_boundary"})
+
+    def test_a_session_that_is_too_long_opens_in_parts(self):
+        built = plant(100)
+        # A file transfer, which would have very many parts with nothing in them.
+        built.connect("b", service=8443)
+        for _ in range(60):
+            built.send("b", 0, b"\x17\x03\x03" + bytes(97))
+        client, server = ip_address("192.0.2.1").packed, ip_address("192.0.2.2").packed
+        datagram = build.udp(modbus_adu(b"\3\0\0\0\1", 1), client, server, 41000, 503)
+        built.frame(build.ethernet(build.ipv4(datagram, build.PROTOCOL_UDP, client, server)))
+        site = Site(self, {("x.pcap", "local"): built.close("b")})
+        rows = {
+            row["responder_port"]: row
+            for row in site.call("search-sessions", dict(snapshot=site.pin))["rows"]
+        }
+
+        def listed(port=502, **place):
+            link = rows[port]["link"]
+            return site.call("session-parts", dict(snapshot=site.pin, link=link, **place))
+
+        with small(), patch.object(parts, "LISTED", 3):
+            first = listed()
+            self.assertEqual((first["total"], first["offset"], first["next_offset"]), (6, 0, 3))
+            self.assertEqual((first["packets"], first["reason"]), ("206", None))
+            last = listed(offset=3)
+            self.assertEqual((last["offset"], last["next_offset"]), (3, None))
+            every = first["parts"] + last["parts"]
+            values, end = [], 0
+            for one in every:
+                self.assertEqual(int(one["link"]["part"]["first"]), end + 1)
+                end = int(one["link"]["part"]["last"])
+                shown = site.call("open", dict(snapshot=site.pin, link=one["link"]))
+                self.assertEqual(shown["link"], one["link"])
+                values += [
+                    field["value"]
+                    for bundle in shown["bundles"]
+                    for field in bundle["fields"]
+                    if field["name"] == "register_u16"
+                ]
+            self.assertEqual(end, 206)
+            self.assertEqual(sorted(set(values)), list(range(1000, 1100)))
+            # The part with a time shows it, and is not one that only has it in its margin.
+            ends = [int(one["last_timestamp_ns"]) for one in every]
+            begins = [int(one["first_timestamp_ns"]) for one in every]
+            self.assertEqual(begins[0], START)
+            for last, first in zip(ends[:-1], begins[1:], strict=True):
+                self.assertLess(last, first)
+            for time in range(START, ends[-1] + 2, 7 * SECOND // 2):
+                wanted = sum(end < time for end in ends)
+                self.assertEqual(listed(from_ns=str(time))["offset"], wanted)
+            for n, second in enumerate(range(1, 101, 20)):
+                offset = listed(from_ns=str(START + second * SECOND))["offset"]
+                shown = site.call("open", dict(snapshot=site.pin, link=every[offset]["link"]))
+                own = every[offset]["link"]["part"]
+                poll = 4 + 2 * (second - 1)
+                self.assertIn(poll, range(int(own["first"]), int(own["last"]) + 1))
+                self.assertTrue(any(b["fields"] for b in shown["bundles"]), n)
+            later = str(ends[-1] + 1)
+            self.assertEqual(listed(from_ns=later)["parts"], [])
+            self.assertEqual(listed(from_ns="-1")["offset"], 0)
+            other = listed(8443)
+            self.assertEqual((other["reason"], other["parts"]), ("no_protocol_sign", []))
+            self.assertEqual((listed(503)["reason"], listed(503)["parts"]), ("not_tcp", []))
+            link = rows[502]["link"]
+            for wrong in (
+                dict(offset=7),
+                dict(offset=-1),
+                dict(offset=True),
+                dict(from_ns=5),
+                dict(from_ns="soon"),
+                dict(offset=0, from_ns="5"),
+                dict(limit=5),
+                dict(link=every[0]["link"]),
+                dict(link=dict(link, session="0" * 64)),
+                dict(link=dict(link, input="0" * 64)),
+                dict(link=dict(link, snapshot="0" * 64)),
+            ):
+                request = dict(dict(snapshot=site.pin, link=link), **wrong)
+                with self.subTest(wrong), self.assertRaises(Problem) as told:
+                    site.call("session-parts", request)
+                expected = "snapshot_mismatch" if "part" not in str(wrong) else "invalid_request"
+                expected = expected if "link" in wrong else "invalid_request"
+                self.assertEqual(told.exception.code, expected)
+            with patch.object(site.workspace.parts, "plan") as plan:
+                for wrong in (dict(offset="0"), dict(offset=-1), dict(from_ns="soon")):
+                    with self.assertRaises(Problem):
+                        listed(**wrong)
+                plan.assert_not_called()
+            with patch.object(site.workspace, "shared", Mock()) as shared:
+                listed()
+                shared.authorize.assert_called_with("reader")
+        # One that is short is one part, and that is the session itself.
+        site = Site(self, {("x.pcap", "local"): plant(5)})
+        (row,) = site.call("search-sessions", dict(snapshot=site.pin))["rows"]
+        whole = site.call("session-parts", dict(snapshot=site.pin, link=row["link"]))
+        self.assertEqual([one["link"] for one in whole["parts"]], [row["link"]])
+
+    def test_parts_with_other_protocols_and_without_times(self):
+        for service in (stations.DNP3, stations.IEC104):
+            built = stations.wild(random.Random(3), exchanges=80)
+            site = Site(self, {("x.pcap", "local"): built})
+            rows = site.call(
+                "search-sessions", dict(snapshot=site.pin, where=dict(responder_port=service))
+            )["rows"]
+            with self.subTest(service), small(20):
+                link = max(rows, key=lambda row: int(row["frame_count"]))["link"]
+                page = site.call("session-parts", dict(snapshot=site.pin, link=link))
+                self.assertGreater(page["total"], 2)
+        site = Site(self, {("x.pcap", "local"): plant(100)})
+        (row,) = site.call("search-sessions", dict(snapshot=site.pin))["rows"]
+        with small():
+            request = dict(snapshot=site.pin, link=row["link"], from_ns=str(START + 1000 * SECOND))
+            self.assertEqual(site.call("session-parts", request)["offset"], 6)
+            (known,) = site.workspace.parts.known.values()
+            # A packet without a time says nothing, but of a part without any nobody knows more.
+            known[1] = replace(known[1], untimed=True)
+            self.assertEqual(site.call("session-parts", request)["offset"], 6)
+            known[2] = replace(known[2], own_ns=(None, None))
+            page = site.call("session-parts", request)
+            self.assertEqual((page["offset"], page["parts"][0]["last_timestamp_ns"]), (2, None))
 
     def test_a_search_leaves_no_results_and_each_row_opens(self):
         site = Site(self, {("x.pcap", "local"): plant()})

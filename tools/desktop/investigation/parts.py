@@ -1,6 +1,7 @@
 """Divide connections that are too long for one replay."""
 
 import hashlib
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import partial
@@ -22,6 +23,7 @@ PAYLOAD = 14000
 _DENSE = dict(dnp3=17, iec104=5)
 SIZE = ("--part-packets", "4096", "--part-payload-bytes", str(PAYLOAD))
 _PLANS = 4096
+LISTED = 100  # parts in one answer
 _BATCH = 128  # The longest command line of Windows holds about 400.
 # What one run may read and write, so that it ends in time and its answer is not too long.
 _READ = 4_000_000  # packets
@@ -40,6 +42,8 @@ class Part:
     start: str | None
     # What the packets after those of its replay say about its requests, if that is certain.
     later: str | None
+    # The times of its own packets, without those around them that a replay shows as well.
+    own_ns: tuple
 
     def inputs(self):
         around = dict(start=self.start, later=self.later)
@@ -91,6 +95,7 @@ def _parts(rows):
             row["packets_without_timestamp"] != "0",
             row["start"],
             row["later"],
+            tuple(_time(row[f"own_{end}_timestamp_ns"]) for end in ("first", "last")),
         )
         for row in rows
     ]
@@ -307,6 +312,62 @@ class Plans:
             made = run(*(("--resume", before) if going else ()), "--checkpoint", after)
             states = {path.name: path.read_bytes() for path in after.iterdir()}
         return {session: (*row, states.get(session)) for session, row in made.items()}
+
+
+def listing(workspace, snapshot, inputs, request):
+    """The parts of a session, for whoever cannot open it whole: from `offset` on, or from the
+    first one with a packet of its own at or after the time `from_ns`."""
+    from . import semantic_search
+
+    link, place = request["link"], request.keys() - {"snapshot", "link"}
+    if len(place) > 1 or place - {"offset", "from_ns"} or "part" in link:
+        raise Problem("invalid_request", "session-parts", "check_request")
+    # Dividing can take minutes, so look at all of the request before that.
+    offset, begin = request.get("offset", 0), request.get("from_ns", "0")
+    if type(offset) is not int or offset < 0:
+        raise Problem("invalid_request", "offset", "restart_query")
+    if not isinstance(begin, str) or not re.fullmatch("-?[0-9]{1,39}", begin):
+        raise Problem("invalid_request", "from_ns", "check_request")
+    session, data = drilldown.linked(workspace.native, snapshot, inputs, link)
+    row = semantic_search.sessions(data).get(session)
+    if row is None:
+        raise Problem("snapshot_mismatch", "session", "reopen_under_snapshot")
+    found, reason = [], None
+    if row["transport"] != "tcp":
+        reason = "not_tcp"
+    elif suggests(row, service_ports.USUAL):
+        (found,) = workspace.parts.plan(data, [session])
+    else:
+        # Most often a file transfer. It would have very many parts, with nothing to decode in them.
+        reason = "no_protocol_sign"
+    if "from_ns" in request:
+        # Whether one without any time has that, nobody can say.
+        ends = ((n, part.own_ns[1]) for n, part in enumerate(found))
+        reached = (n for n, last in ends if last is None or last >= int(begin))
+        offset = next(reached, len(found))
+    if offset > len(found):
+        raise Problem("invalid_request", "offset", "restart_query")
+    end = offset + LISTED
+
+    def told(part):
+        own = part.inputs()
+        first, last = (None if time is None else str(time) for time in part.own_ns)
+        return dict(
+            link=link if is_whole(row, own) else dict(link, part=own),
+            first_timestamp_ns=first,
+            last_timestamp_ns=last,
+        )
+
+    return dict(
+        snapshot=request["snapshot"],
+        link=link,
+        packets=str(sum(map(int, row["packets"].values()))),
+        reason=reason,
+        total=len(found),
+        offset=offset,
+        parts=[told(part) for part in found[offset:end]],
+        next_offset=end if end < len(found) else None,
+    )
 
 
 def vouch(workspace, data, job):

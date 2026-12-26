@@ -926,16 +926,94 @@ test('a search row opens only its own transaction, checked under its replay key'
   }
 });
 
-test('a session too long to show points to the search', async () => {
+test('a session too long to show opens in parts', async () => {
   const data = workspaceSample('modbus');
-  let reply = () => { throw Error('limit_exceeded'); };
-  const ui = await workspaceUI(data, op => op === 'open' ? reply() : undefined);
+  const {snapshot, link} = data;
+  const long = Error('limit_exceeded');
+  const one = n => ({link: {...link, part: {first: String(100 * n + 1), last: String(100 * n + 100), later: 'none'}},
+    first_timestamp_ns: n === 1 ? null : `${1700000000 + n}000000000`, last_timestamp_ns: `${1700000001 + n}000000000`});
+  const page = (offset, count, rest = {}) => ({snapshot, link, packets: '20200', reason: null, total: 202, offset,
+    next_offset: offset + count < 202 ? offset + count : null, parts: Array.from({length: count}, (_, n) => one(offset + n)), ...rest});
+  let parts = ({offset = 0}) => page(offset, Math.min(100, 202 - offset));
+  let whole = () => { throw long; };
+  const ui = await workspaceUI(data, (op, args) => op === 'session-parts' ? parts(args)
+    : op === 'open' ? args.link.part ? ui.opens?.() ?? {...data, link: args.link} : whole() : undefined);
   const main = () => ui.roots.get('main').textContent;
+  const has = name => walk(ui.roots.get('main')).some(n => n.tag === 'button' && n.textContent === name);
   await ui.action('Open session');
-  assert.match(main(), /limit_exceeded.*too long to show at once.*Find register activity/);
-  reply = () => { throw Error('workspace_busy'); };
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link}]);
+  assert.match(main(), /202 parts.*20200 packets and is too long.*1 to 100 of 202/);
+  assert.match(main(), /2023-11-14 22:13:20 UTC – 2023-11-14 22:13:21 UTCPackets 1 to 100Open partunknown – /);
+  assert.equal(has('Earlier parts'), false);
+  await ui.action('Later parts');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, offset: 100}]);
+  assert.match(main(), /101 to 200 of 202/);
+  await ui.action('Later parts');
+  assert.match(main(), /201 to 202 of 202/);
+  assert.equal(has('Later parts'), false);
+  await ui.action('Open part');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link: one(200).link}]);
+  assert.match(main(), /Packets of this session20001 to 20100/);
+  // Back to the page where it was.
+  await ui.action('Parts of the session');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, offset: 200}]);
+  await ui.action('Earlier parts');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, offset: 100}]);
+  parts = () => page(202, 0);
+  ui.fill('parts-time', '2023-11-15');
+  await ui.action('Show parts');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, from_ns: '1700006400000000000'}]);
+  assert.match(main(), /nothing at that time or later/);
+  ui.fill('parts-time', '');
+  await ui.action('Show parts');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link}]);
+
+  for (const [answer, expected] of [
+    [() => page(0, 0, {total: 0, reason: 'no_protocol_sign', next_offset: null}), /limit_exceeded.*no sign of Modbus, DNP3 or IEC 104/],
+    [() => page(0, 0, {total: 0, reason: 'not_tcp', next_offset: null}), /limit_exceeded.*Only TCP/],
+    [() => page(0, 1, {total: 1, next_offset: null}), /limit_exceeded.*cannot be divided/],
+    [() => { throw Error('native_timeout'); }, /limit_exceeded.*native_timeout/],
+    [() => ({...page(0, 2), link: {...link, session: snapshot}}), /limit_exceeded.*snapshot_mismatch/],
+    [() => ({...page(0, 2), parts: [{...one(0), link: {...link, session: snapshot}}]}), /limit_exceeded.*snapshot_mismatch/]
+  ]) {
+    parts = answer;
+    await ui.action('Open session');
+    assert.match(main(), expected);
+  }
+  // A part that does not open is not divided again, and an answer that comes too late shows nothing.
+  parts = () => page(0, 2);
   await ui.action('Open session');
-  assert.doesNotMatch(main(), /too long to show/);
+  ui.opens = () => { throw long; };
+  await ui.action('Open part');
+  assert.equal(ui.calls.at(-1)[0], 'open');
+  assert.match(main(), /limit_exceeded/);
+  ui.opens = null;
+  await ui.action('Parts of the session');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, offset: 0}]);
+  const listing = parts;
+  parts = () => { throw Error('workspace_busy'); };
+  await ui.action('Later parts');
+  assert.match(main(), /workspace_busy/);
+  parts = listing;
+  await ui.action('Try again');
+  assert.deepEqual(ui.calls.at(-1), ['session-parts', {snapshot, link, offset: 2}]);
+  assert.match(main(), /1 to 2 of 202/);
+  // The search that found the session goes on to the case.
+  await ui.action('Open part');
+  await ui.action('Show what would be saved');
+  assert.equal(ui.calls.at(-1)[1].selections[0].query.operation, 'search-sessions');
+  const cut = barrier();
+  parts = () => cut.wait();
+  const pending = ui.action('Open session');
+  await cut.entered;
+  const replacement = ui.action('Search sessions');
+  cut.resolve(page(0, 2));
+  await Promise.all([pending, replacement]);
+  assert.doesNotMatch(main(), /Parts of the session/);
+  whole = () => { throw Error('workspace_busy'); };
+  await ui.action('Open session');
+  assert.equal(ui.calls.at(-1)[0], 'open');
+  assert.match(main(), /workspace_busy/);
 });
 
 test('a busy session is shown in pages of transactions', async () => {
