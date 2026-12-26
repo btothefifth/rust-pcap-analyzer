@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import drilldown, job_key, replay, semantic_search, snapshots, transaction_rows
+from . import drilldown, job_key, parts, replay, semantic_search, snapshots, transaction_rows
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need, sync
 from .repository import file_hash
 
@@ -98,6 +98,7 @@ def projected(workspace, snapshot, data, session, manifest=None, *, part=None):
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     job = job_key.envelope(snapshot, data, session, part=part)
+    parts.vouch(workspace, data, job)
     service = replay.Replay(workspace, read_only=True)
     manifest = service.jobs.expected(job["key"]) or manifest
     if manifest is None:

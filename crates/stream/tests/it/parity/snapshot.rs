@@ -294,7 +294,7 @@ fn tcp_flow(facts: &mut Facts, flow: &FlowResult, id: &FlowId, config: &Config) 
                     length: chunk.bytes.len(),
                     sha256: sha256::digest(chunk.bytes.data()),
                     base_sequence: stream.base_sequence,
-                    anchored_by_syn: stream.anchored_by_syn,
+                    anchored: stream.anchored,
                     spans: chunk
                         .bytes
                         .spans()

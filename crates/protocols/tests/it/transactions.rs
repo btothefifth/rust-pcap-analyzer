@@ -61,7 +61,7 @@ fn dnp3_decode(function: u8, sequence: u8, unsolicited: bool, frame: u64) -> Dnp
     };
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: bytes(&wire, frame),
@@ -106,7 +106,7 @@ fn dnp3_unfinished(application: &[u8], frame: u64) -> Dnp3Result {
     let wire = frames::link_frame(0x44, MASTER, OUTSTATION, &user);
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: bytes(&wire, frame),
@@ -244,7 +244,7 @@ fn an_unfinished_fragment_whose_link_header_is_from_another_capture_is_not_recor
     split.append(&other, 1 << 16).unwrap();
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: split,
@@ -271,7 +271,7 @@ fn a_link_error_that_interrupts_a_partial_fragment_records_it() {
     wire.extend(frames::link_frame(0x54, MASTER, OUTSTATION, &[0x81]));
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: bytes(&wire, 1),
@@ -523,7 +523,7 @@ fn r4_dnp3_on_a_lossy_flow_pairs_and_does_not_claim_absence() {
 fn modbus_issues(data: &[u8], anchored: bool) -> Vec<&'static str> {
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: anchored,
+        anchored,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: bytes(data, 1),

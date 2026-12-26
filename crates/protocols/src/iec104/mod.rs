@@ -427,7 +427,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
             .ok_or_else(|| Error::limit("application_bytes"))?;
         // Only bytes that start at the SYN-anchored stream origin have a
         // verified first boundary; a leading gap leaves it unknown.
-        let boundary = stream.anchored_by_syn && chunk_idx == 0 && chunk.offset == 0;
+        let boundary = stream.anchored && chunk_idx == 0 && chunk.offset == 0;
         let data = chunk.bytes.data();
         let mut at = 0usize;
         while at < data.len() {
@@ -687,7 +687,7 @@ mod tests {
         // Stream decoder retains truncated tail as issue & unfinished competitor.
         let stream = StreamResult {
             base_sequence: Some(1),
-            anchored_by_syn: true,
+            anchored: true,
             chunks: vec![StreamChunk {
                 offset: 0,
                 bytes: ev(&[0x68, 0x04, 0x07, 0x00, 0x00, 0x00, 0x68, 0x0e, 0x00], 1),
@@ -834,7 +834,7 @@ mod tests {
         for (offset, verified) in [(0i64, true), (6, false)] {
             let stream = StreamResult {
                 base_sequence: Some(1),
-                anchored_by_syn: true,
+                anchored: true,
                 chunks: vec![StreamChunk {
                     offset,
                     bytes: ev(&startdt_act, 1),

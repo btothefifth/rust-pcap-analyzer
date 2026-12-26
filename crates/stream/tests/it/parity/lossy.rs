@@ -10,11 +10,14 @@ use pcap_evidence_testkit::{
     tiny_capture::{capture, tcp},
 };
 
+/// A pair with everything before it in the capture, from the start of the connection on.
+const SURE: &str = "matched_by_order";
 const PAIR: &str = "matched_by_order_unverified_boundary";
 const NO_REQUEST: &str = "request_may_lie_in_transport_loss";
 const NO_RESPONSE: &str = "response_may_lie_in_transport_loss";
 const REUSE: &str = "identifier_reuse";
 const UNIQUE: &str = "candidate_unverified_boundary";
+const WHOLE: &str = "matching_identifiers_not_causality";
 const UNKNOWN: &str = "invalid_or_unsupported_pdu_shape_or_endpoint_role";
 
 /// A connection whose capture can lack messages.
@@ -177,7 +180,16 @@ fn read(messages: &str, handshake: bool) -> Vec<(String, &'static str)> {
 
 #[track_caller]
 fn check(messages: &str, handshake: bool, expected: &[(&str, &'static str)]) {
-    let expected: Vec<_> = expected.iter().map(|(n, r)| (n.to_string(), *r)).collect();
+    // Without the start of the connection nothing is sure.
+    let reason = |reason| {
+        if handshake || reason != SURE {
+            reason
+        } else {
+            PAIR
+        }
+    };
+    let expected = expected.iter().map(|(n, r)| (n.to_string(), reason(*r)));
+    let expected: Vec<_> = expected.collect();
     assert_eq!(read(messages, handshake), expected, "{messages}");
 }
 
@@ -188,19 +200,19 @@ fn a_lost_message_leaves_the_other_exchanges_paired() {
         check(
             "RS(R)SRS",
             handshake,
-            &[("1>2", PAIR), (">4", NO_REQUEST), ("5>6", PAIR)],
+            &[("1>2", SURE), (">4", NO_REQUEST), ("5>6", PAIR)],
         );
         check(
             "RSR(S)RS",
             handshake,
-            &[("1>2", PAIR), ("3>", NO_RESPONSE), ("5>6", PAIR)],
+            &[("1>2", SURE), ("3>", NO_RESPONSE), ("5>6", PAIR)],
         );
-        check("RS(RS)RS", handshake, &[("1>2", PAIR), ("5>6", PAIR)]);
+        check("RS(RS)RS", handshake, &[("1>2", SURE), ("5>6", PAIR)]);
         check(
             "RSR(SR)SRS",
             handshake,
             &[
-                ("1>2", PAIR),
+                ("1>2", SURE),
                 ("3>", NO_RESPONSE),
                 (">6", NO_REQUEST),
                 ("7>8", PAIR),
@@ -211,7 +223,7 @@ fn a_lost_message_leaves_the_other_exchanges_paired() {
             "RS(R)S(R)SRS",
             handshake,
             &[
-                ("1>2", PAIR),
+                ("1>2", SURE),
                 (">4", NO_REQUEST),
                 (">6", NO_REQUEST),
                 ("7>8", PAIR),
@@ -221,7 +233,7 @@ fn a_lost_message_leaves_the_other_exchanges_paired() {
             "RSR(S)R(S)RS",
             handshake,
             &[
-                ("1>2", PAIR),
+                ("1>2", SURE),
                 ("3>", NO_RESPONSE),
                 ("5>", NO_RESPONSE),
                 ("7>8", PAIR),
@@ -232,7 +244,7 @@ fn a_lost_message_leaves_the_other_exchanges_paired() {
             "RSr(s)RSrs(R)SrsRS",
             handshake,
             &[
-                ("1>2", PAIR),
+                ("1>2", SURE),
                 ("3>", NO_RESPONSE),
                 ("5>6", PAIR),
                 ("7>8", PAIR),
@@ -253,9 +265,9 @@ fn after_a_loss_only_a_client_that_waits_for_each_response_pairs_by_order() {
         "RSRRSSRS(RS)RS",
         true,
         &[
-            ("1>2", PAIR),
+            ("1>2", SURE),
             ("3+4>5+6", REUSE),
-            ("7>8", PAIR),
+            ("7>8", SURE),
             ("11>12", REUSE),
         ],
     );
@@ -263,23 +275,23 @@ fn after_a_loss_only_a_client_that_waits_for_each_response_pairs_by_order() {
         "RSRS(RS)RSRRSSRS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>4", PAIR),
+            ("1>2", SURE),
+            ("3>4", SURE),
             ("7+9+10+13>8+11+12+14", REUSE),
         ],
     );
     // Only bytes of requests are missing between a request and a response, or before a
     // request. So two requests were under way.
-    check("RSR(R)SSRS", true, &[("1>2", PAIR), ("3+7>5+6+8", REUSE)]);
-    check("RS(R)RSSRS", true, &[("1>2", PAIR), ("4+7>5+6+8", REUSE)]);
+    check("RSR(R)SSRS", true, &[("1>2", SURE), ("3+7>5+6+8", REUSE)]);
+    check("RS(R)RSSRS", true, &[("1>2", SURE), ("4+7>5+6+8", REUSE)]);
     // The first request with the other identifier never gets a response.
     check(
         "RSrRS(RS)RS",
         true,
         &[
-            ("1>2", PAIR),
+            ("1>2", SURE),
             ("3>", NO_RESPONSE),
-            ("4>5", PAIR),
+            ("4>5", SURE),
             ("8>9", REUSE),
         ],
     );
@@ -288,8 +300,8 @@ fn after_a_loss_only_a_client_that_waits_for_each_response_pairs_by_order() {
         "RSrs(RS)RsrS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>4", PAIR),
+            ("1>2", SURE),
+            ("3>4", SURE),
             ("7>10", REUSE),
             ("9>8", REUSE),
         ],
@@ -302,7 +314,7 @@ fn a_contradiction_leaves_nothing_paired_by_order_if_the_start_was_not_captured(
     // loss. The two responses at the end show it.
     check("RSRS(RS)RSS", false, &[("1+3+7>2+4+8+9", REUSE)]);
     check("RSR(S)S", false, &[("1+3>2+5", REUSE)]);
-    let start = [("1>2", PAIR), ("3>4", PAIR), ("7>8+9", REUSE)];
+    let start = [("1>2", SURE), ("3>4", SURE), ("7>8+9", REUSE)];
     check("RSRS(RS)RSS", true, &start);
 }
 
@@ -314,7 +326,7 @@ fn a_repeated_identifier_does_not_pair_messages_of_two_exchanges() {
         "RSr(s)RS(r)sRS",
         true,
         &[
-            ("1>2", PAIR),
+            ("1>2", SURE),
             ("3>", NO_RESPONSE),
             ("5>6", PAIR),
             (">8", NO_REQUEST),
@@ -325,16 +337,16 @@ fn a_repeated_identifier_does_not_pair_messages_of_two_exchanges() {
     check(
         "RSr(s)RS(r)sRRSS",
         true,
-        &[("1>2", PAIR), ("3>8", REUSE), ("5+9+10>6+11+12", REUSE)],
+        &[("1>2", SURE), ("3>8", REUSE), ("5+9+10>6+11+12", REUSE)],
     );
     // One identifier for all functions, each of which the capture holds only once.
     check(
         "WAR(S)(R)S",
         true,
-        &[("1>1", UNIQUE), ("3>", NO_RESPONSE), (">6", NO_REQUEST)],
+        &[("1>1", WHOLE), ("3>", NO_RESPONSE), (">6", NO_REQUEST)],
     );
     // No identifier is used twice here.
-    check("RSr(RS)s", true, &[("1>2", UNIQUE), ("3>6", UNIQUE)]);
+    check("RSr(RS)s", true, &[("1>2", WHOLE), ("3>6", UNIQUE)]);
 }
 
 #[test]
@@ -379,8 +391,8 @@ fn messages_that_cannot_be_paired_count_as_messages() {
         "RSRSD(d)RSRS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>4", PAIR),
+            ("1>2", SURE),
+            ("3>4", SURE),
             ("5>", UNKNOWN),
             ("7>8", PAIR),
             ("9>10", PAIR),
@@ -391,8 +403,8 @@ fn messages_that_cannot_be_paired_count_as_messages() {
         "RSRSDR(d)RSRSRS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>4", PAIR),
+            ("1>2", SURE),
+            ("3>4", SURE),
             ("5>", UNKNOWN),
             ("6+8+10+12>9+11+13", REUSE),
         ],
@@ -405,15 +417,15 @@ fn the_sizes_of_messages_tell_how_many_are_missing() {
     check(
         "RSRSR(XRR)SRSRS",
         true,
-        &[("1>2", PAIR), ("3>4", PAIR), ("5+10+12>9+11+13", REUSE)],
+        &[("1>2", SURE), ("3>4", SURE), ("5+10+12>9+11+13", REUSE)],
     );
     // A request tells how long its response is, and a response how long its request was.
     check(
         "RSRSL(l)RS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>4", PAIR),
+            ("1>2", SURE),
+            ("3>4", SURE),
             ("5>", NO_RESPONSE),
             ("7>8", PAIR),
         ],
@@ -422,8 +434,8 @@ fn the_sizes_of_messages_tell_how_many_are_missing() {
         "RSWA(M)mRSRS",
         true,
         &[
-            ("1>2", PAIR),
-            ("3>3", PAIR),
+            ("1>2", SURE),
+            ("3>3", SURE),
             (">5", NO_REQUEST),
             ("7>8", PAIR),
             ("9>10", PAIR),
@@ -433,7 +445,7 @@ fn the_sizes_of_messages_tell_how_many_are_missing() {
     check(
         "RSRS(Mm)RS",
         true,
-        &[("1>2", PAIR), ("3>4", PAIR), ("7>8", PAIR)],
+        &[("1>2", SURE), ("3>4", SURE), ("7>8", PAIR)],
     );
 }
 

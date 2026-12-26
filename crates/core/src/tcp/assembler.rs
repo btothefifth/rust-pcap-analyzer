@@ -39,7 +39,9 @@ pub struct Conflict {
 #[derive(Clone, Debug)]
 pub struct StreamResult {
     pub base_sequence: Option<u32>,
-    pub anchored_by_syn: bool,
+    /// Offset zero is a known start: the byte after the SYN, or where the caller says that
+    /// the first message after the packets it left out begins.
+    pub anchored: bool,
     pub chunks: Vec<StreamChunk>,
     pub gaps: Vec<StreamGap>,
     pub conflicts: Vec<Conflict>,
@@ -51,13 +53,17 @@ struct Segment {
 }
 pub struct StreamAssembler {
     base: Option<u32>,
-    anchored_by_syn: bool,
+    anchored: bool,
+    /// Bytes before the start belong to messages that the caller left out.
+    trims: bool,
     segments: Vec<Segment>,
     min: i64,
     max: i64,
     fin: Option<i64>,
     /// From where to where the other side acknowledged the stream.
     acknowledged: Option<(i64, i64)>,
+    /// The byte before `max`, as first captured.
+    last: Option<u8>,
     retained: usize,
     limits: Limits,
 }
@@ -82,17 +88,41 @@ impl StreamAssembler {
         limits.validate()?;
         Ok(Self {
             base: syn.map(|n| n.wrapping_add(1)),
-            anchored_by_syn: syn.is_some(),
+            anchored: syn.is_some(),
+            trims: false,
             segments: Vec::new(),
             min: 0,
             max: 0,
             fin: None,
             acknowledged: None,
+            last: None,
             retained: 0,
             limits,
         })
     }
-    pub fn push(&mut self, sequence: u32, bytes: EvidenceBytes) -> Result<()> {
+    /// The stream from a sequence number on, where the caller knows that a message begins.
+    /// What comes before it is not part of the result.
+    pub fn starting_at(sequence: u32, limits: Limits) -> Result<Self> {
+        Ok(Self {
+            anchored: true,
+            trims: true,
+            base: Some(sequence),
+            ..Self::new(None, limits)?
+        })
+    }
+    /// Whether a segment only asks if the other side is still there. It then repeats the last
+    /// byte that the other side has `got`, and may have anything in its place. Nobody reads that.
+    pub fn is_keep_alive(&self, sequence: u32, bytes: &[u8], got: Option<u32>) -> bool {
+        let &[byte] = bytes else {
+            return false;
+        };
+        let end = sequence.wrapping_add(1);
+        let at = |base| sequence_delta(end, base);
+        got == Some(end)
+            && self.last.is_some_and(|last| last != byte)
+            && self.base.is_some_and(|base| at(base) == Ok(self.max))
+    }
+    pub fn push(&mut self, mut sequence: u32, mut bytes: EvidenceBytes) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -103,6 +133,16 @@ impl StreamAssembler {
                 "provenance",
                 "invalid source-span layout",
             ));
+        }
+        if let Some(start) = self.base.filter(|_| self.trims) {
+            let before = usize::try_from(-sequence_delta(sequence, start)?).unwrap_or(0);
+            if before >= bytes.len() {
+                return Ok(());
+            }
+            if before > 0 {
+                bytes = bytes.slice(before..bytes.len())?;
+                sequence = start;
+            }
         }
         let retained = self
             .retained
@@ -124,7 +164,7 @@ impl StreamAssembler {
         if max - min > self.limits.max_stream_span as i64 {
             return Err(Error::limit("stream_span"));
         }
-        if self.anchored_by_syn && start < 0 {
+        if self.anchored && start < 0 {
             return Err(Error::new(
                 ErrorCode::SequenceAmbiguous,
                 0,
@@ -135,6 +175,9 @@ impl StreamAssembler {
         self.base.get_or_insert(sequence);
         self.retained = retained;
         self.min = min;
+        if max > self.max || self.last.is_none() && end == max {
+            self.last = bytes.data().last().copied();
+        }
         self.max = max;
         self.segments.push(Segment { start, bytes });
         Ok(())
@@ -167,7 +210,7 @@ impl StreamAssembler {
         let (Ok(from), Ok(to)) = (sequence_delta(from, base), sequence_delta(to, base)) else {
             return;
         };
-        let from = if self.anchored_by_syn { 0 } else { from };
+        let from = if self.anchored { 0 } else { from };
         let span = self.max.max(to) - self.min.min(from);
         let nothing = self.base.is_none() && to - from <= 1;
         if from > to || nothing || span > self.limits.max_stream_span as i64 {
@@ -182,7 +225,7 @@ impl StreamAssembler {
         let held = (!self.segments.is_empty()).then_some((self.min, self.max));
         let (from, to) = self.acknowledged.or(held).unwrap_or_default();
         let (first, last) = held.unwrap_or((from, from));
-        let start = match self.anchored_by_syn {
+        let start = match self.anchored {
             true => 0,
             // Bytes from before the first number may have been sent before the capture.
             false if from == to => first,
@@ -199,14 +242,14 @@ impl StreamAssembler {
         let (start, end) = self.extent();
         let mut result = StreamResult {
             base_sequence: self.base,
-            anchored_by_syn: self.anchored_by_syn,
+            anchored: self.anchored,
             chunks: Vec::new(),
             gaps: Vec::new(),
             conflicts: Vec::new(),
             duplicate_observed_bytes: 0,
         };
         if self.segments.is_empty() {
-            let known = self.anchored_by_syn || self.acknowledged.is_some();
+            let known = self.anchored || self.acknowledged.is_some();
             if known && end > start {
                 result.gaps.push(StreamGap {
                     start,

@@ -4,7 +4,7 @@ pub mod input;
 mod translate;
 use crate::{bad, writer::Format, Digest, Limits};
 use pcap_evidence::{
-    engine::{analyze_replay, Config, ReplayFrame},
+    engine::{analyze_observing, Config, Replay, ReplayFrame},
     report,
 };
 use pcap_evidence_core::{hex, json::Json as J, sha256, Error, Result};
@@ -28,8 +28,14 @@ fn property<'a>(row: &'a J, key: &str) -> Result<&'a J> {
 /// returned manifest digest when resolving a stored result.
 pub fn replay_session(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<J> {
     let input = input::read(dir, snapshot, limits)?;
-    let scopes: Vec<_> = input.frames.iter().map(|f| f.replay).collect();
-    let analysis = analyze_replay(&input.bytes, Config::default(), &scopes)?;
+    let scopes = input.scopes();
+    let replay = input.replay(&scopes);
+    let analysis = analyze_observing(
+        &input.bytes,
+        Config::default(),
+        Some(replay),
+        |_, _, _, _| Ok(()),
+    )?;
     if analysis.packets.len() != input.frames.len()
         || analysis
             .packets

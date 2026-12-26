@@ -18,7 +18,7 @@ use crate::provenance::{EvidenceBytes, PacketId};
 use crate::reassembly::{
     DirectTcp, Push, Reassembly, ReassemblyEvent, Retired, TcpPrefixClassifier, TunnelledTcp,
 };
-use crate::tcp::{Assignment, FlowResult, HeaderDisposition, OverlapPolicy, TcpTracker};
+use crate::tcp::{Assignment, Cut, FlowResult, HeaderDisposition, OverlapPolicy, TcpTracker};
 use crate::tunnel::{TunnelHop, TunnelPath};
 use crate::wire::{
     self, Checksum, ChecksumContext, ChecksumPolicy, Datagram, Scope, TcpHeader, TcpSegment,
@@ -329,7 +329,7 @@ impl NeverEvict {
     pub fn finish_observing<O: PacketObserver + ?Sized>(
         &mut self,
         observer: &mut O,
-        cut: impl Fn(&PacketId, &PacketId) -> [bool; 2],
+        cut: impl Fn(&PacketId, &PacketId) -> Cut,
         observe: impl FnMut(usize, usize, u32, &EvidenceBytes) -> Result<()>,
     ) -> Result<()> {
         let tracker = self
@@ -396,7 +396,7 @@ impl<O: PacketObserver + ?Sized> EvictionPolicy<O> for NeverEvict {
         observer.datagram(arrival, datagram)
     }
     fn finish(&mut self, observer: &mut O) -> Result<()> {
-        self.finish_observing(observer, |_, _| [false; 2], |_, _, _, _| Ok(()))
+        self.finish_observing(observer, |_, _| Cut::default(), |_, _, _, _| Ok(()))
     }
 }
 

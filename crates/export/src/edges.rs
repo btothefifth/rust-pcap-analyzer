@@ -1,7 +1,10 @@
 //! Where a long session can be divided without separating what belongs together.
 //! The packets around a place decide, so a planner and an exporter agree on it.
 use crate::{fragments, retrieval::Packet};
-use pcap_evidence_core::wire;
+use pcap_evidence_core::{
+    layers::{self, Decoded},
+    wire::{self, Datagram},
+};
 use std::net::IpAddr;
 
 /// The fewest packets a part shows on either side of its own.
@@ -34,6 +37,16 @@ pub(crate) struct Seen {
     /// Up to where the sender got the bytes of the other side, and whether the other
     /// side answers.
     got: Option<(bool, u32)>,
+    syn: bool,
+}
+
+/// The datagram of a packet, without the tunnels around it.
+pub(crate) fn datagram(p: &Packet) -> Option<Datagram> {
+    let mut d = fragments::decode(p, (p.interface.section, p.interface.interface))?;
+    while let Ok(Some((Decoded::Ip(inner), _))) = layers::peel(&d) {
+        d = inner;
+    }
+    Some(d)
 }
 
 impl Seen {
@@ -42,25 +55,30 @@ impl Seen {
         payload: 0,
         carries: Carries::Unknown,
         got: None,
+        syn: false,
     };
 
-    pub(crate) fn new(p: &Packet) -> Self {
+    /// A packet and its [`datagram`].
+    pub(crate) fn new(p: &Packet, d: Option<&Datagram>) -> Self {
         let mut seen = Self {
             time: p.time.and_then(|t| t.unix_nanos().ok()),
             // Whatever a tunnel or a fragment carries counts whole.
             payload: p.data.len() as u64,
             ..Self::UNREAD
         };
-        let Some(d) = fragments::decode(p, (p.interface.section, p.interface.interface)) else {
+        let Some(d) = d else {
             return seen;
         };
-        let tcp = wire::tcp_header_observation(&d).map(|tcp| tcp.header);
+        let tcp = wire::tcp_header_observation(d).map(|tcp| tcp.header);
         let length = tcp.as_ref().and_then(|tcp| tcp.payload_len);
-        seen.payload = length.unwrap_or(d.payload.len()) as u64;
+        if d.scope.tunnel.is_empty() {
+            seen.payload = length.unwrap_or(d.payload.len()) as u64;
+        }
         seen.got = tcp
             .as_ref()
             .filter(|tcp| tcp.flags & 0x10 != 0)
             .map(|tcp| (tcp.destination.port < tcp.source.port, tcp.acknowledgement));
+        seen.syn = tcp.as_ref().is_some_and(|tcp| tcp.flags & 2 != 0);
         seen.carries = match (&d.fragment, tcp, length) {
             (Some(f), ..) => Carries::Fragment(d.source, d.destination, f.id),
             (None, Some(tcp), Some(length)) => {
@@ -92,13 +110,17 @@ struct Direction {
 
 /// 0 where something is known to lie on both sides of the place before packet `at`, or
 /// nothing is known. 1 where every byte before it was sent before every byte after it,
-/// none is missing between, and nobody has got a byte after it yet. 2 where also an answer ends and a request follows. The
-/// ends of the session are at rest.
+/// none is missing between, and nobody has got a byte after it yet. 2 where also an answer
+/// ends and a request follows. The ends of the session are at rest, but not a place inside
+/// its handshake, because only the whole one says where both directions begin.
 fn rest(packets: &[Seen], at: usize) -> u8 {
     if at == 0 || at >= packets.len() {
         return 1;
     }
     let near = at.saturating_sub(VIEW)..(at + VIEW).min(packets.len());
+    if packets[at..near.end].iter().any(|p| p.syn) {
+        return 0;
+    }
     let mut directions = [Direction::default(), Direction::default()];
     let (mut last, mut next) = (None, None);
     for i in near.clone() {

@@ -133,6 +133,18 @@ pub struct FlowResult {
     pub acknowledgements: Arc<[Acknowledgement]>,
 }
 
+/// What a caller says of a flow whose connection has more packets than it gave.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cut {
+    /// It left out earlier packets. A message cut off there is not a lost one.
+    pub resumes: bool,
+    /// It left out later packets.
+    pub continues: bool,
+    /// Where the first message of each direction begins that the packets before do not have
+    /// completely. The caller knows that nothing was lost up to there.
+    pub starts: Option<[u32; 2]>,
+}
+
 /// How far a packet acknowledged the stream of the other direction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Acknowledgement {
@@ -1002,20 +1014,19 @@ impl TcpTracker {
         }))
     }
     pub fn finish(self, policy: OverlapPolicy) -> Result<Vec<FlowResult>> {
-        self.finish_observing(policy, |_, _| [false; 2], |_, _, _, _| Ok(()))
+        self.finish_observing(policy, |_, _| Cut::default(), |_, _, _, _| Ok(()))
     }
 
     /// Visit each retained payload in its final generation, before stream
     /// assembly selects witnesses or rejects an overlap. Coordinates are
     /// (flow ID, direction, sequence of first data byte, captured bytes).
     ///
-    /// `cut` says of a flow, by its first and last packet, whether the caller left out
-    /// packets of the connection before and after it. Bytes that those can hold are not
-    /// missing.
+    /// `cut` says of a flow, by its first and last packet, what the caller left out of the
+    /// connection. Bytes that those packets can hold are not missing.
     pub fn finish_observing(
         mut self,
         policy: OverlapPolicy,
-        cut: impl Fn(&PacketId, &PacketId) -> [bool; 2],
+        cut: impl Fn(&PacketId, &PacketId) -> Cut,
         mut observe: impl FnMut(usize, usize, u32, &crate::provenance::EvidenceBytes) -> Result<()>,
     ) -> Result<Vec<FlowResult>> {
         let max_span = self.limits.max_stream_span as i64;
@@ -1053,8 +1064,6 @@ impl TcpTracker {
         }
         let mut output = Vec::with_capacity(self.flows.len());
         for mut flow in self.flows {
-            let mut a = StreamAssembler::new(flow.state.syn[0], self.limits.clone())?;
-            let mut b = StreamAssembler::new(flow.state.syn[1], self.limits.clone())?;
             let mut reconstruction_errors = Vec::new();
             let mut invalid = [false, false];
             let mut packets: Vec<_> = flow
@@ -1066,29 +1075,48 @@ impl TcpTracker {
             packets.sort_unstable();
             packets.dedup();
             let closed = flow.state.closed_at.is_some();
-            let [resumes, continues] = packets
+            let cut = packets
                 .first()
                 .zip(packets.last())
-                .map_or([false; 2], |(first, last)| cut(first, last));
-            let edges = [resumes, continues && !closed];
+                .map_or(Cut::default(), |(first, last)| cut(first, last));
+            let edges = [cut.resumes, cut.continues && !closed];
+            let assembler = |direction: usize| match (flow.state.syn[direction], cut.starts) {
+                (None, Some(starts)) => {
+                    StreamAssembler::starting_at(starts[direction], self.limits.clone())
+                }
+                (syn, _) => StreamAssembler::new(syn, self.limits.clone()),
+            };
+            let (mut a, mut b) = (assembler(0)?, assembler(1)?);
             let received = [1, 0].map(|other| received(&flow.inputs, other, edges, max_span));
             let told = acknowledgements(&flow.inputs);
+            // Up to where the other side has got each stream by now.
+            let mut got: [Option<u32>; 2] = [None; 2];
             for input in flow.inputs {
+                if input.segment.ack() && !input.segment.rst() {
+                    let (to, got) = (input.segment.acknowledgement, &mut got[1 - input.direction]);
+                    if got.is_none_or(|n| (to.wrapping_sub(n) as i32) > 0) {
+                        *got = Some(to);
+                    }
+                }
+                let stream = if input.direction == 0 { &mut a } else { &mut b };
+                let data_sequence = input.segment.data_sequence();
+                let fin = input.segment.fin();
+                let bytes = input.segment.payload.data();
+                if !fin && stream.is_keep_alive(data_sequence, bytes, got[input.direction]) {
+                    continue;
+                }
                 if !input.segment.payload.is_empty() {
                     observe(
                         flow.id,
                         input.direction,
-                        input.segment.data_sequence(),
+                        data_sequence,
                         &input.segment.payload,
                     )?;
                 }
                 if invalid[input.direction] {
                     continue;
                 }
-                let stream = if input.direction == 0 { &mut a } else { &mut b };
-                let data_sequence = input.segment.data_sequence();
                 let len = input.segment.payload.len();
-                let fin = input.segment.fin();
                 let step = stream
                     .push(data_sequence, input.segment.payload)
                     .and_then(|_| {

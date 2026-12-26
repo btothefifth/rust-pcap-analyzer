@@ -20,16 +20,20 @@ use pcap_evidence_testkit::{
     packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4},
     scratch::Scratch,
 };
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
 
-struct Link {
-    source: PcapNg,
+pub(crate) struct Link {
+    pub(crate) source: PcapNg,
     at: u64,
-    sequence: [u32; 2],
+    pub(crate) sequence: [u32; 2],
 }
 
 impl Link {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut link = Self {
             source: PcapNg::new().interface_with_resolution(1, 65535, 9),
             at: 0,
@@ -43,20 +47,20 @@ impl Link {
         link
     }
 
-    fn poll(&mut self, id: u16, round: u16) {
+    pub(crate) fn poll(&mut self, id: u16, round: u16) {
         self.send(0, &request(id, round), &[], &[]);
         self.send(1, &answer(id, round), &[], &[]);
         self.packet(0, 0x10, &[]);
     }
 
     /// Send the last bytes of this side again.
-    fn again(&mut self, side: usize, bytes: &[u8]) {
+    pub(crate) fn again(&mut self, side: usize, bytes: &[u8]) {
         self.sequence[side] -= bytes.len() as u32;
         self.packet(side, 0x18, bytes);
         self.sequence[side] += bytes.len() as u32;
     }
 
-    fn frame(&mut self, packet: &[u8]) {
+    pub(crate) fn frame(&mut self, packet: &[u8]) {
         self.at += 1;
         let frame = Ethernet::new(ETHERTYPE_IPV4).frame(packet);
         self.source = std::mem::take(&mut self.source).packet(0, self.at, &frame);
@@ -78,7 +82,7 @@ impl Link {
         self.frame(&ip.fragment(24, false).packet(&segment[24..]));
     }
 
-    fn segment(&self, side: usize, flags: u8, payload: &[u8]) -> (Ipv4, Vec<u8>) {
+    pub(crate) fn segment(&self, side: usize, flags: u8, payload: &[u8]) -> (Ipv4, Vec<u8>) {
         let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], 502)];
         let ((from, from_port), (to, to_port)) = (ends[side], ends[1 - side]);
         let segment = Tcp {
@@ -91,13 +95,13 @@ impl Link {
         (Ipv4::new(from, to, 6), segment)
     }
 
-    fn packet(&mut self, side: usize, flags: u8, payload: &[u8]) {
+    pub(crate) fn packet(&mut self, side: usize, flags: u8, payload: &[u8]) {
         let (ip, segment) = self.segment(side, flags, payload);
         self.frame(&ip.packet(&segment));
     }
 
     /// `cuts` divides the bytes into segments, `lost` are the ones nobody captured.
-    fn send(&mut self, side: usize, bytes: &[u8], cuts: &[usize], lost: &[usize]) {
+    pub(crate) fn send(&mut self, side: usize, bytes: &[u8], cuts: &[usize], lost: &[usize]) {
         let mut edges = vec![0];
         edges.extend(cuts.iter().filter(|&&c| c < bytes.len()));
         edges.push(bytes.len());
@@ -110,12 +114,12 @@ impl Link {
     }
 }
 
-fn answer(id: u16, value: u16) -> Vec<u8> {
+pub(crate) fn answer(id: u16, value: u16) -> Vec<u8> {
     let [high, low] = value.to_be_bytes();
     adu(id, 1, &[3, 4, high, low, 1, 2])
 }
 
-fn request(id: u16, register: u16) -> Vec<u8> {
+pub(crate) fn request(id: u16, register: u16) -> Vec<u8> {
     let [high, low] = register.to_be_bytes();
     adu(id, 1, &[3, high, low, 0, 2])
 }
@@ -195,6 +199,14 @@ fn statements(docs: Vec<Value>) -> Vec<Statement> {
     all
 }
 
+fn exactly(statement: Statement) -> Statement {
+    statement
+}
+
+pub(crate) fn is_sure((_, _, reason): &&Statement) -> bool {
+    ["matching_identifiers_not_causality", "matched_by_order"].contains(&&**reason)
+}
+
 fn only_messages((message, ..): Statement) -> Statement {
     (message, String::new(), String::new())
 }
@@ -204,7 +216,7 @@ fn without_reasons((message, status, _): Statement) -> Statement {
     (message, status, String::new())
 }
 
-/// Only the first part can see how the connection starts.
+/// Nothing says where the messages of a part begin once a packet was not readable alone.
 fn beyond_the_start((message, status, reason): Statement) -> Statement {
     let reason = match &*reason {
         "candidate_unverified_boundary" => "matching_identifiers_not_causality".to_owned(),
@@ -213,7 +225,7 @@ fn beyond_the_start((message, status, reason): Statement) -> Statement {
     (message, status, reason)
 }
 
-struct Run {
+pub(crate) struct Run {
     root: Scratch,
     run: PathBuf,
     store: Local,
@@ -221,7 +233,7 @@ struct Run {
 }
 
 impl Run {
-    fn new(source: &[u8]) -> Self {
+    pub(crate) fn new(source: &[u8]) -> Self {
         let root = Scratch::new("bundle-parts");
         let object = ObjectIdentity {
             store: "local".into(),
@@ -244,7 +256,7 @@ impl Run {
         }
     }
 
-    fn parts(&self, packets: u64, payload_bytes: u64) -> Vec<Part> {
+    pub(crate) fn parts(&self, packets: u64, payload_bytes: u64) -> Vec<Part> {
         let limits = Limits::default();
         let ids = std::slice::from_ref(&self.session);
         let sessions = Sessions::single(&self.run, ids, &limits).unwrap();
@@ -259,11 +271,12 @@ impl Run {
             .map(|row| Part {
                 first: row.dec_at("first"),
                 last: row.dec_at("last"),
+                start: row.at("start").as_str().map(|text| text.parse().unwrap()),
             })
             .collect()
     }
 
-    fn bundles(&self, part: Option<Part>) -> Vec<Value> {
+    pub(crate) fn bundles(&self, part: Option<Part>) -> Vec<Value> {
         let options = Options {
             sessions: vec![self.session.clone()],
             part,
@@ -292,21 +305,31 @@ impl Run {
     }
 
     /// Whether all parts together say what the whole session does, about each message
-    /// once. `view` selects what to compare.
+    /// once. `view` selects what to compare. No part is ever sure where the whole is not,
+    /// except that one message too many makes the whole doubt all with that identifier.
     fn compare(&self, sizes: &[(u64, u64)], view: fn(Statement) -> Statement) -> usize {
-        let viewed = |docs| {
-            let mut all: Vec<_> = statements(docs).into_iter().map(view).collect();
+        let viewed = |all: Vec<_>| {
+            let mut all: Vec<_> = all.into_iter().map(view).collect();
             all.sort_unstable();
             all
         };
-        let whole = viewed(self.bundles(None));
+        let whole = statements(self.bundles(None));
+        let doubted = |s: &&Statement| is_sure(s) || s.2 == "identifier_reuse";
+        let sure: BTreeSet<_> = whole.iter().filter(doubted).map(|s| s.0.clone()).collect();
+        let whole = viewed(whole);
         for &(packets, payload_bytes) in sizes {
             let parts = self.parts(packets, payload_bytes);
             assert!(parts.len() > 1);
-            let docs = parts.iter().flat_map(|&part| self.bundles(Some(part)));
+            let docs = parts
+                .iter()
+                .flat_map(|part| self.bundles(Some(part.clone())));
             let docs: Vec<_> = docs.collect();
             whole_pairs(&docs);
-            let found = viewed(docs);
+            let found = statements(docs);
+            for one in found.iter().filter(is_sure) {
+                assert!(sure.contains(&one.0), "{one:?} {packets} {payload_bytes}");
+            }
+            let found = viewed(found);
             for (found, whole) in found.iter().zip(&whole) {
                 assert_eq!(found, whole, "{packets} {payload_bytes}");
             }
@@ -366,13 +389,13 @@ fn parts_pair_a_reused_identifier_by_order_like_the_whole() {
         }
     }
     let run = Run::new(&link.source.bytes());
-    let count = run.compare(&[(5, ANY), (33, ANY)], beyond_the_start);
+    let count = run.compare(&[(5, ANY), (33, ANY)], exactly);
     assert_eq!(count, 160);
 }
 
 /// A connection that uses one identifier. Every eighth exchange has packets out of
-/// order, one sent again or one in fragments. Nothing is lost.
-fn disturbed(rounds: u16) -> Vec<u8> {
+/// order, one sent again or, if there are any, one in fragments. Nothing is lost.
+fn disturbed(rounds: u16, fragments: bool) -> Vec<u8> {
     let mut link = Link::new();
     for round in 0..rounds {
         let (asked, answered) = (request(0, round), answer(0, round));
@@ -405,7 +428,7 @@ fn disturbed(rounds: u16) -> Vec<u8> {
                 link.packet(1, 0x18, &answered);
                 link.sequence[1] = next;
             }
-            27 => {
+            27 if fragments => {
                 link.send(0, &asked, &[], &[]);
                 link.fragments(1, &answered);
             }
@@ -417,9 +440,11 @@ fn disturbed(rounds: u16) -> Vec<u8> {
 
 #[test]
 fn an_edge_next_to_disordered_packets_loses_nothing() {
-    let run = Run::new(&disturbed(100));
     // Edges near every packet of one round of disturbances.
     let sizes: Vec<_> = (80..180).step_by(9).map(|packets| (packets, ANY)).collect();
+    let run = Run::new(&disturbed(100, false));
+    assert!(run.compare(&sizes, exactly) > 200);
+    let run = Run::new(&disturbed(100, true));
     assert!(run.compare(&sizes, beyond_the_start) > 200);
 }
 
@@ -494,7 +519,7 @@ fn an_answer_captured_just_before_its_request_is_paired_in_every_part() {
     }
     let run = Run::new(&link.source.bytes());
     let sizes: Vec<_> = (40..52).map(|packets| (packets, ANY)).collect();
-    assert_eq!(run.compare(&sizes, beyond_the_start), 400);
+    assert_eq!(run.compare(&sizes, exactly), 400);
 }
 
 /// The reason that a request with this address and no answer has none.
@@ -525,6 +550,7 @@ fn bytes_lost_inside_a_part_are_not_taken_for_its_edge() {
     let part = Part {
         first: 100,
         last: 280,
+        start: None,
     };
     let whole = unanswered(&run, 60, None);
     assert_eq!(whole.len(), 1);

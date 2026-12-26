@@ -11,6 +11,7 @@ from . import (
     closure,
     drilldown,
     job_key,
+    parts,
     records,
     snapshots,
     views,
@@ -106,9 +107,9 @@ def _context(query, link):
     return query
 
 
-def _member(snapshot, data, link):
+def _member(workspace, snapshot, data, link):
     """The part of the session, if one is named, and the packets of the whole session. Both
-    have to be in the pinned index."""
+    have to be in the pinned index, and what the part says of those before it as well."""
     held = basis.packets(data, checked(link["session"]))
     if held is None:
         raise Problem("case_selection", "session", "repeat_query")
@@ -117,6 +118,7 @@ def _member(snapshot, data, link):
     part = job["inputs"].get("part")
     if part and int(part["last"]) > held:
         raise Problem("case_selection", "part", "repeat_query", packets=str(held))
+    parts.vouch(workspace, data, job)
     return part, held
 
 
@@ -142,7 +144,7 @@ def _finding(workspace, snapshot, data, choice, request, folder, room):
     link = choice["link"]
     if not views.matches_projection(workspace.native, snapshot, data):
         raise Problem("projection_pending", "session_search", "rebuild")
-    part, held = _member(snapshot, data, link)
+    part, held = _member(workspace, snapshot, data, link)
     query = _context(choice["query"], link) if "query" in choice else None
     out = folder / "export"
     out.mkdir()
@@ -403,12 +405,12 @@ def create(workspace, snapshot, inputs, request, *, preview=False):
         # The note changes nothing else, however long it is.
         room = archive.MAX_PACKAGE - casefile.MAX_NOTE - sum(map(len, files.values()))
         with TemporaryDirectory(dir=workspace.repo.path) as tmp:
-            claim, parts, held = _finding(
+            claim, members, held = _finding(
                 workspace, snapshot, inputs[item["link"]["input"]], item, request, Path(tmp), room
             )
         claims.append(claim)
         contents.append(held)
-        files.update({f"findings/{i}/{key}": raw for key, raw in parts.items()})
+        files.update({f"findings/{i}/{key}": raw for key, raw in members.items()})
         size = sum(map(len, files.values())) + casefile.MAX_NOTE
         if len(files) + 1 >= archive.MAX_MEMBERS or size > archive.MAX_PACKAGE:
             raise Problem("case_limit", "case", "reduce_input")

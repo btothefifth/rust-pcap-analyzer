@@ -798,7 +798,7 @@ impl Registry {
             for chunk in &stream.chunks {
                 let found = detected.next().unwrap_or_default();
                 // A match at a direction's first byte shows what it carries.
-                let settled = stream.anchored_by_syn && chunk.offset == 0 && !found.1.is_empty();
+                let settled = stream.anchored && chunk.offset == 0 && !found.1.is_empty();
                 let none = BTreeSet::new();
                 let connection = if settled { &none } else { &connection };
                 let indices =
@@ -860,7 +860,7 @@ impl Registry {
                                 offset: chunk.offset,
                                 bytes: &chunk.bytes,
                                 boundary_verified: ctx.boundary_verified,
-                                start_anchored: stream.anchored_by_syn && chunk.offset == 0,
+                                start_anchored: stream.anchored && chunk.offset == 0,
                             },
                             &mut out,
                         )

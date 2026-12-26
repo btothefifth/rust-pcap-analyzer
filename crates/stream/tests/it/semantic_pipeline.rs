@@ -42,8 +42,8 @@ fn confirmation_capture() -> Vec<u8> {
     let text = include_str!("../../../snapshot/tests/fixtures/dnp3_confirmations_capture.hex");
     hex::decode(text.lines().find(|line| !line.starts_with('#')).unwrap())
 }
-/// The read mappings in `document` that no transport loss qualifies. A pair of a
-/// connection that lost bytes, or may have, keeps its mapping under
+/// The read mappings in `document` that no transport loss qualifies. A pair after lost
+/// bytes, or in a connection that may have lost some anywhere, keeps its mapping under
 /// `candidate_unverified_boundary`.
 fn unqualified_mappings(document: impl AsRef<[u8]>) -> usize {
     json::document(document)
@@ -54,22 +54,21 @@ fn unqualified_mappings(document: impl AsRef<[u8]>) -> usize {
 }
 /// The read mappings of connections that no lost payload is attributed to. Unlike
 /// [`unqualified_mappings`], it also tells loss from a start that was never
-/// captured, which qualifies a mapping the same way. A connection with a loss may
-/// not have an unqualified one.
+/// captured, which qualifies a mapping the same way. A connection with a loss that has no
+/// known place may not have an unqualified one.
 fn lossless_mappings(events: &[Recorded]) -> usize {
-    let lossy: std::collections::BTreeSet<_> = events
-        .iter()
-        .filter(|e| {
-            e.kind() == EventKind::StreamGap
-                || e.data_json()
-                    .encode()
-                    .contains("tcp_generation_payload_uncertain")
-        })
-        .map(|e| e.session)
-        .collect();
-    for e in events.iter().filter(|e| lossy.contains(&e.session)) {
+    let sessions = |of: &dyn Fn(&Recorded) -> bool| -> std::collections::BTreeSet<_> {
+        events.iter().filter(|e| of(e)).map(|e| e.session).collect()
+    };
+    let unplaced = sessions(&|e| {
+        let data = e.data_json().encode();
+        data.contains("tcp_generation_payload_uncertain")
+    });
+    for e in events.iter().filter(|e| unplaced.contains(&e.session)) {
         assert_eq!(unqualified_mappings(e.data_json().encode()), 0);
     }
+    let mut lossy = sessions(&|e| e.kind() == EventKind::StreamGap);
+    lossy.extend(unplaced);
     events
         .iter()
         .filter(|e| e.kind() == EventKind::Transaction && !lossy.contains(&e.session))
@@ -81,7 +80,9 @@ fn lossless_pairs(root: &pcap_evidence::engine::Analysis) -> usize {
     use pcap_evidence::correlate::Verdict;
     let lossy = |flow: usize| root.flows()[flow].has_transport_loss();
     let clean = |t: &pcap_evidence::correlate::Transaction| t.verdict == Verdict::Pair;
-    assert!(!root.transactions.iter().any(|t| clean(t) && lossy(t.flow)));
+    let unplaced = |flow: usize| root.flows()[flow].missing().is_none();
+    let sure = |t: &&pcap_evidence::correlate::Transaction| clean(t) && unplaced(t.flow);
+    assert_eq!(root.transactions.iter().find(sure).map(|t| t.flow), None);
     root.transactions
         .iter()
         .filter(|t| matches!(t.verdict, Verdict::Pair | Verdict::PairUnverifiedBoundary))
@@ -296,7 +297,7 @@ fn bytes_in_another_window_are_not_reported_as_a_gap() {
 }
 
 #[test]
-fn modbus_gap_preserves_only_the_initial_run_alignment_and_qualifies_every_pair() {
+fn modbus_gap_qualifies_what_comes_after_it() {
     let bytes = capture("modbus_setpoint_timeline.pcap");
     let out = run(&bytes, StreamConfig::default());
     // The pressure connection loses two exchanges after two complete ones.
@@ -318,13 +319,11 @@ fn modbus_gap_preserves_only_the_initial_run_alignment_and_qualifies_every_pair(
                 alignment[usize::from(event.direction.unwrap())].push(verified);
             }
             EventKind::Transaction => {
-                // The pairs before the gap are qualified too: the lost bytes may
-                // hold another message with their identifiers.
-                assert_eq!(event.status, EvidenceStatus::Candidate);
+                // The lost bytes may hold another message with the identifiers of a later
+                // one. An earlier one had its response before them.
                 let data = json::document(event.data.encode());
                 for mapping in data.find_all("read_mapping") {
-                    assert!(mapping.member_is("reason", "candidate_unverified_boundary"));
-                    mapped.push(mapping.u64_at("starting_address_zero_based"));
+                    mapped.push(mapping.str_at("reason").to_owned());
                 }
             }
             _ => {}
@@ -333,7 +332,11 @@ fn modbus_gap_preserves_only_the_initial_run_alignment_and_qualifies_every_pair(
     for direction in alignment {
         assert_eq!(direction, [true, true, false, false]);
     }
-    assert_eq!(mapped.len(), 4);
+    let [before, after] = [
+        "matching_identifiers_not_causality",
+        "candidate_unverified_boundary",
+    ];
+    assert_eq!(mapped, [before, before, after, after]);
 }
 
 #[test]
@@ -690,7 +693,8 @@ fn dropped_tcp_data_qualifies_only_plausible_modbus_generations() {
         ("future", 1),
         ("tcp-options", 1),
         ("ack-options", 2),
-        ("fin-gap", 1),
+        // The gap has a place, which is after the first exchange.
+        ("fin-gap", 2),
         ("fin-gap-snapped", 1),
         ("fin-contiguous", 2),
         ("fin-contiguous-snapped", 2),
@@ -808,7 +812,8 @@ fn dropped_tcp_data_qualifies_only_plausible_modbus_generations() {
             );
         }
         let events = run(&raw, limits).events;
-        assert_eq!(lossless_mappings(&events), expected, "stream {case}");
+        let lossless = expected - usize::from(case == "fin-gap");
+        assert_eq!(lossless_mappings(&events), lossless, "stream {case}");
     }
 }
 
@@ -1051,11 +1056,18 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
                     .iter()
                     .any(|e| e.data_json().encode().contains("fragment_context_reset")));
             }
-            let expected: &[u64] = if known_end && end == 1013 {
-                &[9, 17]
-            } else {
-                &[17]
+            // The bytes before the end are lost at a known place only if the packet is whole.
+            let expected = |whole: bool| -> &[u64] {
+                if known_end && (end == 1013 || whole) {
+                    &[9, 17]
+                } else {
+                    &[17]
+                }
             };
+            let whole = matches!(
+                case,
+                "all fragments admitted" | "six fragments, five references"
+            );
             let stream = out
                 .events
                 .iter()
@@ -1063,12 +1075,13 @@ fn fragmented_fin_extent_matches_the_retained_stream_end() {
                 .map(|e| &e.data);
             assert_eq!(
                 mapping_addresses(rows.iter()),
-                expected,
+                expected(whole),
                 "snapshot {case}, flags {flags}, sequence {end}"
             );
             assert_eq!(
                 mapping_addresses(stream),
-                expected,
+                // Here the window has no room for the last fragment.
+                expected(whole && slots != 5),
                 "stream {case}, flags {flags}, sequence {end}"
             );
             assert_eq!(

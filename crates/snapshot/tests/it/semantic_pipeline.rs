@@ -46,9 +46,9 @@ fn an_unaltered_analysis_reports_every_transaction() {
             })
             .count();
     }
-    // The generation overlap loses one exchange's payload evidence, and the
-    // setpoint timeline two exchanges after two complete ones.
-    assert_eq!(qualified, 5);
+    // The generation overlap loses one exchange's payload evidence. The setpoint timeline
+    // loses two exchanges after two complete ones, which stay as they are, and before two.
+    assert_eq!(qualified, 3);
 }
 #[test]
 fn snapshot_padding_bad_response_does_not_pair_as_consistent() {
@@ -259,7 +259,7 @@ fn partial_mbap_requires_one_capture_to_compete_with_a_pair() {
             .unwrap();
         let stream = StreamResult {
             base_sequence: None,
-            anchored_by_syn: true,
+            anchored: true,
             chunks: vec![StreamChunk { offset: 0, bytes }],
             gaps: vec![],
             conflicts: vec![],

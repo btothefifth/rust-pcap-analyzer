@@ -513,6 +513,12 @@ impl<S, R> Member<'_, S, R> {
             boundary_verified: self.boundary_verified,
         })
     }
+    /// Whether the capture lacks something that was sent before the message, or can lack it.
+    /// A loss with a known place says nothing about the messages before it.
+    fn after_loss(&self) -> bool {
+        self.missing
+            .map_or(self.transport_loss, |missing| missing != [0; 2])
+    }
     /// Whether this response was captured before `request`.
     fn captured_before(&self, request: &Self) -> bool {
         let places = self.place.zip(request.place);
@@ -1106,12 +1112,10 @@ fn exchanges<'g, 'a, P: Pairing, R>(
     group: &'g [Member<'a, P::Summary, R>],
     late: bool,
 ) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
-    let unplaced = |m: &Member<'_, P::Summary, R>| m.transport_loss && m.missing.is_none();
-    if group.iter().any(|m| m.order_uncertain || unplaced(m)) {
+    if group.iter().any(|m| m.order_uncertain) {
         return None;
     }
-    let whole = |m: &&Member<'_, P::Summary, R>| m.missing.unwrap_or_default() == [0; 2];
-    let (group, after_loss): (Vec<_>, Vec<_>) = group.iter().partition(whole);
+    let (after_loss, group): (Vec<_>, Vec<_>) = group.iter().partition(|m| m.after_loss());
     if late && group.iter().any(|m| !m.boundary_verified) {
         return None;
     }
@@ -1201,11 +1205,10 @@ fn verdict<P: Pairing, R>(
         _ => None,
     };
     // A window can end before the loss that a message shows is known as one.
-    let lacks = |m: &&Member<'_, P::Summary, R>| m.missing.is_some_and(|missing| missing != [0; 2]);
     let loss = requests
         .iter()
         .chain(responses)
-        .any(|m| m.transport_loss || lacks(m));
+        .any(|m| m.transport_loss || m.after_loss());
     if competing {
         Verdict::Ambiguous(Ambiguity::CompetingObservation)
     } else if pairing.reuse_is_ambiguous() && (requests.len() > 1 || responses.len() > 1) {
@@ -1215,8 +1218,11 @@ fn verdict<P: Pairing, R>(
             Verdict::Ambiguous(Ambiguity::DirectionsNotOpposite)
         } else if !pairing.compatible(&request.summary, &response.summary) {
             Verdict::Inconsistent
-        } else if !request.boundary_verified || !response.boundary_verified || loss {
-            // A pair across transport loss has no verified boundary either.
+        } else if [request, response]
+            .iter()
+            .any(|m| !m.boundary_verified || m.after_loss())
+        {
+            // The lost bytes can hold another message with these identifiers.
             Verdict::PairUnverifiedBoundary
         } else {
             Verdict::Pair

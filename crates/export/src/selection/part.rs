@@ -5,16 +5,20 @@ use crate::{
     retrieval::{Plan, Usage},
     source::Store,
 };
+use pcap_evidence::engine::Start;
 use std::ops::Range;
 
 /// One part of a long session: its packets `first` to `last`, counted from 1.
 /// An export adds at least 32 packets on either side, so that an exchange across
 /// an edge is whole in one of the two parts. It looks a little further for a place
 /// where both directions are at rest, so that nothing seems lost at the edge.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Part {
     pub first: u64,
     pub last: u64,
+    /// What [`crate::parts::session_parts`] found in the packets before those it shows. An
+    /// export cannot check it without reading them all, and only passes it on.
+    pub start: Option<Start>,
 }
 
 /// A packet by member and frame, in capture order.
@@ -55,8 +59,8 @@ impl Window {
         }
         let look = LOOK as u64;
         Ok(Self {
-            part,
             wanted: (part.first - 1).saturating_sub(look)..part.last.saturating_add(look),
+            part,
             passed: 0,
             members: (None, None),
             ends: None,
@@ -146,9 +150,13 @@ impl Selection {
         let end = (window.part.last - window.wanted.start) as usize;
         let seen = self.around(&packets, [start, end], store, limits)?;
         let shown = edges::shown_from(&seen, start)..edges::shown_to(&seen, end);
+        if window.part.start.is_some() && window.wanted.start + shown.start as u64 == 0 {
+            // It shows the start of the session itself.
+            return Err(bad("export_part"));
+        }
         let at = |i: usize| packets.get(i).copied().ok_or_else(|| bad("export_part"));
         let owned = Owned {
-            part: window.part,
+            part: window.part.clone(),
             continues: window.wanted.start + (shown.end as u64) < window.passed,
             first: at(start)?,
             last: at(end - 1)?,
@@ -214,7 +222,7 @@ impl Selection {
             let used = &mut Usage::default();
             let plan = Plan::build(store, member.number, &mut index, frames, limits, used)?;
             for (i, packet) in wanted.iter().zip(plan.fetch(store)?) {
-                seen[*i] = Seen::new(&packet);
+                seen[*i] = Seen::new(&packet, edges::datagram(&packet).as_ref());
             }
             // The export reads through the same verified index. Any other is closed, since a
             // rotation can have more files than a process may open.

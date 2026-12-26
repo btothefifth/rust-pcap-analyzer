@@ -38,7 +38,7 @@ fn decode_validated(bytes: &EvidenceBytes, limits: &Limits) -> Result<Dnp3Result
     }
     let stream = StreamResult {
         base_sequence: None,
-        anchored_by_syn: false,
+        anchored: false,
         chunks: if bytes.is_empty() {
             Vec::new()
         } else {

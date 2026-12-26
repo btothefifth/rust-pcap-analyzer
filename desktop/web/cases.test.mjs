@@ -110,6 +110,8 @@ test('the result of a check says no more than what was checked', () => {
   for (const shown of [cited, none]) assert.doesNotMatch(shown, /Somebody else can decode it again/);
   for (const [association, says] of [['verified', /no other one/], ['candidate', /Not verified/], ['ambiguous', /Not clear/],
     ['none', /There is no pair/]]) assert.match(text({findings: [{...whole, pairing: {...pairing, association}}]}), says);
+  assert.match(text({findings: [{...whole, declared_start: true}]}), /later part of a long connection.*Only somebody with the capture files/);
+  assert.doesNotMatch(text({findings: [{...whole, declared_start: false}]}), /later part/);
   const alone = {association: 'none', pairing_status: 'unpaired', pairing_reason: 'no_response'};
   assert.match(text({findings: [{...whole, pairing: alone}]}),
     /There is no pair of a request and its reply\. \(unpaired, no_response\)/);

@@ -13,6 +13,7 @@ from . import (
     job_key,
     job_store,
     jobs,
+    parts,
     records,
     snapshots,
 )
@@ -324,6 +325,7 @@ class Replay:
                     raise
                 continue  # Another rotation has the session.
             if job["key"] == key:
+                parts.vouch(self.workspace, data, job)
                 return job
         raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
 
@@ -343,6 +345,7 @@ class Replay:
         if op in ("run-job", "submit-job"):
             current = self.repo.open_snapshot(self.repo.load(), request["snapshot"])
             job = _request(*current, request)
+            parts.vouch(self.workspace, current[1][request["link"]["input"]], job)
             result = self.jobs.run(job) if op == "run-job" else self.jobs.submit(job)
             return dict(result, snapshot=job["snapshot"])
         job = self.envelope(request)

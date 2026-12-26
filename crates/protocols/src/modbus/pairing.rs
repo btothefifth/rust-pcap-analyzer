@@ -3,7 +3,7 @@
 //! A message pairs only when its role comes from configuration, its PDU is
 //! supported and complete, its MBAP metadata agrees with its bytes and its
 //! bytes are bound to one capture. Messages pair across transport loss, but no
-//! such pair has a verified boundary: MBAP framing has no checksum, and the lost
+//! pair after one has a verified boundary: MBAP framing has no checksum, and the lost
 //! bytes may hold another message with the same identifiers. Unpairable
 //! observations compete with the groups whose key they could belong to.
 //! Several requests or responses under one key are told apart by their order
@@ -56,10 +56,34 @@ pub struct Key {
     pub transaction: u16,
     pub function: u8,
 }
+impl Key {
+    pub(super) fn of(message: &ModbusMessage) -> Self {
+        Self {
+            unit: message.unit,
+            transaction: message.transaction,
+            function: message.function & 0x7f,
+        }
+    }
+}
 impl std::fmt::Display for Key {
     /// `transaction:unit:function`, the form competing prefixes extend.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}:{}:{}", self.transaction, self.unit, self.function)
+    }
+}
+
+impl std::str::FromStr for Key {
+    type Err = ();
+    fn from_str(text: &str) -> std::result::Result<Self, ()> {
+        let mut fields = text.split(':');
+        let mut next = || fields.next().ok_or(());
+        let [transaction, unit, function] = [next()?, next()?, next()?];
+        let key = Self {
+            transaction: transaction.parse().map_err(|_| ())?,
+            unit: unit.parse().map_err(|_| ())?,
+            function: function.parse().map_err(|_| ())?,
+        };
+        (key.to_string() == text).then_some(key).ok_or(())
     }
 }
 
@@ -91,11 +115,7 @@ impl Pairing for ModbusPairing {
             message.raw.spans().len().saturating_add(1),
             "transaction_capture_scope_work",
         )?;
-        let key = Key {
-            unit: message.unit,
-            transaction: message.transaction,
-            function: message.function & 0x7f,
-        };
+        let key = Key::of(message);
         let side = match message.role {
             Role::Request => Some(Side::Request),
             Role::Response => Some(Side::Response),
@@ -117,7 +137,7 @@ impl Pairing for ModbusPairing {
                         summary,
                         exception: message.function & 0x80 != 0,
                     },
-                    boundary_verified: message.boundary_verified,
+                    boundary_verified: message.boundary_verified && !message.contested,
                 })
             }
         } else {

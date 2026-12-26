@@ -270,6 +270,14 @@ pub fn export_session(
                 ("previous_last_frame", J::int(previous)),
                 ("next_first_frame", J::int(next)),
                 (
+                    "start",
+                    owned
+                        .part
+                        .start
+                        .as_ref()
+                        .map_or(J::Null, |start| start.to_string().into()),
+                ),
+                (
                     "protocols",
                     J::array(protocols(selection)?.iter().map(|p| p.as_str().into())),
                 ),

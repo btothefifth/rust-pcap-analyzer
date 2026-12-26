@@ -87,9 +87,10 @@ def parts(call, data, sessions, *options):
 
 
 def owned(manifest):
-    """The part of the session which an export holds, or None for a whole session."""
+    """The part of the session which an export holds, or None for a whole session. Exports of an
+    earlier version, which saved cases have, do not say what the packets before the part show."""
     part = manifest.get("part")
-    return part and dict(first=part["first"], last=part["last"])
+    return part and {k: part[k] for k in ("first", "last", "start") if part.get(k) is not None}
 
 
 def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=False):
@@ -98,6 +99,8 @@ def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=
     options = []
     if part:
         options += "--part", f"{part['first']}-{part['last']}"
+        if "start" in part:
+            options += "--start", part["start"]
     if linked:
         options.append("--with-predecessors")
     if ambiguous:
@@ -155,7 +158,7 @@ def _frames(bundle):
     return [dict(member=p["member"], frame=p["frame"]) for p in bundle["packets"]]
 
 
-def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
+def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vouch=None):
     pin = digest(snapshot)
     link = request["link"]
     if not isinstance(link, dict) or link.keys() - {"part"} != {"input", "session", "snapshot"}:
@@ -175,7 +178,10 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None):
     # A #21 row was built with the replay key as its bundle pin. Recreate
     # that pin only after validating both the investigation and selection.
     bundle_pin = pin
-    key = job_key.envelope(snapshot, data, session, part=link.get("part"))["key"]
+    job = job_key.envelope(snapshot, data, session, part=link.get("part"))
+    key = job["key"]
+    if vouch is not None:
+        vouch(data, job)
     if check and "analysis_key" in body:
         bundle_pin = key
         snapshots.require_snapshot(bundle_pin, body.pop("analysis_key"), "analysis_key")

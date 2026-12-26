@@ -244,7 +244,7 @@ fn boundary_verified(application: &ApplicationAnalysis, flow: Option<&FlowResult
                 .get(application.direction)
                 .and_then(Option::as_ref)
                 .is_some_and(|stream| {
-                    stream.anchored_by_syn && stream.gaps.is_empty() && stream.conflicts.is_empty()
+                    stream.anchored && stream.gaps.is_empty() && stream.conflicts.is_empty()
                 })
     })
 }
@@ -355,12 +355,20 @@ pub(crate) fn transactions_with_flows(
                 let unread = unread.contains(&application.flow);
                 let loss = loss || unread;
                 let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
-                let missing = bound[ai].filter(|_| !unread).and_then(FlowResult::missing);
+                let missing = bound[ai].and_then(FlowResult::missing);
+                // In a stream with a known start, bytes that cannot be read follow a gap.
+                let placed = !unread
+                    || bound[ai].is_some_and(|flow| {
+                        flow.streams.iter().flatten().all(|stream| stream.anchored)
+                    });
                 for (mi, message) in result.messages.iter().enumerate() {
                     let acknowledged = message.acknowledged(told);
-                    let missing = missing.as_ref().and_then(|missing| {
-                        message.missing(missing, application.direction, acknowledged)
-                    });
+                    let missing = missing
+                        .as_ref()
+                        .and_then(|missing| {
+                            message.missing(missing, application.direction, acknowledged)
+                        })
+                        .filter(|missing| !unread || (placed && *missing == [0; 2]));
                     modbus.push(Input {
                         context: Context {
                             acknowledged,

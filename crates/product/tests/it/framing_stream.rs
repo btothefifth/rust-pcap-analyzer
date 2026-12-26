@@ -123,7 +123,7 @@ fn try_run(
     }
     let stream = StreamResult {
         base_sequence: Some(1),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk { offset: 100, bytes }],
         gaps: vec![],
         conflicts: vec![],

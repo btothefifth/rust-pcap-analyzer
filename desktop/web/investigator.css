@@ -340,7 +340,7 @@
   fill: var(--accent);
 }
 
-.pt-series[data-operation="candidate_read"] circle {
+.pt-series:is([data-operation="candidate_read"], [data-operation="candidate_write"]) circle {
   fill: transparent;
   stroke: #beccff;
   stroke-dasharray: 3 2;

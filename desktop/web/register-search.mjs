@@ -214,7 +214,7 @@ function registerRow(row, reading, open) {
       el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function,
         byOrder ? el('span', {title: 'The client reuses one transaction ID. The reply is the next one after the request.'},
           ' · Matched by order') : '',
-        candidate ? el('span', {title: 'The start of the connection or some of its packets are missing. The reply could belong to another request.'},
+        candidate ? el('span', {title: 'The start of the connection or some packets before this reply are missing. It could belong to another request.'},
           ' · Reply not verified') : '',
         row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
           ' · Start of message not verified') : '')),
@@ -287,7 +287,7 @@ export function registerPanel(context) {
       }
     });
     form.append(taskHint('Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes. ' +
-      'A reply is verified only if the start of its connection and all of its packets were captured.'),
+      'A reply is verified only if the start of its connection and all packets before the reply were captured.'),
       taskGrid(...Object.values(fields).map(item => item.label)), taskLine(search));
   });
   view.root.setAttribute('open', '');

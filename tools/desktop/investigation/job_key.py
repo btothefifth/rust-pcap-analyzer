@@ -4,7 +4,7 @@ import hashlib
 import struct
 
 from . import basis, snapshots
-from .common import HEX, MAX_MEMBERS, MAX_RESULT, Problem, digest
+from .common import HEX, MAX_MEMBERS, MAX_RESULT, START, Problem, digest
 
 SCHEMA = "pcap-evidence.replay-job.v1"
 DOMAIN = b"pcap-evidence.replay-key.v1\0"
@@ -57,11 +57,16 @@ def _text(value):
 
 def _part(inputs):
     part = inputs["part"]
-    _shape(part, ("first", "last"))
+    known = {"start"} & part.keys() if isinstance(part, dict) else set()
+    _shape(part, {"first", "last"} | known)
     _need(not inputs["with_predecessors"] and not inputs["include_ambiguous"])
     first, last = _number(part["first"]), _number(part["last"])
     _need(int(part["first"]) <= int(part["last"]))
-    return first + last
+    if not known:
+        return first + last
+    # The replay does not have the packets that this follows from.
+    _need(isinstance(part["start"], str) and START.fullmatch(part["start"]))
+    return first + last + _text(part["start"])
 
 
 def encode(inputs):

@@ -19,6 +19,7 @@ use pcap_evidence_index::{
 use pcap_evidence_testkit::{
     capture::PcapNg,
     json::{self, Value},
+    packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4},
     scratch::Scratch,
     tiny_capture::{tcp, tunneled},
 };
@@ -246,7 +247,11 @@ fn a_part_exports_its_packets_and_a_margin() {
     let packets = whole.array_at("packets");
     for (first, last, shown) in [(1, 30, 0..62), (41, 60, 8..92), (91, 100, 58..100)] {
         let mut options = run.whole(0);
-        options.part = Some(Part { first, last });
+        options.part = Some(Part {
+            first,
+            last,
+            start: None,
+        });
         let doc = run.export(&options).unwrap();
         assert_eq!(doc.array_at("packets"), &packets[shown.clone()]);
         assert_eq!(doc.str_at("coverage"), "partial");
@@ -258,7 +263,11 @@ fn a_part_exports_its_packets_and_a_margin() {
     }
     for (first, last) in [(0, 5), (6, 5), (91, 101), (101, 110), (1, u64::MAX)] {
         let mut options = run.whole(0);
-        options.part = Some(Part { first, last });
+        options.part = Some(Part {
+            first,
+            last,
+            start: None,
+        });
         assert_eq!(run.export(&options).unwrap_err().field, "export_part");
     }
     for change in [
@@ -267,7 +276,11 @@ fn a_part_exports_its_packets_and_a_margin() {
         |o: &mut Options, _: &str| o.include_ambiguous = true,
     ] {
         let mut options = run.whole(0);
-        options.part = Some(Part { first: 1, last: 2 });
+        options.part = Some(Part {
+            first: 1,
+            last: 2,
+            start: None,
+        });
         change(&mut options, &run.sessions[1]);
         assert_eq!(run.export(&options).unwrap_err().field, "export_part");
     }
@@ -310,7 +323,11 @@ fn the_plan_and_the_export_choose_the_same_edges() {
         for row in doc.array_at("parts") {
             let (first, last) = (row.dec_at("first"), row.dec_at("last"));
             let mut options = run.whole(0);
-            options.part = Some(Part { first, last });
+            options.part = Some(Part {
+                first,
+                last,
+                start: None,
+            });
             let part = run.export(&options).unwrap();
             // The session is the whole capture, so a frame is a place in it.
             let shown = part.array_at("packets");
@@ -342,6 +359,7 @@ fn a_part_whose_numbers_disagree_is_refused() {
     options.part = Some(Part {
         first: 91,
         last: 180,
+        start: None,
     });
     let limits = Limits::default();
     let selection = Selection::single(&run.run, &options, &limits).unwrap();
@@ -421,11 +439,113 @@ fn a_part_can_cross_a_rotation() {
     let member = |n: u64| packets[n as usize - 1].u64_at("origin.member");
     assert!(rows.iter().any(|r| member(r[0]) != member(r[1])));
     for [first, last, _] in rows {
-        options.part = Some(Part { first, last });
+        options.part = Some(Part {
+            first,
+            last,
+            start: None,
+        });
         let part = export(&root, &select(&options), &store).unwrap();
         // The whole session is shorter than the margin.
         assert_eq!(part.array_at("packets"), packets);
         assert_eq!(part.dec_at("part.first_frame"), first);
         assert_eq!(part.dec_at("part.last_frame"), last);
+    }
+}
+
+/// Modbus polls with one identifier, one of them without a response, and what a later part
+/// needs to know about them.
+#[test]
+fn a_part_says_where_its_first_message_begins() {
+    let frame = |answer: bool, sequence, acknowledgment, flags, payload: &[u8]| {
+        let mut ends = [([10, 0, 0, 1], 41000), ([10, 0, 0, 2], 502)];
+        if answer {
+            ends.reverse();
+        }
+        let [(from, port), (to, to_port)] = ends;
+        let segment = Tcp {
+            sequence,
+            acknowledgment,
+            flags,
+            ..Tcp::new(port, to_port)
+        }
+        .segment_ipv4(from, to, payload);
+        Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment))
+    };
+    let capture = |broken: bool| {
+        let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
+        let mut at = 0;
+        let mut packet = |frame: Vec<u8>| {
+            at += 100;
+            source = std::mem::take(&mut source).packet(0, at, &frame);
+        };
+        let (mut asked, mut answered) = (101, 501);
+        packet(frame(false, 100, 0, 2, &[]));
+        packet(frame(true, 500, 101, 0x12, &[]));
+        for round in 0..150u8 {
+            let id = if round == 40 { 7 } else { round % 7 };
+            let request = [0, id, 0, 0, 0, 6, 1, 3, 0, round, 0, 1];
+            let response = [0, id, 0, 0, 0, 5, 1, 3, 2, 0, round];
+            if broken && round == 20 {
+                packet(frame(false, asked, answered, 0x18, &[9; 12]));
+            }
+            packet(frame(false, asked, answered, 0x18, &request));
+            asked += 12;
+            // Request 9 stays without a response, and its identifiers come again.
+            if round != 9 {
+                packet(frame(true, answered, asked, 0x18, &response));
+                answered += 11;
+            }
+        }
+        source.bytes()
+    };
+    let limits = Limits::default();
+    let run = Run::new("parts-start", &capture(false));
+    let doc = run.parts(0, size(60, 1 << 20), &limits);
+    let starts: Vec<_> = doc
+        .array_at("parts")
+        .iter()
+        .map(|row| row.at("start"))
+        .collect();
+    assert_eq!(starts[0], &Value::Null);
+    for (row, start) in doc.array_at("parts").iter().zip(&starts).skip(1) {
+        assert_eq!(row.at("start_unverified"), &Value::Null);
+        let mut options = run.whole(0);
+        options.part = Some(Part {
+            first: row.dec_at("first"),
+            last: row.dec_at("last"),
+            start: Some(start.as_str().unwrap().parse().unwrap()),
+        });
+        let part = run.export(&options).unwrap();
+        assert_eq!(part.at("part.start"), *start);
+        // It is about the packets from the first shown one on.
+        let place = part.array_at("packets")[0].dec_at("origin.frame");
+        let polls = (place - 3).div_ceil(2) as u32;
+        let expected = [101 + 12 * polls, 501 + 11 * (polls - u32::from(polls > 9))];
+        let text = start.as_str().unwrap();
+        assert_eq!(text, format!("{},{},2:1:3", expected[0], expected[1]));
+        options.part.as_mut().unwrap().start = None;
+        assert_eq!(run.export(&options).unwrap().at("part.start"), &Value::Null);
+    }
+    // Nothing comes before the first packet.
+    let mut options = run.whole(0);
+    options.part = Some(Part {
+        first: 1,
+        last: 60,
+        start: Some("1,2".parse().unwrap()),
+    });
+    assert_eq!(run.export(&options).unwrap_err().field, "export_part");
+
+    // One wrong copy of a request, and no later part knows its start.
+    let run = Run::new("parts-start-broken", &capture(true));
+    let doc = run.parts(0, size(60, 1 << 20), &limits);
+    let reasons = doc.array_at("parts").iter().map(|row| {
+        assert_eq!(row.at("start"), &Value::Null);
+        row.at("start_unverified").as_str().map(str::to_owned)
+    });
+    let reasons: Vec<_> = reasons.collect();
+    assert_eq!(reasons[0], None);
+    assert!(reasons.len() > 3);
+    for reason in &reasons[1..] {
+        assert_eq!(reason.as_deref(), Some("not_modbus"));
     }
 }

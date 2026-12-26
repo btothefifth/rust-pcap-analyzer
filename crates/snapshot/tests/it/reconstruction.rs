@@ -201,6 +201,25 @@ fn acknowledgements_from_around_the_capture_prove_no_loss() {
     assert_eq!(gaps(&[531, 542, 500_000_000]), [(11, 22)]);
 }
 #[test]
+fn a_keep_alive_is_no_other_version_of_the_last_byte() {
+    let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
+    assert!(!s.is_keep_alive(1000, b"x", Some(1001)));
+    s.push(1001, evidence(b"abc", 1)).unwrap();
+    s.push(1002, evidence(b"b", 2)).unwrap();
+    assert!(s.is_keep_alive(1003, b"x", Some(1004)));
+    // The other side may not have the byte, or it is not the last one, or there is more.
+    assert!(!s.is_keep_alive(1003, b"x", Some(1003)));
+    assert!(!s.is_keep_alive(1003, b"x", None));
+    assert!(!s.is_keep_alive(1002, b"x", Some(1003)));
+    assert!(!s.is_keep_alive(1002, b"xy", Some(1004)));
+    // The same byte is a copy, as any other.
+    assert!(!s.is_keep_alive(1003, b"c", Some(1004)));
+    // A byte that nobody captured stays missing.
+    s.push(1006, evidence(b"f", 3)).unwrap();
+    assert!(!s.is_keep_alive(1004, b"x", Some(1005)));
+    assert!(s.is_keep_alive(1006, b"x", Some(1007)));
+}
+#[test]
 fn data_after_fin_position_cannot_be_called_a_valid_stream() {
     let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     s.push(1001, evidence(b"abcdef", 1)).unwrap();

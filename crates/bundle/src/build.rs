@@ -127,12 +127,14 @@ fn build(
     }
     let config = Config::default();
     let (packets, metadata) = source::packets(bytes, &config, replay, ranges)?;
-    let frames = replay.map(|r| r.frames.iter().map(|f| f.replay).collect::<Vec<_>>());
+    let scopes = replay.map(replay_input::Input::scopes);
     let mut raw = BTreeMap::<usize, Vec<Input>>::new();
     let a = engine::analyze_observing(
         bytes,
         config,
-        frames.as_deref(),
+        replay
+            .zip(scopes.as_deref())
+            .map(|(input, scopes)| input.replay(scopes)),
         |id, direction, seq, payload| {
             raw.entry(id).or_default().push(Input {
                 direction,

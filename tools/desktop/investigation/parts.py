@@ -3,8 +3,8 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 
-from . import basis, drilldown
-from .common import MAX_REPLAY, digest
+from . import basis, drilldown, job_store
+from .common import MAX_REPLAY, Problem, digest
 
 PORT = 502
 # The most JSON a replay writes for one packet and for one byte of TCP payload,
@@ -26,9 +26,12 @@ class Part:
     first_ns: int | None
     last_ns: int | None
     untimed: bool
+    # What the packets before those of its replay say about it, if that is certain.
+    start: str | None
 
     def inputs(self):
-        return dict(first=self.first, last=self.last)
+        known = {} if self.start is None else dict(start=self.start)
+        return dict(first=self.first, last=self.last, **known)
 
     def overlaps(self, window):
         if window is None or self.untimed or self.first_ns is None:
@@ -61,6 +64,7 @@ def _parts(report):
             _time(row["first_timestamp_ns"]),
             _time(row["last_timestamp_ns"]),
             row["packets_without_timestamp"] != "0",
+            row["start"],
         )
         for row in report["parts"]
     ]
@@ -101,3 +105,18 @@ class Plans:
         while len(self.known) > _PLANS:
             self.known.popitem(last=False)
         return found
+
+
+def vouch(workspace, data, job):
+    """A replay believes what a part says about the packets before it, and calls a reply certain
+    because of it. So the part of a request has to be one that the planner makes. That reads
+    all packets of the session, and once for each job is enough."""
+    part = job["inputs"].get("part", {})
+    if "start" not in part:
+        return
+    known = job_store.Store(workspace.repo.path, read_only=True).directory(job["key"])
+    if (known / "state.json").is_file():
+        return
+    (division,) = workspace.parts.plan(data, [job["inputs"]["session"]])
+    if part not in [one.inputs() for one in division]:
+        raise Problem("snapshot_mismatch", "part", "reopen_under_snapshot")

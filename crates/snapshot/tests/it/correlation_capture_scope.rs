@@ -29,7 +29,7 @@ fn application(role: Role, capture: [u8; 32]) -> ApplicationAnalysis {
     };
     let input = StreamResult {
         base_sequence: Some(0),
-        anchored_by_syn: true,
+        anchored: true,
         chunks: vec![StreamChunk {
             offset: 0,
             bytes: source(bytes, capture, 1),
