@@ -382,5 +382,21 @@ class BusyCaptures(unittest.TestCase):
         return next(iter(repo.open_snapshot(repo.load(), self.site.pin)[1].values()))
 
 
+class QuietDevice(unittest.TestCase):
+    def test_a_quiet_connection_stays_one_among_very_many_packets_of_others(self):
+        """A device that is asked every 20 seconds. The packets between say nothing about it."""
+        plant = Plant().connect("other", client="10.0.0.1", server="198.51.100.7", service=443)
+        packet = plant.records[-1][1]
+        plant.connect("a")
+        for n in range(3):
+            plant.at(20 * n + 1).read("a", 100, n)
+            plant.records += [(plant.now + 100 * k, packet, len(packet)) for k in range(100_050)]
+        site = Site(self, {("busy.pcap", "tap"): plant})
+        found = site.search(selector=dict(address="192.0.2.2", port=502))
+        counts = found["counts"]
+        self.assertEqual((counts["candidates"], counts["verified_pairs"]), (1, 3))
+        self.assertEqual((counts["candidate_pairs"], found["coverage"]), (0, "complete"))
+
+
 if __name__ == "__main__":
     unittest.main()

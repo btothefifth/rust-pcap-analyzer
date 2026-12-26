@@ -2,6 +2,13 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A connection that is quiet for some seconds is no longer cut because others sent 100,000 packets meanwhile.
+  It ends after [two minutes without a packet](docs/index/CONTRACT.md#what-ends-a-session), and the number of packets
+  only counts where they have no time. Before, a device in a busy capture fell into many sessions, and only the
+  first replies were verified. What was imported before stays divided as it was. A new workspace with the same
+  captures has the connections whole. An [input of a recorder](docs/product/RECORDER.md#limits) that sees very many
+  short connections now holds fewer of them, and `pcap-index` stops after more than 262,144 connections within two
+  minutes unless `--max-sessions` is higher.
 - A search, a baseline and a recorder that decodes in advance make their
   [rows with one native program](docs/search/TRANSACTIONS.md#rows-and-their-evidence) and no longer write the
   evidence of every message. A row still names its evidence with a digest. Who opens it gets the evidence, checked

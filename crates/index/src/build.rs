@@ -50,10 +50,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The revision of what the outputs mean and how they are written. Bump it with
-/// any change that can alter an output byte for the same source and profile:
-/// ownership rules, record fields, serialization. The run key carries it, so a
-/// build never reuses a run an incompatible revision wrote; a change that
-/// alters no output leaves it, and every published run, alone.
+/// any change to the record fields or the serialization. The run key carries it,
+/// so a build never reuses a run an incompatible revision wrote. A new ownership
+/// rule in the same form may leave it: bumping it ends every existing workspace.
+/// Then a run published before keeps the old division, a chain made before no
+/// longer verifies, and the known limits in docs/index/CONTRACT.md must say so.
 /// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
 pub const FORMAT_REVISION: u32 = 6;
 /// The build that wrote a run, recorded for provenance; not part of the run key.

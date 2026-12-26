@@ -1,5 +1,5 @@
 //! The ledger's portion of the chain checkpoint. Birth order recreates
-//! generation order and the relative order of live tuple IDs. The two idle
+//! generation order and the relative order of live tuple IDs. The idle
 //! indexes, Community IDs and per-member statistics need no persisted copy.
 mod key;
 #[cfg(test)]

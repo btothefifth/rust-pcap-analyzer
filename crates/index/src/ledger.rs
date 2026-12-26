@@ -177,9 +177,12 @@ pub struct Ledger {
     tuples: BTreeMap<u64, Tuple>,
     next_tuple: u64,
     sessions: BTreeMap<u64, Session>,
-    /// Tuples by their last frame and by their last time, for the idle rule.
+    /// Tuples by their last frame, for a full ledger.
     by_frame: BTreeSet<(u64, u64)>,
+    /// The same tuples for the idle rule: those with a time by the last one, and the others by
+    /// their last frame.
     by_time: BTreeSet<(i128, u64)>,
+    untimed: BTreeSet<(u64, u64)>,
     /// The last session a cut ended per tuple, oldest cut first, at most
     /// `max_sessions` of them.
     cut: BTreeMap<(u8, FlowKey), u64>,
@@ -218,6 +221,7 @@ impl Ledger {
             sessions: BTreeMap::new(),
             by_frame: BTreeSet::new(),
             by_time: BTreeSet::new(),
+            untimed: BTreeSet::new(),
             cut: BTreeMap::new(),
             cut_order: VecDeque::new(),
             ordinal: 0,
@@ -270,9 +274,11 @@ impl Ledger {
         std::mem::take(&mut self.ended)
     }
 
-    /// End every tuple idle at `frame` and `now`.
+    /// End every tuple idle at `frame` and `now`. Frames say nothing about how long a tuple was
+    /// silent: a busy capture has very many of them in a second. So they only count for a tuple
+    /// without a time.
     pub fn sweep(&mut self, frame: u64, now: Option<i128>) -> Result<()> {
-        while let Some(&(last, id)) = self.by_frame.first() {
+        while let Some(&(last, id)) = self.untimed.first() {
             if frame.saturating_sub(last) <= self.idle_frames {
                 break;
             }
@@ -309,9 +315,10 @@ impl Ledger {
     fn end_tuple(&mut self, id: u64, end: End) -> Result<()> {
         let tuple = self.tuples.remove(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
-        if let Some(last) = tuple.last_ns {
-            self.by_time.remove(&(last, id));
-        }
+        match tuple.last_ns {
+            Some(last) => self.by_time.remove(&(last, id)),
+            None => self.untimed.remove(&(tuple.last_frame, id)),
+        };
         let ident = (tuple.protocol, tuple.key);
         self.ids.remove(&ident);
         if let (End::LedgerCut { .. } | End::ChainBoundary, Some(&latest)) =
@@ -372,9 +379,10 @@ impl Ledger {
     fn touch(&mut self, id: u64, frame: u64, time: Option<i128>) -> Result<()> {
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
-        if let Some(last) = tuple.last_ns {
-            self.by_time.remove(&(last, id));
-        }
+        match tuple.last_ns {
+            Some(last) => self.by_time.remove(&(last, id)),
+            None => self.untimed.remove(&(tuple.last_frame, id)),
+        };
         tuple.last_frame = tuple.last_frame.max(frame);
         tuple.last_ns = match (tuple.last_ns, time) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -382,9 +390,10 @@ impl Ledger {
         };
         if tuple.protocol != 6 || self.rules.window == SequenceWindow::Frontier {
             self.by_frame.insert((tuple.last_frame, id));
-            if let Some(last) = tuple.last_ns {
-                self.by_time.insert((last, id));
-            }
+            match tuple.last_ns {
+                Some(last) => self.by_time.insert((last, id)),
+                None => self.untimed.insert((tuple.last_frame, id)),
+            };
         }
         Ok(())
     }
