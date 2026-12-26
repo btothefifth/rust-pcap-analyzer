@@ -60,7 +60,7 @@ test('a row says when, what, who and the outcome, and opens its own evidence', a
   const ui = form(() => result([sample]));
   await ui.press('Search');
   const row = ui.all().find(n => n.className === 'register-row');
-  assert.match(row.textContent, new RegExp('^2023-11-14 22:13:2[\\d.]+ UTCReport · Analog input 7 = 1\\.1' +
+  assert.match(row.textContent, new RegExp('^2023-11-14 22:13:22[\\d.]* UTCReport · Analog input 7 = 1\\.1' +
     '192\\.0\\.2\\.2 → 192\\.0\\.2\\.1 · DNP3 · Station 10 · Type g30v5 · Function 129Answered'));
   await ui.press('Show evidence');
   assert.deepEqual(ui.opened, [sample]);

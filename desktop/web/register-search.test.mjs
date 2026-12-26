@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {mountPanel, walk} from './dom-harness.test.mjs';
+import {pointPanel} from './point-search.mjs';
 import {registerPanel} from './register-search.mjs';
 
 const {directory, searches} = JSON.parse(readFileSync(new URL(
@@ -42,6 +43,46 @@ test('the form sends the searches that the workspace test runs on a capture', as
     assert.deepEqual(rest, {snapshot: pin, mode: 'available', order: 'time', page_size: 25,
       include_quality: false, include_sessions: false, limits: {candidates: 4096, rows: 16384}});
   }
+});
+
+test('a period is for the message that is chosen, and for a named device then', async () => {
+  const [early, late] = [-(2n ** 127n), 2n ** 127n - 1n].map(String);
+  const at = '1700000000000000000', device = {address: '192.0.2.2'};
+  for (const [panel, id] of [[registerPanel, 'ws-register-'], [pointPanel, 'ws-point-']]) {
+    for (const [time, field] of [['', 'time_ns'], ['request', 'request_time_ns'], ['response', 'response_time_ns']]) {
+      for (const [side, op, selector] of [['from', '_ge', [at, late]], ['until', '_lt', [early, at]]]) {
+        const ui = mountPanel(panel, pin, () => result([], {counts: {parts: 1}}));
+        ui.fill(id + side, '2023-11-14 22:13:20');
+        if (time) ui.fill(id + 'time', time);
+        await ui.press('Search');
+        const sent = ui.sent.at(-1)[1];
+        assert.deepEqual([sent.selector, sent.where], [{time_ns: selector}, {and: [{[field + op]: at}]}], id + time + side);
+        assert.equal(/are in different parts/.test(ui.text()), time !== '', id + time);
+        assert.equal(/searched in full/.test(ui.text()), time === '', id + time);
+      }
+    }
+    // Without a period, or a long connection, there is nothing to say.
+    for (const [parts, period] of [[1, ''], [0, '2023-11-14 22:13:20']]) {
+      const ui = mountPanel(panel, pin, () => result([], {counts: {parts}}));
+      ui.fill(id + 'from', period);
+      ui.fill(id + 'time', 'request');
+      await ui.press('Search');
+      assert.match(ui.text(), /searched in full/);
+    }
+  }
+});
+
+test('a row has the time of its message, and names both', async () => {
+  const times = {request_time_ns: '1700000000000000000', response_time_ns: '1700000001000000000'};
+  const exchange = {operation: 'write', read: null, write: {start: 7, quantity: 1}};
+  const rows = [row(1, times), row(2, {...times, operation: 'read'}), row(3, {...times, ...exchange, role: 'request'}),
+    row(4, {...times, ...exchange, role: 'response'}), row(5, {...times, response_time_ns: null, operation: 'read'})];
+  const ui = form(() => result(rows));
+  await ui.press('Search');
+  const shown = ui.all().filter(n => n.className === 'register-row').map(n => n.children[0]);
+  assert.deepEqual(shown.map(n => n.textContent.slice(11)), ['22:13:20 UTC', '22:13:21 UTC', '22:13:20 UTC', '22:13:21 UTC', 'n']);
+  assert.equal(shown[0].attrs.title, 'Request 2023-11-14 22:13:20 UTC · Reply 2023-11-14 22:13:21 UTC');
+  assert.equal(shown[4].attrs.title, 'Request 2023-11-14 22:13:20 UTC');
 });
 
 test('a late reply has a row of its own, and both say so', async () => {

@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import (
     point_predicate,
+    predicate,
     row_index,
     row_outline,
     semantic_search,
@@ -15,7 +16,7 @@ from tools.desktop.investigation import (
 )
 from tools.desktop.investigation.common import canonical
 from tools.tests import stations
-from tools.tests.captures import Plant, Site, register, register_map
+from tools.tests.captures import SECOND, START, Plant, Site, register, register_map
 from tools.tests.test_parts import small
 
 STORE = transaction_store.Store
@@ -90,7 +91,7 @@ def condition(rng, rows):
         ordered[name] = row[name]
     decimal = {
         name: row[name] for name in ("request_time_ns", "response_time_ns", "first_frame")
-    } | dict(revision=row["revision"])
+    } | dict(revision=row["revision"], time_ns=row[predicate.message_time(row)])
     choice = rng.randrange(5)
     if choice < 2:
         name = rng.choice([k for k, v in exact.items() if v is not None])
@@ -259,6 +260,8 @@ class Searches(unittest.TestCase):
                 ("items", dict(address=100, value_gt=5000)),
                 ("items", dict(operation="write")),
                 ("exchanges", dict(operation="write", covers=100)),
+                ("exchanges", dict(time_ns_ge=str(START + 200 * SECOND))),
+                ("items", dict(time_ns_ge=str(START + 200 * SECOND))),
             ):
                 with (
                     self.subTest(where=where),

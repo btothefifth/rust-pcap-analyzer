@@ -13,7 +13,7 @@ the capture has no names, units or scales of points.
 ## Search in the desktop
 
 Open **Investigator → Find points of DNP3 and IEC 104 stations**. All fields are optional. **Device**, **TCP
-port**, **From**, **Until**, **Reply match** and the messages about coverage work as in the
+port**, **From**, **Until**, **From and until are for**, **Reply match** and the messages about coverage work as in the
 [register search](TRANSACTIONS.md#search-in-the-desktop).
 
 - **Station number** is the address in the protocol, not the IP address. Several stations can be

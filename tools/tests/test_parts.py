@@ -7,7 +7,7 @@ from collections import Counter
 from unittest.mock import patch
 
 from scripts.fixture_builder import modbus_adu
-from tools.desktop.investigation import drilldown, parts, semantic_search
+from tools.desktop.investigation import drilldown, parts, predicate, semantic_search
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.schemas import Validator
 from tools.tests import ROOT
@@ -416,6 +416,50 @@ class Parts(unittest.TestCase):
             rest = site.search("available")
         self.assertEqual(rest["counts"]["evaluated"], found["counts"]["evaluated"])
         self.assertEqual(rest["counts"]["candidates"], everything["counts"]["candidates"])
+
+    def test_a_period_finds_the_messages_in_it_however_a_connection_is_divided(self):
+        def jumps(seed):
+            """Replies that come late, and a clock that is set forward and back."""
+            rng, built = random.Random(seed), late(5)
+            shift, records = 0, []
+            for time, *rest in built.records:
+                shift += rng.choice([0] * 30 + [-7, 9]) * SECOND
+                records.append((time + shift, *rest))
+            built.records = records
+            return built
+
+        # A part with a message knows the time of the other one only if it has that as well.
+        fields = ("time_ns", "request_time_ns", "response_time_ns")
+        across = 0
+        for capture in (late(5), jumps(1), jumps(2)):
+            site = Site(self, {("x.pcap", "local"): capture})
+            for relation in ("items", "exchanges"):
+                with small():
+                    rows = pages(site, relation=relation)
+                for start in range(20, 120, 9):
+                    window = [START + start * SECOND, START + (start + 6) * SECOND]
+                    for field in fields:
+                        where = {field + "_ge": str(window[0]), field + "_lt": str(window[1])}
+                        with small():
+                            found = pages(
+                                site,
+                                relation=relation,
+                                selector=dict(time_ns=[*map(str, window)]),
+                                where=where,
+                            )
+
+                        def within(row, field=field, window=window):
+                            time = row[predicate.message_time(row) if field == "time_ns" else field]
+                            return time is not None and window[0] <= int(time) < window[1]
+
+                        want = {row["id"] for row in rows if within(row)}
+                        self.assertEqual({row["id"] for row in found}, want, (relation, where))
+                        across += sum(
+                            field == "time_ns" and row["request_time_ns"] < str(window[0])
+                            for row in found
+                            if row["request_time_ns"]
+                        )
+        self.assertGreater(across, 10)
 
     def test_the_evidence_of_a_part_opens_and_becomes_a_case(self):
         site = Site(self, {("x.pcap", "local"): plant()})

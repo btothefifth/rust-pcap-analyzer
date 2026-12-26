@@ -37,6 +37,20 @@ class RegisterSearch(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "invalid_query|invalid_request"):
             found.search("available", order="latest", page_size=4, cursor=first)
 
+    def test_a_late_reply_follows_what_was_written_before_it(self):
+        plant = Plant().connect("a")
+        plant.at(1).exchange("a", "0300640001", None, tid=80)
+        plant.at(2).write("a", 100, 2)
+        plant.at(3).exchange("a", None, "03020001", tid=80)
+        plant.at(4).write("a", 100, 4)
+        found = Site(self, {("x.pcap", "local"): plant.close("a")})
+        found.search()
+        for order, expected in (("time", [2, 1, 4]), ("latest", [4, 1, 2])):
+            self.assertEqual(values(found.search("available", order=order)), expected)
+        # Its row among the requests and replies is that of the request.
+        rows = found.search("available", order="time", relation="exchanges")["rows"]
+        self.assertEqual([row["operation"] for row in rows], ["read", "write", "write"])
+
     def test_a_request_is_found_by_any_address_it_covers(self):
         plant = Plant().connect("a")
         plant.read("a", 100, 1, 2, 3)
@@ -251,6 +265,11 @@ class RegisterSearch(unittest.TestCase):
         plant.at(5).exchange("a", "0100000008", "010155")
         plant.at(6).exchange("a", "060007000a", "8602")
         plant.at(7).exchange("a", "17006400010065000204000a000b", "17020005")
+        # A reply one second after its request, one without its request, and none at all.
+        plant.at(8).exchange("a", "0300640001", None, tid=80)
+        plant.at(9).exchange("a", None, "0302000c", tid=80)
+        plant.at(10).exchange("a", None, "0302000d", tid=100)
+        plant.at(11).exchange("a", "0300640001", None, tid=110)
         found = Site(self, {("x.pcap", "local"): plant.close("a").close("b")})
         found.search()
         for case in read(QUERIES)["searches"]:
@@ -259,6 +278,9 @@ class RegisterSearch(unittest.TestCase):
                 self.assertEqual(
                     [r["transaction_id"] for r in result["rows"]], case["transactions"]
                 )
+                # Only a period for the other message leaves open what has none.
+                unknown = result["counts"]["unknown_predicate"]
+                self.assertTrue(not unknown or case["form"].get("time"), unknown)
 
 
 if __name__ == "__main__":

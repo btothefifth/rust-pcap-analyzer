@@ -453,11 +453,8 @@ def missing(service, tx, unit, budget):
 
 
 def _by_time(row, sign=1):
-    """Rows without a time follow all others."""
-    if "time_ns" in row:
-        time = row["time_ns"]
-    else:
-        time = row["request_time_ns"] or row["response_time_ns"]
+    """In the order of the messages that the rows are about. Rows without a time come last."""
+    time = row["time_ns"] if "time_ns" in row else row[predicate.message_time(row)]
     return time is None, sign * int(time or 0), *transaction_rows.order(row)
 
 
@@ -554,7 +551,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             mode=mode,
             limits=budget.left,
             relation=relation,
-            order=order,
+            # A cursor from when a row had the time of its request must not go on in this order.
+            order=[order, 2],
         )
     )
     repo = workspace.repo

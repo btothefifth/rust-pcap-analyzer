@@ -1,6 +1,6 @@
 // Find reads and writes by device, address, value, outcome and time.
-import {utcPeriod, utcText} from './model.mjs';
-import {MATCH_CHOICES, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, searchPanel, wholeNumber} from './search-panel.mjs';
+import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
+  rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
 import {taskInput} from './investigation-tools.mjs';
 
@@ -28,7 +28,7 @@ function registerQuery(read, directory) {
   const terms = [];
   let selector = {};
   if (read.device) {
-    const device = deviceTerms(read.device, directory, 'server', 'request_time_ns');
+    const device = deviceTerms(read.device, directory, 'server', periodField(read));
     terms.push(device.where);
     selector = {...device.selector};
   }
@@ -45,10 +45,9 @@ function registerQuery(read, directory) {
   }
   if (read.outcome) terms.push({outcome: read.outcome});
   if (read.match) terms.push({association: read.match});
-  const {start, end, time_ns} = utcPeriod(read.from, read.until);
-  if (start) terms.push({request_time_ns_ge: start});
-  if (end) terms.push({request_time_ns_lt: end});
-  if (time_ns) selector.time_ns = time_ns;
+  const period = periodTerms(read);
+  terms.push(...period.terms);
+  selector = {...selector, ...period.selector};
   return {relation: read.relation, selector, where: terms.length ? {and: terms} : {}, ...SEARCH_PAGE};
 }
 
@@ -77,9 +76,10 @@ function registerRow(row, reading, open) {
     : (candidate && CANDIDATE_WORDS[row.outcome]) || OUTCOME_WORDS[row.outcome];
   const colour = candidate ? 'candidate' : accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete';
   const asked = row.client ? row.client.address + ' → ' : '';
+  const asks = row.role ? row.role === 'request' : row.operation === 'write';
   const byOrder = row.pairing_reason?.startsWith('matched_by_order');
   return el('div', {class: 'register-row', 'data-row': row.id},
-    el('time', {}, utcText(row.request_time_ns ?? row.response_time_ns)),
+    rowTime(row, asks ? row.request_time_ns : row.response_time_ns),
     el('div', {}, el('strong', {}, registerAction(row)),
       reading?.status === 'interpreted' ? el('span', {class: 'register-reading'},
         [reading.name, reading.value, reading.unit].filter(Boolean).join(' ')) : null,
@@ -104,7 +104,8 @@ export function registerPanel(context) {
   const view = searchPanel(context, {
     id: 'ws-registers', name: 'Find register activity', relation: 'exchanges', things: 'registers',
     hint: 'Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes. ' +
-      'A reply is verified only if the start of its connection and all packets before the reply were captured, and each earlier request with its transaction ID got one reply.',
+      'A reply is verified only if the start of its connection and all packets before the reply were captured, and each earlier request with its transaction ID got one reply. ' +
+      'A value that was read has the time of the reply, and a written one that of the request. ' + PERIOD_HINT,
     fields: (snapshot, send) => ({
       relation: input('relation', 'Look for', {choices: [['items', 'Register values'], ['exchanges', 'Requests and replies']]}),
       device: deviceInput('ws-register-device', snapshot, send, 'Any device'),
@@ -116,8 +117,7 @@ export function registerPanel(context) {
       value: input('value', 'Value · raw', {placeholder: 'Any'}),
       outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, -1)]}),
       match: input('match', 'Reply match', {choices: MATCH_CHOICES}),
-      from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
-      until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'})
+      ...periodInputs(input)
     }),
     query: registerQuery, row: registerRow
   });

@@ -39,7 +39,7 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `covers` | JSON integer from 0 through 65535. Matches a request whose read or write range includes this address. Equality only. Exchanges only. |
 | `member`, `ordinal`, `flow`, `transaction`, `section`, `interface`, `link_interface` | Unsigned 32-bit JSON integer |
 | `revision`, `frame`, `first_frame` | Positive decimal string. The first frame is in export order. |
-| `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds |
+| `time_ns`, `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds. `time_ns` is that of the message itself: for a value the request that wrote it or the reply that read it, and for an exchange the message that `role` names. |
 | `epoch`, `session`, `analysis_key`, `map_sha256` | Lowercase SHA-256 hex |
 | `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row |
 | `association` | `verified`, `candidate`, `ambiguous` or `none`. [How sure it is](TRANSACTIONS.md#how-sure-a-reply-is) that the reply belongs to the request. |

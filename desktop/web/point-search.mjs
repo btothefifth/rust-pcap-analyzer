@@ -1,6 +1,7 @@
 // Find what DNP3 and IEC 104 stations report about their points, and the commands to them.
-import {utcPeriod, utcText} from './model.mjs';
-import {MATCH_CHOICES, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, searchPanel, wholeNumber} from './search-panel.mjs';
+import {utcText} from './model.mjs';
+import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
+  rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
 import {taskInput} from './investigation-tools.mjs';
 
@@ -124,7 +125,7 @@ function pointRow(row, _reading, open) {
     row.function === null || row.type === 'U' ? null : (iec ? 'Cause ' : 'Function ') + row.function];
   const status = row.command_status;
   return el('div', {class: 'register-row', 'data-row': row.id},
-    el('time', {}, utcText(row.time_ns)),
+    rowTime(row, row.time_ns),
     el('div', {}, el('strong', {}, pointAction(row)),
       row.quality?.length ? el('span', {class: 'point-flags'}, row.quality.join(', ').replaceAll('_', ' ')) : null,
       el('small', {}, row.source.address, ' → ', row.destination.address, ' · ', said.filter(Boolean).join(' · '),
@@ -149,7 +150,7 @@ function pointQuery(read, directory) {
   const terms = [];
   let selector = {};
   if (read.device) {
-    const device = deviceTerms(read.device, directory, 'endpoint', 'time_ns');
+    const device = deviceTerms(read.device, directory, 'endpoint', periodField(read));
     terms.push(device.where);
     selector = {...device.selector};
   }
@@ -163,10 +164,9 @@ function pointQuery(read, directory) {
   if (read.quality) terms.push({flagged: read.quality === 'flagged'});
   if (read.outcome) terms.push({outcome: read.outcome});
   if (read.match) terms.push({association: read.match});
-  const {start, end, time_ns} = utcPeriod(read.from, read.until);
-  if (start) terms.push({time_ns_ge: start});
-  if (end) terms.push({time_ns_lt: end});
-  if (time_ns) selector.time_ns = time_ns;
+  const period = periodTerms(read);
+  terms.push(...period.terms);
+  selector = {...selector, ...period.selector};
   return {relation: 'points', selector, where: terms.length ? {and: terms} : {}, ...SEARCH_PAGE};
 }
 
@@ -176,7 +176,8 @@ export function pointPanel(context) {
     id: 'ws-points', name: 'Find points of DNP3 and IEC 104 stations', relation: 'points', things: 'points',
     hint: 'A station of these protocols has numbered points: switches, measured values, counters and outputs. ' +
       'Each result is what one message says about one point. Values are the numbers in the message, without a unit or a scale. ' +
-      'A reply is verified only if the start of its connection and all packets before the reply were captured, and each earlier request with its number got one reply.',
+      'A reply is verified only if the start of its connection and all packets before the reply were captured, and each earlier request with its number got one reply. ' +
+      PERIOD_HINT,
     fields: (snapshot, send) => ({
       protocol: input('protocol', 'Protocol', {choices: [['', 'Both'], ...Object.entries(PROTOCOL_WORDS)]}),
       device: deviceInput('ws-point-device', snapshot, send, 'Any device'),
@@ -193,8 +194,7 @@ export function pointPanel(context) {
         ['good', 'Without a warning flag']]}),
       outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(POINT_OUTCOMES)]}),
       match: input('match', 'Reply match', {choices: MATCH_CHOICES}),
-      from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
-      until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'})
+      ...periodInputs(input)
     }),
     query: pointQuery, row: pointRow
   });

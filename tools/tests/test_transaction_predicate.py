@@ -186,6 +186,25 @@ class Predicates(unittest.TestCase):
             predicate.compile_query({"request_time_ns_le": "-2"})({"request_time_ns": "-11"})
         )
 
+    def test_the_time_of_a_row_is_that_of_its_message(self):
+        times = dict(request_time_ns="5", response_time_ns="9")
+        early, late = {"time_ns_lt": "7"}, {"time_ns_ge": "7"}
+        for row, relation, asks in (
+            (dict(operation="write"), "items", True),
+            (dict(operation="read"), "items", False),
+            (dict(operation="read", role="request"), "exchanges", True),
+            (dict(operation="write", role="response"), "exchanges", False),
+        ):
+            with self.subTest(row=row):
+                tests = [predicate.compile_query(where, relation) for where in (early, late)]
+                self.assertEqual([test(row | times) for test in tests], [asks, not asks])
+                # That of the other message is no substitute.
+                alone = dict(times, **{predicate.message_time(row): None})
+                self.assertEqual([test(row | alone) for test in tests], [None, None])
+        for bad in (5, "05", str(2**127), None):
+            with self.assertRaises(Problem):
+                predicate.compile_query({"time_ns": bad})
+
     def test_exact_map_values_and_floating_point_are_distinct_from_wire(self):
         row = self.items["fc6"][0]
         before = canonical(row)
