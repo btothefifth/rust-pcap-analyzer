@@ -140,6 +140,11 @@ class Room(unittest.TestCase):
         with self.site.workspace.repo.held():
             self.site.workspace._make_room(size - missing[0], entries - missing[1])
 
+    def entries(self, *keys):
+        """How many files and directories all results and records have but for these."""
+        paths = [path for folder in (self.results, self.jobs) for path in folder.iterdir()]
+        return sum(census(path).entries + 1 for path in paths if path.name not in keys)
+
     def test_the_oldest_results_go_first(self):
         self.make_room()
         self.assertEqual(self.kept(), self.keys)
@@ -179,7 +184,10 @@ class Room(unittest.TestCase):
         request = dict(snapshot=self.site.pin, link=links[0]["link"], with_predecessors=True)
         waiting = self.site.call("submit-job", request)
         self.assertEqual(waiting["state"], "queued")
-        self.make_room(entries=1 << 40)
+        # Nothing goes if that would not be enough.
+        self.make_room(entries=self.entries())
+        self.assertEqual(self.kept(), self.keys)
+        self.make_room(entries=self.entries(waiting["key"]))
         self.assertEqual([path.name for path in self.jobs.iterdir()], [waiting["key"]])
         self.assertEqual(self.site.call("run-job", request)["state"], "complete")
 
@@ -201,7 +209,7 @@ class Room(unittest.TestCase):
         # Nothing goes if that would not make enough room.
         self.make_room(size=everything + 1)
         self.assertEqual(self.kept(), self.keys)
-        self.make_room(size=everything, entries=1 << 40)
+        self.make_room(size=everything, entries=self.entries(self.keys[0]))
         self.assertEqual(self.kept(), self.keys[:1])
         self.assertEqual(self.kept(self.jobs), self.keys[:1])
 
@@ -290,7 +298,7 @@ class Room(unittest.TestCase):
         fields = dict(fields=["address", "value"])
         everything = dict(complete=4, incomplete=0, partial=0, pending=0, pending_modbus=0)
         self.assertEqual(export("ndjson"), (20, everything))
-        self.make_room(entries=1 << 40)
+        self.make_room(entries=self.entries())
         nothing = dict(complete=0, incomplete=0, partial=0, pending=4, pending_modbus=4)
         self.assertEqual(export("ndjson"), (0, nothing))
         self.assertEqual(export("csv", **fields), (0, nothing))

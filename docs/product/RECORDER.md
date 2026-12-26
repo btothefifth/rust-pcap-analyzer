@@ -239,6 +239,10 @@ once more. To go back, restore that backup with the old programs.
 
 ## Make room
 
+[`storage`](INVESTIGATOR.md#see-what-takes-the-space) shows what each kind of data takes. New files stop
+before the workspace is full, so that you can still search what is there and save a case. In a
+workspace of 1 GiB a quarter stays free, and in a larger one at most 400 MiB.
+
 Each file takes about two to three times its size: the copy of the capture and its index. Small
 files take more. The recorder may delete a file once it is below `searchable_through`,
 unless you want to keep it for your own reasons. The workspace never deletes captures on

@@ -16,6 +16,7 @@ HTTP_BYTES = 8 << 20
 OPERATIONS = frozenset(
     (
         "status",
+        "storage",
         "init",
         "import",
         "refresh",

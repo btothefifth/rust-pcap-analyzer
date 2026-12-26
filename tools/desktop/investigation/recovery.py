@@ -18,7 +18,7 @@ RECEIPT = "last-recovery"
 SCHEMA = "pcap-evidence.workspace-recovery.v1"
 # The names tempfile, publish_state and the session index give to what they stage.
 _FOLDER = re.compile(r"tmp[a-z0-9_]{8}|\.building-[a-z0-9_]{8}")
-_FILE = re.compile(r".+\.[0-9a-f]{32}\.next")
+STAGED = re.compile(r".+\.[0-9a-f]{32}\.next")
 
 
 def _staged(root):
@@ -31,7 +31,7 @@ def _staged(root):
     found += (
         path
         for path in census(root).files
-        if _FILE.fullmatch(path.name) and inside.isdisjoint(path.parents)
+        if STAGED.fullmatch(path.name) and inside.isdisjoint(path.parents)
     )
     return sorted(found)
 

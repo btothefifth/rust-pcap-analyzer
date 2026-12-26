@@ -148,6 +148,18 @@ def finish(stage, job, details):
     return manifest
 
 
+def repeatable(directory, executables):
+    """Whether the installed programs are those that made the result of a job. If its records do
+    not say so, nobody can tell."""
+    try:
+        for path in directory.glob("*.json"):
+            if HEX.fullmatch(path.stem):
+                return read(path)["inputs"]["executables"].items() <= executables.items()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, Problem):
+        pass
+    return False
+
+
 class Store:
     def __init__(self, root, *, read_only=False):
         self.read_only = read_only
@@ -270,43 +282,39 @@ class Store:
             if not kept["replay_result", key]["holders"]:
                 yield key
 
-    def _repeatable(self, key, executables):
-        """Whether the installed programs are those that made this result."""
-        for path in self.directory(key).glob("*.json"):
-            if HEX.fullmatch(path.stem):
-                return read(path)["inputs"]["executables"].items() <= executables.items()
-        return False
-
     def _ended(self, key):
         """Whether nobody waits for this job any more. One that was queued or interrupted can
         still be run or recovered."""
         path = self.directory(key) / "state.json"
         return not path.exists() or read(path, 65536)["state"] in ENDED
 
-    def reclaim(self, size, entries, executables, keep=()):
+    def reclaim(self, size, entries, executables, keep=(), *, dry=False):
         """Free bytes and files. Take the oldest results that can be made again, then the
         records of results that are gone. Without its record a result has to be made anew.
-        Take nothing if all of them would not free the bytes, and nothing from `keep`. Return
-        whether they do."""
-        old = []
+        Return whether all of them are enough. If not, or if this run is `dry`, take nothing.
+        Never take what `keep` names."""
+        old, records = {}, []
         for key in self._oldest(self.results):
             if size <= 0 and entries <= 0:
                 break
-            if key not in keep and self._repeatable(key, executables):
-                tree = census(self.results / key)
-                old.append(key)
+            if key not in keep and repeatable(self.directory(key), executables):
+                old[key] = tree = census(self.results / key)
                 size -= tree.bytes
                 entries -= tree.entries + 1
         if size > 0:
             return False
-        for key in old:
-            self.evict(key)
-        if entries <= 0:
-            return True
-        for key in self._oldest(self.jobs):
-            if key not in keep and not (self.results / key).exists() and self._ended(key):
+        for key in self._oldest(self.jobs) if entries > 0 else ():
+            gone = key in old or not (self.results / key).exists()
+            if key not in keep and gone and self._ended(key):
+                records.append(key)
                 entries -= census(self.directory(key)).entries + 1
-                shutil.rmtree(self.directory(key))
                 if entries <= 0:
                     break
+        if entries > 0:
+            return False
+        if not dry:
+            for key in old:
+                self.evict(key)
+            for key in records:
+                shutil.rmtree(self.directory(key))
         return True
