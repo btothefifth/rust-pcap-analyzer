@@ -242,7 +242,7 @@ uses for them. The sums are those of the whole workspace.
 | `captures` | Our copies of the capture files | The original files, if they are still there | With the last [snapshot](#free-space-from-old-snapshots) that needs them |
 | `index` | Which packets belong to which connection, the order of the files, and the gaps and counts of a recorder | Nothing. Only a [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation) has it | With the last snapshot that needs it |
 | `catalog` | The connections in a form that is quick to search | The index | With the last snapshot that needs it |
-| `rows` | What searches show, at most 1 GiB | The captures | When the room is needed |
+| `rows` | What searches show, at most 1 GiB | The captures. After an update of the programs only for a new snapshot, not for the ones before | When the room is needed |
 | `plans` | How [long connections](../search/TRANSACTIONS.md#storage-and-rebuilding) were divided, at most 64 MiB | The captures | When the room is needed |
 | `evidence` | Messages that somebody opened | The captures | When the room is needed, before all others. What a pin holds stays |
 | `earlier_evidence` | The same, made by another version of the programs | Nothing. Only that version can make it | With the last snapshot that needs it |

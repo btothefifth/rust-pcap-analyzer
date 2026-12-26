@@ -8,7 +8,7 @@ import traceback
 from pathlib import Path
 
 from .investigation import helpers
-from .investigation.common import Problem, canonical
+from .investigation.common import Problem, canonical, trouble
 from .resources import publish_state
 from .storage import DISK_BUDGET, StorageDenied, WorkspaceBusy, ownership, private_files
 from .workspace import Workspace
@@ -48,15 +48,13 @@ class Loop:
             # Whoever watches must learn of a mistake in the program too, and a thread that
             # ends says nothing.
             traceback.print_exc()
-            report = _failed(
-                Problem("internal_error", "recorder", "report_defect", detail=type(error).__name__)
-            )
+            report = _failed(trouble(error))
         self.tell(report)
-        if report["error"]:
+        moved = report["done"] or "decode" in report["seconds"] if report["more"] else False
+        if report["error"] and not moved:
             self.pause = min(LONGEST, 2 * self.pause)
         else:
             self.pause = self.interval
-        moved = report["done"] or "decode" in report["seconds"] if report["more"] else False
         # Even then let somebody else have a turn.
         return 0.02 if moved else self.pause
 
