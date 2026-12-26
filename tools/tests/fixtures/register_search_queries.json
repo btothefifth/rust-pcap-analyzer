@@ -40,6 +40,15 @@
           ],
           "valid_from_ns": "1700000003000000000",
           "valid_until_ns": "1700000006000000000"
+        },
+        {
+          "id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "name": "Loan",
+          "aliases": [],
+          "roles": [],
+          "endpoints": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+          "valid_from_ns": "1700000007500000000",
+          "valid_until_ns": "1700000008500000000"
         }
       ]
     }
@@ -48,12 +57,12 @@
     {
       "form": {},
       "sent": {"relation": "items", "selector": {}, "where": {}},
-      "transactions": [1, 2, 3, 6, 7, 7, 7]
+      "transactions": [1, 2, 3, 6, 7, 7, 7, 80, 100]
     },
     {
       "form": {"port": "502", "unit": "1"},
       "sent": {"relation": "items", "selector": {"port": 502}, "where": {"and": [{"unit_id": 1}]}},
-      "transactions": [1, 2, 3, 6, 7, 7, 7]
+      "transactions": [1, 2, 3, 6, 7, 7, 7, 80, 100]
     },
     {
       "form": {"device": "PUMP", "activity": "write", "address": "100", "compare": "gt", "value": "0x10"},
@@ -124,8 +133,8 @@
                   "server": "192.0.2.9"
                 }
               ],
-              "request_time_ns_ge": "1700000003000000000",
-              "request_time_ns_lt": "1700000006000000000"
+              "time_ns_ge": "1700000003000000000",
+              "time_ns_lt": "1700000006000000000"
             }
           ]
         }
@@ -139,8 +148,8 @@
         "selector": {"time_ns": ["1700000002000000000", "1700000005500000000"]},
         "where": {
           "and": [
-            {"request_time_ns_ge": "1700000002000000000"},
-            {"request_time_ns_lt": "1700000005500000000"}
+            {"time_ns_ge": "1700000002000000000"},
+            {"time_ns_lt": "1700000005500000000"}
           ]
         }
       },
@@ -154,6 +163,145 @@
         "where": {"and": [{"operation": "write"}, {"association": "verified"}]}
       },
       "transactions": [2, 3, 6, 7, 7]
+    },
+    {
+      "form": {"relation": "items", "from": "2023-11-14 22:13:28.5", "until": "2023-11-14 22:13:29.5"},
+      "sent": {
+        "relation": "items",
+        "selector": {"time_ns": ["1700000008500000000", "1700000009500000000"]},
+        "where": {"and": [{"time_ns_ge": "1700000008500000000"}, {"time_ns_lt": "1700000009500000000"}]}
+      },
+      "transactions": [80]
+    },
+    {
+      "form": {"relation": "items", "from": "2023-11-14 22:13:27.5", "until": "2023-11-14 22:13:28.5"},
+      "sent": {
+        "relation": "items",
+        "selector": {"time_ns": ["1700000007500000000", "1700000008500000000"]},
+        "where": {"and": [{"time_ns_ge": "1700000007500000000"}, {"time_ns_lt": "1700000008500000000"}]}
+      },
+      "transactions": []
+    },
+    {
+      "form": {"relation": "items", "from": "2023-11-14 22:13:27.5", "until": "2023-11-14 22:13:28.5", "time": "request"},
+      "sent": {
+        "relation": "items",
+        "selector": {"time_ns": ["1700000007500000000", "1700000008500000000"]},
+        "where": {"and": [{"request_time_ns_ge": "1700000007500000000"}, {"request_time_ns_lt": "1700000008500000000"}]}
+      },
+      "transactions": [80]
+    },
+    {
+      "form": {"relation": "items", "from": "2023-11-14 22:13:28.5", "until": "2023-11-14 22:13:29.5", "time": "request"},
+      "sent": {
+        "relation": "items",
+        "selector": {"time_ns": ["1700000008500000000", "1700000009500000000"]},
+        "where": {"and": [{"request_time_ns_ge": "1700000008500000000"}, {"request_time_ns_lt": "1700000009500000000"}]}
+      },
+      "transactions": []
+    },
+    {
+      "form": {"relation": "exchanges", "from": "2023-11-14 22:13:28.5", "until": "2023-11-14 22:13:29.5", "time": "response"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"time_ns": ["1700000008500000000", "1700000009500000000"]},
+        "where": {"and": [{"response_time_ns_ge": "1700000008500000000"}, {"response_time_ns_lt": "1700000009500000000"}]}
+      },
+      "transactions": [80]
+    },
+    {
+      "form": {"relation": "exchanges", "from": "2023-11-14 22:13:27.5", "until": "2023-11-14 22:13:28.5", "time": "response"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"time_ns": ["1700000007500000000", "1700000008500000000"]},
+        "where": {"and": [{"response_time_ns_ge": "1700000007500000000"}, {"response_time_ns_lt": "1700000008500000000"}]}
+      },
+      "transactions": []
+    },
+    {
+      "form": {"relation": "exchanges", "from": "2023-11-14 22:13:27.5", "until": "2023-11-14 22:13:28.5"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"time_ns": ["1700000007500000000", "1700000008500000000"]},
+        "where": {"and": [{"time_ns_ge": "1700000007500000000"}, {"time_ns_lt": "1700000008500000000"}]}
+      },
+      "transactions": [80]
+    },
+    {
+      "form": {"relation": "exchanges", "from": "2023-11-14 22:13:29.5", "until": "2023-11-14 22:13:31.5"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {"time_ns": ["1700000009500000000", "1700000011500000000"]},
+        "where": {"and": [{"time_ns_ge": "1700000009500000000"}, {"time_ns_lt": "1700000011500000000"}]}
+      },
+      "transactions": [100, 110]
+    },
+    {
+      "form": {"relation": "items", "from": "2023-11-14 22:13:29.5", "until": "2023-11-14 22:13:31.5", "time": "response"},
+      "sent": {
+        "relation": "items",
+        "selector": {"time_ns": ["1700000009500000000", "1700000011500000000"]},
+        "where": {"and": [{"response_time_ns_ge": "1700000009500000000"}, {"response_time_ns_lt": "1700000011500000000"}]}
+      },
+      "transactions": [100]
+    },
+    {
+      "form": {"device": "loan", "from": "2023-11-14 22:13:20"},
+      "sent": {
+        "relation": "items",
+        "selector": {
+          "capture_point": "local",
+          "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+          "address": "192.0.2.2",
+          "time_ns": ["1700000000000000000", "170141183460469231731687303715884105727"]
+        },
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+                  "server": "192.0.2.2"
+                }
+              ],
+              "time_ns_ge": "1700000007500000000",
+              "time_ns_lt": "1700000008500000000"
+            },
+            {"time_ns_ge": "1700000000000000000"}
+          ]
+        }
+      },
+      "transactions": []
+    },
+    {
+      "form": {"device": "loan", "from": "2023-11-14 22:13:20", "time": "request"},
+      "sent": {
+        "relation": "items",
+        "selector": {
+          "capture_point": "local",
+          "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+          "address": "192.0.2.2",
+          "time_ns": ["1700000000000000000", "170141183460469231731687303715884105727"]
+        },
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+                  "server": "192.0.2.2"
+                }
+              ],
+              "request_time_ns_ge": "1700000007500000000",
+              "request_time_ns_lt": "1700000008500000000"
+            },
+            {"request_time_ns_ge": "1700000000000000000"}
+          ]
+        }
+      },
+      "transactions": [80]
     }
   ]
 }

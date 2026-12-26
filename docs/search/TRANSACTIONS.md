@@ -68,7 +68,14 @@ Open **Investigator → Find register activity**. All fields are optional.
   are. **Reply match** shows only the verified ones, or only the others. Both leave out
   requests without a captured reply.
 - **From** and **Until** are UTC times, written as the date and time in the empty
-  fields show. The end is not included.
+  fields show. The end is not included. **From and until are for** says which message they test:
+  - **The message shown** is the request of a value that was written, and the reply with a value
+    that was read. Under **Requests and replies** it is the request, or the reply where that has
+    a row of its own. This is also the time at the start of each row. So a reply is found by
+    its own time, even if its request came before the period or was not captured.
+  - **Its request** and **Its reply** test that message, whatever the row shows. A row without it cannot be
+    tested, and the page counts it. So is one of a long connection whose two messages were [decoded
+    apart](#long-connections). The page says so. Search for the message shown to find each by its own time.
 
 Rows are in time order, 25 per page. **Show evidence** opens the one transaction
 with its packets and checks. A long connection is decoded in parts, and the page
@@ -175,9 +182,8 @@ service. Provide a snapshot and optionally these inputs.
   the message by the packet and the place of its first byte. It stays the same when later files
   come, when the connection is divided in another way and when a later version decodes it. Only a
   missing file that comes after its followers changes the IDs behind it, because the
-  connection does not begin again there any more. `time` puts the oldest request first and
-  `latest` the newest. A row without a
-  request time uses its response time, and rows without either come last.
+  connection does not begin again there any more. `time` puts the oldest message first and
+  `latest` the newest, by [`time_ns`](TRANSACTION_PREDICATES.md#fields-and-literals). Rows without a time come last.
 
 The cursor binds the available sessions, including changes after eviction.
 Pass the cursor through unchanged.
@@ -189,7 +195,9 @@ into [parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls o
 register, or 50 polls of 125 registers. Each part is one candidate with its own coverage
 record, which names its first and last packet in `part`. A search with `time_ns`
 decodes only the parts that can overlap that time. It returns every row of those parts. To
-get only the rows of that time, also test `request_time_ns` in `where`, as the desktop does.
+get only the rows of that time, also test `time_ns` in `where`, as the desktop does. A row tells `request_time_ns`
+and `response_time_ns` only if one part has both messages. Otherwise a test of the other time is unknown, and
+a wider `selector` finds no more rows.
 
 - Decoding takes about one second for 100 to 170 polls of 10 registers. See the
   [measurements](../STATUS.md#large-captures-in-the-investigator).
