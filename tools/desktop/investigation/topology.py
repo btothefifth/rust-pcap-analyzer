@@ -223,6 +223,7 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
         request = dict(filters, snapshot=request["snapshot"])
     query = topology_graph.Request(graph.pin, request)
     graph.verify_producers()
+    graph.check_size(query)
     graph.rows = topology_graph.Rows(query)
     verified = perf_counter_ns()
 
@@ -311,7 +312,7 @@ def operate(workspace, op, request):
     if op == "annotations":
         return dict(snapshot=pin, annotations=load(repo, snapshot))
     if op == "endpoints":
-        rows = topology_graph.endpoints(inputs).values()
+        rows = topology_graph.endpoints(inputs, workspace.native.flag).values()
         if "address" in request:
             rows = [r for r in rows if r["address"] == str(ip_address(request["address"]))]
         doc = load(repo, snapshot)

@@ -5,7 +5,14 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
-from . import part_streams, quality_evidence, quality_frames, quality_headers, quality_replay
+from . import (
+    job_key,
+    part_streams,
+    quality_evidence,
+    quality_frames,
+    quality_headers,
+    quality_replay,
+)
 from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
 
@@ -154,6 +161,51 @@ def unavailable(workspace, snapshot, data, error, on_replay):
     )
 
 
+def replays(workspace, snapshot, data, sessions, told, on_replay):
+    """Tell the replays of these sessions, except those with the keys that were told already."""
+    options = dict(divide=False, told=told)
+    with searched(workspace, snapshot) as kept:
+        readings = quality_replay.Readings(workspace, snapshot, data, kept=kept, **options)
+        for session, row in sessions.items():
+            for reading in readings.of(session, row)[0]:
+                on_replay(session, reading, partial(readings.rows, reading))
+
+
+def focused(workspace, snapshot, data, jobs, error, **options):
+    """Stands for a view that exceeds a limit, for whoever needs only the sessions of these
+    replays: what the files with their packets show of them, and which files are missing."""
+    if error.code != "quality_limit":
+        raise error
+    from . import semantic_search
+
+    known = semantic_search.sessions(data)
+    sessions, members = {}, set()
+    for job in jobs:
+        inputs = job["inputs"]
+        sessions[inputs["session"]] = known[inputs["session"]]
+        first, last = job_key.members(inputs)
+        members.update(range(first, last + 1))
+    flag = workspace.native.flag
+    if "live" in data:
+        _check_live(data, flag)
+    frames = quality_frames.focus(data, sessions, members, flag)
+    with searched(workspace, snapshot) as kept:
+        replayed = quality_replay.build(workspace, snapshot, data, frames, kept=kept, **options)
+    rows = frames["rows"] + replayed.pop("rows")
+    bin_ns = frames["bin_ns"]
+    return _bounded(
+        dict(entry=data["entry"], limit=error.artifact, bin_ns=bin_ns, replay=replayed, rows=rows)
+    )
+
+
+def _check_live(data, flag):
+    """The header pass skips statistics bodies. Check the whole stored source first."""
+    (item,) = data["objects"]
+    path = confined(data["directory"], "sources/0.pcap")
+    if item["member"] != 0 or inspect_file(path, flag) != (item["bytes"], item["sha256"]):
+        raise Problem("source_mismatch", "stored_source", "restore_dependency")
+
+
 def build(
     workspace,
     snapshot,
@@ -207,15 +259,8 @@ def build(
     check_cancel(workspace.native.flag)
     basis = dict(entry=data["entry"], projection=spec, bin_ns=bin_ns)
     if "live" in data:
-        # The header pass skips statistics bodies. Check the whole stored source first.
+        _check_live(data, workspace.native.flag)
         (member,) = frames["members"]
-        source = member["source"]
-        path = confined(data["directory"], "sources/0.pcap")
-        if member["member"] != 0 or inspect_file(path, workspace.native.flag) != (
-            source["bytes"],
-            source["sha256"],
-        ):
-            raise Problem("source_mismatch", "stored_source", "restore_dependency")
         member["live"] = basis["live"] = data["live"]
     with searched(workspace, snapshot) if kept is True else nullcontext(kept) as kept:
         replay = quality_replay.build(

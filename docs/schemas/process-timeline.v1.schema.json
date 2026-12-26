@@ -302,6 +302,10 @@
       "properties": {
         "input": {"$ref": "#/$defs/hash"},
         "view_sha256": {"$ref": "#/$defs/hash"},
+        "limit": {
+          "description": "The limit that a view of the whole input exceeds. This view covers only the connections of the timeline.",
+          "enum": ["bins", "document_bytes", "quality_bytes", "scopes", "source_bytes"]
+        },
         "entry": {
           "type": "object",
           "additionalProperties": false,

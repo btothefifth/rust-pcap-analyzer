@@ -320,8 +320,10 @@ function processReport(data, access) {
   const lane = (title, entries, draw, open = false) => el('details', {class: 'pt-lane', open},
     el('summary', {}, title, ' · ', entries.length), transactionPages(entries, draw, 6));
   return el('div', {class: 'pt-report'},
-    lane('Snapshot and quality views', data.inputs, item => facts({Input: item.input, 'Quality view': item.view_sha256})),
+    lane('Snapshot and quality views', data.inputs, item => facts({Input: item.input, 'Quality view': item.view_sha256, ...item.limit && {'Only of these connections, because of': item.limit}})),
     el('small', {}, 'Markers show observed values only. Amber marks a break in coverage. Blue marks an informational boundary.'),
+    data.inputs.some(item => item.limit) ? el('p', {}, 'There is no quality view of a whole input here, because it is too ' +
+      'large for one. The coverage intervals are those of the connections in this timeline and of missing files.') : null,
     selected,
     data.series.length ? transactionPages(data.series, series => processSeries(series, ctx), 3)
       : el('p', {}, 'No mapped points with exact times. Inspect the observations below.'),

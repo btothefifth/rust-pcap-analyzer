@@ -66,6 +66,8 @@ def row(
 
 
 PREVIEW = 4
+# For the coverage of some sessions of a dataset that is too large for a view.
+MAX_BINS = 4096
 
 
 class LinkPage:
@@ -188,6 +190,20 @@ class _Rows:
             if self.remaining < 0:
                 limit("quality_bytes", MAX_DOC)
             current["count"] += count
+
+
+class _Focused(_Rows):
+    """Only the rows of some sessions, and those of whole files."""
+
+    def __init__(self, sessions, bin_ns, max_bins):
+        # Each session, its packet scope, each file and the capture point.
+        super().__init__(bin_ns, max_bins, 2 * len(sessions) + MAX_MEMBERS + 1)
+        self.sessions = sessions
+
+    def add(self, metric, reason, link, scope=None, **options):
+        session = link.get("session")
+        if session in self.sessions if session else metric == "boundary":
+            super().add(metric, reason, link, scope, **options)
 
 
 def _bytes(data, run, name, expected=None):
@@ -415,7 +431,8 @@ class Fold:
             self._member(data, n, obj)
         self.read = _identities(data)
 
-    def _member(self, data, n, obj):
+    def _member(self, data, n, obj, packets=True):
+        """Read a file, or only its index, which says how sessions begin and end there."""
         rows, latest = self.rows, self.latest
         sha, receipt, files = _artifacts(data, obj)
         self.seals.append(dict(member=n, status=obj["status"], receipt_sha256=sha))
@@ -450,6 +467,9 @@ class Fold:
         item.update(source=source, frames=frames, sessions=counts)
         for key, count in counts.items():
             rows.add("receipt", "sessions." + key, link, count=count, member_only=True)
+        if not packets:
+            _partition(files, n, item, latest, rows)
+            return
         _visit(data, obj, item, files, latest, rows, self.scan)
         self.totals.update(packets=source["packets"], source_bytes=source["bytes"], **frames)
         for field in (
@@ -484,6 +504,73 @@ class Fold:
             rows=list(rows.listed()),
             sessions={identity: s["scope"] for identity, (s, _) in latest.items()},
         )
+
+
+def _ends(data, sessions):
+    """The files with the first packet, the last one and the end of each session."""
+    result, quiet = set(), set()
+    for identity, row in sessions.items():
+        result.update((row.get("birth_member"), row.get("member")))
+        if not unsigned(row["frames"]["count"]):
+            quiet.add(identity)
+    for obj in reversed(data["objects"]):
+        if not quiet:
+            break
+        if obj["status"] != "committed":
+            continue
+        _, _, files = _artifacts(data, obj)
+        for s in _lines(files["sessions.ndjson"], "session-segment"):
+            if s["identity"] in quiet and unsigned(s["frames"]["count"]):
+                quiet.remove(s["identity"])
+                result.add(obj["member"])
+    return result
+
+
+def _focus(data, sessions, members, fold):
+    """Read only some files. The others count as they are listed."""
+    rows = fold.rows
+    ends = _ends(data, sessions)
+    for obj in data["objects"]:
+        n, status = obj["member"], obj["status"]
+        if status == "committed" and (n in members or n in ends):
+            fold._member(data, n, obj, packets=n in members)
+            continue
+        fold.members.append(dict(member=n, status=status))
+        link = dict(member=n)
+        if status == "gap":
+            rows.add("boundary", "chain_gap", link, kind=_BOUNDARY, quantity="extent_unknown")
+        elif n > 1 and fold.members[-2]["status"] == "committed":
+            rows.add("boundary", "member_boundary", link, kind="informational")
+    _sessions({identity: fold.latest[identity] for identity in sessions}, rows)
+    return dict(
+        frame_times=rows.frame_times,
+        bin_ns=rows.bin_ns,
+        rows=list(rows.listed()),
+        sessions={identity: row["scope"] for identity, row in sessions.items()},
+    )
+
+
+def focus(data, sessions, members, flag=None):
+    """What the packets of the files `members` show of `sessions`, how these begin and end, and
+    which files are missing. For a dataset with more sessions or bytes than a view can have.
+    `sessions` has the last row of each one."""
+    size = sum(obj["bytes"] for obj in data["objects"] if obj["member"] in members)
+    if size > MAX_SOURCE:
+        limit("source_bytes", MAX_SOURCE)
+    scan = Pass(MAX_SOURCE)
+    for seconds in (1, 60, 3600):
+        if flag is not None:
+            check_cancel(flag)
+        fold = Fold(scan, _Focused(sessions, seconds * 1_000_000_000, MAX_BINS))
+        try:
+            return _focus(data, sessions, members, fold)
+        except Problem as exc:
+            wider = exc.code == "quality_limit" and exc.artifact in ("bins", "quality_bytes")
+            if seconds == 3600 or not wider:
+                raise
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, struct.error) as exc:
+            raise Problem("quality_reconciliation", "member", "restore_dependency") from exc
+    raise AssertionError
 
 
 def _identities(data):

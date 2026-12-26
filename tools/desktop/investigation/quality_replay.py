@@ -268,9 +268,11 @@ class Reading(NamedTuple):
 class Readings:
     """Finds the replays of sessions. `kept` holds the findings of searches, also of results
     that are gone, and only without them a result is read. `divided` names the parts of long
-    sessions to look for. By default they are all, or without `divide` those that are known."""
+    sessions to look for. By default they are all, or without `divide` those that are known.
+    Replays with a key in `told` are left out."""
 
-    def __init__(self, workspace, snapshot, data, *, kept=None, divided=None, divide=True):
+    def __init__(self, workspace, snapshot, data, *, kept=None, divided=None, divide=True, told=()):
+        self.told = told
         self.workspace, self.snapshot, self.data = workspace, snapshot, data
         self.kept, self.divided, self.divide = kept, divided, divide
         self.service = workspace.replays
@@ -341,6 +343,8 @@ class Readings:
     def one(self, session, part=None):
         """The reading of a whole session or of one part. None if it was not replayed."""
         job = job_key.envelope(self.snapshot, self.data, session, part=part)
+        if job["key"] in self.told:
+            return None
         path = self.workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()
         found = self.kept.findings(job) if self.kept else None

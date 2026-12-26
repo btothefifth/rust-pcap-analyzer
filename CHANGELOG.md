@@ -54,6 +54,10 @@
   on to its end. Before, all replies after the first part were only candidates. A connection just below the
   limit for one replay with many values could not be decoded at all. An earlier program does not read these
   texts, and the kept divisions of long connections (`investigation/plans.v1`) are made again once.
+- The [timeline](docs/product/PROCESS_TIMELINE.md#select-and-interpret-observations) of a device no longer needs a quality
+  view of the whole capture, which there is only up to 4,096 connections and 1 GiB. Without one it has the
+  coverage of its own connections, and names the `limit` in `inputs`. The map of devices counts only the
+  sessions that its filters leave against its limit of 65,536. Before, a larger workspace had no map for any period.
 - Devices that listen on [other ports than usual](docs/product/INVESTIGATOR.md#devices-on-other-ports) can be named:
   in the desktop beside **Refresh snapshot**, with `refresh` and `ports`, or in the `decode` of a recorder. Before, no
   register of a Modbus device on another port than 502 was found. `pcap-session` has `--modbus-port`, `--dnp3-port` and

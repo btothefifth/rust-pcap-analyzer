@@ -79,6 +79,11 @@ selection, bin width, job keys, quality inputs and builder to a snapshot.
   name intervening unknown intervals. A member boundary alone does not
   break continuity. One-second bins by default retain counts, extrema,
   first and last observations and links. Set `bin_ns` to change the width.
+- **Captures with very many connections** can be too large for a [quality view](QUALITY.md#inputs-limits-and-evidence).
+  The timeline then has only the intervals of its own connections and of missing files. Only the files with their
+  packets are read for it, and these can have 1 GiB for each input. The entry in `inputs` names the `limit`. What is
+  missing in other connections is not told. A `timeline-case` is still refused, because who checks it computes
+  the whole view. With more than 65,536 connections altogether, `edges` is empty too.
 
 ## Values that are not verified
 

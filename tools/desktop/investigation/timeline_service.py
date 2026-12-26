@@ -76,13 +76,20 @@ def _jobs(workspace, snapshot, inputs, selector):
     return jobs, omitted
 
 
-def divided(name, jobs):
-    """The parts of the long connections of one input that these jobs replay."""
-    found = defaultdict(list)
-    for owner, job in jobs:
-        if owner == name and "part" in job["inputs"]:
-            found[job["inputs"]["session"]].append(job["inputs"]["part"])
-    return found
+def _view(workspace, snapshot, data, jobs, on_replay, whole):
+    """What limits the coverage of the selected connections. A capture can have too many others for
+    a view of all of them."""
+    divided = defaultdict(list)
+    for job in jobs:
+        if "part" in job["inputs"]:
+            divided[job["inputs"]["session"]].append(job["inputs"]["part"])
+    options = dict(on_replay=on_replay, divided=divided)
+    try:
+        return quality.build(workspace, snapshot, data, **options)
+    except Problem as error:
+        if whole:
+            raise
+        return quality.focused(workspace, snapshot, data, jobs, error, **options)
 
 
 def _page(op, request, report, link):
@@ -152,12 +159,14 @@ def operate(workspace, op, request):
             snapshot, inputs, service=service, annotations=topology.load(repo, snapshot)
         )
     views = {
-        name: quality.build(
+        name: _view(
             workspace,
             snapshot,
             data,
-            on_replay=graph.cache_projection if graph else None,
-            divided=divided(name, jobs),
+            [job for owner, job in jobs if owner == name],
+            graph.cache_projection if graph else None,
+            # A case keeps the whole view, so that others can check it.
+            whole=op == "timeline-case",
         )
         for name, data in inputs.items()
     }
@@ -170,10 +179,24 @@ def operate(workspace, op, request):
     if graph is None:
         return _page(op, request, report, link)
     graph.quality = views
-    graph.render(dict(snapshot=pin))
-    report["edges"] = {
-        row["session"]: graph.session_edges[row["session"]] for row in report["rows"]
-    }
+    for name, data in inputs.items():
+        # An edge names all that is known of the sessions between two addresses, of any time.
+        shown = {job["inputs"]["session"] for owner, job in jobs if owner == name}
+        if not shown:
+            continue
+        beside = topology_graph.beside(semantic_search.sessions(data), shown)
+        told = {key for name in beside for key in graph.projections.get(name, ())}
+        quality.replays(workspace, snapshot, data, beside, told, graph.cache_projection)
+    report["edges"] = {}
+    try:
+        graph.render(dict(snapshot=pin))
+    except Problem as error:
+        # No device map can show all of them, so there is nothing to refer to.
+        if error.code != "view_limit":
+            raise
+    else:
+        for row in report["rows"]:
+            report["edges"][row["session"]] = graph.session_edges[row["session"]]
     if len(canonical(report)) > MAX_DOC:
         timeline._limit("document_bytes", MAX_DOC)
     return report

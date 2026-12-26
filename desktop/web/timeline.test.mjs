@@ -209,6 +209,16 @@ test('long connections that were not read are named, and too much for a timeline
   assert.match(failed.root.textContent, /too much for one timeline. Choose a device or a shorter time/);
 });
 
+test('a timeline of a capture with too many connections says what its intervals cover', async () => {
+  const [first, ...rest] = sample.inputs;
+  const ui = setup({...sample, edges: {}, inputs: [{...first, limit: 'scopes'}, ...rest]});
+  await ui.press('Show timeline');
+  assert.match(ui.root.textContent, /too large for one. The coverage intervals are those of the connections in this timeline/);
+  const plain = setup(sample);
+  await plain.press('Show timeline');
+  assert.doesNotMatch(plain.root.textContent, /too large for one/);
+});
+
 test('large series use bounded chart pages and a bin links to its original observations', async () => {
   const data = structuredClone(sample);
   const curve = data.series[0];
