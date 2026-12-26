@@ -2,7 +2,8 @@
 
 This is the only status page. It says what works today, what is being changed,
 and what is not done. [Is it ready for production?](product/READINESS.md) gives the decision for
-each use and what is missing for it. Dated reviews and receipts from earlier work are in
+each use and what is missing for it. [What is still open](product/OUTSTANDING.md) lists the known
+faults, limits and missing pieces, with a next step for each. Dated reviews and receipts from earlier work are in
 [`archive/2026/`](archive/2026/); they describe past states of the code.
 
 The [product roadmap](product/product-strategy-and-local-first-roadmap.pdf)
@@ -652,6 +653,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   missed the proposed targets.
 
 ## Not done
+
+[What is still open](product/OUTSTANDING.md) is the full list, by topic. These are the main
+points about the workspace:
 
 - The timeline, baselines and questions are for Modbus only.
 - An evidence export holds about 4,000 register values with their links. More need several

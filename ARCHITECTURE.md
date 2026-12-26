@@ -214,6 +214,7 @@ skipped for quota is ignored.
 
 - [docs/STATUS.md](docs/STATUS.md): what is supported now.
 - [docs/product/READINESS.md](docs/product/READINESS.md): for which use it is ready, and what is missing.
+- [docs/product/OUTSTANDING.md](docs/product/OUTSTANDING.md): the known faults and limits, with a next step for each.
 - [docs/streaming/CONTRACT.md](docs/streaming/CONTRACT.md): the streaming
   event contract, including transactions and confirmations.
 - [docs/API.md](docs/API.md): the library API and the JSON representation.

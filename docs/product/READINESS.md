@@ -269,7 +269,8 @@ or an independent product.
 
 ## What to do next
 
-Without the owner of a network, in this order:
+[What is still open](OUTSTANDING.md) lists every known fault and limit. The largest steps without the
+owner of a network, in this order:
 
 1. Keep the state of a connection from one file to the next, so that nothing is decoded twice. Store decoded values in less space, and remove old ones by a rule.
 2. Repeat the measurements above with the new check, also on a smaller computer and for longer.
