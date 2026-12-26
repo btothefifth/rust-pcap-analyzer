@@ -27,6 +27,7 @@ from tools.desktop.investigation import (
     decoding,
     drilldown,
     follow,
+    helpers,
     integrity,
     parts,
     recorder,
@@ -1138,7 +1139,7 @@ class Decoding(Following):
     def begin(self):
         """Import what there is and begin to decode it, without getting anywhere."""
 
-        def unready(workspace, now, finished, ports, milliseconds):
+        def unready(workspace, now, *_):
             return decoding.Progress(now["jobs"][0]["after"], now["failed"])
 
         with (
@@ -1362,7 +1363,7 @@ class Decoding(Following):
         self.step()
         glances = []
 
-        def glance(workspace, now, finished, ports, milliseconds):
+        def glance(workspace, now, finished, ports, milliseconds, *_):
             glances.append(milliseconds)
             if len(glances) == 4:
                 self.write(2)
@@ -1710,8 +1711,10 @@ class Decoding(Following):
                 steps += 1
         workspace.people = []
         self.assertEqual(report["decoded_through"], 1)
-        # Each of the four connections needs one step after those that got nowhere.
-        self.assertGreaterEqual(steps, workspace_module.FRUITLESS)
+        # Each of the four connections needs one step after those that got nowhere. Helpers go on
+        # meanwhile, so with them it can be fewer.
+        if self.decoders == 1:
+            self.assertGreaterEqual(steps, workspace_module.FRUITLESS)
         self.assertLessEqual(steps, 4 * (workspace_module.FRUITLESS + 1))
         self.assertEqual(self.ready(report["snapshot"]), 4)
 
@@ -1945,6 +1948,8 @@ class Decoding(Following):
         self.assertEqual(caught.exception.code, "import_cancelled")
         for name in ("results", "replay-work"):
             self.assertEqual(list((self.repo.path / name).glob("*")), [])
+        if pool := self.site.workspace.helpers:
+            self.assertEqual(pool.kept, {})
         self.assertEqual(self.drain()[0]["decoded_through"], 1)
 
 
@@ -1954,6 +1959,7 @@ class DecodingWithHelpers(Decoding):
     decoders = 3
     # What fails there succeeds in a helper.
     test_decoding_reads_and_tries_nothing_twice = None
+    test_a_connection_whose_rows_are_refused_does_not_stop_the_decoding = None
     test_a_full_disk_is_not_the_end_of_a_connection = None
 
     def test_what_helpers_have_finished_outlasts_an_interruption(self):
@@ -1982,6 +1988,136 @@ class DecodingWithHelpers(Decoding):
             report = self.drain()[0]
         self.assertLess(projected.call_count, 6)
         self.assertEqual(self.ready(report["snapshot"]), 6)
+
+    def interrupted(self):
+        """A step that a person stopped while helpers were at work, which take their time. Return
+        the snapshot, the keys of what they were asked for, and what lets them go on."""
+        self.ended(12)
+        self.describe(decode=[502])
+        self.write(1)
+        pin = self.step()["snapshot"]
+        workspace, asked, go = self.site.workspace, [], threading.Event()
+        project, ask = semantic_search.project, helpers._Helper._ask
+
+        def slow(helper, work):
+            asked.append(work.job["key"])
+            if len(asked) <= self.decoders:
+                while not go.wait(0.01) and not work.dropped:
+                    pass
+            return ask(helper, work)
+
+        def stopping(service, *rest):
+            if len(asked) == self.decoders:
+                with workspace.control:
+                    self.assertTrue(workspace.yields)
+                    workspace._interrupt()
+            elif service.ahead.works:
+                time.sleep(0.05)
+            return project(service, *rest)
+
+        patcher = patch.object(helpers._Helper, "_ask", slow)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(go.set)
+        with patch.object(semantic_search, "project", stopping):
+            report = self.step()
+        self.assertIsNone(report["decoded_through"])
+        self.assertIsNone(report["decode_error"])
+        self.assertGreaterEqual(workspace.helpers.unfinished(), self.decoders)
+        return pin, asked, go
+
+    def test_the_helpers_go_on_beside_the_person_who_stopped_the_step(self):
+        pin, asked, go = self.interrupted()
+        pool = self.site.workspace.helpers
+        going = dict(pool.kept)
+        # What only reads does not stop them, and neither do the next files.
+        self.assertEqual(len(self.sessions(pin)["rows"]), 12)
+        self.assertEqual(self.site.call("quality", dict(snapshot=pin))["snapshot"], pin)
+        self.assertEqual(pool.kept, going)
+        go.set()
+        report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], self.ready(report["snapshot"])), (1, 12))
+        # Nobody made anything twice.
+        self.assertEqual(sorted(asked), sorted(set(asked)))
+        self.assertLessEqual(going.keys(), set(asked))
+        self.assertEqual(pool.kept, {})
+        self.assertEqual(list((self.repo.path / "replay-work").iterdir()), [])
+
+    def test_a_search_takes_what_the_helpers_make_already(self):
+        pin, asked, go = self.interrupted()
+        go.set()
+        found = self.site.search(snapshot=pin)
+        self.assertEqual((found["counts"]["evaluated"], found["counts"]["pending"]), (12, 0))
+        self.assertEqual(sorted(asked), sorted(set(asked)))
+
+    def test_a_search_does_not_wait_long_for_the_decoding(self):
+        """The helpers would never finish what they have begun."""
+        pin, _, _ = self.interrupted()
+        pool = self.site.workspace.helpers
+        going = [work for work in pool.kept.values() if work.began]
+        self.assertEqual(len(going), self.decoders)
+        kept = {work.job["inputs"]["session"] for work in pool.kept.values()}
+        others = [r["session"] for r in self.sessions(pin)["rows"] if r["session"] not in kept]
+        for work in going:
+            work.began = time.monotonic()
+        started = time.monotonic()
+        found = self.site.search(snapshot=pin, selector=dict(sessions=others))
+        self.assertLess(time.monotonic() - started, helpers._LENIENT + 5)
+        counts = found["counts"]
+        self.assertEqual((counts["evaluated"], counts["pending"]), (len(others), 0))
+        self.assertTrue(all(work.dropped for work in going))
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+    def test_two_recorders_do_not_stop_each_others_helpers(self):
+        _, asked, go = self.interrupted()
+        going = dict(self.site.workspace.helpers.kept)
+        mine, self.folder = self.folder, self.site.sources / "line5"
+        self.folder.mkdir()
+        self.describe(decode=[502], capture_point="roof")
+        self.write(1)
+        for _ in range(3):
+            report = self.step()
+        self.assertIsNone(report["decode_error"])
+        kept = self.site.workspace.helpers.kept
+        self.assertLessEqual(going.keys(), kept.keys())
+        go.set()
+        self.drain()
+        self.folder = mine
+        report = self.drain()[0]
+        self.assertEqual((report["decoded_through"], self.ready(report["snapshot"])), (1, 24))
+        self.assertEqual(len([key for key in asked if key in going]), len(going))
+
+    def test_another_rule_for_the_parts_needs_new_results(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.assertEqual(self.drain()[0]["decode_pending"], 0)
+        with patch.object(parts, "RULE", "0" * 64):
+            self.assertEqual(self.status()["decode_pending"], 1)
+
+    def test_the_helpers_stop_for_what_changes_the_workspace(self):
+        def refresh(pin):
+            self.site.call("refresh", {})
+
+        def fill(pin):
+            """There is no room for an operation and for them."""
+            workspace = self.site.workspace
+            peak = workspace.limit, 1
+            self.assertEqual(workspace._with_helpers(*peak), peak)
+
+        def close(pin):
+            self.site.workspace.close()
+
+        pool = None
+        for stop in (refresh, fill, close):
+            with self.subTest(stop=stop.__name__):
+                if pool:
+                    self.setUp()
+                pin, _, _ = self.interrupted()
+                pool = self.site.workspace.helpers
+                stages = [work.stage for work in pool.kept.values()]
+                stop(pin)
+                self.assertEqual((pool.kept, pool.unfinished()), ({}, 0))
+                self.assertFalse([stage for stage in stages if stage.exists()])
 
 
 class Together(Following):
@@ -2098,7 +2234,7 @@ class Together(Following):
         self.step()
         glances, asked = [], []
 
-        def glance(workspace, now, finished, ports, milliseconds):
+        def glance(workspace, now, finished, ports, milliseconds, *_):
             """Decoding that never ends by itself."""
             glances.append(workspace.line[:])
             if not asked:

@@ -824,15 +824,22 @@ class Parts(unittest.TestCase):
 
 class Fits(unittest.TestCase):
     def test_a_byte_of_some_protocols_can_have_several_values(self):
-        def fits(port, payload):
+        def fits(port, payload, kind="record"):
             ends = dict(initiator=dict(port=40000), responder=dict(port=port))
+            ends["schema"] = f"pcap-evidence.session-{kind}.v1"
             sums = {k: dict(a=str(n)) for k, n in (("packets", 100), ("payload_bytes", payload))}
             return parts.fits(dict(ends, application_probe=dict(candidates=[]), **sums))
 
-        for port, times in ((502, 1), (2404, 5), (20000, 17)):
-            most = parts.WHOLE // times
-            self.assertTrue(fits(port, most - 1000), port)
-            self.assertFalse(fits(port, most + 1000), port)
+        for port, most, recorded in (
+            (80, parts.WHOLE, parts.WHOLE),
+            (502, parts.WHOLE, parts.PAYLOAD),
+            (2404, parts.WHOLE // 5, parts.WHOLE // 5),
+            (20000, parts.WHOLE // 17, parts.WHOLE // 17),
+        ):
+            for kind, size in (("record", most), ("segment", recorded)):
+                with self.subTest(port=port, kind=kind):
+                    self.assertTrue(fits(port, size - 1000, kind))
+                    self.assertFalse(fits(port, size + 1000, kind))
 
     def test_the_estimate_covers_what_a_replay_writes(self):
         """A connection just below the limit still replays, whatever its registers."""
@@ -857,6 +864,46 @@ class Fits(unittest.TestCase):
                     (path / "replay.json").stat().st_size,
                     parts._REPLAY * payload + parts._PACKET * packets + 65536,
                 )
+
+
+class Rotated(unittest.TestCase):
+    def test_what_was_opened_whole_counts_for_all_of_it(self):
+        """Between the two limits a search divides one that a person can still open whole."""
+        built = Plant().connect("a")
+        for n in range(1000):
+            built.at(1 + n / 100).read("a", 100, n)
+        site = Site(self, {})
+        (site.sources / "1.pcap").write_bytes(built.pcap())
+        member = dict(
+            sequence=1,
+            object=dict(store="local", key="1.pcap", version="v1"),
+            expected_sha256=None,
+            mappings=[dict(section=0, interface=0, logical=0)],
+        )
+        header = dict(
+            capture_point="tap", epoch="ab" * 32, interfaces=[dict(id=0, link_type=1, name=None)]
+        )
+        chain = dict(schema="pcap-evidence.capture-chain.v1", header=header, members=[member])
+        (site.sources / "chain.json").write_bytes(canonical(chain))
+        data = site.call("import", dict(path="chain.json"))["input"]
+        request = dict(snapshot=site.call("refresh", {})["snapshot"])
+
+        def seen():
+            (edge,) = site.call("topology", dict(request))["edges"]
+            replay = site.call("quality", dict(request, input=data))["replay"]
+            return edge["protocol"], edge["initiator_basis"], replay["replayed"]
+
+        self.assertEqual(seen(), ("undecided", "first_observed_sender", 0))
+        (session,) = site.call("query", dict(request))["sessions"]
+        repo = site.workspace.repo
+        ((row,),) = (
+            semantic_search.sessions(item).values()
+            for item in repo.open_snapshot(repo.load(), request["snapshot"])[1].values()
+        )
+        self.assertFalse(parts.fits(row))
+        job = site.call("run-job", dict(request, link=session["link"]))
+        self.assertEqual(job["state"], "complete", job)
+        self.assertEqual(seen(), ("modbus", "opening_syn", 1))
 
 
 if __name__ == "__main__":

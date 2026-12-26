@@ -573,7 +573,7 @@ are polls a second, from the middle one of three runs:
 
 ### Dividing a long connection that goes on
 
-A connection of more than about 2,000 polls is decoded [in parts](search/TRANSACTIONS.md#long-connections),
+In a rotation, a connection of more than about 600 polls is decoded [in parts](search/TRANSACTIONS.md#long-connections),
 and a program has to find them after each new file of a recording. These runs did that on the same host
 with release binaries (`python3 -B -m scripts.bench_plans --bin target/release --scratch PATH`). Every file
 had 20,000 packets of synthetic Modbus polls. The time is for all connections together and includes
@@ -638,9 +638,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
   [four helpers](#several-replays-at-a-time) up to 3 files waited, and it took 48 s. Files that wait
   can be searched by session.
 - An open connection is decoded again from its beginning after each file, or from its last part
-  once it has more than about 2,000 polls. So the same traffic takes more time than in one
-  file. With four helpers and 500 polls a second on 50 connections, 11 of 29 files waited
-  after five minutes.
+  once it has more than about 600 polls. So the same traffic takes more time than in one file. The runs
+  above are older. Then that began at about 2,000 polls, and whenever a person asked for something, the
+  helpers lost what they had begun.
 - The rows for register searches take most of the space of the second run. They are kept up to
   1 GiB for all recorders together.
 - 3,000 files of 34 KB with 200 polls each: a person with a full folder waits 386 s for all of

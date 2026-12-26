@@ -134,18 +134,30 @@ def _part(job):
     return canonical(part).decode() if part else ""
 
 
-def _same(a, b):
-    return a is b or (type(a) is type(b) and a == b)
-
-
 def _shorten(items):
-    """Items of one message repeat most members. Keep what differs from the item before."""
-    previous = {}
+    """Items of one message repeat most members. Keep what differs from the item before. This
+    looks at every member of every item, so it calls nothing for them."""
+    previous, missing = {}, object()
     for item in items:
-        changed = {k: v for k, v in item.items() if k not in previous or not _same(previous[k], v)}
-        gone = [k for k in previous if k not in item]
-        yield [changed, gone] if gone else [changed]
+        before = previous.get
+        changed = {
+            name: value
+            for name, value in item.items()
+            if (old := before(name, missing)) is not value
+            # True and 1 are not the same.
+            and (old != value or type(old) is not type(value))
+        }
+        if previous.keys() <= item.keys():
+            yield [changed]
+        else:
+            yield [changed, [name for name in previous if name not in item]]
         previous = item
+
+
+def _without_revision(item):
+    item = item.copy()
+    item.pop("revision", None)
+    return item
 
 
 def _restore(packed):
@@ -161,7 +173,7 @@ def _document(projection, coverage):
     """Per-query counts and time filtering do not identify a physical projection. Neither does
     the version of the rotation: a later one has the same rows."""
     lists = {
-        name: list(_shorten({k: v for k, v in item.items() if k != "revision"} for item in items))
+        name: list(_shorten(map(_without_revision, items)))
         for name, items in ((name, projection[name]) for name in _LISTS)
     }
     lists["unread"] = projection["unread"]
