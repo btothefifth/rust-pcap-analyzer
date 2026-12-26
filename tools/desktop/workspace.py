@@ -20,6 +20,7 @@ from .investigation import (
     parts,
     plan_store,
     quality,
+    quality_replay,
     recovery,
     replay,
     repository,
@@ -641,7 +642,9 @@ class Workspace:
                 repo.prepare()
                 return topology.operate(self, op, request)
         if op in ("quality", "quality-diff"):
-            with self.reserve(4 * MAX_BYTES):
+            # Only a view with the boundaries of the stream runs it.
+            stream = quality_replay.STREAM_PEAK if "active_flows" in request else 0
+            with self.reserve(4 * MAX_BYTES + stream):
                 repo.prepare()
                 return (
                     quality.page(self, request)

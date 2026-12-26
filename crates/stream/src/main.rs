@@ -41,6 +41,7 @@ pcap-stream analyze CAPTURE|- [--output NEW.ndjson] [--run-id ID] [OPTIONS]
   --strict-checksums
   --evidence               Preserve structurally readable container anomalies.
   --include-payload        Include reconstructed TCP bytes. Secrets blocks stay redacted.
+  --no-protocols           Rebuild the byte streams, and look for no protocol in them.
   --require-clean          Exit 4 after publishing if degradation was reported.
 
 Advanced replay limits:
@@ -59,6 +60,7 @@ struct Args {
     run_id: String,
     config: StreamConfig,
     clean: bool,
+    protocols: bool,
 }
 fn number<T: std::str::FromStr>(s: &str) -> Result<T> {
     s.parse().map_err(|_| usage("invalid numeric argument"))
@@ -77,6 +79,7 @@ fn parse(args: &[String]) -> Result<Args> {
         run_id: format!("run-{}-{nonce}", std::process::id()),
         config: StreamConfig::default(),
         clean: false,
+        protocols: true,
     };
     let mut seen = BTreeSet::new();
     let mut i = 2;
@@ -96,6 +99,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--include-payload",
             "--allow-port-hints",
             "--require-clean",
+            "--no-protocols",
         ]
         .contains(&flag);
         let value = if switch {
@@ -143,6 +147,7 @@ fn parse(args: &[String]) -> Result<Args> {
             "--include-payload" => c.include_payload = true,
             "--allow-port-hints" => c.allow_port_hints = true,
             "--require-clean" => out.clean = true,
+            "--no-protocols" => out.protocols = false,
             _ => return Err(usage(format!("unknown option {flag}"))),
         }
     }
@@ -170,7 +175,11 @@ fn publish_output(
     summary.ok_or_else(|| Error::new(ErrorCode::Invariant, 0, "output", "analysis did not run"))
 }
 fn run(a: Args) -> Result<Exit> {
-    let registry = Registry::builtins(&a.config)?;
+    let registry = if a.protocols {
+        Registry::builtins(&a.config)?
+    } else {
+        Registry::new(a.config.max_detectors)?
+    };
     let input: Box<dyn Read> = if a.input == "-" {
         Box::new(io::stdin())
     } else {

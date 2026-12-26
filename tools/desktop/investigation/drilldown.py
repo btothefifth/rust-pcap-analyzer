@@ -8,7 +8,8 @@ from . import basis, job_key, rotation, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
-INPUT = ("--max-packets", "16384", "--max-bytes", str(MAX_BYTES))
+MAX_PACKETS = 16384
+INPUT = ("--max-packets", str(MAX_PACKETS), "--max-bytes", str(MAX_BYTES))
 LIMITS = (*INPUT, "--document-bytes", str(MAX_DOC))
 RANGES = ("--max-ranges", "16384")
 # Half of what one response of the desktop holds. A poll of one register takes 50 KB.

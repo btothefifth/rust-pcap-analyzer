@@ -8,7 +8,7 @@ from typing import NamedTuple
 from tools.evidence import process
 from tools.evidence.index import ChainReader
 
-from . import job_key, part_streams, parts, quality_evidence, replay, transaction_rows
+from . import drilldown, job_key, part_streams, parts, quality_evidence, replay, transaction_rows
 from .common import MAX_BYTES, MAX_DOC, Problem, canonical, check_cancel, digest, read
 from .quality_evidence import require
 from .quality_frames import row
@@ -17,6 +17,19 @@ from .repository import file_hash
 
 # How much of a view the parts of long connections may take.
 _PARTS = MAX_DOC // 4
+# Most packets in one window of the stream, and the most JSON for each: in the event that names
+# all packets of a window, and in all events together. Measured on polls it is 66 and 1,900.
+_WINDOW, _NAMED, _TOLD = 4096, 256, 4096
+
+
+def _log(packets):
+    """The most bytes that the stream of so many packets writes. The last window is open."""
+    return (_WINDOW + packets) * _TOLD
+
+
+# For the largest export of a session. One is there at a time.
+STREAM_PEAK = _log(drilldown.MAX_PACKETS)
+
 _METRICS = ("stream.gap", "stream.conflict", "coverage.boundary", "inferred_loss", "extent")
 _STREAM_REASONS = {
     "active_state_budget",
@@ -34,7 +47,7 @@ def _active(value):
 
 
 def _boundaries(file, export, active):
-    chain = ChainReader(file, max_line=262144)
+    chain = ChainReader(file, max_line=_WINDOW * _NAMED)
     cuts = []
     for wrapper, event in chain:
         if event["kind"] == "coverage.boundary":
@@ -95,19 +108,20 @@ def _stream(workspace, snapshot, source, active_flows):
         "--active-bytes",
         "131072",
         "--window-packets",
-        "4096",
+        str(_WINDOW),
         "--source-bytes",
         str(MAX_BYTES),
         "--event-bytes",
-        "262144",
-        "--plugin-events",
-        "256",
+        str(_WINDOW * _NAMED),
+        # Only the boundaries are read, and messages would need room for each of them.
+        "--no-protocols",
         "--run-id",
         "quality",
     ]
     with TemporaryDirectory(dir=workspace.repo.path) as folder:
         native.check_space()
-        result = process.run(argv, Path(folder), "stream", timeout=10, max_log_bytes=8 << 20)
+        most = _log(len(export["packets"]))
+        result = process.run(argv, Path(folder), "stream", timeout=10, max_log_bytes=most)
         check_cancel(native.flag)
         native.check_space()
         if result["status"] != "PASS":

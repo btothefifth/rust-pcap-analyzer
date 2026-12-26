@@ -419,6 +419,11 @@ budgets. They must not perform I/O in detectors, infer authentication from a
 signature, bridge gaps or hide competing detector matches. The API executes trusted
 in-process Rust; it is NOT a plugin sandbox.
 
+`pcap-stream --no-protocols` runs without any plugin. The streams, gaps and boundaries are the same
+as with them. Each stream still gets its `protocol.detection` event, with the status `unsupported`
+and without results, and `capture.start` has an empty `plugins` list. There are no messages and no
+transactions.
+
 The stream engine has plugins the snapshot report lacks
 ([HTTP/1](HTTP.md), [TLS](TLS.md), [DNS](DNS.md),
 [QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
