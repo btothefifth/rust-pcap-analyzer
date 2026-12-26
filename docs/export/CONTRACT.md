@@ -142,9 +142,11 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   packets each part owns, counted from 1 within the session, their TCP payload
   bytes and the times they span. Whatever a tunnel or a fragment carries counts
   whole. A part has at most 4,096 packets and 14,000 payload bytes unless the
-  options say otherwise, so that one replay can hold it. It ends up to a quarter of
+  options say otherwise, so that one replay can hold it. A byte of DNP3 can have eight
+  values, so messages with many small values count like more bytes. A part ends up to a quarter of
   its packets earlier, and at most 256, if nothing is under way there in either
-  direction. The same session and sizes always give the same parts. Repeat
+  direction. If it would end inside a message, for example between the fragments of a DNP3 answer,
+  it goes on to the end of that message, up to three times its size. The same session and sizes always give the same parts. Repeat
   `--session ID` to divide more sessions of the same run. Each gets one line, in
   the order asked. Together they are much quicker than one call each.
 - **A session that goes on in more files** need not be read from its start each time. With
@@ -164,7 +166,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     capture that shows only one direction reaches that after about 800,000 requests. From then on its
     packets are read from the start again.
 - An export of a part also shows the packets around it: at least 32 on either
-  side, and up to 96 to end where nothing is under way. The times in the report
+  side, and up to 96 to end where nothing is under way. If there is no such place 32 to 96 packets
+  before a part, it begins at the nearest one closer to it. The times in the report
   include them. The manifest member `part` names the owned packets, both within the
   session and as frames of the export. It also names the last frame that the part
   before shows (`previous_last_frame`) and the first that the next one shows
@@ -173,9 +176,11 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
 - `part.protocols` names what the first bytes of the whole session look like, if the
   run holds them. A replay of a part decodes it as that protocol when there is exactly
   one, because the bytes in the middle of a connection can look like several.
-- `start` says what the packets before a part show, if it is a Modbus connection: the sequence
-  number in each direction where its first message begins, and then `transaction:unit:function`
-  for each request that has no response yet and whose identifiers come again. Give it back with `--start` next to `--part`, and the replay of the
+- `start` says what the packets before a part show, if it is a connection of Modbus, DNP3 or
+  IEC 104: the name `dnp3` or `iec104`, and nothing for Modbus, then the sequence
+  number in each direction where its first message begins, and then the
+  [identifiers](../streaming/CONTRACT.md#transactions) of each request that has no response yet
+  and whose identifiers come again. Give it back with `--start` next to `--part`, and the replay of the
   part is as certain as that of the whole session. The manifest keeps it as `part.start`, and the
   analysis marks such a stream with `anchored_by_declared_start`.
   - Nothing in the export shows that a start is right, because the packets before are not in it.
@@ -184,10 +189,20 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     Whoever gets a [case](../cases/PACKAGES.md) of one part relies on its sender for this.
   - `start` is null for a part that shows the first packet. It is also null if nothing is certain
     there, and then `start_unverified` has the reason: for example `missing_capture_bytes` after a
-    loss, `start_not_captured`, `not_modbus`, `bytes_out_of_order` where the capture has packets in
+    loss, `start_not_captured`, `not_modbus`, `not_dnp3` or `not_iec104` after bytes that are no such message, `bytes_out_of_order` where the capture has packets in
     another order than they were sent, `inside_a_message` where only a part of a message came
     before, or `too_many_open_requests` above 256.
-- `later` says what the packets after a part show about its requests, for Modbus: the sequence number
+  - These are the forms of an identifier. A direction is 0 or 1, as in the order of the sequence numbers.
+
+    | Form | Requests |
+    | --- | --- |
+    | `transaction:unit:function` | Modbus |
+    | `dCENTER:STATION:NUMBER` | DNP3, with the application sequence number |
+    | `cDIRECTION:STATION:TYPE:ORIGINATOR:OBJECT` | An IEC 104 command, and `s` instead of `c` for one that ends a command. The object is the first one that the command names. It is left out if the command names none. |
+    | `uKIND:DIRECTION` | An IEC 104 frame that starts (0) or stops (1) the transfer, or tests the link (2) |
+  - In IEC 104 nothing shows where a message begins except the one before it. So a part without a
+    `start` that begins inside a message cannot be read in that direction.
+- `later` says what the packets after a part show about its requests: the sequence number
   of the first byte of each one that got a response after everything the part shows, or `none`. With
   `?` before it nobody can tell, because packets are missing or several requests with the same
   identifiers wait. Give it back with `--later`. The manifest keeps it as `part.later`, and nothing in
@@ -218,15 +233,15 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     their response in one part, and as `response_may_lie_in_transport_loss` in the next.
     Exchanges that share an identifier are then ambiguous in every part.
   - Exchanges that share an identifier are judged in each part alone. A later part can
-    pair Modbus messages by order where the whole session is ambiguous, because a
-    contradiction lies in another part. DNP3 repeats its 16 identifiers, and a part
-    with fewer exchanges can pair them.
+    pair messages by order where the whole session is ambiguous, because a
+    contradiction lies in another part.
   - If no place is at rest, a part can begin or end inside a message. It then reports
     bytes without a message.
   - A segment repeated more than 32 packets later can put its message into a second
     part, without a match.
-  - A DNP3 message of several fragments across an edge can appear twice: without its
-    last fragments in one part, and whole in the next.
+  - A DNP3 message that is larger than three parts can appear twice: without its
+    last fragments in one part, and without its first ones or whole in the next. Its values are then in no pair,
+    and a [point search](../search/POINTS.md#coverage) says `application_fragments_missing`.
 - A part takes one session, without predecessors or ambiguous packets.
 
 ## How replay treats missing observations

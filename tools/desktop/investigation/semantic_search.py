@@ -187,7 +187,7 @@ def divide(workspace, data, session, others, budget):
 
 def replay_of(snapshot, data, candidate, part=None):
     """The replay of a whole session or of a part."""
-    if part is None:
+    if part is None or parts.is_whole(candidate.row, part.inputs()):
         job = job_key.envelope(snapshot, data, candidate.session)
         return Unit(job, candidate.input, data, candidate.time_unknown)
     job = job_key.envelope(snapshot, data, candidate.session, part=part.inputs())

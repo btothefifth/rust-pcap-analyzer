@@ -123,7 +123,9 @@ fn capture() -> Vec<u8> {
     let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
     let mut sequence = 100;
     for i in 1..=100u64 {
-        let payload = vec![0; if i == 50 { 1000 } else { 10 }];
+        let mut payload = vec![0; if i == 50 { 1000 } else { 10 }];
+        // Each packet begins like a Modbus message, so that none seems to go on with another.
+        payload[5] = 4;
         let frame = tcp(false, sequence, 0, 0x18, &payload);
         source = source.packet(0, i * 100, &frame);
         source = source.packet(0, i * 100 + 1, &tunneled("vxlan", 7, false, &frame));
@@ -291,6 +293,7 @@ fn a_part_exports_its_packets_and_a_margin() {
 
 /// Polls of three packets with one request sent again long after its answer.
 fn polls(rounds: u64) -> Vec<u8> {
+    let data = [0, 1, 0, 0, 0, 4, 1, 3, 0, 0];
     let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
     let mut at = 0;
     let mut packet = |frame: Vec<u8>| {
@@ -299,11 +302,11 @@ fn polls(rounds: u64) -> Vec<u8> {
     };
     for round in 0..rounds {
         let next = 100 + 10 * round as u32;
-        packet(tcp(false, next, 0, 0x18, &[1; 10]));
-        packet(tcp(true, next, 0, 0x18, &[2; 10]));
+        packet(tcp(false, next, 0, 0x18, &data));
+        packet(tcp(true, next, 0, 0x18, &data));
         packet(tcp(false, next + 10, 0, 0x10, &[]));
         if round == 60 {
-            packet(tcp(false, next - 150, 0, 0x18, &[1; 10]));
+            packet(tcp(false, next - 150, 0, 0x18, &data));
         }
     }
     source.bytes()

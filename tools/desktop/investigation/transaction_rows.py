@@ -106,26 +106,30 @@ class _Beside:
         part = part or dict(first="1", first_frame="1", later="none")
         self.begins = part["first"] == part["first_frame"]
         start, later = part.get("start"), part.get("later")
-        self.open = None if start is None else start.split(",")[2:]
+        # The name of the protocol and two sequence numbers come first. None is an identifier.
+        self.open = None if start is None else start.split(",")
         self.later = None if later is None else later.split(",")
 
-    def reply_to(self, request):
-        """The outcome of a request whose response is not here."""
-        name = str(request["sequence"])
+    def reply_to(self, sequence):
+        """What became of the request whose first byte has this sequence number."""
+        name = str(sequence)
         if self.later is None or "?" + name in self.later:
             return "unresolved"
         return "answered_later" if name in self.later else "unanswered"
 
-    def request_of(self, response):
-        """The outcome of a response whose request is not here."""
+    def request_of(self, keys):
+        """Where the request is to which a response with one of these identifiers belongs."""
         if self.begins:
             return "no_request"
         if self.open is None:
             return "unresolved"
+        return "no_request" if set(keys).isdisjoint(self.open) else "asked_earlier"
+
+    def request_of_message(self, response):
         fields = response["fields"]
         key = [fields[name][0]["value"] for name in ("transaction_id", "unit_id", "function")]
         key[2] &= 0x7F
-        return "asked_earlier" if ":".join(map(str, key)) in self.open else "no_request"
+        return self.request_of([":".join(map(str, key))])
 
 
 def _reported(bundle, side, message):
@@ -271,9 +275,9 @@ def _outcome(pair, request, response, beside):
     elif pair["reason"] == "captured_function_explicitly_suppresses_response":
         outcome = "no_response_expected"
     elif pair["reason"] == "response_not_observed":
-        outcome = beside.reply_to(request)
+        outcome = beside.reply_to(request["sequence"])
     elif pair["reason"] == "request_not_observed":
-        outcome = beside.request_of(response)
+        outcome = beside.request_of_message(response)
     else:
         # Loss and unverified messages leave the other side undetermined.
         outcome = "unresolved"
@@ -489,7 +493,7 @@ def _build(result, entry, services_only):
         if remaining < 0:
             raise Problem("view_limit", artifact, "reduce_input", limit=MAX_REPLAY)
 
-    reader = point_rows.Reader(analysis, packets, _origin, _require, _reported)
+    reader = point_rows.Reader(analysis, packets, _origin, _require, _reported, beside)
     for bundle in result["bundles"]:
         _require(bundle["snapshot_sha256"] == base["analysis_key"])
         if bundle["protocol"] in point_rows.PROTOCOLS:

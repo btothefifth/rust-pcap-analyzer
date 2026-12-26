@@ -68,7 +68,7 @@ pub(super) fn reported(bundle: &J, side: &str, message: usize) -> Result<bool> {
 }
 
 /// What the planner knows about the packets that a part of a connection does not show.
-struct Beside {
+pub(super) struct Beside {
     begins: bool,
     open: Option<Vec<String>>,
     later: Option<Vec<String>>,
@@ -86,13 +86,15 @@ impl Beside {
         };
         Self {
             begins: part.first == *part.owned.start(),
-            open: part.declared.as_ref().map(|all| split(all)[2..].to_vec()),
+            // The name of the protocol and two sequence numbers come first. None is an identifier.
+            open: part.declared.as_ref().map(|all| split(all)),
             later: part.later.as_ref().map(|all| split(all)),
         }
     }
 
-    fn reply_to(&self, request: &Message<'_>) -> &'static str {
-        let own = request.sequence.to_string();
+    /// What became of the request whose first byte has this sequence number.
+    pub(super) fn reply_to(&self, sequence: u32) -> &'static str {
+        let own = sequence.to_string();
         match &self.later {
             Some(later) if !later.contains(&format!("?{own}")) => {
                 if later.contains(&own) {
@@ -105,13 +107,19 @@ impl Beside {
         }
     }
 
-    fn request_of(&self, response: &Message<'_>) -> Result<&'static str> {
+    /// Where the request is to which a response with one of these identifiers belongs.
+    pub(super) fn request_of(&self, keys: &[String]) -> &'static str {
         if self.begins {
-            return Ok("no_request");
+            return "no_request";
         }
-        let Some(open) = &self.open else {
-            return Ok("unresolved");
-        };
+        match &self.open {
+            None => "unresolved",
+            Some(open) if keys.iter().any(|key| open.contains(key)) => "asked_earlier",
+            Some(_) => "no_request",
+        }
+    }
+
+    fn request_of_message(&self, response: &Message<'_>) -> Result<&'static str> {
         let field = |name| response.value(name)?.int();
         let key = format!(
             "{}:{}:{}",
@@ -119,11 +127,7 @@ impl Beside {
             field("unit_id")?,
             field("function")? & 0x7f
         );
-        Ok(if open.contains(&key) {
-            "asked_earlier"
-        } else {
-            "no_request"
-        })
+        Ok(self.request_of(&[key]))
     }
 }
 
@@ -218,10 +222,10 @@ impl<'a> Pair<'a> {
                 ("ambiguous", _) => "ambiguous",
                 (_, "captured_function_explicitly_suppresses_response") => "no_response_expected",
                 (_, "response_not_observed") => {
-                    beside.reply_to(request.ok_or_else(|| bad("rows_request"))?)
+                    beside.reply_to(request.ok_or_else(|| bad("rows_request"))?.sequence)
                 }
                 (_, "request_not_observed") => {
-                    beside.request_of(response.ok_or_else(|| bad("rows_response"))?)?
+                    beside.request_of_message(response.ok_or_else(|| bad("rows_response"))?)?
                 }
                 _ => "unresolved",
             }
@@ -910,6 +914,7 @@ pub(super) fn build(
             if !bundle.at("fields")?.list()?.is_empty() {
                 let reader = points::Reader {
                     analysis,
+                    beside: &project.beside,
                     packets: &project.packets,
                 };
                 let found = reader.rows(bundle, candidate()?, &refs, &Pair::new(bundle)?, &own)?;

@@ -8,7 +8,8 @@ pub mod pairing;
 pub mod probe;
 pub mod semantic;
 
-use crate::{Framer, Framing};
+use crate::continuity::{wire, Said, Start};
+use crate::{Framer, Framing, ProtocolId};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
 use pcap_evidence_core::tcp::StreamResult;
@@ -248,6 +249,8 @@ pub struct AsduHeader {
 pub struct Iec104Message {
     stream_offset: i64,
     boundary_verified: bool,
+    /// See [`Iec104Result::after`].
+    contested: bool,
     complete: bool,
     control: Control,
     asdu: Option<AsduHeader>,
@@ -330,6 +333,40 @@ pub struct Iec104Result {
     /// `(capture_scope, issue_index)`.
     pub unfinished: Vec<([u8; 32], usize)>,
 }
+
+impl Iec104Result {
+    /// The caller left out what the connection carried after `stream` ends. A message cut off
+    /// there is not a lost one. But if the other side sent something after it had got a part of
+    /// that (`answered`), a wrong length can hide requests in there.
+    pub fn cut_by_caller(&mut self, stream: &StreamResult, continues: bool, answered: Option<i64>) {
+        let Some(last) = stream.chunks.last().filter(|_| continues) else {
+            return;
+        };
+        let issues = &self.issues;
+        self.unfinished.retain(|&(_, issue)| {
+            let issue = &issues[issue];
+            let hides = answered.is_some_and(|to| to > issue.stream_offset);
+            issue.stream_offset < last.offset || issue.code != ENDED || hides
+        });
+    }
+
+    /// The caller left out packets before `start`. Some requests in them have no response yet,
+    /// so messages with their identifiers do not say which request a response belongs to.
+    pub fn after(&mut self, start: &Start, direction: usize) {
+        let other = start.protocol != ProtocolId::Iec104;
+        for message in &mut self.messages {
+            let keys = match wire::iec104_says(message, direction) {
+                Some(Said::Asks(key) | Said::Perhaps(key)) => vec![key],
+                Some(Said::Answers(keys)) => keys,
+                None => continue,
+            };
+            message.contested = other || wire::contested(&start.open, &keys);
+        }
+    }
+}
+
+/// The issue of a message whose end did not come before the bytes end.
+const ENDED: &str = "truncated_iec104_apdu";
 
 /// Whether the rest of an ASDU that does not decode is one whole APDU after the other. Then
 /// its length is wrong, and it swallowed them. Every APDU with an ASDU has the next number of
@@ -434,6 +471,7 @@ pub fn decode_apdu(
     Ok(Iec104Message {
         stream_offset,
         boundary_verified,
+        contested: false,
         complete,
         control: ctrl,
         asdu,
@@ -491,14 +529,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Iec104Result> {
             match ApduFramer.frame(&data[at..]) {
                 Framing::NeedMore { .. } => {
                     let tail = chunk.bytes.slice(at..data.len())?;
-                    record_issue(
-                        &mut out,
-                        &mut emitted,
-                        offset,
-                        doubt,
-                        "truncated_iec104_apdu",
-                        tail,
-                    )?;
+                    record_issue(&mut out, &mut emitted, offset, doubt, ENDED, tail)?;
                     break;
                 }
                 Framing::Invalid(LostBoundary) => {

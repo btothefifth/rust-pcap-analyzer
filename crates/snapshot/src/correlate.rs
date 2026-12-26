@@ -85,7 +85,9 @@ pub fn dnp3_confirmation_candidates(
                     _ => None,
                 },
                 ambiguous: ambiguous || failed.contains(&application.flow),
-                boundary_verified,
+                // A confirmation can belong to a response before those of a replay.
+                boundary_verified: boundary_verified
+                    && !matches!(&application.data, ApplicationData::Dnp3(d) if d.resumed()),
             })
         })
         .collect::<Result<Vec<_>>>()?;

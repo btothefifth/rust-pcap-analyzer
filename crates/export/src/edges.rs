@@ -1,13 +1,19 @@
 //! Where a long session can be divided without separating what belongs together.
 //! The packets around a place decide, so a planner and an exporter agree on it.
 use crate::{fragments, retrieval::Packet};
+use pcap_evidence::engine::Config;
 use pcap_evidence_core::{
     layers::{self, Decoded},
     wire::{self, Datagram},
     Result,
 };
-use pcap_evidence_protocols::modbus::continuity::state::{malformed, Decoder, Encoder};
-use std::net::IpAddr;
+use pcap_evidence_protocols::continuity::{
+    self,
+    state::{malformed, Decoder, Encoder},
+    Wire,
+};
+use pcap_evidence_protocols::ProtocolId;
+use std::{net::IpAddr, sync::LazyLock};
 
 /// The fewest packets a part shows on either side of its own.
 pub(crate) const MARGIN: usize = 32;
@@ -40,6 +46,23 @@ pub(crate) struct Seen {
     /// side answers.
     got: Option<(bool, u32)>,
     syn: bool,
+    /// Whether its payload is in the middle of a message, as far as one packet can show that.
+    /// Not so in the first one after a pause.
+    pub inside: bool,
+}
+
+/// The protocol that only one of these ports has.
+pub(crate) fn wire_on(ports: [u16; 2]) -> Option<Wire> {
+    static CONFIG: LazyLock<Config> = LazyLock::new(Config::default);
+    let mut wires = ProtocolId::ALL.into_iter().filter_map(|protocol| {
+        let own = CONFIG.ports(protocol);
+        match ports.map(|port| own.contains(&port)) {
+            [true, false] => Some(Wire::on(protocol, 0)),
+            [false, true] => Some(Wire::on(protocol, 1)),
+            _ => None,
+        }
+    });
+    wires.next().filter(|_| wires.next().is_none())
 }
 
 /// The datagram of a packet, without the tunnels around it.
@@ -58,6 +81,7 @@ impl Seen {
         carries: Carries::Unknown,
         got: None,
         syn: false,
+        inside: false,
     };
 
     /// A packet and its [`datagram`].
@@ -80,7 +104,15 @@ impl Seen {
             .as_ref()
             .filter(|tcp| tcp.flags & 0x10 != 0)
             .map(|tcp| (tcp.destination.port < tcp.source.port, tcp.acknowledgement));
+        let protocol = tcp
+            .as_ref()
+            .and_then(|tcp| Some(wire_on([tcp.source.port, tcp.destination.port])?.protocol()));
         seen.syn = tcp.as_ref().is_some_and(|tcp| tcp.flags & 2 != 0);
+        let bytes = length.and_then(|n| {
+            let before = d.declared_payload_len.checked_sub(n)?;
+            d.payload.data().get(before..)
+        });
+        seen.inside = bytes.is_some_and(|bytes| continuity::goes_on(bytes, protocol));
         seen.carries = match (&d.fragment, tcp, length) {
             (Some(f), ..) => Carries::Fragment(d.source, d.destination, f.id),
             (None, Some(tcp), Some(length)) => {
@@ -121,6 +153,7 @@ impl Seen {
         out.option_i128(self.time);
         out.u64(self.payload);
         out.u8(u8::from(self.syn));
+        out.u8(u8::from(self.inside));
         out.option_u32(self.got.map(|(_, to)| to));
         out.u8(u8::from(self.got.is_some_and(|(answer, _)| answer)));
         match self.carries {
@@ -143,7 +176,8 @@ impl Seen {
     }
 
     pub(crate) fn load(from: &mut Decoder<'_>) -> Result<Self> {
-        let (time, payload, syn) = (from.option_i128()?, from.u64()?, from.boolean()?);
+        let (time, payload) = (from.option_i128()?, from.u64()?);
+        let (syn, inside) = (from.boolean()?, from.boolean()?);
         let (to, answer) = (from.option_u32()?, from.boolean()?);
         let carries = match from.u8()? {
             0 => Carries::Nothing,
@@ -162,6 +196,7 @@ impl Seen {
             carries,
             got: to.map(|to| (answer, to)),
             syn,
+            inside,
         })
     }
 }
@@ -174,6 +209,8 @@ struct Direction {
     after: Option<i32>,
     /// What the other side has got before the place.
     got: Option<u32>,
+    /// [`Seen::inside`] of the packet with `after`.
+    inside: bool,
 }
 
 /// 0 where something is known to lie on both sides of the place before packet `at`, or
@@ -215,7 +252,10 @@ fn rest(packets: &[Seen], at: usize) -> u8 {
                     side.before = Some(side.before.map_or(end, |n| n.max(end)));
                     last = Some(answer);
                 } else {
-                    side.after = Some(side.after.map_or(start, |n| n.min(start)));
+                    if side.after.is_none_or(|n| start < n) {
+                        side.after = Some(start);
+                        side.inside = packets[i].inside;
+                    }
                     next = next.or(Some(answer));
                 }
             }
@@ -229,7 +269,8 @@ fn rest(packets: &[Seen], at: usize) -> u8 {
         let early = got.zip(d.after).is_some_and(|(got, after)| got > after);
         !early && (d.before.is_none() || d.after.is_none() || d.before == d.after)
     };
-    if !directions.iter().all(joined) {
+    // A message of several parts goes on after what looks like a whole answer.
+    if !directions.iter().all(|d| joined(d) && !d.inside) {
         return 0;
     }
     1 + u8::from(last != Some(false) && next != Some(true))
@@ -251,7 +292,10 @@ pub(crate) fn shown_from(packets: &[Seen], start: usize) -> usize {
     let Some(near) = start.checked_sub(MARGIN) else {
         return 0;
     };
-    best(packets, (near.saturating_sub(REACH)..=near).rev()).unwrap_or(near)
+    // After a long answer without a place at rest, a part that shows less is easier to read.
+    best(packets, (near.saturating_sub(REACH)..=near).rev())
+        .or_else(|| (near..=start).find(|&at| rest(packets, at) > 0))
+        .unwrap_or(near)
 }
 
 /// The end of what the part up to `end` shows.
@@ -360,6 +404,12 @@ mod tests {
         assert_eq!(cut(&unknown, 0, 298), 298);
         assert_eq!(shown_from(&unknown, 300), 268);
         assert_eq!(shown_to(&unknown, 300), 332);
+        // The packets of a long answer, each inside a message, and one place at rest after it.
+        let mut answer = packets(&["qa", &"a".repeat(250), "qaqa"].concat());
+        answer[2..252].iter_mut().for_each(|p| p.inside = true);
+        assert_eq!(shown_from(&answer, 254), 252);
+        assert_eq!(shown_from(&answer, 251), 219);
+        assert_eq!(shown_from(&answer, 40), 1);
         // One part never gives up more than a quarter.
         assert_eq!(cut(&packets(&"a".repeat(100)), 40, 60), 60);
     }

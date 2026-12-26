@@ -22,9 +22,10 @@ pub mod workflow;
 pub use app::{function_code, ApplicationFragment, ApplicationMessage, FunctionCode, MessageClass};
 pub use link::{crc16_dnp, link_control, parse_link, LinkControl, LinkFrame, RejectedLinkRange};
 
+use crate::continuity::{self, Start};
 use crate::provenance::PacketId;
 use crate::tcp::StreamResult;
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Error, ErrorCode, Limits, ProtocolId, Result};
 use app::Applications;
 use std::collections::BTreeSet;
 use transport::{Segment, Transport};
@@ -47,6 +48,11 @@ pub struct Dnp3Result {
     rejected_link_ranges: Vec<RejectedLinkRange>,
     unfinished: Vec<UnfinishedFragment>,
     unread: Vec<(i64, i64)>,
+    /// Those of them that a message can have which goes on after the last byte.
+    open: Vec<(i64, i64)>,
+    /// See [`Dnp3Result::after`].
+    contested: BTreeSet<usize>,
+    resumed: bool,
 }
 
 /// A transport fragment dropped before its final segment. It is not a message,
@@ -67,6 +73,63 @@ pub struct UnfinishedFragment {
     pub issue: usize,
 }
 impl Dnp3Result {
+    /// The caller left out what the connection carried before `stream` begins (`resumes`) or
+    /// after it ends (`continues`). Bytes that belong to a message cut off there are not lost.
+    pub fn cut_by_caller(&mut self, stream: &StreamResult, resumes: bool, continues: bool) {
+        let (Some(first), Some(last)) = (stream.chunks.first(), stream.chunks.last()) else {
+            return;
+        };
+        if continues {
+            let open = &self.open;
+            for (_, end) in &mut self.unread {
+                let cut = open.iter().find(|(_, last)| last == end);
+                *end = cut.map_or(*end, |(start, _)| *start);
+            }
+            self.unread.retain(|(start, end)| start < end);
+            let issues = &self.issues;
+            self.unfinished.retain(|fragment| {
+                let ended = issues[fragment.issue].code == transport::ENDED;
+                fragment.start < last.offset || !ended
+            });
+        }
+        if resumes {
+            self.unread.sort_unstable();
+            let damaged = &self.rejected_link_ranges;
+            let mut to = first.offset;
+            for (start, end) in &mut self.unread {
+                if *start == to {
+                    let inside = damaged.iter().map(RejectedLinkRange::stream_offset);
+                    let inside = inside.filter(|at| (*start..*end).contains(at));
+                    *start = inside.min().unwrap_or(*end);
+                    to = *start;
+                }
+            }
+            self.unread.retain(|(start, end)| start < end);
+        }
+    }
+
+    /// The caller left out packets before `start`. Some requests in them have no response yet,
+    /// so messages with their identifiers do not say which request a response belongs to.
+    pub fn after(&mut self, start: &Start) {
+        let other = start.protocol != ProtocolId::Dnp3;
+        let messages = self.messages.iter().enumerate();
+        let contested = messages.filter(|(_, message)| {
+            let key = continuity::Key::Dnp3(pairing::Key::of(message));
+            other || start.open.contains(&key)
+        });
+        self.contested = contested.map(|(index, _)| index).collect();
+        self.resumed = true;
+    }
+
+    pub(crate) fn contested(&self, message: usize) -> bool {
+        self.contested.contains(&message)
+    }
+
+    /// Whether the caller left out messages before the first one here.
+    pub fn resumed(&self) -> bool {
+        self.resumed
+    }
+
     pub fn frames(&self) -> &[LinkFrame] {
         &self.frames
     }
@@ -141,6 +204,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
         let mut applications = Applications::default();
         let mut p = 0;
         let mut skipped = 0usize;
+        out.open.clear();
         let (first_fragment, first_message) = (out.fragments.len(), out.messages.len());
         // None of these passes the end of the chunk.
         let unread = |range: std::ops::Range<usize>| {
@@ -197,6 +261,9 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                         incomplete: e.code == ErrorCode::Truncated,
                         raw: chunk.bytes.slice(p..p + captured_length)?,
                     });
+                    if e.code == ErrorCode::Truncated {
+                        out.open.push(unread(p..chunk.bytes.len()));
+                    }
                     if let Some(declared) = declared_length {
                         // Never scan a corrupt frame body for a nested magic.
                         // A short declared frame consumes the rest of this chunk.
@@ -209,8 +276,8 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                             limits,
                         )?;
                         out.unread.push(unread(p - skipped..p + rejected));
-                        p += rejected;
                         skipped = 0;
+                        p += rejected;
                     } else {
                         // At a recognized but invalid boundary its end is unknown.
                         // Do not silently resynchronize within this stream chunk.
@@ -221,7 +288,7 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                             chunk.offset + p as i64,
                             limits,
                         )?;
-                        out.unread.push(unread(p - skipped..chunk.bytes.len()));
+                        out.unread.push(unread(p..chunk.bytes.len()));
                         break;
                     }
                     continue;
@@ -366,9 +433,15 @@ pub fn decode(stream: &StreamResult, limits: &Limits) -> Result<Dnp3Result> {
                 chunk.offset + (p - skipped) as i64,
                 limits,
             )?;
+            // The last one can be the first byte of a frame.
+            if chunk.bytes.data()[p - 1] == 0x05 {
+                out.open.push(unread(p - 1..p));
+            }
             out.unread.push(unread(p - skipped..p));
         }
+        let read = out.unread.len();
         transport.finish(&mut out, chunk.offset + chunk.bytes.len() as i64, limits)?;
+        out.open.extend_from_slice(&out.unread[read..]);
         applications.finish(&mut out, limits)?;
         // The fragments that no message took.
         let messages = out.messages[first_message..].iter();

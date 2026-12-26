@@ -261,7 +261,7 @@ or an independent product.
 | Sessions of a period, also with more than 65,536 | yes | yes | | no | [Session queries](../search/SESSION_QUERIES.md). `test_session_query` |
 | Filters for capture point, interface, VLAN, network and TCP signs in the session list | yes | yes | | no | Groups only by endpoint, port, transport and close. [Session queries](../search/SESSION_QUERIES.md#where-and-how-a-session-was-seen). `test_session_query` |
 | Save, list, check and pass on cases in the desktop | yes | yes | | no | One transaction in each, from any session, with or without packets. More of them need the [command line](../cases/PACKAGES.md#in-the-desktop). A session without decoded transactions cannot be a case. A workspace takes [some thousands of cases](../cases/PACKAGES.md#retain-or-revise) over its life. |
-| Search for DNP3 and IEC 104 like for Modbus | yes | yes | | part | One row for each point, with value, quality, station time and outcome. The points of every kind of object agree with TShark. In long connections only the first replies are certain, and the timeline, baselines and questions are for Modbus only. [Guide](../search/POINTS.md). `test_point_rows` |
+| Search for DNP3 and IEC 104 like for Modbus | yes | yes | | part | One row for each point, with value, quality, station time and outcome. The points of every kind of object agree with TShark. Replies in long connections are as certain as in short ones. The timeline, baselines and questions are for Modbus only. [Guide](../search/POINTS.md). `test_point_rows` |
 | Arkime and Zeek | part | yes | | part | Compared with the expected output of their own tests, and with one public Zeek capture and its log. Neither program was run. [Arkime](ARKIME.md), [Zeek](ZEEK.md) |
 | Read parts of remote objects, sign-in, failover | no | | | | [Shared worker](SHARED.md) |
 | Packages, updates, other systems | part | yes | | no | [Deployment](DEPLOYMENT.md) |
@@ -272,7 +272,7 @@ or an independent product.
 Without the owner of a network, in this order:
 
 1. Keep the state of a connection from one file to the next, so that nothing is decoded twice. Store decoded values in less space, and remove old ones by a rule.
-2. Make the replies in all parts of long DNP3 and IEC 104 connections certain, and open sessions of any length.
+2. Open sessions of any length.
 3. Repeat the measurements above with the new check, also on a smaller computer and for longer.
 4. Run Arkime, Zeek and TShark on the same captures.
 

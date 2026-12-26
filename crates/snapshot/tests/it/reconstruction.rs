@@ -201,6 +201,20 @@ fn acknowledgements_from_around_the_capture_prove_no_loss() {
     assert_eq!(gaps(&[531, 542, 500_000_000]), [(11, 22)]);
 }
 #[test]
+fn only_bytes_can_answer_what_their_sender_had_got() {
+    let frames = [
+        small_tcp::tcp(false, 100, 500, 0x18, &[7; 12]),
+        small_tcp::tcp(true, 500, 112, 0x18, &[8; 11]),
+        small_tcp::tcp(false, 112, 511, 0x18, &[7; 12]),
+        small_tcp::tcp(true, 511, 124, 0x10, &[]),
+    ];
+    let capture = small_tcp::capture(&frames);
+    let analysis = pcap_evidence::engine::analyze(&capture, Default::default()).unwrap();
+    let mut answered = [0, 1].map(|direction| analysis.flows()[0].answered(direction));
+    answered.sort_unstable();
+    assert_eq!(answered, [Some(11), Some(12)]);
+}
+#[test]
 fn a_keep_alive_is_no_other_version_of_the_last_byte() {
     let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
     assert!(!s.is_keep_alive(1000, b"x", Some(1001)));

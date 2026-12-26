@@ -1,13 +1,10 @@
 //! What the packets after a part say about the requests in it. A response can come long after
 //! its request. Without this, the part with the request would call it unanswered.
 use pcap_evidence_core::Result;
-use pcap_evidence_protocols::modbus::{
-    continuity::{
-        after,
-        state::{self, load_keys, load_total, save_count, save_key, Decoder, Encoder},
-        Event,
-    },
-    pairing::Key,
+use pcap_evidence_protocols::continuity::{
+    after,
+    state::{self, load_keys, load_total, save_count, save_key, Decoder, Encoder},
+    Event, Key,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -142,6 +139,13 @@ impl Requests {
                     }
                     let sure = sure && !self.lossy && !self.doubted.contains(&key);
                     self.tell(before, now, sure);
+                }
+                Event::Perhaps { key, acknowledged } => {
+                    let waiting = self.waiting.get(&key).map(|waiting| &waiting.asked);
+                    let sent = |request: &&(u32, u64)| after(acknowledged, request.0);
+                    let asked = waiting.into_iter().flatten().filter(sent);
+                    let asked: Vec<_> = asked.copied().collect();
+                    self.tell(asked, now, false);
                 }
                 Event::Unasked(key) => {
                     self.doubted.insert(key);
@@ -518,6 +522,36 @@ mod tests {
         assert_eq!(later(30, &told, &[])[0], Ok("?300,?400".into()));
         let told = [&told[..], &[answered(22, 1)]].concat();
         assert_eq!(later(30, &told, &[])[0], Ok("?300,?400,600".into()));
+    }
+
+    #[test]
+    fn a_response_that_can_be_to_a_request_leaves_it_open_and_waiting() {
+        let perhaps = |packet: u64, id: u16, got: u32| {
+            let (key, acknowledged) = (key(id), got * 100);
+            (packet, Event::Perhaps { key, acknowledged })
+        };
+        // Its sender had got the first two requests, and the third has another identifier.
+        let told = [
+            asked(3, 1),
+            asked(4, 1),
+            asked(5, 2),
+            asked(7, 1),
+            perhaps(20, 1, 6),
+        ];
+        assert_eq!(later(30, &told, &[])[0], Ok("?300,?400".into()));
+        // What the part shows itself needs nobody to tell it.
+        let told = [asked(3, 1), perhaps(12, 1, 6), perhaps(12, 9, 6)];
+        assert_eq!(later(30, &told, &[])[0], Ok("none".into()));
+        // The request still waits, so a later response is not to the one after it alone.
+        let told = [
+            asked(3, 1),
+            perhaps(20, 1, 6),
+            asked(22, 1),
+            answered(40, 1),
+        ];
+        let found = later(50, &told, &[]);
+        assert_eq!(found[0], Ok("?300".into()));
+        assert_eq!(found[2], Ok("?2200".into()));
     }
 
     #[test]

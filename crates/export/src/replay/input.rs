@@ -191,7 +191,8 @@ fn part(r: &Receipt<'_>, frames: &mut [Frame]) -> Result<Part> {
         && if !continues && shown == *owned.end() {
             next == 0
         } else {
-            (1..=*owned.end()).contains(&next)
+            // After a long message the next part can show nothing of this one.
+            (1..=*owned.end() + 1).contains(&next)
         };
     let (Some(before), true) = (before, fits) else {
         return Err(bad("manifest_part"));

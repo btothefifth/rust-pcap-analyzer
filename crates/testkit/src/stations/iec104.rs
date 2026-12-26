@@ -73,7 +73,7 @@ fn framing(bytes: &[u8], random: &mut Random) -> usize {
     places[random.below(places.len() as u64) as usize]
 }
 
-pub(super) fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
+pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
     let mut talk = Talk::new(habits, random);
     let mut numbers = Numbers::default();
     // The order that each operator waits for.
@@ -239,7 +239,13 @@ fn ask(
             order.station..=order.station
         };
         for station in stations {
-            talk.device(|| Event::Confirm(Order { station, ..order }));
+            let confirm = || Event::Confirm(Order { station, ..order });
+            if station != order.station && station > 1 && talk.random.chance(300) {
+                // This one has a slow line of its own.
+                talk.soon(200..1500, confirm());
+            } else {
+                talk.device(confirm);
+            }
         }
     }
     talk.plan(SILENCE, Event::Late(order));

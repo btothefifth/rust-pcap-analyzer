@@ -249,7 +249,8 @@ impl Pairing for Iec104Pairing {
             if let Some(asdu) = message.asdu().filter(|a| unclear && !answers(a.cause)) {
                 return Ok(Admission {
                     key: command(&asdu, CommandKind::Any),
-                    side: Some(Side::Request),
+                    // Its role is the same whatever else the capture has.
+                    side: None,
                     admitted: Err(Single::UnsupportedFunctionOrRole),
                     capture: message.raw().capture_scope(),
                     competes: Competes::With(Side::Request),
@@ -298,7 +299,7 @@ impl Pairing for Iec104Pairing {
                 Ok(Admitted {
                     capture,
                     summary,
-                    boundary_verified: message.boundary_verified(),
+                    boundary_verified: message.boundary_verified() && !message.contested,
                 })
             }
         } else {

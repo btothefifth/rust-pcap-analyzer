@@ -571,13 +571,29 @@ fn analyze_capture(
             } else {
                 continue;
             };
-            if let (ApplicationData::Modbus(result), Some(replay)) = (&mut data, replay) {
-                if let (Some(first), Some(last)) = (flow.packets.first(), flow.packets.last()) {
-                    let cut = replay.cut(first, last);
-                    result.cut_by_caller(stream, cut.resumes, cut.continues);
-                    if let Some(start) = replay.start(&cut) {
-                        result.after(start);
+            let ends = flow.packets.first().zip(flow.packets.last());
+            if let Some((replay, (first, last))) = replay.zip(ends) {
+                let cut = replay.cut(first, last);
+                let start = replay.start(&cut);
+                // Where the start is known, no message was cut off there.
+                let (resumes, continues) = (cut.resumes && start.is_none(), cut.continues);
+                let answered = flow.answered(direction);
+                match &mut data {
+                    ApplicationData::Modbus(result) => {
+                        result.cut_by_caller(stream, resumes, continues, answered);
+                        start.iter().for_each(|start| result.after(start));
                     }
+                    ApplicationData::Dnp3(result) => {
+                        result.cut_by_caller(stream, resumes, continues);
+                        start.iter().for_each(|start| result.after(start));
+                    }
+                    ApplicationData::Iec104(result) => {
+                        result.cut_by_caller(stream, continues, answered);
+                        start
+                            .iter()
+                            .for_each(|start| result.after(start, direction));
+                    }
+                    ApplicationData::Failed(_) | ApplicationData::DecodeFailed { .. } => {}
                 }
             }
             applications.push(ApplicationAnalysis {

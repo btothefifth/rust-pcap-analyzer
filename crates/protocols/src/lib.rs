@@ -17,6 +17,7 @@ pub mod bacnet;
 pub mod ber;
 pub mod cip;
 pub mod claims;
+pub mod continuity;
 pub mod depth;
 pub mod dhcp;
 pub mod dnp3;

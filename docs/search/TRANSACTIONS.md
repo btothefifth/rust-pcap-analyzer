@@ -216,8 +216,10 @@ get only the rows of that time, also test `request_time_ns` in `where`, as the d
     because the device answers nothing for a while.
     [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
-    connection. This is so if the part ends before a loss whose place is not known, or before two
-    packets that contradict each other. Everything before the reply was captured, so it is right.
+    connection. This is so if the part ends before a loss whose place is not known, before two
+    packets that contradict each other, or before a packet with an earlier time than the one before it.
+    It is also so if a later request or reply with the same number makes the order unclear.
+    Everything before the reply was captured, so it is right.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,

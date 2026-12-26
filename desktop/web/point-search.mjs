@@ -52,8 +52,10 @@ const POINT_OUTCOMES = {
   answered: 'Answered',
   rejected: 'Rejected',
   unanswered: 'No reply captured',
+  answered_later: 'Replied much later',
   no_response_expected: 'No reply expected',
   no_request: 'Request not captured',
+  asked_earlier: 'Asked much earlier',
   ambiguous: 'Reply uncertain',
   unresolved: 'Reply unknown'
 };

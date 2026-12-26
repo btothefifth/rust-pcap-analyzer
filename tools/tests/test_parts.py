@@ -656,6 +656,17 @@ class Parts(unittest.TestCase):
 
 
 class Fits(unittest.TestCase):
+    def test_a_byte_of_some_protocols_can_have_several_values(self):
+        def fits(port, payload):
+            ends = dict(initiator=dict(port=40000), responder=dict(port=port))
+            sums = {k: dict(a=str(n)) for k, n in (("packets", 100), ("payload_bytes", payload))}
+            return parts.fits(dict(ends, application_probe=dict(candidates=[]), **sums))
+
+        for port, times in ((502, 1), (2404, 5), (20000, 17)):
+            most = parts.WHOLE // times
+            self.assertTrue(fits(port, most - 1000), port)
+            self.assertFalse(fits(port, most + 1000), port)
+
     def test_the_estimate_covers_what_a_replay_writes(self):
         """A connection just below the limit still replays, whatever its registers."""
         for count in (1, 10, 125):

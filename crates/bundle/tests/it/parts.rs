@@ -1,8 +1,13 @@
 //! The parts of a long connection together report what the whole one does.
-use pcap_evidence_bundle::replay;
+use pcap_evidence_bundle::{
+    replay,
+    rows::{rows, Base},
+    Digest,
+};
 use pcap_evidence_export::{
     export_session,
     parts::{session_parts, Size},
+    replay_session,
     selection::{Options, Part, Selection, Sessions},
     source::Local,
     writer::Format,
@@ -23,7 +28,7 @@ use pcap_evidence_testkit::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 pub(crate) struct Link {
@@ -291,7 +296,13 @@ impl Run {
             .collect()
     }
 
-    pub(crate) fn bundles(&self, part: Option<Part>) -> Vec<Value> {
+    /// What `read` makes of an export of the session or of a part, bound to `snapshot`.
+    fn exported<T>(
+        &self,
+        part: Option<Part>,
+        snapshot: Option<Digest>,
+        read: impl FnOnce(&Path, &BTreeMap<u32, PathBuf>) -> T,
+    ) -> T {
         let options = Options {
             sessions: vec![self.session.clone()],
             part,
@@ -301,22 +312,31 @@ impl Run {
         let selection = Selection::single(&self.run, &options, &limits).unwrap();
         let dest = self.root.join("export");
         fs::create_dir(&dest).unwrap();
-        export_session(
-            &selection,
-            &self.store,
-            &dest,
-            Format::PcapNg,
-            None,
-            &limits,
-        )
-        .unwrap();
-        let indexes = [(0, self.run.join(RANGE_INDEX))].into();
-        let bundles = replay(&dest, &indexes, None, false).unwrap();
+        let format = Format::PcapNg;
+        export_session(&selection, &self.store, &dest, format, snapshot, &limits).unwrap();
+        let found = read(&dest, &[(0, self.run.join(RANGE_INDEX))].into());
         fs::remove_dir_all(dest).unwrap();
-        bundles
-            .iter()
-            .map(|b| json::document(b.json().encode()))
-            .collect()
+        found
+    }
+
+    pub(crate) fn bundles(&self, part: Option<Part>) -> Vec<Value> {
+        self.exported(part, None, |dest, indexes| {
+            let bundles = replay(dest, indexes, None, false).unwrap();
+            let docs = bundles.iter().map(|b| b.json().encode());
+            docs.map(json::document).collect()
+        })
+    }
+
+    /// The analysis of the session or of a part, and the rows that a search keeps of it.
+    pub(crate) fn rows(&self, part: Option<Part>) -> [Value; 2] {
+        let key = [7; 32];
+        self.exported(part, Some(key), |dest, indexes| {
+            let base = r#"{"capture_point":"local","epoch":"e","revision":"1","session":"s"}"#;
+            let base = Base::parse(base, &key).unwrap();
+            let analysis = replay_session(dest, Some(key), &Limits::default()).unwrap();
+            let rows = rows(dest, indexes, key, false, None, &base).unwrap();
+            [analysis, rows].map(|all| json::document(all.encode()))
+        })
     }
 
     /// Whether all parts together say what the whole session does, about each message

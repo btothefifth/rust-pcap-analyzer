@@ -85,7 +85,7 @@ explanation:
 | `iin` | The internal indications of a DNP3 response, 16 bits about the whole station. The first of the two octets is the low one. |
 | `device_time` | The time in the message, and on what it rests. `utc_ms` counts milliseconds since 1970. `common_time_ms` is a difference that was added to a time in the same message, and `relative_ms` one without such a time. `station_clock` and `minute_of_hour` are those of IEC 104, without a time zone. |
 | `details` | What else the message says about the point, such as pulse times and qualifiers. |
-| `outcome` | `answered`, `rejected`, `unanswered`, `no_response_expected`, `reported`, `no_request`, `ambiguous` or `unresolved`. `reported` was sent without a request. `unresolved` also means that a response names a point more or less often than its request, with different states. |
+| `outcome` | `answered`, `rejected`, `unanswered`, `answered_later`, `no_response_expected`, `reported`, `no_request`, `asked_earlier`, `ambiguous` or `unresolved`. `reported` was sent without a request. `answered_later` and `asked_earlier` are for a reply [long after its request](TRANSACTIONS.md#long-connections). `unresolved` also means that a response names a point more or less often than its request, with different states. |
 
 `association`, `framing` and the `pairing_` members say
 [how sure it is](TRANSACTIONS.md#how-sure-a-reply-is) that a reply belongs to a request. The
@@ -138,10 +138,15 @@ This is about the selected protocols only. Unread Modbus bytes do not make a sea
 A connection too long for one replay that looks like Modbus is not decoded for it and not counted, unless the
 request names its session or port.
 
-- **Long connections** are [decoded in parts](TRANSACTIONS.md#long-connections). Every point is found once, but only
-  the replies in the first part are certain. The others have the association `candidate`. A connection that is
-  just short enough not to be divided can still have more values than one replay may write, for example 800 polls
-  of four values. It is then not decoded, and the reason is `replay_limit`.
+- **Long connections** are [decoded in parts](TRANSACTIONS.md#long-connections). Every point is found once, and
+  a reply that is certain in the whole connection is certain in its part too. There are exceptions:
+  - After a lost packet all later parts have only candidates, as with Modbus.
+  - A request to every station (IEC 104) and secure authentication (DNP3) can get any number of replies. A
+    refusal can fit several IEC 104 requests. In later parts, exchanges with the same identifiers are only candidates.
+  - A DNP3 answer larger than three parts, which is about 40,000 bytes, is cut. Its values can
+    have two rows, and the reason is `application_fragments_missing`.
+  - The other way round, a reply can be certain in its part and only a candidate in the whole connection. Then
+    a contradiction, or a clock that goes back, lies in [another part](TRANSACTIONS.md#long-connections).
 - **What is not decoded.** [DNP3 workflows](../DNP3_WORKFLOWS.md) lists the DNP3 objects that are. File
   contents, secure authentication and pattern controls are not. Of IEC 104, the types for files (120 to 127)
   and private ones are not.

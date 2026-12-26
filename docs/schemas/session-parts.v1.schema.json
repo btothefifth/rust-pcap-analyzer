@@ -65,11 +65,11 @@
             "pattern": "^(0|[1-9][0-9]*)$"
           },
           "start": {
-            "description": "Give this to --start with the part. SEQUENCE_A,SEQUENCE_B: where the first message of each direction begins that the packets before the shown ones do not have whole. Then TRANSACTION:UNIT:FUNCTION for each Modbus request from before that has no response yet and whose identifiers come again. Null for a part that shows the first packet of the session, or if start_unverified says why there is none.",
+            "description": "Give this to --start with the part. The name of the protocol if it is not Modbus, then SEQUENCE_A,SEQUENCE_B: where the first message of each direction begins that the packets before the shown ones do not have whole. Then the identifiers of each request from before that has no response yet and whose identifiers come again. Null for a part that shows the first packet of the session, or if start_unverified says why there is none.",
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"
+                "pattern": "^((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdsu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}$"
               },
               {
                 "type": "null"
