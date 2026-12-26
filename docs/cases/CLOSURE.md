@@ -21,6 +21,11 @@ Closure describes what the package carries. The verification report separately
 records what the receiver ran, which records matched and whether any whole
 source was audited.
 
+A closure is no statement about who made the case, or about how sure a pair of
+request and reply is. The first is not in the package at all. The second is in
+the `pairing` of the finding, with the status and the reason of its transaction.
+[What a check shows](PACKAGES.md#what-a-check-shows) puts these side by side.
+
 ## How dependencies are checked
 
 The writer and reader both start from the stored transaction bundle, the
@@ -41,7 +46,8 @@ before comparing the finding's claims.
 | `analysis` | Keep the profile digest and each executable role's digest from the investigation snapshot. |
 
 Only findings using extensions list them. An `annotations` dependency identifies
-the cited revision. A `correlation` dependency covers the cited group and its
+the cited revision, or an excerpt of it that has its digest. An excerpt does not
+show that its names are in the revision. A `correlation` dependency covers the cited group and its
 page, the result, the clock models and the correlation profile. A `baseline` dependency covers the frozen run and its
 rules. The producer supplies each dependency's complete list of content digests.
 The verifier checks all listed artifacts against the verified inventory.

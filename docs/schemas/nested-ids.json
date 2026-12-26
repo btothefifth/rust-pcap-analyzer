@@ -5,6 +5,7 @@
     "pcap-evidence.modbus-alternatives.v2",
     "pcap-evidence.semantic-subset.v2"
   ],
+  "pcap-evidence.annotation-excerpt.v1": [],
   "pcap-evidence.anomaly-run.v1": [
     "pcap-evidence.baseline-rules.v1"
   ],

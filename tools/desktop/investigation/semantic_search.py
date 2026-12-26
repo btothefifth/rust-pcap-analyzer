@@ -47,6 +47,19 @@ _BUDGETS = ("job_time_budget", "job_byte_budget")
 # These say something about the disk and nothing about the session.
 PASSING = ("workspace_disk_budget", "workspace_io", "transient_io")
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
+REQUEST = {
+    "snapshot",
+    "selector",
+    "where",
+    "mode",
+    "limits",
+    "page_size",
+    "cursor",
+    "include_quality",
+    "include_sessions",
+    "relation",
+    "order",
+}
 
 
 class Candidate(NamedTuple):
@@ -509,23 +522,7 @@ def _committed(workspace, tx, data, job, manifests, where):
 def search(workspace, request, *, read_only=False, observe=None):
     """`observe` sees every replay of the search with its projection, if it has one. So a caller
     can account for what `where` drops and for what was not decoded."""
-    _need(
-        not request.keys()
-        - {
-            "snapshot",
-            "selector",
-            "where",
-            "mode",
-            "limits",
-            "page_size",
-            "cursor",
-            "include_quality",
-            "include_sessions",
-            "relation",
-            "order",
-        },
-        "query",
-    )
+    _need(not request.keys() - REQUEST, "query")
     budget = Budget(request.get("limits", {}))
     mode = request.get("mode", "available")
     _need(mode in ("available", "complete"), "mode")

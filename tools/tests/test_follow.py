@@ -582,7 +582,7 @@ class Trouble(Following):
         call = type(native).__call__
 
         def dies(this, role, *args, **options):
-            if role == "pcap-index" and str(args[1]).endswith("trace_00002.pcap"):
+            if role == "pcap-index" and getattr(args[1], "name", "") == "trace_00002.pcap":
                 raise Problem("native_failure", role, "reduce_input", signal=11)
             return call(this, role, *args, **options)
 

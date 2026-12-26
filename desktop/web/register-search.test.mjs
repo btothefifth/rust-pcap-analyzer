@@ -68,6 +68,8 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
   assert.match(ui.text(), /1 to 5 of 5, oldest first.*2 sessions searched in full.*Of 5, 2 with a verified reply, 2 with a reply that is not verified\./);
   await ui.press('Show evidence', 1);
   assert.deepEqual(ui.opened, [rejected]);
+  const {mode, ...query} = ui.sent.at(-1)[1];
+  assert.deepEqual(ui.searches, [{operation: 'search-transactions', ...query}]);
 });
 
 test('an incomplete search names what is missing and decodes the rest on request', async () => {

@@ -269,7 +269,8 @@ export function registerPanel(context) {
               .filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(', ') + '.') : null,
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
-        ...data.rows.map(row => registerRow(row, readings.get(row.id), context.openTransaction)),
+        ...data.rows.map(row => registerRow(row, readings.get(row.id), () =>
+          context.openTransaction(row, {operation: 'search-transactions', snapshot, ...query}))),
         taskLine(cursors.length ? action('Previous page', () => show(query, cursors.slice(0, -1))) : null,
           data.next_cursor ? action('Next page', () => show(query, [...cursors, data.next_cursor])) : null),
         taskDetails('Search as sent', query));

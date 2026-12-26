@@ -25,9 +25,10 @@ from .common import (
     Problem,
     check_cancel,
     checked,
-    confined,
     digest,
+    incoming,
     named,
+    opened,
     patience,
     read,
     seal,
@@ -35,7 +36,6 @@ from .common import (
 )
 
 SCHEMA = "pcap-evidence.workspace-manifest.v1"
-_NO_LINK = getattr(os, "O_NOFOLLOW", 0)
 
 
 def initial():
@@ -423,15 +423,14 @@ class Repository:
 
 
 def file_hash(path):
-    with path.open("rb") as stream:
+    with opened(path) as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def inspect_file(path, flag, destination=None, *, maximum=MAX_SOURCE):
     sha = hashlib.sha256()
     length = 0
-    # `confined` refused links before. One could have come since then.
-    with open(path, "rb", opener=lambda name, flags: os.open(name, flags | _NO_LINK)) as src:
+    with opened(path) as src:
         while chunk := src.read(65536):
             check_cancel(flag)
             length += len(chunk)
@@ -447,7 +446,7 @@ def _live_receipt(directory, flag):
     from tools.product import live
 
     for artifact in ("receipt.json", "capture.pcapng", "events.ndjson"):
-        path = confined(directory, artifact)
+        path = directory / artifact
         if not path.is_file():
             raise Problem("incomplete_live_recording", artifact, "supply_recording")
         if artifact == "capture.pcapng" and path.stat().st_size > MAX_BYTES:
@@ -472,7 +471,7 @@ def size(repo, root, request, maximum):
     """How much an import has to do: the bytes it adds, those it indexes again and those it
     copies once from the earlier layout, and the number of files that get an index.
     `collect` checks everything else about the files."""
-    path = confined(root, request.get("path"))
+    path = incoming(root, request.get("path"))
     files = {0: path / "capture.pcapng" if path.is_dir() else path}
     stored = {}
     moved = 0
@@ -510,7 +509,7 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
     An earlier file of a rotation is read again only if it changed since its import. The
     recorder may also have removed it. The workspace keeps its own copy."""
     name = request.get("path")
-    path = confined(root, name)
+    path = incoming(root, name)
     recording = path.is_dir()
     if not recording and not path.is_file():
         raise Problem("capture_missing", "source", "supply_member")
@@ -536,7 +535,7 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
             receipt = _live_receipt(path, flag)
             # Use the same immutable object as an explicit import of the sealed file.
             name += "/capture.pcapng"
-            path = confined(root, name)
+            path = path / "capture.pcapng"
         obj = dict(store="local", key=name, version="v1")
         key = digest([obj, point])
         members = [dict(sequence=0, object=obj)]
@@ -548,7 +547,7 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
     for n, m in enumerate(members, int(declared)):
         if type(m["sequence"]) is not int or n != m["sequence"]:
             raise Problem("chain_sequence", "member", "replace_member", member=n)
-        src = confined(path.parent, f"{n}.pcap") if declared else path
+        src = path.parent / f"{n}.pcap" if declared else path
         old = stored[n - 1] if n <= len(stored) and declared else None
         if old and (old["status"], old["object"]) != ("committed", m["object"]):
             old = None
@@ -570,14 +569,15 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
                 raise Problem(
                     "chain_member_missing", "member", "supply_member", member=n, chain=key
                 )
-            before = rotation.signature(src)
-            if receipt is None:
-                length, sha = inspect_file(src, flag, maximum=maximum)
-            else:
-                # Staging hashes the bytes as it copies them and compares both fields.
-                length, sha = int(receipt["source_bytes"]), receipt["source_sha256"]
-            if rotation.signature(src) == before:
-                now[str(n)] = before
+            with src.held() as file:
+                before = rotation.signature(file)
+                if receipt is None:
+                    length, sha = inspect_file(file, flag, maximum=maximum)
+                else:
+                    # Staging hashes the bytes as it copies them and compares both fields.
+                    length, sha = int(receipt["source_bytes"]), receipt["source_sha256"]
+                if rotation.signature(file) == before:
+                    now[str(n)] = before
             if old is None or old["sha256"] != sha:
                 total += length
                 if total > maximum:

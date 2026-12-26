@@ -846,6 +846,9 @@ class Sensors(unittest.TestCase):
             with self.assertRaisesRegex(Problem, "invalid_request"):
                 export(choice, **change)
         case = export(right)
+        # The comparison names the two sessions of A and the one of B, not only that of the case.
+        cites = case["contents"]["findings"][0]["cites"]["correlation"]
+        self.assertEqual(cites["other_sessions"], 2)
         raw = (self.repo.path.parent / case["file"]).read_bytes()
         kinds = {r["kind"] for r in retention.record(self.repo.path, case["pin"])["dependencies"]}
         self.assertLessEqual({"correlation_result", "correlation_profile", "clock_model"}, kinds)

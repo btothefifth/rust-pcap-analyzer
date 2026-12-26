@@ -654,7 +654,7 @@ class Room(Rotation):
         self.supply(1)
         link = self.site.sources / "link.pcap"
         link.symlink_to(self.site.sources / "1.pcap")
-        with self.assertRaises(OSError):
+        with self.assertRaisesRegex(Problem, "path_outside_root"):
             repository.inspect_file(link, None)
 
     def test_an_import_does_not_fail_over_its_note(self):

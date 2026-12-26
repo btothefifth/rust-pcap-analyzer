@@ -16,7 +16,7 @@ from . import (
     records,
     snapshots,
 )
-from .common import MAX_RESULT, Problem, checked, confined, digest, read, read_sealed, seal, sync
+from .common import MAX_RESULT, Problem, checked, digest, incoming, read, read_sealed, seal, sync
 from .repository import file_hash
 
 OPERATIONS = {
@@ -40,7 +40,7 @@ def select_maps(workspace, request):
         return []
     if request.keys() != {"register_map"}:
         raise Problem("invalid_request", "register_map", "check_request")
-    path = confined(workspace.capture_root, request["register_map"])
+    path = incoming(workspace.capture_root, request["register_map"])
     maps = workspace.repo.path / "maps"
     maps.mkdir(exist_ok=True)
     raw = case_writer._file(path, 1 << 20)

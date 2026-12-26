@@ -132,6 +132,13 @@ class Topology(unittest.TestCase):
         pin = self.rename(self.pin, "Meter")
         for kind, doc in [
             ("asset-annotations", self.call("annotations", dict(snapshot=pin))["annotations"]),
+            (
+                "annotation-excerpt",
+                topology.excerpt(
+                    self.call("annotations", dict(snapshot=pin))["annotations"],
+                    lambda item: "endpoint" in item,
+                ),
+            ),
             ("topology-export", self.call("topology", dict(snapshot=pin))),
         ]:
             stem = kind + ".v1"

@@ -6,7 +6,7 @@ from collections import Counter
 from tools import saved_logs, session_match
 
 from .case_writer import _file
-from .common import MAX_DOC, Problem, canonical, checked, confined, need, parse
+from .common import MAX_DOC, Problem, canonical, checked, incoming, need, parse
 from .interop import link, publish
 
 SCHEMA = "pcap-evidence.external-observation.v1"
@@ -72,9 +72,9 @@ def ingest(workspace, inputs, request, limits):
     point = _point(request.get("capture_point"))
     node = request.get("node")
     need(node is None or (system == "arkime" and _text(node, "node")), "node")
-    path = confined(workspace.capture_root, request["path"])
+    path = incoming(workspace.capture_root, request["path"])
     need(path.is_file(), "path")
-    with path.open("rb") as stream:
+    with path.open() as stream:
         raw = stream.read(limits.max["file_bytes"] + 1)
     limits.check("file_bytes", len(raw))
     try:

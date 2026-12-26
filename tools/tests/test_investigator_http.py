@@ -168,10 +168,33 @@ class WorkspaceHttpTests(unittest.TestCase):
             )
             for kind in ("baseline", "correlation"):
                 item = {"link": {}, "bundle_sha256": "c" * 64, kind: {}}
-                case = {"snapshot": snapshot, "selections": [item], "include_raw_bytes": True}
+                shown = {
+                    "snapshot": snapshot,
+                    "selections": [item],
+                    "mode": "self_contained",
+                    "annotations": "related",
+                }
+                case = dict(shown, contents_sha256="e" * 64, include_raw_bytes=True)
+                self.ok("case-preview", shown)
                 self.assertEqual(self.ok("case-export", case)["snapshot"], snapshot)
+            for operation, body in (("case-preview", shown), ("case-export", case)):
+                self.ok(operation, dict(body, selections=[item | {"query": {}}]))
             call.reset_mock()
-            for extra in ({"attachments": {}}, {"analysis_key": "a" * 64}, {"baseline": {}}):
+            # A preview has no part in a consent. A case from the page needs the contents that
+            # were shown, and says each choice.
+            self.refused("case-preview", dict(shown, include_raw_bytes=True))
+            for operation, body in (("case-preview", shown), ("case-export", case)):
+                for name in body.keys() - {"include_raw_bytes"}:
+                    kept = {key: value for key, value in body.items() if key != name}
+                    with self.subTest(operation=operation, missing=name):
+                        self.refused(operation, kept)
+            for extra in (
+                {"attachments": {}},
+                {"analysis_key": "a" * 64},
+                {"baseline": {}},
+                {"query": []},
+            ):
+                self.refused("case-preview", dict(shown, selections=[item | extra]))
                 self.refused("case-export", dict(case, selections=[item | extra]))
             self.refused("case-export", dict(case, selections=[item, item]))
             self.refused("case-export", dict(case, full_sources=True))
@@ -211,9 +234,19 @@ class WorkspaceHttpTests(unittest.TestCase):
             (hit["bundle_sha256"], dict(analysis_key=key)),
         ):
             item = dict(link=row["link"], bundle_sha256=sha, **more)
-            case = dict(snapshot=pin, selections=[item], include_raw_bytes=True, note="Two reads")
-            self.refused("case-export", dict(case, include_raw_bytes=False))
+            case = dict(
+                snapshot=pin, selections=[item], mode="self_contained", annotations="related"
+            )
+            shown = self.ok("case-preview", case)
+            (contents,) = shown["findings"]
+            self.assertEqual(contents["transactions"], dict(selected=1, others=1))
+            case |= dict(contents_sha256=shown["contents_sha256"], note="Two reads")
+            for refused in ({}, dict(include_raw_bytes=False)):
+                self.refused("case-export", case | refused)
+            case["include_raw_bytes"] = True
+            self.refused("case-export", dict(case, contents_sha256="0" * 64), error="case_changed")
             saved.append(self.ok("case-export", case))
+            self.assertEqual(saved[-1]["contents"]["findings"], shown["findings"])
         revised = self.ok(
             "case-revise", dict(manifest_sha256=saved[0]["manifest_sha256"], note="x" * 20500)
         )

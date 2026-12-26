@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import struct
 import tempfile
 import threading
@@ -9,6 +10,7 @@ import zlib
 from pathlib import Path
 
 from tools.evidence.containers import Reader
+from tools.evidence.incoming import beside
 
 from .investigation.common import (
     MAX_BYTES,
@@ -370,10 +372,10 @@ def _preview(rows, limit):
 
 def _recheck(path, size, expected, flag, message):
     """Replay (including a cache hit) remains bound to whole files, not just visible pages."""
-    if path.is_symlink() or path.stat().st_size != size:
-        raise ValueError(message)
     actual = hashlib.sha256()
-    with path.open("rb") as stream:
+    with (beside(path) if isinstance(path, Path) else path).open() as stream:
+        if os.fstat(stream.fileno()).st_size != size:
+            raise ValueError(message)
         for offset in range(0, size, 1 << 20):
             check_cancel(flag)
             actual.update(stream.read(min(size - offset, 1 << 20)))
@@ -382,7 +384,12 @@ def _recheck(path, size, expected, flag, message):
 
 
 def decode(manager, job, pin, identity):
-    folder, source = manager.path(job), manager.source(job)
+    with manager.source(job).held() as source:
+        return _decode(manager, job, source, pin, identity)
+
+
+def _decode(manager, job, source, pin, identity):
+    folder = manager.path(job)
     manifest = _open(folder, pin)
     receipt = manifest["receipt"]
     if Index(folder, manifest).find(identity) is None:

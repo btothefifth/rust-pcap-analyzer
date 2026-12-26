@@ -41,6 +41,9 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
 | `decode` | TCP ports of Modbus servers to decode in advance, so that a search does not have to. See [below](#decode-in-advance). |
 
+The files, their folder and the description must not be
+[links](DEPLOYMENT.md#capture-folders-where-other-people-can-write).
+
 **Say how a file is finished.** The follower does not guess this from the time or the
 size of a file, because a quiet network looks the same as a finished file. Choose what your
 recorder really does:

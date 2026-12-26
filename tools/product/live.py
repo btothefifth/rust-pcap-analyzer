@@ -5,8 +5,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
-import stat
 import struct
 import sys
 import tempfile
@@ -16,6 +16,7 @@ from typing import BinaryIO, Callable, Iterator
 
 from tools.evidence.common import InvalidEvidence, canonical, load_json, unsigned
 from tools.evidence.containers import SHB, Interface, Packet, Reader, Record, unix_ns
+from tools.evidence.incoming import Incoming
 from tools.evidence.index import ChainReader
 from tools.schemas import Validator, equal
 
@@ -40,18 +41,16 @@ PROTOCOLS = frozenset(
 
 
 @contextmanager
-def _member(path: Path, size: int | None = None) -> Iterator[BinaryIO]:
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode):
-        raise InvalidEvidence(f"{path.name} must be a regular file")
-    if size is None:
-        if info.st_size > _RECEIPT_BYTES:
-            raise InvalidEvidence("receipt.json exceeds 32 KiB")
-    elif info.st_size != size:
-        raise InvalidEvidence(f"{path.name} length disagrees with receipt")
-    with path.open("rb") as stream:
+def _member(path: Incoming, size: int | None = None) -> Iterator[BinaryIO]:
+    with path.open() as stream:
+        info = os.fstat(stream.fileno())
+        if size is None:
+            if info.st_size > _RECEIPT_BYTES:
+                raise InvalidEvidence("receipt.json exceeds 32 KiB")
+        elif info.st_size != size:
+            raise InvalidEvidence(f"{path.name} length disagrees with receipt")
         yield stream
-        after = path.lstat()
+        after = path.stat()
         if (
             stream.tell() != info.st_size
             or after.st_size != info.st_size
@@ -63,7 +62,7 @@ def _member(path: Path, size: int | None = None) -> Iterator[BinaryIO]:
             raise InvalidEvidence(f"{path.name} changed during verification")
 
 
-def _receipt(directory: Path, max_source: int, max_output: int, max_packets: int) -> dict:
+def _receipt(directory: Incoming, max_source: int, max_output: int, max_packets: int) -> dict:
     with _member(directory / "receipt.json") as stream:
         receipt = load_json(stream.read(_RECEIPT_BYTES + 1).decode("utf-8"))
     errors = Validator(load_json(_SCHEMA.read_bytes())).errors(receipt)
@@ -372,7 +371,7 @@ def _streams(
 
 
 def verify(
-    directory: Path,
+    directory: Path | Incoming,
     *,
     max_source_bytes: int = _MAX_BYTES,
     max_output_bytes: int = _MAX_BYTES,
@@ -407,6 +406,8 @@ def _read_recording(
 ):
     if check_cancel is not None:
         check_cancel()
+    if not isinstance(directory, Incoming):
+        directory = Incoming(directory)
     try:
         receipt = _receipt(directory, max_source_bytes, max_output_bytes, max_packets)
     except (OSError, ValueError, RecursionError) as error:

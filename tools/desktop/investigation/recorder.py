@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import rotation
-from .common import HEX, MAX_MEMBERS, Problem, confined, digest, need, read
+from .common import HEX, MAX_MEMBERS, Problem, digest, incoming, need, read
 
 SCHEMA = "pcap-evidence.recorder.v1"
 CHECKSUM = ".sha256"
@@ -108,7 +108,7 @@ class Recorder(NamedTuple):
 def load(root, path):
     """Read a description. A wrong one refuses with the name of its field."""
     need(isinstance(path, str), "path")
-    file = confined(root, path)
+    file = incoming(root, path)
     if not file.is_file():
         raise Problem("recorder_missing", "recorder", "supply_description")
     try:
@@ -126,7 +126,7 @@ def load(root, path):
     if folder is None:
         folder = PurePosixPath(path).parent.as_posix()
     else:
-        confined(root, _text(folder, "folder", 1024))
+        incoming(root, _text(folder, "folder", 1024))
         folder = PurePosixPath(folder).as_posix()
     if found["first"] is not None:
         need(names.numbered, "first")
@@ -167,10 +167,10 @@ def unreadable(what, error=None):
 
 
 def scan(root, recorder):
-    folder = root if recorder.folder == "." else confined(root, recorder.folder)
+    folder = incoming(root, None if recorder.folder == "." else recorder.folder)
     found, sums, twice, unusable = {}, set(), {}, []
     try:
-        with os.scandir(folder) as entries:
+        with folder.scandir() as entries:
             for count, entry in enumerate(entries):
                 if count >= MAX_FILES:
                     raise Problem("recorder_files", "folder", "move_old_files", limit=MAX_FILES)
@@ -212,12 +212,13 @@ def signature(folder, name, sealed):
     """What changes when the recorder writes the file again, or its checksum. None once the
     file is gone."""
     try:
-        info = os.stat(folder / name, follow_symlinks=False)
+        info = (folder / name).lstat()
         if not stat.S_ISREG(info.st_mode):
             return None
-        found = rotation.signature(folder / name)
+        found = rotation.numbers(info)
         if sealed == "sha256":
-            found += rotation.signature(folder / (name + CHECKSUM))
+            # `checksum` refuses a link here. Its own numbers say when somebody puts it right.
+            found += rotation.numbers((folder / (name + CHECKSUM)).lstat())
         return found
     except FileNotFoundError:
         return None
@@ -225,12 +226,11 @@ def signature(folder, name, sealed):
 
 def checksum(folder, name):
     """The digest that the recorder gives for a file, in the format of `sha256sum`."""
-    path = folder / (name + CHECKSUM)
-    if path.is_symlink():
-        raise Problem("invalid_checksum", "member", "replace_member", field="checksum")
     try:
-        with path.open("rb") as stream:
+        with (folder / (name + CHECKSUM)).open() as stream:
             word = stream.read(4096).split(maxsplit=1)
+    except Problem:
+        word = []  # A link, or no file at all.
     except OSError as error:
         raise unreadable("checksum", error) from error
     text = word[0].decode("ascii", "replace").lower() if word else ""

@@ -44,6 +44,8 @@ class _Audit:
         self.hashes = {}
         self.damage = {}
         self.cases = {}
+        # Cases of an earlier version. Nothing in them is damaged, but this one cannot check more.
+        self.older = 0
         self.results = {}
 
     def name(self, path):
@@ -126,8 +128,13 @@ class _Audit:
 
     def case(self, path, identity):
         raw = case_writer._file(path, MAX_PACKAGE)
-        case_reader.verify(raw, identity)
-        _, manifest, _ = casefile.unpack(raw, identity)
+        _, manifest, _ = casefile.stored(raw, identity)
+        try:
+            case_reader.verify(raw, identity)
+        except Problem as error:
+            if error.code != "case_older_format":
+                raise
+            self.older += 1
         return {row["sha256"] for row in manifest["inventory"]}
 
     def self_named(self, path, identity):
@@ -202,6 +209,7 @@ def operate(workspace, request):
         bytes=sum(path.stat().st_size for path in present),
         damaged=len(found),
         items=found[:NAMED],
+        older_cases=audit.older,
     )
 
 

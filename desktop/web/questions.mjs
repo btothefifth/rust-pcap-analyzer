@@ -100,7 +100,7 @@ export function questionPanel(context) {
         await answer(await decodeSessions(send, snapshot, data.query.selector));
       });
       output.replaceChildren(el('div', {}, progress ? taskHint(progress) : null,
-        questionAnswer(data, context.openTransaction, more)));
+        questionAnswer(data, row => context.openTransaction(row, {operation: 'search-transactions', ...data.query}), more)));
     }
     async function preview() {
       const data = await send('question-preview', asked());

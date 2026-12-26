@@ -140,10 +140,10 @@ async function transactionUI(load, check, omitted = false, registerMap = null) {
 function mountPanel(create, snapshot, reply) {
   const {document, roots} = page();
   Object.assign(globalThis, {Node: Element, document});
-  const sent = [], opened = [], adopted = [];
+  const sent = [], opened = [], searches = [], adopted = [];
   const panel = create({
     current() {},
-    openTransaction: row => { opened.push(row); },
+    openTransaction: (row, search) => { opened.push(row); searches.push(search); },
     adopt: async pin => { adopted.push(pin); panel.adopt(pin, []); },
     request: async (op, args, guard) => {
       guard();
@@ -156,7 +156,7 @@ function mountPanel(create, snapshot, reply) {
   const all = () => walk(panel.root);
   const named = name => all().filter(n => n.tag === 'button' && n.textContent === name);
   return {
-    panel, sent, opened, adopted, all, named,
+    panel, sent, opened, searches, adopted, all, named,
     text: () => panel.root.textContent,
     press: (name, i = 0) => {
       assert.ok(named(name)[i], 'Missing button ' + name);

@@ -81,6 +81,7 @@ def run(
     max_output_bytes=8 * 1024 * 1024,
     stdout=None,
     stderr=None,
+    pass_fds=(),
 ):
     """Drain both pipes under one aggregate byte cap; never write beyond it.
 
@@ -154,6 +155,7 @@ def run(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         shell=False,
+        pass_fds=pass_fds,
         start_new_session=os.name == "posix" and not inherited_group,
     )
     try:

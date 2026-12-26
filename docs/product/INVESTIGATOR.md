@@ -108,7 +108,7 @@ blank to keep the current map, or enter a path under the capture directory.
   or a time if the input is large. If the points see one network on different
   interfaces or VLANs, open **Same network at both points** in the result and
   declare it. Each group names the point without a match and what limits that
-  answer. **Cite this comparison in a case** saves it with the exchange.
+  answer. **Save as a case with the packets of** one of the points cites the group.
   **List saved comparisons** shows those of this snapshot. More than two points
   at once need the CLI.
 - **Compare Modbus behavior** uses [four rules](BASELINES.md). Supply a named
@@ -119,9 +119,16 @@ blank to keep the current map, or enter a path under the capture directory.
   digest to reopen or compare results. An alert shows who did what, and each
   contributing transaction opens its session. To review it, save a case with a
   citation to the first contributing transaction, or enter the digest of an
-  existing case that cites this alert. The checkbox authorizes saving captured
-  bytes to the local case. Each review creates a new revision, adds one line
-  below its note and preserves the prior revision.
+  existing case that cites this alert. Each review creates a new revision, adds one
+  line below its note and preserves the prior revision.
+
+Below an open transaction, a comparison and an alert, **Save as a case** makes one
+[file for somebody else](../cases/PACKAGES.md#in-the-desktop). Below a transaction you
+choose whether it has the whole connection, only the packets of this transaction, or no
+packets. **Show what would be saved** then counts the packets, the other transactions, the
+names of devices and the size, and says how sure it is that the reply belongs to the
+request. Nothing is saved before you have seen this and confirmed the content of the
+packets and the names one by one. Nothing is sent anywhere.
 
 Saved files are relative to the workspace. Results are paged for display.
 A snapshot refresh clears the tools. **Cancel task** applies to the active

@@ -167,7 +167,8 @@ current workspace, and inspector actions retain the job that produced their even
   restrictive CSP, no-store, nosniff, no-referrer and no framing.
 - The server starts with explicit capture/workspace roots. Browser requests cannot
   provide arbitrary local executables, shell commands or capture paths outside that
-  root. Symlink traversal is rejected. Original captures are not mutated.
+  root. [Links are refused](DEPLOYMENT.md#capture-folders-where-other-people-can-write),
+  also one that somebody puts there at the last moment. Original captures are not mutated.
 - One active analysis job per workspace; subprocess output and request/response
   sizes are bounded. Cancellation targets the owned worker group on POSIX.
   Windows cancellation behavior still requires platform validation.

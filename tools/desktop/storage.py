@@ -118,9 +118,10 @@ class Owner:
             os.close(self.fd)
 
 
-def inherited():
-    """What a child process gets, so that it keeps the workspace if this process is killed."""
-    return dict(pass_fds=tuple(Owner.held))
+def inherited(*files):
+    """What a child process gets, so that it keeps the workspace if this process is killed. It
+    also gets the open `files` that are among its arguments."""
+    return dict(pass_fds=(*Owner.held, *(fd for file in files for fd in file.fds)))
 
 
 def _write(fd, pid, locked=True):

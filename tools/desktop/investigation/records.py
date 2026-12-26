@@ -128,6 +128,13 @@ def index(data, member):
     return known[member]
 
 
+def listed(path):
+    """How many packets of a capture file its index lists, those of other sessions as well."""
+    with path.open("rb") as stream:
+        stream.seek(-48, 2)
+        return struct.unpack("<QQ", stream.read(16))[1]
+
+
 def _ranges(index, pin, rows):
     """Read only the selected packet entries and their interpreting metadata."""
     raw = index.raw

@@ -13,6 +13,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
@@ -99,10 +100,35 @@ def named(path):
 
 
 def confined(root, name):
+    """The path of a file in a folder that only this program writes. See `incoming` for others."""
     try:
         return safe_file(root, name, must_exist=False)
     except (ValueError, OSError, RuntimeError) as exc:
         raise Problem("path_outside_root", "path", "choose_path_inside_root") from exc
+
+
+class _Input(Incoming):
+    """The errors are those that other operations give for a wrong file."""
+
+    __slots__ = ()
+
+    def refusal(self, reason):
+        if reason == "kind":
+            return Problem("file_missing", self.name, "check_request")
+        return Problem("path_outside_root", "path", "choose_path_inside_root")
+
+
+def incoming(root, name):
+    """A file or a folder of the capture root, where other people can write. It is opened only
+    through this object, never by a path that was checked before."""
+    found = _Input(root, name)
+    found.exists()  # Refuse a link now, and not only once the file is opened.
+    return found
+
+
+def opened(path):
+    """A file to read from its start: one of the above, or a path in a folder of our own."""
+    return (_Input(path.parent) / path.name if isinstance(path, Path) else path).open()
 
 
 def document_limit(name):
@@ -124,9 +150,9 @@ def parse(raw, limit=MAX_DOC):
 
 def read(path, limit=None):
     limit = document_limit(path.name) if limit is None else limit
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file() or isinstance(path, Path) and path.is_symlink():
         raise Problem("snapshot_dependency_missing", path.name, "restore_dependency")
-    with path.open("rb") as stream:
+    with opened(path) as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise Problem("document_bytes", path.name, "reduce_input")
@@ -284,7 +310,7 @@ class Native:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            **inherited(),
+            **inherited(*(arg for arg in args if isinstance(arg, Held))),
         ) as child:
             confine(child.pid)
             out = _Output(child.stdout, limit)

@@ -1629,33 +1629,170 @@ test('sessions of a capture point, network, VLAN, TCP sign and likely protocol',
   assert.deepEqual(asked().within, {vlan: null});
 });
 
-test('the transaction that is open becomes a case only with consent', async () => {
+/** What the server counts for a complete case of a connection with five transactions. */
+const caseInventory = (link, {annotations = {labels: {saved: 2, unrelated: 0, left_out: 3},
+  assets: {saved: 1, unrelated: 0, left_out: 4}}, ...fields} = {}) => ({
+  mode: 'self_contained', contents_sha256: '7'.repeat(64), sessions: 1,
+  other_captures: [{file: 'yard/line-7.pcap'}, {point: 'tap-2'}],
+  folder: 'investigation/cases', bytes: 48200, snapshot: link.snapshot,
+  findings: [{link, closure: 'reproducible_offline',
+    pairing: {association: 'candidate', pairing_status: 'paired', pairing_reason: 'candidate_unverified_boundary'},
+    packets: {content: 13, listed: 13, session: 13}, transactions: {selected: 1, others: 4},
+    indexes: [{member: 0, file: 'plant.pcap', included: true, bytes: 900, packets: 26}],
+    recorder: {interfaces: 1, notes: [], more: 0},
+    capture_files: 0, register_maps: 0, annotations, cites: {}, search: true, ...fields}]
+});
+
+async function caseUI(reply) {
   const data = workspaceSample('modbus');
-  let fail = false;
-  const ui = await workspaceUI(data, op => {
-    if (op !== 'case-export') return;
-    if (fail) throw Object.assign(Error('case_selection'), {artifact: 'selections', action: 'reduce_input'});
-    return {file: 'investigation/cases/x.zip', manifest_sha256: 'f'.repeat(64), pin: 'e'.repeat(64), snapshot: data.snapshot,
+  const ui = await workspaceUI(data, (op, args) => op.startsWith('case-') ? reply(op, args, data) : undefined);
+  await ui.action('Open session');
+  const main = ui.roots.get('main');
+  const form = walk(main).find(n => n.className === 'case-form');
+  const boxes = () => walk(form).filter(n => n.attrs.type === 'checkbox');
+  const choose = (field, value) => {
+    field.value = value;
+    for (const handler of field.events.get('change')) handler();
+  };
+  return {ui, data, form, boxes, choose, names: () => walk(form).find(n => n.tag === 'select'),
+    kind: value => choose(walk(form).find(n => n.attrs.value === value), value)};
+}
+
+test('the transaction that is open becomes a case only after its contents were seen and agreed to', async () => {
+  let fail = '';
+  const {ui, data, form, boxes} = await caseUI((op, _args, {link, snapshot}) => {
+    if (op === 'case-preview') return caseInventory(link);
+    if (fail) throw Object.assign(Error(fail), {artifact: 'selections', action: 'reduce_input'});
+    return {file: 'investigation/cases/x.zip', manifest_sha256: 'f'.repeat(64), pin: 'e'.repeat(64), snapshot,
       closures: ['reproducible_offline']};
   });
-  const main = ui.roots.get('main');
-  await ui.action('Open session');
-  const before = ui.calls.length;
-  await ui.action('Save as a case');
-  assert.equal(ui.calls.length, before);
-  assert.match(main.textContent, /Confirm that the case may include captured bytes/);
-  const form = walk(main).filter(n => n.tag === 'details').find(n => n.textContent.startsWith('Save this transaction as a case'));
-  const note = walk(form).find(n => n.tag === 'textarea'), consent = walk(form).find(n => n.attrs.type === 'checkbox');
+  const saving = () => walk(form).filter(n => n.tag === 'button' && n.textContent === 'Save as a case');
+  // Nothing can be saved before the contents were shown.
+  assert.deepEqual([saving().length, boxes().length], [0, 0]);
+  const note = walk(form).find(n => n.tag === 'textarea');
   note.value = 'Raised by hand';
-  consent.checked = true;
+  await ui.action('Show what would be saved');
+  const request = {snapshot: data.snapshot, mode: 'self_contained', annotations: 'related',
+    selections: [{link: data.link, bundle_sha256: data.bundles[0].bundle_sha256,
+      query: {operation: 'search-sessions', ...ui.calls.find(([op]) => op === 'search-sessions')[1]}}]};
+  assert.deepEqual(ui.calls.at(-1), ['case-preview', request]);
+  for (const shown of [/Packets with their content13C/, /This one and 4 others in the same connection/,
+    /Not verified\. The reply could belong to another request\. \(paired, candidate_unverified_boundary\)/,
+    /3 saved, 7 not saved/, /For plant\.pcap\. They list 26 packets by position and digest, also of other connections/,
+    /names all captures of this snapshot, without their packets: file yard\/line-7\.pcap, tap-2/, /47\.1 KiB without your note/,
+    /investigation\/cases in the workspace\. Nothing is sent anywhere\./]) assert.match(form.textContent, shown);
+
+  // Packets and names of devices are agreed to one by one.
+  const [packets, names] = boxes();
+  assert.match(form.textContent, /Save the content of 13 packets\..*Save 3 names of devices/);
+  const before = ui.calls.length;
+  for (const checked of [[false, false], [true, false], [false, true]]) {
+    [packets.checked, names.checked] = checked;
+    await ui.action('Save as a case');
+    assert.match(form.textContent, /Confirm what the case has first/);
+  }
+  assert.equal(ui.calls.length, before);
+  packets.checked = true;
   await ui.action('Save as a case');
-  assert.deepEqual(ui.calls.at(-1), ['case-export', {snapshot: data.snapshot, include_raw_bytes: true, note: 'Raised by hand',
-    selections: [{link: data.link, bundle_sha256: data.bundles[0].bundle_sha256}]}]);
-  assert.match(form.textContent, /investigation\/cases\/x\.zip/);
-  assert.equal(consent.checked, false);
-  consent.checked = fail = true;
+  assert.deepEqual(ui.calls.at(-1), ['case-export',
+    {...request, contents_sha256: '7'.repeat(64), include_raw_bytes: true, note: 'Raised by hand'}]);
+  assert.match(form.textContent, /Saved and checked.*Nothing in the file shows who made it.*investigation\/cases\/x\.zip/);
+  assert.deepEqual([packets.checked, names.checked], [false, false]);
+  for (const [code, shown] of [['case_selection', /case_selection/], ['case_changed', /is different now\. Look at it again/]]) {
+    packets.checked = names.checked = true;
+    fail = code;
+    await ui.action('Save as a case');
+    assert.match(form.textContent, shown);
+  }
+});
+
+test('a case says what else it would give away', async () => {
+  const notes = [{kind: 'application', text: 'Dumpcap'}, {kind: 'filter', text: 'host 10.0.0.9'}, {kind: 'other', text: null}];
+  const devices = [1, 2, 3, 4, 5, 6].map(n => `10.0.0.${n}`);
+  const {ui, form} = await caseUI((_op, _args, {link}) => caseInventory(link, {
+    recorder: {interfaces: 2, notes, more: 20},
+    cites: {baseline: {documents: 3, other_addresses: devices, other_sessions: 1},
+      coverage: {documents: 1, other_addresses: [], other_sessions: 0}}}));
+  await ui.action('Show what would be saved');
+  for (const shown of [/23 notes about 2 interfaces and the packets: program “Dumpcap”, capture filter “host 10\.0\.0\.9”, something else that cannot be shown here and 20 more/,
+    /Save the content of 13 packets and 23 notes of the recorder\./,
+    /the alert, its run and its rules \(names 1 other connection and 6 other devices: 10\.0\.0\.1, .*10\.0\.0\.5 and 1 more\), what is missing from the capture/])
+    assert.match(form.textContent, shown);
+});
+
+test('each kind of case says what a receiver can check, and another choice needs another look', async () => {
+  const {ui, form, boxes, choose, names, kind} = await caseUI((op, {mode, annotations}, {link, snapshot}) => {
+    if (op === 'case-export') return {file: 'x.zip', manifest_sha256: 'f'.repeat(64), snapshot};
+    const content = {self_contained: 13, selected_records: 2, references_only: 0}[mode];
+    const few = {packets: {content, listed: 13, session: 13}, transactions: {selected: 1, others: 0},
+      indexes: [{member: 0, file: 'plant.pcap', included: false, bytes: 900, packets: 26}],
+      closure: {selected_records: 'selected_records'}[mode] ?? 'reproducible_with_sources'};
+    const kept = annotations === 'all' ? [5, 3, 0] : [0, 0, 5];
+    return {...caseInventory(link, {...few, annotations: {
+      labels: {saved: kept[0], unrelated: kept[1], left_out: kept[2]}, assets: {saved: 0, unrelated: 0, left_out: 0}}}), mode};
+  });
+  for (const says of [/Complete.*decode them again without this workspace/, /cannot decode the connection again/,
+    /No packets.*needs the capture files to check anything more/]) assert.match(form.textContent, says);
+
+  choose(names(), 'all');
+  await ui.action('Show what would be saved');
+  assert.match(form.textContent, /5 saved, 3 of them of devices that are not in this connection/);
+  assert.match(form.textContent, /1 capture file without one/);
+  // This complete case has no room for the index, so somebody needs the capture files.
+  assert.match(form.textContent, /somebody needs the original capture files/);
+  assert.equal(boxes().length, 2);
+
+  kind('selected_records');
+  assert.equal(boxes().length, 0);
+  assert.equal(names().parent.hidden, true);
+  await ui.action('Show what would be saved');
+  assert.match(form.textContent, /2, 11 more only by file, position and digest/);
+  assert.equal(boxes().length, 1);
+  boxes()[0].checked = true;
   await ui.action('Save as a case');
-  assert.match(form.textContent, /case_selection/);
+  let [, sent] = ui.calls.at(-1);
+  assert.deepEqual([sent.mode, sent.annotations, sent.include_raw_bytes], ['selected_records', 'none', true]);
+
+  kind('references_only');
+  await ui.action('Show what would be saved');
+  assert.match(form.textContent, /Packets with their contentNone, 13 more only by/);
+  assert.equal(boxes().length, 0);
+  await ui.action('Save as a case');
+  [, sent] = ui.calls.at(-1);
+  assert.deepEqual([sent.mode, sent.annotations, 'include_raw_bytes' in sent], ['references_only', 'none', false]);
+
+  kind('self_contained');
+  assert.equal(names().parent.hidden, false);
+});
+
+test('contents that arrive after another choice are not shown for it', async () => {
+  let answer;
+  const {ui, form, boxes, kind} = await caseUI((_op, _args, {link}) =>
+    new Promise(resolve => { answer = () => resolve(caseInventory(link)); }));
+  const looking = ui.action('Show what would be saved');
+  await new Promise(resolve => setTimeout(resolve));
+  kind('references_only');
+  answer();
+  await looking;
+  assert.equal(boxes().length, 0);
+  assert.doesNotMatch(form.textContent, /Packets with their content/);
+});
+
+test('a case names the search that its session came from, without the page', async () => {
+  const data = workspaceSample('modbus');
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'query' && !args.cursor) return {...workspacePage(data), next_cursor: 'next'};
+    if (op === 'case-preview') throw Error('case_limit');
+  });
+  await ui.action('Exact capture scope');
+  ui.fill('transport', 'tcp');
+  await ui.action('Search sessions');
+  await ui.action('Next page');
+  assert.equal(ui.calls.at(-1)[1].cursor, 'next');
+  await ui.action('Open session');
+  await ui.action('Show what would be saved');
+  const [, request] = ui.calls.at(-1);
+  assert.deepEqual(request.selections[0].query, {operation: 'query', snapshot: data.snapshot, transport: 'tcp'});
 });
 
 async function packetFieldUI(event, delay = null) {

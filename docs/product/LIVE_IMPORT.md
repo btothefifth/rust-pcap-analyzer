@@ -21,7 +21,7 @@ ws=(python3 -B -m tools.desktop.workspace --workspace workspace
 
 The workspace checks `receipt.json`, `capture.pcapng` and `events.ndjson`
 on every directory import. All three must be regular files. Symlinked
-paths are refused. The local limits are 32 KiB for the receipt, 16 MiB
+paths are [refused](DEPLOYMENT.md#capture-folders-where-other-people-can-write). The local limits are 32 KiB for the receipt, 16 MiB
 each for the capture and event stream, and 100,000 packets. The usual
 [workspace storage limits](INVESTIGATOR.md#workspace-lifetime-and-limits)
 also apply. An incomplete or inconsistent recording fails before indexing.

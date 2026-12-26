@@ -1,3 +1,4 @@
+import {caseSaver} from './case-form.mjs';
 import {utcPeriod} from './model.mjs';
 import {endpoint} from './packets.mjs';
 import {pointName, sessionWhen} from './session-explorer.mjs';
@@ -152,20 +153,12 @@ async function sensorBundle(send, snapshot, link, member) {
   return found.bundle_sha256;
 }
 
-function sensorCase(group, data, links, {snapshot, send, action}) {
-  const consent = el('input', {type: 'checkbox'});
-  const note = el('div');
-  const save = (member, link) => action('Save case from ' + member.capture_point, async () => {
-    if (!consent.checked) throw Error('Confirm that the case may include captured bytes.');
-    const selection = {link, bundle_sha256: await sensorBundle(send, snapshot, link, member),
-      correlation: {version: data.version, page: data.page, group: group.id}};
-    const result = await send('case-export', {snapshot, selections: [selection], include_raw_bytes: true});
-    consent.checked = false;
-    note.replaceChildren(facts({'Case saved': result.file, 'Pinned': result.pin}));
-  });
-  return el('details', {}, el('summary', {}, 'Cite this comparison in a case'),
-    taskLine(el('label', {}, consent, ' Include sensitive packet bytes in this local case'),
-      ...group.members.slice(0, 2).map((member, i) => save(member, links[i]))), note);
+function sensorCase(group, data, links, {snapshot, send}) {
+  const correlation = {version: data.version, page: data.page, group: group.id};
+  return group.members.slice(0, 2).map((member, i) => el('details', {},
+    el('summary', {}, 'Save as a case with the packets of ' + member.capture_point),
+    caseSaver({snapshot, send, cites: true, select: async () =>
+      ({link: links[i], bundle_sha256: await sensorBundle(send, snapshot, links[i], member), correlation})})));
 }
 
 function sensorInputs(data) {
@@ -512,20 +505,14 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
   const label = taskInput('Review label', {choices: [['unknown', 'Unknown'], ['useful', 'Useful'],
     ['benign', 'Benign'], ['dismissed', 'Dismissed']]});
   const note = el('div');
-  const consent = el('input', {type: 'checkbox'});
-  async function create() {
-    if (!consent.checked) throw Error('Confirm that the case may include captured bytes.');
+  async function select() {
     const witness = row.evidence[0];
     const {link} = witness;
     const opened = await send('open', {snapshot, link});
     const matches = opened.transactions.filter(item =>
       Number(item.flow) === witness.flow && Number(item.transaction) === witness.transaction);
     if (matches.length !== 1) throw Error('Cannot identify a unique transaction.');
-    const selection = {baseline: {run, alert: row.alert}, link, bundle_sha256: matches[0].bundle_sha256};
-    const result = await send('case-export', {snapshot, selections: [selection], include_raw_bytes: true});
-    manifest.field.value = result.manifest_sha256;
-    consent.checked = false;
-    note.replaceChildren(facts({'Case saved': result.file, 'Pinned': result.pin}));
+    return {baseline: {run, alert: row.alert}, link, bundle_sha256: matches[0].bundle_sha256};
   }
   async function review() {
     const result = await send('baseline-review', {manifest_sha256: manifest.read(), alert: row.alert, label: label.read()});
@@ -537,8 +524,7 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
   transactionPages(row.evidence, e => taskLine(session(baselineWitness(e), e.link)), 3),
   el('details', {}, el('summary', {}, 'Review this alert in a case'),
     taskHint('Save a case citing the first contributing transaction, or supply an existing case that cites this alert. A review creates a new revision and adds one line below its note.'),
-    taskLine(el('label', {}, consent, ' Include sensitive packet bytes in this local case'),
-      action('Save alert case', create)),
+    caseSaver({snapshot, send, select, cites: true, saved: result => { manifest.field.value = result.manifest_sha256; }}),
     taskGrid(manifest.label, label.label), taskLine(action('Save review', review)), note));
 }
 

@@ -105,7 +105,7 @@ class SavedCases(unittest.TestCase):
         size = len(self.package(site, whole).read_bytes())
         with (
             patch("tools.desktop.investigation.case_writer._MARGIN", 20000),
-            patch.object(archive, "MAX_PACKAGE", size - 1),
+            patch.object(archive, "MAX_PACKAGE", size - 1 + casefile.MAX_NOTE),
         ):
             saved = self.save(site, selection)
         self.assertEqual(saved["closures"], ["reproducible_with_sources"])
