@@ -161,6 +161,18 @@ fn each_packet_belongs_to_one_part_of_a_bounded_size() {
             [5900, 10000, 0]
         ]
     );
+    assert_eq!(
+        columns(
+            &doc,
+            ["own_first_timestamp_ns", "own_last_timestamp_ns", "last"]
+        ),
+        [
+            [100, 3000, 30],
+            [3100, 6000, 60],
+            [6100, 9000, 90],
+            [9100, 10000, 100]
+        ]
+    );
     // The bytes decide as well. A packet above the limit is a part of its own.
     let doc = run.parts(0, size(1 << 20, 250), &Limits::default());
     assert_eq!(

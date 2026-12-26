@@ -145,7 +145,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
 - `parts` reads and verifies every packet of the session, in batches that keep
   to the limits. Its [report](../schemas/session-parts.v1.schema.json) lists the
   packets each part owns, counted from 1 within the session, their TCP payload
-  bytes and the times they span. Whatever a tunnel or a fragment carries counts
+  bytes and the times they span. `first_timestamp_ns` and `last_timestamp_ns` are those of
+  everything that an export of the part shows, also of the packets around it. Those with `own_` are of its own packets only. Whatever a tunnel or a fragment carries counts
   whole. A part has at most 4,096 packets and 14,000 payload bytes unless the
   options say otherwise, so that one replay can hold it. A byte of DNP3 can have eight
   values, so messages with many small values count like more bytes. A part ends up to a quarter of

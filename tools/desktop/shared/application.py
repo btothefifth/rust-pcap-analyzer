@@ -21,6 +21,7 @@ READS = frozenset(
         "status",
         "search-sessions",
         "query",
+        "session-parts",
         "unassigned",
         "open",
         "evidence",

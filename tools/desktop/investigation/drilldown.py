@@ -162,12 +162,11 @@ def _frames(bundle):
     return [dict(member=p["member"], frame=p["frame"]) for p in bundle["packets"]]
 
 
-def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vouch=None):
-    pin = digest(snapshot)
-    link = request["link"]
+def linked(call, snapshot, inputs, link):
+    """The session that a link names, and the data of its input."""
     if not isinstance(link, dict) or link.keys() - {"part"} != {"input", "session", "snapshot"}:
         raise Problem("invalid_request", "link", "check_request")
-    snapshots.require_snapshot(pin, link["snapshot"], "link")
+    snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
     # The envelope checks the part before any of it reaches a command line.
     session = checked(link["session"])
     data = inputs.get(checked(link["input"]))
@@ -175,6 +174,12 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vou
         raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     if not views.matches_projection(call, snapshot, data):
         raise Problem("projection_pending", "session_search", "rebuild")
+    return session, data
+
+
+def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vouch=None):
+    pin, link = digest(snapshot), request["link"]
+    session, data = linked(call, snapshot, inputs, link)
     body = {k: v for k, v in request.items() if k not in ("snapshot", "link")}
     check = operation == "evidence"
     paged = operation == "open" and "offset" in body
