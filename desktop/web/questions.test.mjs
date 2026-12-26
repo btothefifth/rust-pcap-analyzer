@@ -53,7 +53,7 @@ test('writes whose reply could belong to another request are counted as candidat
   Object.assign(data.claims[1], {outcome: 'candidate', label: 'candidate (stored_bundle)'});
   const ui = asking(() => data);
   await ui.press('Show writes');
-  assert.match(ui.text(), /Marked as candidate, because packets of the connection were not captured: 1\..*candidate \(stored_bundle\)/);
+  assert.match(ui.text(), /Marked as candidate, because packets are missing or a request with the same transaction ID got no reply or two: 1\..*candidate \(stored_bundle\)/);
 });
 
 test('writes that are counted but not listed are described', async () => {

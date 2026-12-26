@@ -315,7 +315,8 @@ impl Run {
 
     /// Whether all parts together say what the whole session does, about each message
     /// once. `view` selects what to compare. No part is ever sure where the whole is not,
-    /// except that one message too many makes the whole doubt all with that identifier.
+    /// except that one message without a partner makes the whole doubt others with that
+    /// identifier.
     fn compare(&self, sizes: &[(u64, u64)], view: fn(Statement) -> Statement) -> usize {
         let viewed = |all: Vec<_>| {
             let mut all: Vec<_> = all.into_iter().map(view).collect();
@@ -323,7 +324,10 @@ impl Run {
             all
         };
         let whole = statements(self.bundles(None));
-        let doubted = |s: &&Statement| is_sure(s) || s.2 == "identifier_reuse";
+        let id = |s: &Statement| s.0.split(' ').nth(1).unwrap().to_owned();
+        let reused = whole.iter().filter(|s| s.2 == "identifier_reuse");
+        let reused: BTreeSet<_> = reused.map(id).collect();
+        let doubted = |s: &&Statement| is_sure(s) || reused.contains(&id(s));
         let sure: BTreeSet<_> = whole.iter().filter(doubted).map(|s| s.0.clone()).collect();
         let whole = viewed(whole);
         for &(packets, payload_bytes) in sizes {
@@ -565,4 +569,29 @@ fn bytes_lost_inside_a_part_are_not_taken_for_its_edge() {
     let whole = unanswered(&run, 60, None);
     assert_eq!(whole.len(), 1);
     assert_eq!(unanswered(&run, 60, Some(part)), whole);
+}
+
+/// The evidence for one transaction has a limit, and a client can send all requests with one
+/// identifier.
+#[test]
+fn messages_that_cannot_be_paired_have_evidence_however_many_there_are() {
+    let mut full = vec![3, 250];
+    full.extend([1; 250]);
+    let full = adu(0, 1, &full);
+    let asked = adu(0, 1, &[3, 0, 9, 0, 125]);
+    let mut link = Link::new();
+    // Three requests are always under way, and then the device repeats its last response.
+    link.send(0, &asked, &[], &[]);
+    link.send(0, &asked, &[], &[]);
+    for _ in 0..40 {
+        link.send(0, &asked, &[], &[]);
+        link.send(1, &full, &[], &[]);
+    }
+    for _ in 0..40 {
+        link.send(1, &full, &[], &[]);
+    }
+    let docs = Run::new(&link.source.bytes()).bundles(None);
+    let all = statements(docs);
+    assert_eq!(all.len(), 122);
+    assert!(all.iter().all(|s| s.2 == "identifier_reuse"), "{all:?}");
 }

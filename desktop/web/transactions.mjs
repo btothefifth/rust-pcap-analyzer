@@ -9,8 +9,9 @@ function transactionLabel(bundle) {
   return `${bundle.protocol.toUpperCase()} · Flow ${bundle.flow} · Transaction ${bundle.transaction}`;
 }
 
-// A pair is a candidate if part of the connection was not captured. The names end alike
-// for every protocol, see docs/streaming/CONTRACT.md.
+// A pair is a candidate if part of the connection was not captured, or if other messages with its
+// identifier have no partner. The names end alike for every protocol, see
+// docs/streaming/CONTRACT.md.
 function pairState({status, reason}) {
   return status === 'paired' && reason.endsWith('unverified_boundary') ? 'candidate' : status;
 }
@@ -225,7 +226,9 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
     layer('02', 'Decoded values', undecoded, fields,
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
     layer('03', 'Transaction pairing', pairing,
-      state === 'candidate' ? el('small', {}, 'Part of the connection was not captured. The reply could belong to another request.') : null,
+      state === 'candidate' ? el('small', {}, 'Part of the connection was not captured',
+        pair.reason.startsWith('matched_by_order') ? ', or a request with this transaction ID got no reply or two' : '',
+        '. The reply could belong to another request.') : null,
       pair.boundaries.length ? el('small', {}, 'Limiting boundaries · ', pair.boundaries.join(', ')) : null),
     overlay);
   show(initial.subject, initial.control);

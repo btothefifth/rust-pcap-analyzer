@@ -199,8 +199,8 @@ def sentence(write):
         reply = "A matching reply " + (
             "accepts it" if code is None else f"rejects it with {exception}"
         )
-        reply += ". Part of the connection was not captured, so this reply could belong to another "
-        reply += "request."
+        reply += ". Packets are missing, or another request with its transaction ID got no reply "
+        reply += "or two, so this reply could belong to another request."
     elif code is not None:
         reply = f"The device rejected it with {exception}."
     else:

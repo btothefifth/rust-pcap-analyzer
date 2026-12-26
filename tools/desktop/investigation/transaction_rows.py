@@ -235,8 +235,9 @@ def _first(fields, name):
 
 def association(pair):
     """How sure it is that this reply belongs to this request. It is verified only if the start
-    of the connection and all packets before the reply were captured. Otherwise the reply is a
-    candidate, because it could belong to a request that nobody saw."""
+    of the connection and all packets before the reply were captured, and each request with the
+    same identifier has one reply until then. Otherwise the reply is a candidate, because it could
+    belong to another request."""
     if pair["status"] != "paired":
         return "ambiguous" if pair["status"] == "ambiguous" else "none"
     return "candidate" if pair["reason"].endswith("unverified_boundary") else "verified"

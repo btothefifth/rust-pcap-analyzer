@@ -158,8 +158,8 @@ class Questions(unittest.TestCase):
         answer = ask(found)
         self.assertEqual(valid(answer), [])
         unsure = (
-            ". Part of the connection was not captured, so this reply could belong to another "
-            "request."
+            ". Packets are missing, or another request with its transaction ID got no reply "
+            "or two, so this reply could belong to another request."
         )
         replies = [text.partition("(function 6). ")[2] for text in writes(answer)]
         self.assertEqual(

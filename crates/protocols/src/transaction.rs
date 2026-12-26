@@ -99,8 +99,9 @@ pub enum Verdict {
     /// identifier.
     PairByOrder,
     /// As [`Verdict::PairByOrder`], but the start of the connection was not
-    /// seen, or the capture lacks bytes of it. A device that was already one
-    /// answer behind looks the same.
+    /// seen, the capture lacks bytes of it, or another request or response with
+    /// these identifiers has no partner. A device that is one answer behind
+    /// looks the same.
     PairByOrderUnverifiedBoundary,
     /// A unique request and response whose summaries disagree.
     Inconsistent,
@@ -519,6 +520,14 @@ impl<S, R> Member<'_, S, R> {
         self.missing
             .map_or(self.transport_loss, |missing| missing != [0; 2])
     }
+    /// Whether the capture has everything that was sent between this request and `response`.
+    fn nothing_missing_until(&self, response: &Self) -> bool {
+        match (self.missing, response.missing) {
+            // Each begins with its own direction.
+            (Some([a, b]), Some([c, d])) => (a, b) == (d, c),
+            _ => !self.after_loss() && !response.after_loss(),
+        }
+    }
     /// Whether this response was captured before `request`.
     fn captured_before(&self, request: &Self) -> bool {
         let places = self.place.zip(request.place);
@@ -689,7 +698,15 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         let contested = !competing.is_empty() || blocked.contains(&(capture, flow));
         let reused = requests.len() > 1 || responses.len() > 1;
         let divided = if contested {
-            None
+            // Each piece could belong to all of the competing evidence.
+            let pieces = in_order(&group).map(|all| cut(&all).collect::<Vec<_>>());
+            let pieces = pieces.filter(|pieces| pieces.len() > 1);
+            let copies = pieces.as_ref().map_or(0, |pieces| pieces.len() - 1);
+            remaining = copies
+                .checked_mul(competing.len())
+                .and_then(|work| remaining.checked_sub(work))
+                .ok_or_else(|| Error::limit("correlation_checks"))?;
+            pieces
         } else if reused {
             let order = orders.get(&(capture, flow));
             order
@@ -705,12 +722,15 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
         if let Some(exchanges) = divided {
             for exchange in exchanges {
                 let [requests, responses] = exchange.sides;
-                let verdict = match verdict(pairing, &requests, &responses, false) {
-                    _ if exchange.open && !requests.is_empty() && !responses.is_empty() => {
+                let verdict = match verdict(pairing, &requests, &responses, contested) {
+                    verdict if contested => verdict,
+                    _ if exchange.partners == Partners::Unknown => {
                         Verdict::Ambiguous(Ambiguity::IdentifierReuse)
                     }
-                    Verdict::Pair => Verdict::PairByOrder,
-                    Verdict::PairUnverifiedBoundary => Verdict::PairByOrderUnverifiedBoundary,
+                    Verdict::Pair if exchange.partners == Partners::Known => Verdict::PairByOrder,
+                    Verdict::Pair | Verdict::PairUnverifiedBoundary => {
+                        Verdict::PairByOrderUnverifiedBoundary
+                    }
                     other => other,
                 };
                 output.push(Transaction {
@@ -719,7 +739,7 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     requests: requests.iter().map(|m| m.reference.clone()).collect(),
                     responses: responses.iter().map(|m| m.reference.clone()).collect(),
                     unclassified: Vec::new(),
-                    competing: Vec::new(),
+                    competing: competing.clone(),
                     verdict,
                 });
             }
@@ -740,19 +760,36 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     Ok(output)
 }
 
+/// What the order of messages says about those of an [`Exchange`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Partners {
+    /// They belong together, and to no other message.
+    Known,
+    /// The response follows the request, but it could answer an earlier one.
+    Possible,
+    /// Which response answers which request is not known, even if there is one of each. The
+    /// partner can also be in another such exchange.
+    Unknown,
+}
+
 /// Messages which belong together as far as the capture tells.
 struct Exchange<'g, 'a, S, R> {
     /// The requests, then the responses.
     sides: [Vec<&'g Member<'a, S, R>>; 2],
-    /// Which response answers which request is not known, even if there is one of each.
-    open: bool,
+    partners: Partners,
 }
 impl<S, R> Default for Exchange<'_, '_, S, R> {
     fn default() -> Self {
-        Self {
-            sides: Default::default(),
-            open: false,
+        Self::of(&[], Partners::Known)
+    }
+}
+impl<'g, 'a, S, R> Exchange<'g, 'a, S, R> {
+    fn of(members: &[&'g Member<'a, S, R>], partners: Partners) -> Self {
+        let mut sides = [Vec::new(), Vec::new()];
+        for member in members {
+            sides[member.side as usize].push(*member);
         }
+        Self { sides, partners }
     }
 }
 
@@ -779,9 +816,9 @@ fn apart<'g, 'a, S, R>(
     request: &'g Member<'a, S, R>,
     response: &'g Member<'a, S, R>,
 ) -> Vec<Exchange<'g, 'a, S, R>> {
-    let sides = [[vec![], vec![response]], [vec![request], vec![]]];
-    let exchange = |sides| Exchange { sides, open: false };
-    sides.map(exchange).into()
+    [response, request]
+        .map(|one| Exchange::of(&[one], Partners::Known))
+        .into()
 }
 
 /// The request which each response answers, by the ends of both in their streams.
@@ -1029,10 +1066,7 @@ impl Order {
             // It had got more than this request. That can be another one.
             _ => response.acknowledged != Some(request.place?.end),
         };
-        hidden.then(|| {
-            let sides = [vec![*request], vec![*response]];
-            vec![Exchange { sides, open: true }]
-        })
+        hidden.then(|| vec![Exchange::of(&[*request, *response], Partners::Unknown)])
     }
 }
 
@@ -1092,33 +1126,18 @@ fn by_answer<'g, 'a, S, R>(
     Some(exchanges.into_values().collect())
 }
 
-/// Splits a group with a reused key where its messages leave only one reading.
-/// An exchange starts with a request while no earlier one is open, and ends when
-/// every request in it has its response. So a request and the next response form an
-/// exchange of their own only if everything before them was answered. Requests that
-/// overlap stay together, as does everything after a request which never gets a
-/// response, or after the first byte that the capture lacks.
-///
-/// Requests follow each other as in their stream. A response comes after every request
-/// that it acknowledges and before all others, or without that number after every
-/// request captured before it.
-///
-/// `None` when the messages contradict that reading: a loss without a place, an unknown
-/// order, a response too many, or one that does not fit its request. All pairs of
-/// the group are then in doubt, because each could be one answer late. If `late` says so of
-/// the flow ([`answers`]), the start of the connection must have been seen.
-fn exchanges<'g, 'a, P: Pairing, R>(
-    pairing: &P,
-    group: &'g [Member<'a, P::Summary, R>],
-    late: bool,
-) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
-    if group.iter().any(|m| m.order_uncertain) {
-        return None;
-    }
-    let (after_loss, group): (Vec<_>, Vec<_>) = group.iter().partition(|m| m.after_loss());
-    if late && group.iter().any(|m| !m.boundary_verified) {
-        return None;
-    }
+/// The place of a message among those of a group: how much its sender had of the requests, or
+/// had sent of them, with the request before the responses to it.
+type Position = (i64, Side, i64);
+
+/// Messages in the order of their places.
+type Run<'g, 'a, S, R> = Vec<(Position, &'g Member<'a, S, R>)>;
+
+/// The messages of a group in the order in which they were sent. Requests follow each other
+/// as in their stream. A response comes after every request that it acknowledges and before
+/// all others, or without that number after every request captured before it. `None` when the
+/// protocol does not say where a message lies.
+fn in_order<'g, 'a, S, R>(group: &'g [Member<'a, S, R>]) -> Option<Run<'g, 'a, S, R>> {
     // Per last packet of a request, the end of the latest request captured by then.
     let mut captured = BTreeMap::new();
     for request in group.iter().filter(|m| m.side == Side::Request) {
@@ -1136,7 +1155,7 @@ fn exchanges<'g, 'a, P: Pairing, R>(
         earlier.map_or(i64::MIN, |(_, end)| *end)
     };
     let mut ordered = group
-        .into_iter()
+        .iter()
         .map(|m| {
             let place = m.place?;
             let position = match (m.side, m.acknowledged) {
@@ -1148,50 +1167,217 @@ fn exchanges<'g, 'a, P: Pairing, R>(
         })
         .collect::<Option<Vec<_>>>()?;
     ordered.sort_by_key(|(position, _)| *position);
-    let mut directions = [None; 2];
-    let mut open = 0usize;
-    let mut output: Vec<Exchange<'g, 'a, P::Summary, R>> = Vec::new();
-    for (_, member) in ordered {
-        let side = member.side as usize;
-        if *directions[side].get_or_insert(member.direction) != member.direction {
+    Some(ordered)
+}
+
+/// Splits a group with a reused key by the order of its messages.
+///
+/// An exchange starts with a request while no earlier one is open, and ends when
+/// every request in it has its response. So a request and the next response form an
+/// exchange of their own only if everything before them was answered. Requests that
+/// overlap stay together.
+///
+/// That ends at a request which never gets a response, and at the first byte that the
+/// capture lacks. What comes then can have [`possible`] pairs. After a response too many all
+/// exchanges are only possible, because each response could be the second one to the request
+/// before.
+///
+/// There are none at all if a response does not fit its request, since all of them could be one
+/// answer late, or if the order is not known. If `late` says so of the flow ([`answers`]),
+/// the start of the connection must have been seen, and only what comes before the loss counts.
+///
+/// `None` when the protocol does not say where a message lies.
+fn exchanges<'g, 'a, P: Pairing, R>(
+    pairing: &P,
+    group: &'g [Member<'a, P::Summary, R>],
+    late: bool,
+) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
+    let ordered = in_order(group)?;
+    let reading = Reading::new(pairing, &ordered, late);
+    let mut output = Vec::new();
+    for exchange in reading.closed {
+        match exchange.as_slice() {
+            [(_, request), (_, response)] if request.side != response.side => {
+                output.push(Exchange::of(&[request, response], reading.partners));
+            }
+            [(_, response)] if !response.boundary_verified => {
+                output.push(Exchange::of(&[response], Partners::Known));
+            }
+            overlapping => output.extend(cut(overlapping)),
+        }
+    }
+    let rest = &reading.rest;
+    let pairs = reading.pairs.then(|| possible(pairing, rest)).flatten();
+    output.extend(pairs.unwrap_or_else(|| cut(rest).collect()));
+    Some(output)
+}
+
+/// What the order of the messages of a group says.
+struct Reading<'g, 'a, S, R> {
+    /// The exchanges that are complete before a loss and before a request without a response.
+    closed: Vec<Run<'g, 'a, S, R>>,
+    /// Whether the two messages of such an exchange belong together.
+    partners: Partners,
+    /// All other messages.
+    rest: Run<'g, 'a, S, R>,
+    /// Some of the others can be a [`possible`] pair.
+    pairs: bool,
+}
+impl<'g, 'a, S, R> Reading<'g, 'a, S, R> {
+    fn new<P: Pairing<Summary = S>>(
+        pairing: &P,
+        ordered: &[(Position, &'g Member<'a, S, R>)],
+        late: bool,
+    ) -> Self {
+        let unknown = || Self {
+            closed: Vec::new(),
+            partners: Partners::Unknown,
+            rest: ordered.to_vec(),
+            pairs: false,
+        };
+        let (mut rest, before): (Run<'g, 'a, S, R>, Run<'g, 'a, S, R>) =
+            ordered.iter().copied().partition(|(_, m)| m.after_loss());
+        if ordered.iter().any(|(_, m)| m.order_uncertain)
+            || late && before.iter().any(|(_, m)| !m.boundary_verified)
+        {
+            return unknown();
+        }
+        let mut directions = [None; 2];
+        let mut open = 0usize;
+        let mut partners = Partners::Known;
+        let mut closed: Vec<Run<'g, 'a, S, R>> = Vec::new();
+        for (position, member) in before {
+            let side = member.side as usize;
+            if *directions[side].get_or_insert(member.direction) != member.direction {
+                return unknown();
+            }
+            let first = directions[Side::Request as usize].is_none();
+            match member.side {
+                Side::Request if open == 0 => closed.push(Vec::new()),
+                Side::Request => {}
+                Side::Response if open > 0 => open -= 1,
+                // Its request came before the capture did.
+                Side::Response if first && !member.boundary_verified => closed.push(Vec::new()),
+                Side::Response if late => return unknown(),
+                Side::Response => {
+                    partners = Partners::Possible;
+                    if closed.is_empty() {
+                        closed.push(Vec::new());
+                    }
+                }
+            }
+            open += usize::from(member.side == Side::Request);
+            if let Some(exchange) = closed.last_mut() {
+                exchange.push((position, member));
+            }
+        }
+        if open > 0 {
+            rest.extend(closed.pop().into_iter().flatten());
+            rest.sort_by_key(|(position, _)| *position);
+        }
+        let fits = |exchange: &Run<'g, 'a, S, R>| match exchange.as_slice() {
+            [(_, a), (_, b)] if a.side != b.side => fit(pairing, a, b),
+            _ => true,
+        };
+        if closed.iter().all(fits) {
+            Self {
+                closed,
+                partners,
+                rest,
+                pairs: !late,
+            }
+        } else {
+            unknown()
+        }
+    }
+}
+
+/// Whether the response is one to such a request.
+fn fit<P: Pairing, R>(
+    pairing: &P,
+    request: &Member<'_, P::Summary, R>,
+    response: &Member<'_, P::Summary, R>,
+) -> bool {
+    request.direction != response.direction
+        && pairing.compatible(&request.summary, &response.summary)
+}
+
+/// Splits what comes after a loss, or from a request on that never gets a response. A request
+/// and a response are a possible pair if nothing with their key comes between them, no other
+/// response follows before the next request, and the capture lacks nothing between them. The
+/// device may as well be one answer behind.
+///
+/// The capture has no response to a request after the last one, and no request to a response
+/// before the first one. Everything else is [`cut`].
+///
+/// `None` when a possible pair does not fit. Then none of them is likely.
+fn possible<'g, 'a, P: Pairing, R>(
+    pairing: &P,
+    ordered: &[(Position, &'g Member<'a, P::Summary, R>)],
+) -> Option<Vec<Exchange<'g, 'a, P::Summary, R>>> {
+    let is = |side| move |(_, m): &(Position, &Member<'a, P::Summary, R>)| m.side == side;
+    let first = ordered.iter().position(is(Side::Request));
+    let (before, ordered) = ordered.split_at(first.unwrap_or(ordered.len()));
+    let last = ordered.iter().rposition(is(Side::Response));
+    let (between, after) = ordered.split_at(last.map_or(0, |last| last + 1));
+    let single =
+        |(_, m): &(Position, &'g Member<'a, P::Summary, R>)| Exchange::of(&[*m], Partners::Known);
+    let mut output: Vec<_> = before.iter().map(single).collect();
+    let mut start = 0;
+    let mut at = 0;
+    while at < between.len() {
+        let pair = match &between[at..] {
+            [request, response, rest @ ..]
+                if is(Side::Request)(request)
+                    && is(Side::Response)(response)
+                    && !rest.first().is_some_and(is(Side::Response)) =>
+            {
+                Some((request.1, response.1)).filter(|(a, b)| a.nothing_missing_until(b))
+            }
+            _ => None,
+        };
+        let Some((request, response)) = pair else {
+            at += 1;
+            continue;
+        };
+        if !fit(pairing, request, response) {
             return None;
         }
-        let first = directions[Side::Request as usize].is_none();
-        match member.side {
-            Side::Request if open == 0 => output.push(Default::default()),
-            Side::Request => {}
-            Side::Response if open > 0 => open -= 1,
-            // Its request came before the capture did.
-            Side::Response if first && !member.boundary_verified => {
-                output.push(Default::default());
-            }
-            Side::Response => return None,
-        }
-        open += usize::from(member.side == Side::Request);
-        output.last_mut()?.sides[side].push(member);
+        output.extend(cut(&between[start..at]));
+        output.push(Exchange::of(&[request, response], Partners::Possible));
+        at += 2;
+        start = at;
     }
-    if !after_loss.is_empty() {
-        let mut rest = Exchange::default();
-        if open > 0 {
-            rest = output.pop()?;
+    output.extend(cut(&between[start..]));
+    output.extend(after.iter().map(single));
+    Some(output)
+}
+
+/// So many messages whose partners are not known are listed together, and up to [`MOST`] if no
+/// request begins there. A connection can have any number of them, and the evidence for one
+/// transaction has a limit: the bundle of `MOST` messages with 125 registers each is within it.
+const TOGETHER: usize = 8;
+const MOST: usize = 12;
+
+/// Divides messages whose partners are not known into pieces of a bounded size. Where a piece
+/// ends says nothing about them.
+fn cut<'g, 'a, S, R>(
+    ordered: &[(Position, &'g Member<'a, S, R>)],
+) -> impl Iterator<Item = Exchange<'g, 'a, S, R>> {
+    let mut pieces: Vec<Exchange<'g, 'a, S, R>> = Vec::new();
+    let mut length = 0;
+    for (_, member) in ordered {
+        let full = length >= TOGETHER && member.side == Side::Request || length >= MOST;
+        if full || pieces.is_empty() {
+            pieces.push(Exchange::of(&[], Partners::Unknown));
+            length = 0;
         }
-        rest.open = true;
-        for member in after_loss {
-            rest.sides[member.side as usize].push(member);
+        length += 1;
+        if let Some(piece) = pieces.last_mut() {
+            piece.sides[member.side as usize].push(member);
         }
-        output.push(rest);
     }
-    let fits = |Exchange { sides, open }: &Exchange<'g, 'a, P::Summary, R>| match (
-        sides[0].as_slice(),
-        sides[1].as_slice(),
-    ) {
-        ([request], [response]) if !open => {
-            request.direction != response.direction
-                && pairing.compatible(&request.summary, &response.summary)
-        }
-        _ => true,
-    };
-    output.iter().all(fits).then_some(output)
+    pieces.into_iter()
 }
 
 fn verdict<P: Pairing, R>(

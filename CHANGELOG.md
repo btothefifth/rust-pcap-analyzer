@@ -2,6 +2,12 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- One request without a reply no longer hides what comes after it, if the client sends every request with
+  one transaction ID. The later replies are shown as [candidates](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
+  for the request right before them. Before, all of them were without a request, and with more than about
+  130 polls that part of the connection was not decoded at all. The same holds after a reply too many and
+  after lost packets.
+- Messages with one transaction ID that cannot be matched are listed in groups of 8 to 12.
 - Every message of a long connection has [one row](docs/search/TRANSACTIONS.md#long-connections). A request
   whose reply comes much later says `answered_later`, and no longer `unanswered`. The reply has a row
   of its own and no longer repeats the request, so requests are counted once in searches, baselines and

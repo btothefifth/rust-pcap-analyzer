@@ -98,7 +98,7 @@ const PLOTTED = {read: 'value_reported', write: 'write_requested',
   candidate_read: 'value_candidate', candidate_write: 'write_requested'};
 const SERIES = {read: 'Reported', write: 'Requested', candidate_read: 'Possibly reported', candidate_write: 'Possibly requested'};
 const DOUBTS = {
-  candidate_read: 'Part of the connection was not captured, so each value could be from another address.',
+  candidate_read: 'Packets are missing, or a request got no reply or two. So each value could be from another address.',
   candidate_write: 'Part of the connection was not captured, so each could be the middle of another message.'
 };
 const CANDIDATES = ['value_candidate', 'write_reply_candidate', 'change_candidate'];
@@ -422,7 +422,7 @@ export function timelinePanel({request, current, openSession}) {
       el('summary', {}, 'Process and configuration timeline'),
       el('p', {}, 'Inspect reported registers and write requests under the snapshot’s map. ',
         'A matching echo cannot verify a physical effect. ',
-        'A value is not verified if part of its connection was not captured. ',
+        'A value is not verified if part of its connection was not captured, or if a request with the same transaction ID got no reply or two. ',
         'It is never compared with a verified one.'), controls,
       el('div', {class: 'ws-actions'}, button('Show timeline', load), progress), output));
   }
