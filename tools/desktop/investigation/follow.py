@@ -25,6 +25,7 @@ from .common import (
     need,
     patience,
     read,
+    trouble,
 )
 
 STATE = "pcap-evidence.recorder-state.v1"
@@ -124,9 +125,8 @@ class Follower:
         self.surveys = {}
         self.took = {}
         self.done = []
-        # Whether there is no room for more decoded results, and what else stops the decoding.
-        self.full = False
-        self.undecodable = None
+        # Whether this step decoded something.
+        self.progress = False
         self.state = dict(
             schema=STATE,
             waiting={},
@@ -141,6 +141,10 @@ class Follower:
             batch=FILES,
             # Why the last step stopped, for those who only look.
             error=None,
+            # What stopped the decoding when it was last tried: whether there was no room for
+            # more results, or what else.
+            decode_storage_full=False,
+            decode_error=None,
         )
         try:
             found = read(self.path, MAX_DOC) if self.path.is_file() else {}
@@ -749,6 +753,7 @@ class Follower:
                 )
             if found.made or found.finished:
                 self.workspace.fruitless = 0
+                self.progress = True
             self.took["decode"] = time.monotonic() - started
             # The first results of all have made the file for them.
             now |= dict(failed=found.failed, results=self._results())
@@ -756,7 +761,7 @@ class Follower:
             if found.problem:
                 raise found.problem
             if found.full:
-                self.full = True
+                self.state["decode_storage_full"] = True
                 return
             if found.finished:
                 now["jobs"].pop(0)
@@ -774,6 +779,7 @@ class Follower:
 
     def _try_decoding(self):
         """What is wrong with the decoding does not hold up the next files."""
+        self.state |= dict(decode_storage_full=False, decode_error=None)
         try:
             with self.workspace.giving_way():
                 self._decode()
@@ -781,9 +787,9 @@ class Follower:
             if problem.code == "import_cancelled":
                 raise
             if problem.code == FULL:
-                self.full = True
+                self.state["decode_storage_full"] = True
             else:
-                self.undecodable = problem.as_dict()
+                self.state["decode_error"] = problem.as_dict()
 
     def step(self):
         """Import and publish, or else decode, so that a report of new files does not wait for
@@ -808,6 +814,9 @@ class Follower:
             if problem.code == "import_cancelled":
                 raise
             self.state["error"] = self.state["error"] or problem.as_dict()
+        except Exception as error:
+            self.state["error"] = trouble(error).as_dict()
+            raise
         finally:
             self._save()
         return self.report()
@@ -864,14 +873,21 @@ class Follower:
             decoded = dict(through=self._through(self.inputs), snapshot=pin)
         lags = sorted(self.state["lags"])
         more = bool(items or self._late() or self.inputs and not self._current())
-        left = bool(jobs) and not self.full and not self.undecodable
+        undecodable, full = self.state["decode_error"], self.state["decode_storage_full"]
+        left = bool(jobs) and not full and not undecodable
+        if error:
+            # It need not stop everything. A late file without room does not hold up new ones.
+            imported = any("decoded" not in row for row in self.done)
+            again = more and imported or left and (imported or self.progress)
+        else:
+            again = more or left
         if error:
             condition = "failing"
         elif more:
             condition = "importing"
         elif stop:
             condition = "waiting"
-        elif self.undecodable:
+        elif undecodable:
             condition = "failing"
         elif left:
             condition = "decoding"
@@ -889,10 +905,10 @@ class Follower:
             capture_point=self.recorder.point,
             condition=condition,
             # Whether another step has something to do right now.
-            more=error is None and (more or left),
+            more=again,
             stopped_by=stop,
             error=error,
-            decode_error=self.undecodable,
+            decode_error=undecodable,
             being_written=self.files.writing,
             sealed_through=max(self.files.sealed, default=None),
             indexed_through=self._through(self.inputs),
@@ -904,7 +920,7 @@ class Follower:
                 dict(session=session, reason=reason)
                 for session, reason in (record["failed"] if record else {}).items()
             ),
-            decode_storage_full=self.full,
+            decode_storage_full=full,
             decoded_dropped=bool(self.recorder.ports) and transaction_store.dropped(self.repo.path),
             seconds_to_searchable=dict(
                 files=len(lags),

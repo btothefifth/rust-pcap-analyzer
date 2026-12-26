@@ -39,6 +39,7 @@ from tools.desktop.investigation import (
     transaction_store,
 )
 from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.storage import StorageDenied
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site, register_map
@@ -578,6 +579,46 @@ class Trouble(Following):
         self.assertEqual(report["error"]["error"], "workspace_disk_budget")
         self.assertEqual(report["refused"]["count"], 0)
         self.assertEqual(self.through(self.step()), (1, 1, 1))
+
+    def test_the_status_says_why_the_last_step_stopped(self):
+        """Also to somebody who did not see its report."""
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        self.write(2)
+        full, broken = OSError(errno.ENOSPC, "x"), OSError(errno.EIO, "x")
+        for error, name in (
+            (full, "workspace_disk_budget"),
+            (StorageDenied("x"), "workspace_disk_budget"),
+            (broken, "workspace_io"),
+        ):
+            with self.subTest(error=error):
+                with patch.object(follow.Follower, "_import", side_effect=error):
+                    with self.assertRaises(Problem) as caught:
+                        self.step()
+                self.assertEqual(caught.exception.code, name)
+                report = self.status()
+                self.assertEqual((report["condition"], report["error"]["error"]), ("failing", name))
+        with patch.object(follow.Follower, "_import", side_effect=RuntimeError("private words")):
+            with self.assertRaises(RuntimeError):
+                self.step()
+        self.assertEqual(self.status()["error"]["detail"], "RuntimeError")
+        self.assertNotIn("private", json.dumps(self.status()))
+        denied = Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+        damaged = Problem("invalid_projection", "search.v1", "rebuild")
+        for problem, said in ((denied, (True, None)), (damaged, (False, damaged.as_dict()))):
+            with self.subTest(problem=problem):
+                with patch.object(follow.decoding, "advance", side_effect=problem):
+                    self.drain()
+                for report in (self.status(), self.status()):
+                    found = report["decode_storage_full"], report["decode_error"]
+                    self.assertEqual((found, report["more"]), (said, False))
+        # What stopped the decoding is true until it is tried again.
+        self.write(3)
+        self.assertEqual(self.step()["decode_error"], damaged.as_dict())
+        report = self.drain()[0]
+        self.assertEqual((report["decode_error"], report["decoded_through"]), (None, 3))
+        self.assertEqual(self.status()["decode_error"], None)
 
     def test_a_file_that_kills_the_program_is_tried_three_times(self):
         self.write(1, 2)
@@ -2086,11 +2127,15 @@ class Loops(Following):
             (broken, 2.0),
             (Problem("recorder_missing", "recorder", "supply_description"), 4.0),
             (broken, 8.0),
+            # It could not do everything, but something.
+            (broken | dict(more=True, done=[1]), 0.02),
+            (broken, 2.0),
+            (broken | dict(more=True, seconds=dict(decode=1)), 0.02),
             (idle, 1.0),
         ):
             reports.append(report)
             self.assertEqual(loop.once(), pause, report)
-        self.assertEqual(len(told), 8)
+        self.assertEqual(len(told), 11)
         loop.pause = 50.0
         reports.append(broken)
         self.assertEqual(loop.once(), 60.0)

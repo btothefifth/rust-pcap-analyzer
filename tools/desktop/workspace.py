@@ -1,7 +1,6 @@
 """Local workspace operations shared by the CLI and the desktop HTTP server."""
 
 import argparse
-import errno
 import re
 import sys
 import threading
@@ -41,8 +40,10 @@ from .investigation.common import (
     Problem,
     canonical,
     check_cancel,
+    denied,
     digest,
     parse,
+    trouble,
 )
 from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
@@ -82,10 +83,6 @@ TURN, QUEUE = 15, 8
 # So often can people stop decoding before it has made anything. Then it finishes something.
 FRUITLESS = 3
 _DIGEST = re.compile(rb'"([0-9a-f]{64})"')
-
-
-def _denied():
-    return Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
 
 
 class Workspace:
@@ -197,10 +194,10 @@ class Workspace:
         with bytes and entries to `spare` is admitted only if they stay free, or can be freed."""
         try:
             if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
-                raise _denied()
+                raise denied()
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
-            raise _denied() from error
+            raise denied() from error
 
         def check_space():
             check_cancel(self.native.flag)
@@ -208,11 +205,11 @@ class Workspace:
                 now = census(self.repo.path)
                 self.budget.highest = max(self.budget.highest, now.bytes)
                 if now.bytes > claim.basis + peak - 256:
-                    raise _denied()
+                    raise denied()
 
         try:
             if claim.basis + peak > self.limit and not frees:
-                raise _denied()
+                raise denied()
             self.native.check_space = check_space
             yield
         finally:
@@ -500,12 +497,8 @@ class Workspace:
                 return self._run(operation, request)
         except Problem:
             raise
-        except StorageDenied as exc:
-            raise _denied() from exc
-        except OSError as exc:
-            if exc.errno in (errno.ENOSPC, errno.EDQUOT):
-                raise _denied() from exc
-            raise Problem("workspace_io", "workspace", "inspect_workspace") from exc
+        except (StorageDenied, OSError) as exc:
+            raise trouble(exc) from exc
         except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
             raise Problem("invalid_request", "request", "check_request") from exc
 

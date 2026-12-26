@@ -17,7 +17,7 @@ from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
-from ..storage import inherited
+from ..storage import StorageDenied, inherited
 
 try:
     import resource
@@ -73,6 +73,21 @@ class Problem(ValueError):
 
     def as_dict(self):
         return dict(error=self.code, artifact=self.artifact, action=self.action, **self.details)
+
+
+def denied():
+    return Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+
+
+def trouble(error):
+    """What a report says about an error that is no Problem yet."""
+    full = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+    if full or isinstance(error, StorageDenied):
+        return denied()
+    if isinstance(error, OSError):
+        return Problem("workspace_io", "workspace", "inspect_workspace")
+    detail = type(error).__name__
+    return Problem("internal_error", "recorder", "report_defect", detail=detail)
 
 
 def need(condition, field):

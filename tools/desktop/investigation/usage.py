@@ -23,6 +23,7 @@ KINDS = dict(
     # It also says how the interfaces belong together, what is missing and what was counted.
     index=("nothing", "discard-snapshots"),
     catalog=("index", "discard-snapshots"),
+    # Those of a snapshot of other programs only come back in a new snapshot.
     rows=("captures", "for_room"),
     plans=("captures", "for_room"),
     evidence=("captures", "for_room"),
