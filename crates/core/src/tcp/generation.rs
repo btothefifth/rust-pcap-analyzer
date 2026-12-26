@@ -116,6 +116,8 @@ pub struct FlowResult {
     pub generation: usize,
     pub key: FlowKey,
     pub syn: [Option<u32>; 2],
+    /// Whether the capture has the FIN of each direction.
+    pub fin: [bool; 2],
     pub closed: bool,
     pub midstream: bool,
     pub first_ns: Option<i128>,
@@ -173,7 +175,7 @@ pub struct Missing([MissingFrom; 2]);
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct MissingFrom {
     ranges: Vec<MissingRange>,
-    /// Where the captured stream and its gaps end.
+    /// Where the captured stream and its gaps end. A FIN has a number as well.
     end: i64,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -186,8 +188,7 @@ struct MissingRange {
 impl Missing {
     /// How many bytes the capture lacks of the first `offset` bytes of a direction. The
     /// other side can have acknowledged bytes after the last captured one. Those are no gap
-    /// where the caller left out later packets, but the capture lacks them here. A single
-    /// one is the FIN.
+    /// where the caller left out later packets, but the capture lacks them here.
     pub fn before(&self, direction: usize, offset: i64) -> u64 {
         let Some(MissingFrom { ranges, end }) = self.0.get(direction) else {
             return 0;
@@ -196,8 +197,7 @@ impl Missing {
         let gaps = ranges[..last].last().map_or(0, |range| {
             range.before + range.end.min(offset).abs_diff(range.start)
         });
-        let beyond = u64::try_from(offset.saturating_sub(*end)).unwrap_or(0);
-        gaps + if beyond > 1 { beyond } else { 0 }
+        gaps + u64::try_from(offset.saturating_sub(*end)).unwrap_or(0)
     }
     /// The same with ranges of a `direction` that the capture has and nobody could read.
     /// What they held is as unknown as what was lost.
@@ -244,20 +244,22 @@ impl FlowResult {
         let placed = self.uncertain_payload.is_none()
             && self.reconstruction_errors.is_empty()
             && streams().all(|stream| stream.conflicts.is_empty());
-        let ranges = |stream: &StreamResult| {
+        let ranges = |stream: &StreamResult, fin: bool| {
             let held = stream.chunks.last();
             let held = held.map(|chunk| chunk.offset + chunk.bytes.len() as i64);
             let end = held
                 .into_iter()
                 .chain(stream.gaps.last().map(|gap| gap.end));
             MissingFrom {
-                end: end.max().unwrap_or(0),
+                end: end.max().unwrap_or(0) + i64::from(fin),
                 ranges: MissingRange::list(stream.gaps.iter().map(|gap| (gap.start, gap.end))),
             }
         };
         placed.then(|| {
-            let of = |stream: &Option<StreamResult>| stream.as_ref().map(ranges);
-            Missing([0, 1].map(|direction| of(&self.streams[direction]).unwrap_or_default()))
+            Missing([0, 1].map(|direction| {
+                let stream = self.streams[direction].as_ref();
+                stream.map_or_else(MissingFrom::default, |s| ranges(s, self.fin[direction]))
+            }))
         })
     }
     /// True when any direction has a gap, a conflict, a reconstruction error or an
@@ -1245,6 +1247,7 @@ impl TcpTracker {
                 generation: flow.generation,
                 key: flow.key,
                 syn: flow.state.syn,
+                fin: flow.state.fin_observed(),
                 closed,
                 midstream: flow.state.midstream,
                 first_ns: flow.state.first_ns,

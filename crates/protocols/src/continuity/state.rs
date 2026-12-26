@@ -6,10 +6,10 @@
 //!
 //! What is saved names every field, so that a new one cannot be forgotten.
 use super::{
-    Carrier, Continuity, Early, Key, Segment, Side, Wire, CUT, INSIDE, LOST, MESSAGE, NO_ROLES,
-    RECENT, RESTART, WAITING,
+    wire::Progress, Carrier, Continuity, Early, Key, Message, Open, Purpose, Segment, Side, Wire,
+    CUT, INSIDE, LOST, MESSAGE, NO_ROLES, RECENT, RESTART, WAITING,
 };
-use crate::{dnp3, modbus};
+use crate::{dnp3, modbus, transaction::OVERLAP, Framing};
 use pcap_evidence_core::{
     codec::{self, Dialect},
     Error, ErrorCode, Result,
@@ -132,7 +132,7 @@ pub fn save_key(out: &mut Encoder, key: &Key) {
             type_id,
             originator,
             object,
-            stop,
+            purpose,
         } => {
             out.u8(3);
             out.u8(asker);
@@ -140,7 +140,7 @@ pub fn save_key(out: &mut Encoder, key: &Key) {
             out.u8(type_id);
             out.u8(originator);
             out.option_u32(object);
-            out.u8(u8::from(stop));
+            out.u8(purpose.number());
         }
     }
 }
@@ -167,7 +167,7 @@ pub fn load_key(from: &mut Decoder<'_>) -> Result<Key> {
             type_id: from.u8()?,
             originator: from.u8()?,
             object: from.option_u32()?,
-            stop: from.boolean()?,
+            purpose: Purpose::numbered(from.u8()?).ok_or_else(|| malformed("unknown purpose"))?,
         },
         _ => return Err(malformed("unknown kind of request")),
     })
@@ -207,6 +207,53 @@ pub fn load_keys<T>(
         all.insert(key, value(from)?);
     }
     Ok(all)
+}
+
+impl Message {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        let Self { at, form } = self;
+        out.u32(*at);
+        out.bytes(form)
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            at: from.u32()?,
+            form: from.bytes(MESSAGE)?.to_vec(),
+        })
+    }
+}
+
+impl Open {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        let Self {
+            requests,
+            responses,
+        } = self;
+        save_count(out, requests.len())?;
+        requests.iter().try_for_each(|one| one.save(out))?;
+        save_count(out, responses.len())?;
+        responses.iter().try_for_each(|one| one.save(out))
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        let mut all = |most: usize| {
+            let count = from.u32()? as usize;
+            if count > most {
+                return Err(malformed("too many messages"));
+            }
+            (0..count).map(|_| Message::load(from)).collect()
+        };
+        let requests: VecDeque<_> = all(OVERLAP)?;
+        // One waits.
+        let most = requests.len().checked_sub(1);
+        let most = most.ok_or_else(|| malformed("no request"))?;
+        let responses = all(most)?.into();
+        Ok(Self {
+            requests,
+            responses,
+        })
+    }
 }
 
 impl Segment {
@@ -249,12 +296,13 @@ impl Side {
             got,
             fin,
             unknown,
+            // Whoever loads this reads the message again.
+            progress: _,
         } = self;
-        for number in [first, next, got] {
+        for number in [first, next, got, fin] {
             out.option_u32(*number);
         }
         out.u8(u8::from(*doubted));
-        out.u8(u8::from(*fin));
         out.option_u32(unknown.map(u32::from));
         out.bytes(message)?;
         save_count(out, carriers.len())?;
@@ -269,22 +317,24 @@ impl Side {
     }
 
     fn load(from: &mut Decoder<'_>) -> Result<Self> {
-        let [first, next, got] = [from.option_u32()?, from.option_u32()?, from.option_u32()?];
+        let mut number = || from.option_u32();
+        let [first, next, got, fin] = [number()?, number()?, number()?, number()?];
         let mut side = Self {
             first,
             next,
             got,
             doubted: from.boolean()?,
-            fin: from.boolean()?,
+            fin,
             unknown: match from.option_u32()?.map(u16::try_from) {
                 None => None,
-                Some(Ok(number)) => Some(number),
-                Some(Err(_)) => return Err(malformed("no number of a message")),
+                Some(Ok(number)) if number >> 15 == 0 => Some(number),
+                Some(_) => return Err(malformed("no number of a message")),
             },
             message: from.bytes(MESSAGE + RECENT)?.to_vec(),
             carriers: Vec::new(),
             recent: VecDeque::new(),
             ahead: Vec::new(),
+            progress: Progress::default(),
         };
         for _ in 0..from.u32()? {
             let carrier = Carrier {
@@ -322,6 +372,7 @@ impl Continuity {
             wire,
             open,
             doubted,
+            refusable,
             early,
             moved: _,
             events: _,
@@ -334,24 +385,25 @@ impl Continuity {
         save_reason(out, *broken)?;
         sides.iter().try_for_each(|side| side.save(out))?;
         save_count(out, open.len())?;
-        for (key, sequences) in open {
+        for (key, open) in open {
             save_key(out, key);
-            save_count(out, sequences.len())?;
-            sequences.iter().for_each(|sequence| out.u32(*sequence));
+            open.save(out)?;
         }
-        save_count(out, doubted.len())?;
-        doubted.iter().for_each(|key| save_key(out, key));
+        for keys in [doubted, refusable] {
+            save_count(out, keys.len())?;
+            keys.iter().for_each(|key| save_key(out, key));
+        }
         save_count(out, early.len())?;
         for Early {
             from,
             keys,
             sure,
-            acknowledged,
+            message,
         } in early
         {
             out.u8(*from as u8);
             out.u8(u8::from(*sure));
-            out.u32(*acknowledged);
+            message.save(out)?;
             save_count(out, keys.len())?;
             keys.iter().for_each(|key| save_key(out, key));
         }
@@ -366,28 +418,35 @@ impl Continuity {
             sides: [Side::load(from)?, Side::load(from)?],
             ..Self::new(None)
         };
-        state.open = load_keys(from, |from| {
-            let mut sequences = VecDeque::new();
-            for _ in 0..from.u32()? {
-                sequences.push_back(from.u32()?);
-            }
-            match sequences.is_empty() {
-                true => Err(malformed("no request")),
-                false => Ok(sequences),
-            }
-        })?;
-        state.doubted = load_keys(from, |_| Ok(()))?.into_keys().collect();
+        state.open = load_keys(from, Open::load)?;
+        for keys in [&mut state.doubted, &mut state.refusable] {
+            *keys = load_keys(from, |_| Ok(()))?.into_keys().collect();
+        }
         for _ in 0..from.u32()? {
             let mut early = Early {
                 from: from.boolean()?.into(),
                 sure: from.boolean()?,
-                acknowledged: from.u32()?,
+                message: Message::load(from)?,
                 keys: Vec::new(),
             };
             for _ in 0..from.u32()? {
                 early.keys.push(load_key(from)?);
             }
-            state.early.push_back(early);
+            state.early.push(early);
+        }
+        for side in state
+            .sides
+            .iter_mut()
+            .filter(|side| !side.message.is_empty())
+        {
+            let framing = state
+                .wire
+                .map(|wire| wire.frame(&side.message, &mut side.progress));
+            if !matches!(framing, Some(Framing::NeedMore { .. })) {
+                return Err(malformed("bytes of no unfinished message"));
+            }
+            // What is complete in there has been read before.
+            side.progress.complete.clear();
         }
         Ok(state)
     }

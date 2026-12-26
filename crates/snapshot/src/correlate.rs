@@ -330,6 +330,7 @@ pub(crate) fn transactions_with_flows(
             ambiguous: anomalous && (untimed || protocol != ProtocolId::Modbus),
             order_uncertain: anomalous,
             acknowledged: None,
+            silent: false,
             missing: None,
             transport_loss,
             // The stream engine's rule: a SYN anchor and no gap, conflict or
@@ -339,6 +340,8 @@ pub(crate) fn transactions_with_flows(
             goes_on: [false; 2],
         };
         let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
+        // Datagrams have no such number.
+        let silent = |acknowledged: Option<i64>| bound[ai].is_some() && acknowledged.is_none();
         let missing = bound[ai].and_then(FlowResult::missing);
         // In DNP3 each frame has its place, so what could not be read has one too.
         let unread_dnp3 = unread_dnp3
@@ -365,6 +368,7 @@ pub(crate) fn transactions_with_flows(
             });
             Context {
                 acknowledged,
+                silent: silent(acknowledged),
                 missing,
                 next_unseen: transaction::next_unseen(place, told, false),
                 // A loss with a known place says nothing about what came before it.
@@ -424,6 +428,7 @@ pub(crate) fn transactions_with_flows(
                     modbus.push(Input {
                         context: Context {
                             acknowledged,
+                            silent: silent(acknowledged),
                             missing: lacks,
                             next_unseen: transaction::next_unseen(message.place(), told, false),
                             ..context(ProtocolId::Modbus, loss)

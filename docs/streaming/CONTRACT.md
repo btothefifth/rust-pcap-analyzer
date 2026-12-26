@@ -260,8 +260,9 @@ rendered `transaction:unit:function` text.
   listed with the reasons that apply to a message without its partner. Near the end of a
   window or an export, a response can acknowledge more than the captured requests, which is
   no gap there. It can answer a later request, so a pair with it is not a verified one, and
-  with a reused identifier it stays `identifier_reuse`. This and the next points cover
-  Modbus, DNP3 and IEC 104, unless they name one of them.
+  with a reused identifier it stays `identifier_reuse`. If no packet of a response has an
+  acknowledgment number, nothing shows what its sender had got, so a pair with it is not a verified one either.
+  This and the next points cover Modbus, DNP3 and IEC 104, unless they name one of them.
 - Messages which share their identifiers are paired by order (`matched_by_order`). Some Modbus
   clients send every request with one transaction identifier. DNP3 has 16 application sequence
   numbers, so the 17th request between two stations has that of the first. In IEC 104 a second
@@ -270,8 +271,11 @@ rendered `transaction:unit:function` text.
   Requests are ordered by their place in the stream, and a response follows the last request
   that it acknowledges. An exchange counts when every earlier request with the same
   identifiers has its response, and the next such message is the response to this one.
-  Requests which overlap stay `identifier_reuse`. No message of the group is paired by order if
-  packet times of the flow reverse or are missing, or if a response does not fit its request.
+  Requests which overlap stay `identifier_reuse`, because a device can answer them in any order. But each of
+  them needs a response of its own that fits it and comes after it. No message of the group is paired by order if
+  that is not so, if a response does not fit its request, or if packet times of the flow reverse or are missing.
+- More than 32 requests with the same identifiers that overlap are not compared with their responses. The
+  pairs after them have the reason `matched_by_order_unverified_boundary`.
 - From a request on that never gets a response, a request and the next response are a pair with
   the reason `matched_by_order_unverified_boundary`, if no other message with their identifiers
   comes between them and no second response follows. The device can have left out one
@@ -348,7 +352,9 @@ rendered `transaction:unit:function` text.
   can have refusals and requests to one object with other causes than activation, such as a
   deactivation or a read. All requests to that object then share one key (`any`), and their order decides
   which one was refused. A request that is no command, such as a read, is `function_or_role_not_supported`
-  and competes with the others. Without such requests, a refusal belongs to an activation.
+  and competes with the others. A confirmation can be refused too, so it competes with the requests of its own
+  sender. Without such messages, a refusal belongs to an activation. Both stations can command the same
+  object, and the commands of one are never counted among those of the other.
 - An IEC 104 request to the common address 65535 goes to every station, and each confirms it with
   its own address. It and the confirmations of its type and object compete with each other, because nothing says
   which stations there are. So do those of them that do not decode. A confirmation from the address 65535

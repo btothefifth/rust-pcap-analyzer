@@ -384,11 +384,13 @@ fn asdu(side: usize, cause: u8) -> Vec<u8> {
     bytes
 }
 
-/// The causes: do it, done as asked, stop it, stopped as asked, and that the cause is not known.
+/// The causes: do it, as asked, stop it, stopped as asked, all is done, and that the cause is not
+/// known.
 const DO: u8 = 6;
 const DOES: u8 = 7;
 const STOP: u8 = 8;
 const STOPS: u8 = 9;
+const DONE: u8 = 10;
 const REFUSES: u8 = 45;
 
 /// A refusal can belong to a request of any cause.
@@ -414,6 +416,37 @@ fn a_refusal_is_of_the_request_before_it() {
     talk(&[(0, DO), (0, STOP), (1, REFUSES), (1, STOPS)]).is(&[(REUSE, vec![0, 1], vec![2, 3])]);
     // The request for a value is of no exchange that has a name, but can be refused too.
     talk(&[(0, 5), (1, REFUSES)]).is(&[(UNKNOWN, vec![0], vec![]), (COMPETING, vec![], vec![1])]);
+    // So can an answer that nobody asked for.
+    for cause in [DOES, STOPS] {
+        talk(&[(0, DO), (0, cause), (1, REFUSES)])
+            .is(&[(COMPETING, vec![0], vec![2]), (NO_REQUEST, vec![], vec![1])]);
+    }
+    talk(&[(0, DO), (0, DONE), (1, REFUSES)])
+        .is(&[(COMPETING, vec![0], vec![2]), (UNKNOWN, vec![1], vec![])]);
+    // That the station itself says so changes nothing.
+    talk(&[(0, DO), (1, DOES), (1, DONE), (0, DO), (1, REFUSES)]).is(&[
+        (PAIR, vec![0], vec![1]),
+        ("activation_termination_not_correlated", vec![], vec![2]),
+        (PAIR, vec![3], vec![4]),
+    ]);
+    // Both sides want the same of each other, and one refuses.
+    talk(&[(0, DO), (1, REFUSES), (1, DO), (0, DOES)])
+        .is(&[(PAIR, vec![0], vec![1]), (ONLY, vec![2], vec![3])]);
+    talk(&[(0, DO), (1, DOES), (0, REFUSES)])
+        .is(&[(ONLY, vec![0], vec![1]), (COMPETING, vec![], vec![2])]);
+    talk(&[
+        (0, DO),
+        (1, DOES),
+        (1, DO),
+        (0, DOES),
+        (0, DO),
+        (1, REFUSES),
+    ])
+    .is(&[
+        (PAIR, vec![0], vec![1]),
+        (ONLY, vec![2], vec![3]),
+        (COMPETING, vec![4], vec![5]),
+    ]);
 }
 
 /// Function 0x83 answers a request about who asks, and nothing here reads its content.
