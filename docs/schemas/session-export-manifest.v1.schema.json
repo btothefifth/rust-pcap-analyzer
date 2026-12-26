@@ -24,6 +24,48 @@
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
     },
+    "ports": {
+      "description": "Where the devices listen, in ascending order. Only if that is not the usual port of each protocol.",
+      "type": "object",
+      "properties": {
+        "dnp3": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "iec104": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        },
+        "modbus": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          }
+        }
+      },
+      "required": [
+        "dnp3",
+        "iec104",
+        "modbus"
+      ],
+      "additionalProperties": false
+    },
     "snapshot_sha256": {
       "anyOf": [
         {

@@ -124,8 +124,14 @@ class Contract(unittest.TestCase):
         )
 
     def test_the_ports_of_modbus(self):
-        recorder = Namespace(ports=(1502, 502))
+        recorder = Namespace(ports=(1502, 502), protocols={})
         self.assertEqual(qualify_recorder.modbus(recorder, self.contract), [1502, 502])
+        recorder.protocols = dict(modbus=[1502], dnp3=[502])
+        self.assertEqual(qualify_recorder.modbus(recorder, self.contract), [1502])
+        recorder.protocols = dict(dnp3=[502, 1502])
+        # That says nothing about Modbus.
+        self.assertIsNone(qualify_recorder.modbus(recorder, self.contract))
+        recorder.protocols = {}
         recorder.ports = ()
         self.assertIsNone(qualify_recorder.modbus(recorder, self.contract))
         for said, ports in (([10502], [10502]), (NOT_APPLICABLE, [])):

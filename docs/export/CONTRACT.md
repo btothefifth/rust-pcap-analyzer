@@ -56,6 +56,11 @@ and gaps. It never asserts that two sessions are one connection.
 `--snapshot SHA256` records the enclosing investigation snapshot, if supplied.
 Replay requires the same value, including absence, or returns `snapshot_mismatch`.
 
+`--modbus-port N[,N...]`, `--dnp3-port` and `--iec104-port` say where the devices of a network
+listen, if that is not port 502, 20000 or 2404. They replace the usual port. `parts` and `export-session` need the
+same ones. The manifest has all three lists in `ports`, in ascending order, and leaves the member out for the
+usual ones. The replay and the bundles take the ports from the manifest.
+
 ## What is verified
 
 The trusted inputs are the protected receipt and version-binding storage,

@@ -23,6 +23,7 @@ from .investigation import (
     recovery,
     replay,
     repository,
+    service_ports,
     snapshots,
     transaction_store,
     usage,
@@ -269,15 +270,25 @@ class Workspace:
         """How these programs analyze a snapshot, with the maps and notes that it has."""
         made = snapshot["analysis"]
         return snapshots.analysis(
-            executables, digest(PROFILE), made["maps"], made["annotation_revision"]
+            executables,
+            digest(PROFILE),
+            made["maps"],
+            made["annotation_revision"],
+            made.get("ports"),
         )
 
     def refresh(self, request=None):
         """Make a snapshot of the current inputs."""
         with self.reserve(2 * MAX_DOC):
             self.repo.prepare()
-            maps = replay.select_maps(self, request or {})
-            return self.repo.refresh(self.repo.load(), self.native, PROFILE, maps)
+            request = dict(request or {})
+            # Without a word about them it keeps those of the snapshot before.
+            ports = {}
+            if "ports" in request:
+                named = request.pop("ports")
+                ports = dict(ports=service_ports.checked({} if named is None else named))
+            maps = replay.select_maps(self, request)
+            return self.repo.refresh(self.repo.load(), self.native, PROFILE, maps, **ports)
 
     def shutdown(self):
         """Fence in-flight admissions and signal active work under the same lock."""
@@ -521,6 +532,11 @@ class Workspace:
                 repo.prepare()
                 repo.commit(manifest)
         if op in ("init", "status"):
+            try:
+                ports = repo.ports(manifest)
+            except (Problem, OSError):
+                # The snapshot is damaged. Whoever opens it is told so.
+                ports = None
             return dict(
                 initialized=repo.pointer.exists(),
                 profile=manifest["profile"],
@@ -532,6 +548,7 @@ class Workspace:
                 snapshot=manifest["current_snapshot"],
                 # An import comes into the next one.
                 snapshot_inputs=sorted(manifest["snapshots"].get(manifest["current_snapshot"], ())),
+                ports=ports,
                 recovery=recovery.last(repo),
             )
         if op == "import":

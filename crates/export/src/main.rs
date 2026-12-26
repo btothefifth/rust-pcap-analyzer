@@ -66,6 +66,9 @@ Parts:   divides each session into runs of at most 4096 packets and 14000
          files of the earlier run did not change. A file that is too large for
          its use, or the first after 32 MiB of them, is not written, and
          --resume needs one for each session. Divide the others without it
+Ports:   --modbus-port N[,N...], --dnp3-port, --iec104-port: where the devices of
+         this network listen, instead of the usual port. The manifest names them
+         for the replay. Give the same ones to `parts` and `export-session`
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N
@@ -274,6 +277,14 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     let mut profile = Vec::new();
     let mut seen = BTreeSet::new();
     while let Some(flag) = args.next_text("option")? {
+        if flag.ends_with("-port") {
+            let first = seen.insert(flag.clone());
+            let ports = args.text("ports")?;
+            if options.ports.option(&flag, &ports, first)? {
+                continue;
+            }
+            return Err(usage(format!("unknown option {flag}")));
+        }
         if flag != "--session" {
             unique(&mut seen, &flag)?;
         }
@@ -333,6 +344,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     {
         return Err(usage("--part selects from one session alone"));
     }
+    options.ports.config()?;
     let root = if chain.is_some() {
         dir.as_path()
     } else {
@@ -366,6 +378,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             }
             None => Sessions::single(&dir, ids, l)?,
         };
+        let sessions = sessions.on(options.ports);
         let store = store(root, &source, sessions.members())?;
         if resume.is_none() && checkpoint.is_none() {
             return session_parts(sessions, &store, size, l);

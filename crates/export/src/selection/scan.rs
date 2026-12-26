@@ -598,5 +598,6 @@ pub(super) fn select(
         boundaries: scan.boundaries,
         excluded,
         window: scan.window,
+        ports: options.ports.clone(),
     })
 }

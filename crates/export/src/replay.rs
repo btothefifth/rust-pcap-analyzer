@@ -4,7 +4,7 @@ pub mod input;
 mod translate;
 use crate::{bad, writer::Format, Digest, Limits};
 use pcap_evidence::{
-    engine::{analyze_observing, Config, Replay, ReplayFrame},
+    engine::{analyze_observing, Replay, ReplayFrame},
     report,
 };
 use pcap_evidence_core::{hex, json::Json as J, sha256, Error, Result};
@@ -32,7 +32,7 @@ pub fn replay_session(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> 
     let replay = input.replay(&scopes);
     let analysis = analyze_observing(
         &input.bytes,
-        Config::default(),
+        input.ports.config()?,
         Some(replay),
         |_, _, _, _| Ok(()),
     )?;

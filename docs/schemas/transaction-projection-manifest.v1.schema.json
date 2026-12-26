@@ -52,6 +52,22 @@
     }
   },
   "$defs": {
+    "ports": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "integer", "minimum": 1, "maximum": 65535}
+    },
+    "service_ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dnp3", "iec104", "modbus"],
+      "properties": {
+        "dnp3": {"$ref": "#/$defs/ports"},
+        "iec104": {"$ref": "#/$defs/ports"},
+        "modbus": {"$ref": "#/$defs/ports"}
+      }
+    },
     "hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
     "text": {"type": "string", "minLength": 1, "maxLength": 4096},
     "part": {
@@ -100,7 +116,8 @@
             }
           }
         },
-        "annotation_revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"}
+        "annotation_revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+        "ports": {"$ref": "#/$defs/service_ports", "description": "Where the devices listen, in ascending order. Only if that is not the usual port of each protocol."}
       }
     },
     "entry": {

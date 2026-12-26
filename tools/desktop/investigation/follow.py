@@ -11,7 +11,15 @@ import time
 from typing import NamedTuple
 
 from ..resources import publish_state
-from . import decoding, recorder_counts, repository, rotation, snapshots, transaction_store
+from . import (
+    decoding,
+    recorder_counts,
+    repository,
+    rotation,
+    service_ports,
+    snapshots,
+    transaction_store,
+)
 from . import recorder as recorders
 from .common import (
     HEX,
@@ -648,7 +656,18 @@ class Follower:
     def _current(self):
         """Whether the current snapshot has every imported file and suits the programs."""
         pin = self.manifest["current_snapshot"]
-        return self._suits(pin) and self.manifest["snapshots"][pin] == self.manifest["inputs"]
+        if not self._suits(pin) or self.manifest["snapshots"][pin] != self.manifest["inputs"]:
+            return False
+        return self._ports()[0] == self.repo.ports(self.manifest)
+
+    def _ports(self):
+        """Where devices listen: what the workspace knows, and what this recorder says. If they
+        do not agree, the first counts and the second is why."""
+        ports = self.repo.ports(self.manifest)
+        try:
+            return service_ports.joined(ports, self.recorder.protocols), None
+        except Problem as problem:
+            return ports, problem.as_dict()
 
     def _suits(self, pin):
         """Whether the programs can still open a snapshot."""
@@ -667,7 +686,7 @@ class Follower:
         if not self.inputs or self._current():
             return
         started = time.monotonic()
-        self.workspace.refresh()
+        self.workspace.refresh(dict(ports=self._ports()[0]))
         self.took["refresh"] = time.monotonic() - started
         self.manifest = self.repo.load()
 
@@ -875,6 +894,8 @@ class Follower:
         more = bool(items or self._late() or self.inputs and not self._current())
         undecodable, full = self.state["decode_error"], self.state["decode_storage_full"]
         left = bool(jobs) and not full and not undecodable
+        # That holds up neither the next files nor the decoding of what has a protocol.
+        undecodable = undecodable or self._ports()[1]
         if error:
             # It need not stop everything. A late file without room does not hold up new ones.
             imported = any("decoded" not in row for row in self.done)

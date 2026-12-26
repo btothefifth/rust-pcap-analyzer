@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import transactions
-from . import basis, job_key, rotation, snapshots, views
+from . import basis, job_key, rotation, service_ports, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
@@ -79,6 +79,7 @@ def parts(call, data, sessions, *options, members=None):
         *RANGES,
         *LIMITS,
         *options,
+        *service_ports.options(data.get("ports")),
         *flags,
         lines=True,
         # This can read every packet of a capture.
@@ -97,7 +98,7 @@ def owned(manifest):
 def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=False):
     """Write the packets of a session, or of a part of it, and what its receipts prove."""
     run, source, flags = _locate(data)
-    options = []
+    options = service_ports.options(data.get("ports"))
     if part:
         options += "--part", f"{part['first']}-{part['last']}"
         for name in ("start", "later"):
@@ -130,6 +131,7 @@ def export(call, data, session, pin, out, *, part=None, linked=False, ambiguous=
     if (
         manifest["verification"] != "record_verified"
         or manifest["snapshot_sha256"] != pin
+        or manifest.get("ports") != data.get("ports")
         # The export found the files that it follows from by itself.
         or needed is not None
         and read != [(row["member"], row["receipt_sha256"]) for row in needed]

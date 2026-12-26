@@ -10,7 +10,7 @@ import stat
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from . import rotation
+from . import rotation, service_ports
 from .common import HEX, MAX_MEMBERS, Problem, digest, incoming, need, read
 
 SCHEMA = "pcap-evidence.recorder.v1"
@@ -77,7 +77,9 @@ class Recorder(NamedTuple):
     first: int | None
     missing_after: int | None
     files_per_input: int
+    # To decode in advance, and what it says of them: the ports of each protocol, or nothing.
     ports: tuple
+    protocols: dict
 
     @property
     def key(self):
@@ -133,7 +135,14 @@ def load(root, path):
         _count(found["first"], "first", 0, 10**15 - 1)
     if found["missing_after"] is not None:
         _count(found["missing_after"], "missing_after", 1, MAX_FILES)
-    decode = found["decode"]
+    decode, protocols = found["decode"], {}
+    if isinstance(decode, dict):
+        try:
+            service_ports.checked(decode)
+        except Problem:
+            need(False, "decode")
+        protocols = {name: sorted(set(ports)) for name, ports in decode.items()}
+        decode = [port for ports in protocols.values() for port in ports]
     need(isinstance(decode, list | tuple) and len(decode) <= 16, "decode")
     return Recorder(
         point=_text(found["capture_point"], "capture_point", 4096),
@@ -145,6 +154,7 @@ def load(root, path):
         missing_after=found["missing_after"],
         files_per_input=_count(found["files_per_input"], "files_per_input", 1, MAX_MEMBERS),
         ports=tuple(sorted({_count(port, "decode", 1, 65535) for port in decode})),
+        protocols=protocols,
     )
 
 

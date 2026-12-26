@@ -196,6 +196,7 @@ impl Selection {
             boundaries: kept(&self.boundaries),
             excluded: kept(&self.excluded),
             window: None,
+            ports: self.ports.clone(),
         };
         Ok(Some((selection, owned)))
     }
@@ -224,7 +225,7 @@ impl Selection {
             let used = &mut Usage::default();
             let plan = Plan::build(store, member.number, &mut index, frames, limits, used)?;
             for (i, packet) in wanted.iter().zip(plan.fetch(store)?) {
-                seen[*i] = Seen::new(&packet, edges::datagram(&packet).as_ref());
+                seen[*i] = Seen::new(&packet, edges::datagram(&packet).as_ref(), &self.ports);
             }
             // The export reads through the same verified index. Any other is closed, since a
             // rotation can have more files than a process may open.

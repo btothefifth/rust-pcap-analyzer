@@ -1361,6 +1361,75 @@ test('saved observations require a validated local link before drill-down and ex
   assert.doesNotMatch(main.textContent, /Check candidate|Evidence link mismatch/);
 });
 
+test('the ports of the devices are sent only after a change, and an empty input means the usual one', async () => {
+  const data = workspaceSample('modbus');
+  let fails = false;
+  const ui = await workspaceUI(data, op => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs: [], ports: {dnp3: [20000], iec104: [2404], modbus: [502, 5020]}};
+    if (op === 'refresh' && fails) throw Error('no');
+    if (op === 'refresh') return {snapshot: data.snapshot};
+  });
+  const main = ui.roots.get('main');
+  const field = name => walk(main).find(n => n.attrs?.id === `ws-${name}-ports`);
+  const sent = async () => {
+    const from = ui.calls.length;
+    await ui.action('Refresh snapshot');
+    return ui.calls.slice(from).find(call => call[0] === 'refresh')?.[1];
+  };
+  assert.equal(field('modbus').value, '502, 5020');
+  assert.deepEqual(await sent(), {});
+  ui.fill('modbus-ports', '5020 1502,502 ');
+  ui.fill('iec104-ports', '');
+  const ports = {modbus: [5020, 1502, 502], dnp3: [20000]};
+  // One that failed has to be sent again.
+  fails = true;
+  assert.deepEqual(await sent(), {ports});
+  fails = false;
+  assert.deepEqual(await sent(), {ports});
+  assert.deepEqual(await sent(), {});
+  for (const wrong of ['65536', 'x', '-1']) {
+    ui.fill('dnp3-ports', wrong);
+    assert.equal(await sent(), undefined);
+    assert.match(main.textContent, /Invalid number/);
+  }
+});
+
+test('ports that were named elsewhere, or typed during a refresh, are not lost', async () => {
+  const data = workspaceSample('modbus');
+  const known = {dnp3: [20000], iec104: [2404], modbus: [502]};
+  let during = () => {};
+  const ui = await workspaceUI(data, op => {
+    if (op === 'status') return {snapshot: data.snapshot, inputs: [], ports: {...known}};
+    if (op === 'import') return {};
+    if (op !== 'refresh') return;
+    during();
+    return {snapshot: data.snapshot};
+  });
+  const main = ui.roots.get('main');
+  const field = name => walk(main).find(n => n.attrs?.id === `ws-${name}-ports`).value;
+  const sent = async () => {
+    const from = ui.calls.length;
+    await ui.action('Refresh snapshot');
+    return ui.calls.slice(from).find(call => call[0] === 'refresh')[1];
+  };
+  known.modbus = [502, 5020];
+  ui.fill('dnp3-ports', '20100');
+  during = () => ui.fill('iec104-ports', '2500');
+  assert.deepEqual(await sent(), {ports: {modbus: [502, 5020], dnp3: [20100], iec104: [2404]}});
+  assert.equal(field('modbus'), '502, 5020');
+  known.dnp3 = [20100];
+  during = () => {};
+  assert.deepEqual(await sent(), {ports: {modbus: [502, 5020], dnp3: [20100], iec104: [2500]}});
+  known.iec104 = [2500];
+  assert.deepEqual(await sent(), {});
+  // Nor by an import, whose answer says what the workspace knows.
+  known.modbus = [502];
+  ui.fill('dnp3-ports', '20200');
+  ui.fill('path', 'x.pcap');
+  await ui.action('Import');
+  assert.deepEqual([field('modbus'), field('dnp3')], ['502', '20200']);
+});
+
 test('only the capture points of this snapshot can be chosen, and one without a name too', async () => {
   const data = workspaceSample('modbus');
   const unnamed = {store: 'local', key: 'plain.pcap', version: 'v1'};
