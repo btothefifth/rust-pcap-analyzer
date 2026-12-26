@@ -227,8 +227,9 @@ workflow interpretation. Non-secure coverage is deliberately bounded:
 |---|---|---|
 | CONFIRM (0) | Exact two-byte header and namespace; additive root fragment candidates above | Application acceptance, receipt or causality |
 | READ (1) | Existing root headers and indexed selectors; class and event-family header labels | Returned event counts, requested-versus-returned object coverage, device configuration |
-| WRITE (2) | Group 50 variation 1 or 3, qualifier 0x07, count one per header; existing raw 48-bit time layout | Clock correction, time synchronization, record/write causality |
-| SELECT/OPERATE/DIRECT OPERATE (3--6) | Existing CROB subset, unchanged | Successful control or physical effect |
+| WRITE (2) | The values of Group 0 attributes, Group 10 variation 1, Group 34, Group 80 variation 1 (as sent to clear the restart indication), Group 102 and Group 110. Group 50 variation 1 or 3, qualifier 0x07, count one per header; existing raw 48-bit time layout | That the station took the value; clock correction, time synchronization, record/write causality |
+| SELECT/OPERATE/DIRECT OPERATE (3--6) | Group 12 variation 1 and Group 41 variations 1--4, also both in one request, with the value or control code, the point and the status octet | Successful control or physical effect |
+| FREEZE and FREEZE-AND-CLEAR (7--10), ASSIGN CLASS (22) | The headers and indexes of the objects that they name | That counters were frozen or classes changed |
 | ENABLE/DISABLE UNSOLICITED (20/21) | One or more Group 60 variations 2--4 with qualifier 0x06; selectors only | Configuration changed or an event subscription established |
 | DELAY MEASURE (23), RECORD CURRENT TIME (24) | Exactly two-byte, FIR+FIN requests; ordinary candidate response pairing | Derived RTT, clock offset, or a record-current-time/write transaction chain |
 | FILE CONTROL (25--28, 30) | Group 70 free-format qualifier 0x5B variations 3--8; exact length-prefixed object spans, bounded command/status/transport/descriptor metadata, hash-only filename/file-specification/authentication-key/status-text/content evidence, and opt-in bounded cross-APDU candidate reconciliation keyed by session/endpoints/handle | File authentication (29), authentication variation 2, endpoint-authoritative transfer/session completion, credentials, raw sensitive bytes, or endpoint file effect |
@@ -237,8 +238,10 @@ workflow interpretation. Non-secure coverage is deliberately bounded:
 Group 60 READ selection was already supported; this patch does not claim it as a
 new layout. ENABLE/DISABLE contexts add no values to those selectors. Group 50
 uses existing value widths rather than a second time parser. Zero counts,
-unsupported qualifier forms, empty class-control/time-write bodies, truncation,
-and neighboring unsupported layouts have explicit negative tests.
+unsupported qualifier forms, empty class-control/write bodies, truncation,
+and neighboring unsupported layouts have explicit negative tests. A freeze at a
+time (11 and 12) starts with a value and is not decoded. Pattern controls (Group 12
+variations 2 and 3) are not decoded either.
 
 Functions outside the rows above retain their names but are outside workflow
 decoding. Secure-authentication functions/objects and file authentication remain
@@ -324,7 +327,7 @@ The new `pcap_evidence_protocols::dnp3::workflow` module provides:
 - `verified_message_direction(&Dnp3Result, &ApplicationMessage, &Limits, &mut usize)`:
   bounded witness verification; the returned bool is DIR, not acceptance/success.
 
-`semantics::dnp3::Context` gains `TimeWriteValues` and `ClassHeaders`.
+`semantics::dnp3::Context` gains `WriteValues`, `ClassHeaders` and `ObjectHeaders`.
 `assembled_message_json(objects, function, complete, limits)` preserves incomplete
 status. The existing `message_json` is kept and requires a caller-established
 complete assembled body; it does not verify an arbitrary caller's `complete` claim.
@@ -395,8 +398,8 @@ single-precision bit pattern. Group 50 variation 2 preserves a 48-bit time
 and a 32-bit interval. Its ten bytes end before the next header. Only
 variation 4 adds an interval units octet. See the
 [Step Function variation definitions](https://docs.rs/dnp3/latest/src/dnp3/app/variations.rs.html)
-for an independent implementation of the layouts. Time-write admission
-is unchanged.
+for an independent implementation of the layouts. A write of the deadbands is
+decoded in the same way.
 
 With the release binaries and TShark available, run
 `python3 -B -m scripts.compare_dnp3_values --bin target/release --external-bytes "$EXTERNAL_BYTES"`.

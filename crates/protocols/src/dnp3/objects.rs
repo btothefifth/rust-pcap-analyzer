@@ -1,8 +1,9 @@
 //! DNP3 object header/value subset over source-bound object bytes. Callers must
 //! supply a complete fragment or verified complete application-message assembly;
-//! raw APDU headers are never joined into object bytes. The workflow extension
-//! adds only group-50 variation-1/3 count-one time writes, bounded Group-70 file
-//! control values, and group-60 variation-2/3/4 all-object unsolicited controls.
+//! raw APDU headers are never joined into object bytes. Requests add values: those
+//! that a WRITE sets (see `writable`), the commands of groups 12 and 41, and bounded
+//! Group-70 file control values. READ, the freeze functions, ASSIGN_CLASS and the
+//! unsolicited controls only name objects.
 //! Group-0 attribute envelopes are
 //! decoded only as source-bound typed/hashed evidence; attribute names, device
 //! state, security meaning, and vendor semantics are never inferred. Group-70
@@ -18,9 +19,10 @@ pub enum Context {
     ReadHeaders,
     ResponseValues,
     ControlValues,
-    TimeWriteValues,
+    WriteValues,
     FileValues,
     ClassHeaders,
+    ObjectHeaders,
     UnsupportedFunction,
 }
 impl Context {
@@ -28,11 +30,16 @@ impl Context {
         use super::FunctionCode as F;
         match F::from_wire(function) {
             F::Read => Self::ReadHeaders,
-            F::Write => Self::TimeWriteValues,
+            F::Write => Self::WriteValues,
             F::OpenFile | F::CloseFile | F::DeleteFile | F::GetFileInfo | F::AbortFile => {
                 Self::FileValues
             }
             F::EnableUnsolicited | F::DisableUnsolicited => Self::ClassHeaders,
+            F::ImmediateFreeze
+            | F::ImmediateFreezeNoResponse
+            | F::FreezeClear
+            | F::FreezeClearNoResponse
+            | F::AssignClass => Self::ObjectHeaders,
             F::Response | F::UnsolicitedResponse => Self::ResponseValues,
             F::Select | F::Operate | F::DirectOperate | F::DirectOperateNoResponse => {
                 Self::ControlValues
@@ -45,9 +52,10 @@ impl Context {
             Self::ReadHeaders => "read_object_headers",
             Self::ResponseValues => "response_object_values",
             Self::ControlValues => "control_object_values",
-            Self::TimeWriteValues => "non_secure_time_write_values",
+            Self::WriteValues => "write_object_values",
             Self::FileValues => "file_control_values",
             Self::ClassHeaders => "unsolicited_class_headers",
+            Self::ObjectHeaders => "request_object_headers",
             Self::UnsupportedFunction => "function_not_in_subset",
         }
     }
@@ -361,6 +369,12 @@ fn known_header(g: u8, v: u8) -> bool {
             ))
         || (g == 60 && (1..=4).contains(&v))
         || (g == 70 && (2..=8).contains(&v))
+}
+/// Objects other than the time that a master sets with a WRITE: attributes, outputs, deadbands,
+/// internal indications such as the one that tells of a restart, numbers and octet strings.
+fn writable(h: &Header) -> bool {
+    matches!(h.group, 0 | 34 | 102 | 110) && h.variation != 0 && h.variation != 254
+        || matches!((h.group, h.variation), (10 | 80, 1))
 }
 struct Header {
     group: u8,
@@ -1149,9 +1163,10 @@ pub fn decode(source: &EvidenceBytes, context: Context, limits: Limits) -> Resul
             context,
             Context::ReadHeaders
                 | Context::ControlValues
-                | Context::TimeWriteValues
+                | Context::WriteValues
                 | Context::FileValues
                 | Context::ClassHeaders
+                | Context::ObjectHeaders
         )
     {
         out.stop(
@@ -1179,17 +1194,22 @@ pub fn decode(source: &EvidenceBytes, context: Context, limits: Limits) -> Resul
                     "dnp3_attribute_all_request_requires_range",
                 ));
             }
-            if context == Context::TimeWriteValues
-                && !(h.group == 50
-                    && matches!(h.variation, 1 | 3)
-                    && b[start + 2] == 7
-                    && h.count == Some(1))
-            {
-                return Err(fail(
-                    ErrorCode::UnsupportedTransport,
-                    start,
-                    "dnp3_time_write_requires_g50v1_or_v3_count_one",
-                ));
+            if context == Context::WriteValues {
+                let time = h.group == 50 && matches!(h.variation, 1 | 3);
+                if time && (b[start + 2], h.count) != (7, Some(1)) {
+                    return Err(fail(
+                        ErrorCode::UnsupportedTransport,
+                        start,
+                        "dnp3_time_write_requires_count_one",
+                    ));
+                }
+                if !time && !writable(&h) {
+                    return Err(fail(
+                        ErrorCode::UnsupportedTransport,
+                        start,
+                        "dnp3_write_object_outside_subset",
+                    ));
+                }
             }
             if context == Context::FileValues && !(h.group == 70 && h.qualifier == 0x5b) {
                 return Err(fail(
@@ -1207,14 +1227,18 @@ pub fn decode(source: &EvidenceBytes, context: Context, limits: Limits) -> Resul
                     "dnp3_unsolicited_control_requires_class_all_objects",
                 ));
             }
-            if context == Context::ControlValues && (h.group, h.variation) != (12, 1) {
+            let command = matches!((h.group, h.variation), (12, 1) | (41, 1..=4));
+            if context == Context::ControlValues && !command {
                 return Err(fail(
                     ErrorCode::UnsupportedTransport,
                     p,
                     "dnp3_control_function_object_mismatch",
                 ));
             }
-            if matches!(context, Context::ReadHeaders | Context::ClassHeaders) {
+            if matches!(
+                context,
+                Context::ReadHeaders | Context::ClassHeaders | Context::ObjectHeaders
+            ) {
                 if h.prefix != 0 {
                     let Some(count) = h.count else {
                         return Err(fail(

@@ -7,6 +7,7 @@ mod cli;
 mod cli_options;
 mod correlation_capture_scope;
 mod dnp3_confirmations;
+mod dnp3_requests;
 mod dnp3_semantic_guards;
 mod dnp3_workflow;
 mod exit_status;

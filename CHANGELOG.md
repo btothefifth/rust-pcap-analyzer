@@ -44,6 +44,11 @@
 - `pcap-stream` reads all of a connection as DNP3 or IEC 104 if a part of it shows that protocol, as it
   does for Modbus. So a damaged first answer is reported without `--allow-port-hints` too. With that option, it
   no longer reads the bytes after a gap as another protocol if the connection has shown the protocol of its port.
+- [Commands to analog outputs](docs/DNP3_WORKFLOWS.md#application-workflows) of DNP3 (Group 41) are decoded with
+  their value. Before, only those to binary outputs were, and the rest of such a request was left as undecoded bytes.
+  A write of an internal indication, a deadband, an attribute, a binary output, a number or text is decoded too, and
+  so are the objects that a freeze or an assignment of classes names. The record `non_secure_time_write` is now
+  `non_secure_write`.
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with

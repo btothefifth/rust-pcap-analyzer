@@ -225,7 +225,7 @@ fn every_history_page_split_preserves_complete_workflow_and_source_hashes() {
         assert_eq!(output.len(), 1, "split={split}");
         let report = &output[0].report;
         let text = report.json().encode();
-        assert!(text.contains("non_secure_time_write"));
+        assert!(text.contains("non_secure_write"));
         assert!(text.contains("123456"));
         assert!(text.contains("link_frame_evidence"));
         assert!(text.contains("application_evidence"));
