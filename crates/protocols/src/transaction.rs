@@ -214,11 +214,10 @@ pub struct Context {
     pub flow: usize,
     /// Capture direction, 0 or 1; anything else is unknown.
     pub direction: usize,
-    /// The driver found the bytes open to more than one interpretation.
+    /// The driver found the bytes open to more than one interpretation, or a packet of the
+    /// flow has no time. A clock that ran backwards is no such reason: which message comes first
+    /// is told by the numbers of the stream.
     pub ambiguous: bool,
-    /// The packet times of the flow reverse or are missing, so the order of
-    /// packets in the capture may not be the order they were sent in.
-    pub order_uncertain: bool,
     /// How much of the other direction's stream the sender had when it sent the
     /// message: the lowest offset that one of its packets acknowledged. It could not
     /// answer anything after that, whatever the order of the capture says.
@@ -254,7 +253,6 @@ impl Context {
             flow,
             direction,
             ambiguous: false,
-            order_uncertain: false,
             acknowledged: None,
             silent: false,
             missing: None,
@@ -618,7 +616,8 @@ struct Member<'a, S, R> {
     summary: S,
     boundary_verified: bool,
     transport_loss: bool,
-    order_uncertain: bool,
+    /// [`Context::ambiguous`]
+    ambiguous: bool,
     /// Where the message lies, `None` when the protocol does not say.
     place: Option<Place>,
     /// [`Context::acknowledged`]
@@ -647,7 +646,7 @@ impl<'a, S, R> Member<'a, S, R> {
             summary,
             boundary_verified: input.boundary_verified,
             transport_loss: input.transport_loss,
-            order_uncertain: input.order_uncertain,
+            ambiguous: input.ambiguous,
             place,
             acknowledged: input.acknowledged,
             silent: input.silent && side == Side::Response,
@@ -669,7 +668,7 @@ impl<S, R> Member<'_, S, R> {
     fn seen<'m, K, T>(&self, key: &'m K, summary: Option<&'m T>) -> Option<Seen<'m, K, T>> {
         let place = self.place?;
         let mut reached = [place.end, self.acknowledged?];
-        let mut missing = self.missing.filter(|_| !self.order_uncertain)?;
+        let mut missing = self.missing.filter(|_| !self.ambiguous)?;
         // The stream of the requests comes first.
         if self.side == Side::Response {
             reached.reverse();
@@ -882,10 +881,8 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
             (single, side) => {
                 if context.transport_loss {
                     // It is not known here whether this one begins the connection.
-                    let member = side.map(|side| Member {
-                        order_uncertain: context.order_uncertain || context.ambiguous,
-                        ..Member::new(side, (), context, place, &input.reference)
-                    });
+                    let member =
+                        side.map(|side| Member::new(side, (), context, place, &input.reference));
                     let known = (admission.key.clone(), member);
                     unpaired.entry(context.flow).or_default().push(known);
                 }
@@ -1692,9 +1689,7 @@ impl<'g, 'a, S, R> Reading<'g, 'a, S, R> {
                 rest.push(*one);
             }
         }
-        if ordered.iter().any(|(_, m)| m.order_uncertain)
-            || late && before.iter().any(|(_, m)| !m.boundary_verified)
-        {
+        if late && before.iter().any(|(_, m)| !m.boundary_verified) {
             return unknown();
         }
         let mut directions = [None; 2];

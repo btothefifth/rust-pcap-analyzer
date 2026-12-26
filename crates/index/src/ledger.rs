@@ -165,6 +165,54 @@ struct Tuple {
     last_ns: Option<i128>,
 }
 
+impl Tuple {
+    fn interface(&self) -> Interface {
+        (self.key.scope.section, self.key.scope.interface)
+    }
+    /// The tracker keeps its generations.
+    fn ends_idle(&self, frontier: bool) -> bool {
+        self.protocol != 6 || frontier
+    }
+}
+
+/// Section and interface. Each interface can have a clock of its own.
+pub type Interface = (u32, u32);
+
+/// How many packets have to agree on the time.
+pub(crate) const AGREE: usize = 64;
+
+/// The times of the last packets, at most [`AGREE`]. Some of them can be wrong, or those of another
+/// computer. So the earliest one counts: nobody needs what was long before all of them.
+#[derive(Default)]
+struct Clock {
+    times: VecDeque<i128>,
+    /// How many packets came.
+    packets: u64,
+}
+
+impl Clock {
+    fn add(&mut self, now: i128) {
+        if self.times.len() == AGREE {
+            self.times.pop_front();
+        }
+        self.times.push_back(now);
+        self.packets += 1;
+    }
+
+    fn now(&self) -> Option<i128> {
+        let all = self.times.iter().min().copied();
+        all.filter(|_| self.times.len() == AGREE)
+    }
+
+    /// The time where no more packets come. There can be few of them, so more than half are enough,
+    /// but never one alone.
+    fn at_end(&self) -> Option<i128> {
+        let enough = self.times.len() / 2 + 1;
+        let last = self.times.iter().rev().take(enough).min().copied();
+        last.filter(|_| self.times.len() > 1)
+    }
+}
+
 pub struct Ledger {
     rules: OwnershipRules,
     idle_frames: u64,
@@ -179,10 +227,13 @@ pub struct Ledger {
     sessions: BTreeMap<u64, Session>,
     /// Tuples by their last frame, for a full ledger.
     by_frame: BTreeSet<(u64, u64)>,
-    /// The same tuples for the idle rule: those with a time by the last one, and the others by
-    /// their last frame.
-    by_time: BTreeSet<(i128, u64)>,
+    /// The same tuples for the idle rule: those with a time by the last one on their interface,
+    /// and the others by their last frame.
+    by_time: BTreeSet<(Interface, i128, u64)>,
     untimed: BTreeSet<(u64, u64)>,
+    clocks: BTreeMap<Interface, Clock>,
+    /// That of all interfaces.
+    clock: Clock,
     /// The last session a cut ended per tuple, oldest cut first, at most
     /// `max_sessions` of them.
     cut: BTreeMap<(u8, FlowKey), u64>,
@@ -222,6 +273,8 @@ impl Ledger {
             by_frame: BTreeSet::new(),
             by_time: BTreeSet::new(),
             untimed: BTreeSet::new(),
+            clocks: BTreeMap::new(),
+            clock: Clock::default(),
             cut: BTreeMap::new(),
             cut_order: VecDeque::new(),
             ordinal: 0,
@@ -256,6 +309,8 @@ impl Ledger {
         self.cuts = 0;
         self.forgotten_predecessors = 0;
         self.peak_sessions = self.sessions.len();
+        self.clocks.clear();
+        self.clock = Clock::default();
         for session in self.sessions.values_mut() {
             if let Some(state) = &session.tcp {
                 // A direction first seen in the new member has no prior
@@ -274,29 +329,92 @@ impl Ledger {
         std::mem::take(&mut self.ended)
     }
 
-    /// End every tuple idle at `frame` and `now`. Frames say nothing about how long a tuple was
+    /// End every tuple that is idle at this packet. Frames say nothing about how long a tuple was
     /// silent: a busy capture has very many of them in a second. So they only count for a tuple
     /// without a time.
-    pub fn sweep(&mut self, frame: u64, now: Option<i128>) -> Result<()> {
+    ///
+    /// The packets of others show the time on the clock of their interface, if enough of them
+    /// agree. A tuple's own next packet needs no other (`pause`).
+    pub fn sweep(&mut self, frame: u64, interface: Interface, now: Option<i128>) -> Result<()> {
         while let Some(&(last, id)) = self.untimed.first() {
             if frame.saturating_sub(last) <= self.idle_frames {
                 break;
             }
             self.end_tuple(id, End::IdleFrames)?;
         }
-        if let Some(now) = now {
-            while let Some(&(last, id)) = self.by_time.first() {
-                if now.saturating_sub(last) <= self.rules.idle_ns {
-                    break;
-                }
-                self.end_tuple(id, End::IdleTime)?;
-            }
+        let Some(now) = now else {
+            return Ok(());
+        };
+        self.clock.add(now);
+        let clock = self.clocks.entry(interface).or_default();
+        clock.add(now);
+        // There is no hurry, and this takes a moment.
+        let due = clock.packets % AGREE as u64 == 0;
+        let now = clock.now().filter(|_| due);
+        now.map_or(Ok(()), |now| self.sweep_until(interface, now))
+    }
+
+    /// The same at the end of a file.
+    pub(crate) fn sweep_all(&mut self) -> Result<()> {
+        for (interface, clock) in std::mem::take(&mut self.clocks) {
+            let now = clock.at_end();
+            now.map_or(Ok(()), |now| self.sweep_until(interface, now))?;
         }
         Ok(())
     }
 
+    /// End the tuples on interfaces without any more packets as well. The clock of others need not
+    /// be theirs, so this is only for a full ledger.
+    fn sweep_silent(&mut self) -> Result<()> {
+        let Some(now) = self.clock.now() else {
+            return Ok(());
+        };
+        let mut next = self.by_time.first().map(|first| first.0);
+        while let Some(interface) = next {
+            self.sweep_until(interface, now)?;
+            let after = (interface, i128::MAX, u64::MAX);
+            next = self.by_time.range(after..).next().map(|first| first.0);
+        }
+        Ok(())
+    }
+
+    fn sweep_until(&mut self, interface: Interface, now: i128) -> Result<()> {
+        let idle_ns = self.rules.idle_ns;
+        let idle = |&(_, last, _): &(Interface, i128, u64)| now.saturating_sub(last) > idle_ns;
+        // No packet comes any more on an interface of an earlier section.
+        while let Some(&(_, _, id)) = self
+            .by_time
+            .first()
+            .filter(|t| t.0 .0 < interface.0 && idle(t))
+        {
+            self.end_tuple(id, End::IdleTime)?;
+        }
+        let ours = (interface, i128::MIN, 0)..=(interface, i128::MAX, u64::MAX);
+        while let Some(&(_, _, id)) = self.by_time.range(ours.clone()).next().filter(|t| idle(t)) {
+            self.end_tuple(id, End::IdleTime)?;
+        }
+        Ok(())
+    }
+
+    /// The tuple of a unit. If that was idle until now, it has ended and the unit begins another.
+    fn pause(&mut self, ident: &(u8, FlowKey), time: Option<i128>) -> Result<Option<u64>> {
+        let Some(&id) = self.ids.get(ident) else {
+            return Ok(None);
+        };
+        let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+        let ends = tuple.ends_idle(self.rules.window == SequenceWindow::Frontier);
+        let times = time.zip(tuple.last_ns);
+        let idle = times.is_some_and(|(now, last)| now.saturating_sub(last) > self.rules.idle_ns);
+        if idle && ends {
+            self.end_tuple(id, End::IdleTime)?;
+            return Ok(None);
+        }
+        Ok(Some(id))
+    }
+
     /// End every session left, at the end of the capture.
     pub fn finish(&mut self) -> Result<()> {
+        self.sweep_all()?;
         self.end_all(End::CaptureEnd)
     }
 
@@ -316,7 +434,7 @@ impl Ledger {
         let tuple = self.tuples.remove(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
         match tuple.last_ns {
-            Some(last) => self.by_time.remove(&(last, id)),
+            Some(last) => self.by_time.remove(&(tuple.interface(), last, id)),
             None => self.untimed.remove(&(tuple.last_frame, id)),
         };
         let ident = (tuple.protocol, tuple.key);
@@ -360,6 +478,10 @@ impl Ledger {
         if self.sessions.len() < self.max_sessions {
             return Ok(());
         }
+        self.sweep_silent()?;
+        if self.sessions.len() < self.max_sessions {
+            return Ok(());
+        }
         if self.full == LedgerFull::Fail {
             return Err(Error::new(
                 ErrorCode::LimitExceeded,
@@ -377,10 +499,11 @@ impl Ledger {
     }
 
     fn touch(&mut self, id: u64, frame: u64, time: Option<i128>) -> Result<()> {
+        let frontier = self.rules.window == SequenceWindow::Frontier;
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
         match tuple.last_ns {
-            Some(last) => self.by_time.remove(&(last, id)),
+            Some(last) => self.by_time.remove(&(tuple.interface(), last, id)),
             None => self.untimed.remove(&(tuple.last_frame, id)),
         };
         tuple.last_frame = tuple.last_frame.max(frame);
@@ -388,10 +511,10 @@ impl Ledger {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        if tuple.protocol != 6 || self.rules.window == SequenceWindow::Frontier {
+        if tuple.ends_idle(frontier) {
             self.by_frame.insert((tuple.last_frame, id));
             match tuple.last_ns {
-                Some(last) => self.by_time.insert((last, id)),
+                Some(last) => self.by_time.insert((tuple.interface(), last, id)),
                 None => self.untimed.insert((tuple.last_frame, id)),
             };
         }
@@ -509,7 +632,7 @@ impl Ledger {
     pub fn tcp(&mut self, scope: Scope, segment: &TcpSegment, unit: &Unit) -> Result<Outcome> {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         let ident = (6u8, key);
-        let id = self.ids.get(&ident).copied();
+        let id = self.pause(&ident, unit.time)?;
         let generations: Vec<u64> = id
             .and_then(|id| self.tuples.get(&id))
             .map_or_else(Vec::new, |t| t.sessions.clone());
@@ -681,9 +804,7 @@ impl Ledger {
         };
         let ident = (protocol, key);
         let existing = self
-            .ids
-            .get(&ident)
-            .copied()
+            .pause(&ident, unit.time)?
             .and_then(|id| Some((id, *self.tuples.get(&id)?.sessions.last()?)));
         let (id, birth) = match existing {
             Some(found) => found,

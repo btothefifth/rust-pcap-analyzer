@@ -4,6 +4,7 @@ import random
 import struct
 import unittest
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 from ipaddress import ip_address
 from unittest.mock import Mock, patch
@@ -1008,6 +1009,29 @@ class Rotated(unittest.TestCase):
                     rows = pages(site, relation="exchanges")
                     found = Counter(row["outcome"] for row in rows)
                     self.assertEqual(found, dict(answered=80, unresolved=2))
+
+    def test_a_wrong_time_is_no_end_of_a_connection(self):
+        """Some packets of others are from the future, also at the end of the first file."""
+        built = Plant().connect("a")
+        for n in range(80):
+            built.at(1 + n).read("a", n, 1000 + n)
+            if n in (20, 40):
+                for _ in range(n // 20):
+                    built.at(5000).frame(build.ethernet(bytes(40), 0x8892))
+        files = Plant(), Plant()
+        # Between a request and its response.
+        files[0].records, files[1].records = built.records[:128], built.records[128:]
+        files[0].at(5000).frame(build.ethernet(bytes(40), 0x8892))
+        for limited in (False, True):
+            site = Site(self, {})
+            rotated(site, *files)
+            site.pin = site.call("refresh", {})["snapshot"]
+            with self.subTest(limited=limited), small() if limited else nullcontext():
+                rows = pages(site, relation="exchanges")
+                found = Counter((row["association"], row["outcome"]) for row in rows)
+                self.assertEqual(found, {("verified", "answered"): 80})
+            sessions = site.call("query", dict(snapshot=site.pin))["sessions"]
+            self.assertEqual(len(sessions), 1)
 
     def test_what_was_opened_whole_counts_for_all_of_it(self):
         """Between the two limits a search divides one that a person can still open whole."""

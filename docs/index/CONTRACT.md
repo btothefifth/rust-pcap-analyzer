@@ -326,7 +326,13 @@ identity; settings that only change it (the seed) leave identities unchanged.
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
 
-The idle cutoffs apply to all tuples except TCP in tracker mode. A tuple
+The idle cutoffs apply to all tuples except TCP in tracker mode. The time of a
+tuple is that of its own packets. Those of others end it only if the last 64 of
+its interface are all that much later, because some can have a wrong time, and
+each interface can have a clock of its own. At the end of a file the later half of
+fewer packets is enough, but never one alone. So a tuple on an interface without any
+more packets stays open. If the ledger is full, the last 64 packets of all interfaces
+end such tuples too. A tuple
 ends as a whole, never one generation at a time. A ledger cut keeps at most
 `--max-sessions` predecessor links; an older cut is forgotten, and the receipt
 counts those in `sessions.predecessor_links_forgotten`: a later session on
@@ -358,8 +364,8 @@ the five TCP entries with `tcp_tracker_fixed_span`,
 - `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule. It
   concerns only tuples of which no unit was completed by a packet with an exact
   time. Earlier programs applied it to all tuples, so a run of theirs can have such
-  an end where the packets have times. A build that finds this run published keeps
-  it as it is.
+  an end where the packets have times. They also ended tuples by a single time of any
+  interface. A build that finds such a run published keeps it as it is.
 - `--max-sessions` counts the sessions of the last `--idle-ns` of packet time. More
   than 262,144 different ones within two minutes, as a fast scan of a network
   makes them, stop a build with `index_sessions` unless the number is higher or

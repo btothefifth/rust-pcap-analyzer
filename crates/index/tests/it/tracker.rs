@@ -292,14 +292,8 @@ fn retained_tcp_generations_obey_the_clock_at_each_arrival() {
         assert!(rejected.is_empty());
         cfg.tcp_policy = TcpPolicy::Frontier;
         let legacy = run(&root, label, &capture, &cfg).unwrap();
-        // Frames do not count, because every packet has a time.
-        let cut = vec![vec![1], vec![2, 3], vec![4]];
-        let expected = if label == "only-frames" {
-            &owners
-        } else {
-            &cut
-        };
-        assert_eq!(&legacy.partition(), expected);
+        // Frames do not count, because every packet has a time. Nor do the times of a few others.
+        assert_eq!(legacy.partition(), owners);
         cfg.tcp_policy = TcpPolicy::Tracker;
         let indexed = run(&root, label, &capture, &cfg).unwrap();
         assert_ne!(legacy.built.directory, indexed.built.directory);

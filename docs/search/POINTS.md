@@ -146,7 +146,7 @@ request names its session or port.
   - A DNP3 answer larger than three parts, which is about 40,000 bytes, is cut. Its values can
     have two rows, and the reason is `application_fragments_missing`.
   - The other way round, a reply can be certain in its part and only a candidate in the whole connection. Then
-    a contradiction, or a clock that goes back, lies in [another part](TRANSACTIONS.md#long-connections).
+    a contradiction lies in [another part](TRANSACTIONS.md#long-connections).
 - **What is not decoded.** [DNP3 workflows](../DNP3_WORKFLOWS.md) lists the DNP3 objects that are. File
   contents, secure authentication and pattern controls are not. Of IEC 104, the types for files (120 to 127)
   and private ones are not.

@@ -106,7 +106,7 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
-- Where a file of a rotation is missing, the time of the packets goes backwards from one file to the next, or a packet fits several
+- Where a file of a rotation is missing, the clock was set back by more than two minutes from one file to the next, or a packet fits several
   connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
   without a reply before the cut is `unresolved` and not unanswered, as is a reply without its request after it.
   All later replies are candidates.
@@ -275,8 +275,8 @@ a wider `selector` finds no more rows.
     [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
     connection. This is so if the part ends before a loss whose place is not known, or before two
-    packets that contradict each other. It is also so if a packet with an earlier time than the one before
-    it lies in another part, or if a later request or reply with the same number makes the order unclear.
+    packets that contradict each other. It is also so if a later request or reply with the same number makes the
+    order unclear.
     Everything before the reply was captured, so it is right, but for one case: a device that replies twice to a
     request. The second reply looks like the one to the next request with the same number, until the part ends.
   - Matching by order rests on the messages of one part. A contradiction in another

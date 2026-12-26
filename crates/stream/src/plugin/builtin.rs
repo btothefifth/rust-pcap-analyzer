@@ -270,10 +270,8 @@ fn modbus_close_window(
                 context: transaction::Context {
                     flow: flows[&flow_key(context)],
                     direction,
-                    // Transport loss qualifies a pair instead of preventing it. A
-                    // clock that ran backwards only leaves the message order open.
-                    ambiguous: context.competing_analyzers || context.untimed,
-                    order_uncertain: context.ambiguous_beyond_loss,
+                    // Transport loss qualifies a pair instead of preventing it.
+                    ambiguous: context.cannot_pair(),
                     acknowledged,
                     silent: context.generation.is_some() && acknowledged.is_none(),
                     missing: missing
@@ -1157,8 +1155,7 @@ fn iec104_close_window(
                 context: transaction::Context {
                     flow: flows[&flow_key(context)],
                     direction,
-                    ambiguous: context.ambiguous_beyond_loss,
-                    order_uncertain: context.ambiguous_beyond_loss,
+                    ambiguous: context.cannot_pair(),
                     acknowledged,
                     silent: context.generation.is_some() && acknowledged.is_none(),
                     missing: missing.and_then(|(missing, place)| {

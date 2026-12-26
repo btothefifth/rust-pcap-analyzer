@@ -18,6 +18,11 @@
 - If the network delivers a packet of the handshake once more in a later part of a long connection, the exchanges
   after it are no longer missing in a search. They still are if the connection was cut before that packet, or if the
   capture does not have the first handshake.
+- Packets of others with a wrong time no longer end a connection. It [ends](docs/index/CONTRACT.md#what-ends-a-session)
+  after two minutes without a packet of its own. Before, one packet of anybody with a time in the future ended all of them, and so did
+  the first packet of the next file of a rotation if it was a little earlier than the last one of the file before. Replies whose packets
+  have times out of order are paired as others are, by what they acknowledge. If a packet of the connection itself has a time that is
+  more than two minutes late, it still divides the connection.
 - A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
   Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
   happened although it was in the file (`unassigned_frame`).
