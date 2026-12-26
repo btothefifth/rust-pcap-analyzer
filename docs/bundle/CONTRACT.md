@@ -71,13 +71,18 @@ The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
    no invented bytes. Adjacent sequence observations support the gap's
    derivation. Modbus bytes that belong to no message are reported in
    bundles without a candidate, with the reason `no_framed_message`, also
-   when their packet carries a message.
+   when their packet carries a message. Those of DNP3 and IEC 104 have the same reason,
+   in the bundles of the messages around them.
    A snapped record attributed to the generation can mark a
    truncated unit. Its reference locates the retained packet, and its
    declared extent describes possible loss.
-2. Modbus and DNP3 reports supply the field ranges. The builder projects
+2. Modbus, DNP3 and IEC 104 reports supply the field ranges. The builder projects
    those ranges through their packet spans, with exact subranges even for
-   retransmissions. Undecoded ranges have a reason instead of a value.
+   retransmissions. Undecoded ranges have a reason instead of a value. Where a decoder
+   stops within a DNP3 or IEC 104 message, its rest is such a range, with what stopped it. A DNP3 message
+   whose last parts are missing has `application_fragments_missing` at its last byte. A bundle holds
+   4,096 references. A message with more values than that has the first ones, and its rest
+   has the reason `evidence_references`.
 3. Pairing is a candidate association. The correlator considers the whole
    connection, so the pairing derivation records how many ranges the flow
    has (`flow_ranges`) and a digest over all of them

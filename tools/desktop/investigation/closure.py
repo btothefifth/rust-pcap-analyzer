@@ -11,6 +11,12 @@ OFFLINE = "reproducible_offline"
 SOURCES = "reproducible_with_sources"
 SLICE = "selected_records"
 EXTENSIONS = {"coverage", "annotations", "correlation", "baseline"}
+# The fields by which a response belongs to its request.
+_KEYS = dict(
+    modbus={"transaction_id", "unit_id", "function"},
+    dnp3={"source", "destination", "sequence", "unsolicited_namespace", "function"},
+    iec104={"common_address", "type_id", "originator", "ioa", "cause", "test", "u_function"},
+)
 
 
 def _unsupported(categories):
@@ -128,15 +134,7 @@ def _pairing(bundle, graph):
     }
     # Preserve the wire values of the key components on both sides. The
     # verdict itself always comes from the correlator.
-    names = (
-        {"transaction_id", "unit_id", "function"}
-        if bundle["protocol"] == "modbus"
-        else {
-            "sequence",
-            "unsolicited_namespace",
-            "function",
-        }
-    )
+    names = _KEYS[bundle["protocol"]]
     keys, mapping = [], []
     for field in bundle["fields"]:
         role, key = field["role"], field["reference"]

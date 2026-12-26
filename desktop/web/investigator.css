@@ -522,6 +522,7 @@
 .register-row small { display: block; color: var(--muted); }
 .register-row button { padding: 5px 9px; font-size: 12px; }
 .register-reading { margin-left: 8px; color: var(--green); }
+.point-flags { margin-left: 8px; color: var(--amber); }
 .question-label { color: var(--muted); font-size: 11px; }
 .register-summary {
   margin: 10px 0;

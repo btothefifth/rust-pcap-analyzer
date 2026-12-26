@@ -1,0 +1,206 @@
+// What the searches of messages share: the device field, what a search left out, and its results.
+import {el} from './ui.mjs';
+import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
+
+const PAGE = 25;
+// The parts of a request that do not depend on the form.
+export const SEARCH_PAGE = Object.freeze({order: 'time', page_size: PAGE, include_quality: false,
+  include_sessions: false, limits: Object.freeze({candidates: 4096, rows: 16384})});
+export const VALUE_CHOICES = [['eq', 'equal to'], ['ne', 'not equal to'], ['gt', 'above'],
+  ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']];
+export const MATCH_CHOICES = [['', 'Any, or no reply'], ['verified', 'Verified only'],
+  ['candidate', 'Not verified only']];
+
+const LIMIT_WORDS = {
+  candidates: 'sessions',
+  projection_bytes: 'index size',
+  replay_bytes: 'decoded data',
+  replay_jobs: 'decoded sessions',
+  time_ms: 'time'
+};
+const NARROW = 'Choose a device or a shorter time.';
+const LOST = {
+  registers: 'with lost or undecoded packets. Requests in them can be missing here.',
+  points: 'with lost packets, or with bytes that could not be read. Points in them can be missing here.'
+};
+const UNKNOWN = {
+  registers: 'its time or address is unknown',
+  points: 'its time is unknown or its value is not a number'
+};
+
+const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
+
+// Say what a search could not cover, and what to do about it. `coverage` comes from a
+// search result or from an answer, which both report it in the same shape.
+export function coverageNotes({counts, reasons, exhausted, missing_members: missing}, things = 'registers') {
+  const notes = [];
+  // A long session is decoded and counted in parts.
+  const unit = counts.parts ? 'session part' : 'session';
+  const waiting = counts.pending + counts.stale_excluded;
+  if (waiting) {
+    notes.push(`${waiting} of ${quantity(counts.candidates, unit)} not decoded yet. ` +
+      `Decode them to include their ${things}.`);
+  }
+  const unread = quantity(counts.unavailable, unit);
+  if (reasons.includes('no_modbus_sign')) {
+    notes.push(`Of ${unread} left out, some are long and show no sign of Modbus. ` +
+      'If you expect Modbus there, enter its TCP port.');
+  }
+  if (reasons.includes('no_protocol_sign')) {
+    notes.push(`Of ${unread} left out, some are long and show no sign of DNP3 or IEC 104. ` +
+      'If you expect one of them there, enter its TCP port.');
+  }
+  if (reasons.includes('replay_limit')) {
+    notes.push(`Of ${unread} left out, some are too large to decode. ` +
+      'Import a capture that covers a shorter time.');
+  }
+  if (reasons.includes('replay_failed')) {
+    notes.push(`Of ${unread} left out, some failed to decode. Decode again, or open the session to see why.`);
+  }
+  if (reasons.includes('source_quarantined') || reasons.includes('member_missing')) {
+    notes.push(`Of ${unread} left out, some lost their capture file. Restore it and refresh.`);
+  }
+  for (const {input, member} of missing) {
+    notes.push(`Capture file ${member} of input ${input.slice(0, 8)} is missing, so its traffic is not here. ` +
+      'Import the chain again once you have the file.');
+  }
+  if (counts.evaluated_with_undecoded_regions) {
+    notes.push(`${quantity(counts.evaluated_with_undecoded_regions, unit)} ` + LOST[things]);
+  }
+  if (counts.unknown_predicate) {
+    notes.push(`${quantity(counts.unknown_predicate, 'message')} could not be compared with every filter, ` +
+      `for example because ${UNKNOWN[things]}. Remove a filter to see them.`);
+  }
+  if (exhausted.includes('rows')) notes.push('There are more matches than a search can list. ' + NARROW);
+  const spent = exhausted.filter(name => name !== 'rows');
+  if (spent.length) {
+    notes.push('The search reached its limit on ' +
+      spent.map(name => LIMIT_WORDS[name] ?? name.replaceAll('_', ' ')).join(', ') + '. ' + NARROW);
+  }
+  return notes;
+}
+
+// Whether decoding could add to a result: sessions wait, or a decode failed and may be tried again.
+export function canDecode({counts, reasons}) {
+  return counts.pending + counts.stale_excluded > 0 || reasons.includes('replay_failed');
+}
+
+// Decode the sessions a search passed over. Progress is kept, so asking again continues.
+export async function decodeSessions(send, snapshot, selector, relation = 'exchanges') {
+  const done = await send('search-transactions', {snapshot, selector, mode: 'complete',
+    relation, page_size: 1, include_quality: false,
+    include_sessions: false, limits: {candidates: 4096}});
+  const left = done.counts.pending + done.counts.stale_excluded;
+  if (!left || !done.exhausted.length) return null;
+  return quantity(left, done.counts.parts ? 'session part' : 'session') + ' left to decode. ' +
+    (done.exhausted.includes('projection_bytes') ? 'The search index is full. ' + NARROW : 'Continue when ready.');
+}
+
+// One field for a device. Names and addresses are read when it is first used.
+export function deviceInput(id, snapshot, send, placeholder) {
+  const known = el('datalist', {id: id + '-known'});
+  let directory;
+  function load() {
+    directory ??= send('endpoints', {snapshot}).then(data => {
+      const names = (data.annotations?.labels ?? []).concat(data.annotations?.assets ?? []);
+      known.replaceChildren(...names.map(item => el('option', {value: item.name})),
+        ...data.endpoints.map(node => el('option', {value: node.address})));
+      return data;
+    }, error => {
+      directory = null;
+      throw error;
+    });
+    return directory;
+  }
+  const input = taskInput('Device · name or address', {id, list: id + '-known', placeholder,
+    onFocus: () => load().catch(() => {})});
+  input.label.append(known);
+  return {...input, load};
+}
+
+// The conditions for a device. `end` is the member of a row with its address, and `time` the
+// one that says when, because a name can belong to a device for some time only.
+export function deviceTerms(text, {endpoints, annotations}, end, time) {
+  const wanted = text.toLowerCase();
+  const named = [...annotations?.labels ?? [], ...annotations?.assets ?? []]
+    .filter(item => [item.name, ...item.aliases].some(word => word.toLowerCase() === wanted));
+  if (named.length > 1) throw Error(`${named.length} devices are named ${text}. Enter an address instead.`);
+  if (!named.length) {
+    if (!/^[0-9a-f:.]*[:.][0-9a-f:.]*$/i.test(text)) {
+      throw Error(`No device is named ${text}. Name it under Device names, or enter its IP address.`);
+    }
+    return {where: {[end]: text}, selector: {address: text}};
+  }
+  const [item] = named;
+  const held = new Set(item.endpoints ?? [item.endpoint]);
+  const nodes = endpoints.filter(node => held.has(node.endpoint));
+  const where = {or: nodes.map(node =>
+    ({capture_point: node.capture_point, scope: node.scope, [end]: node.address}))};
+  if (item.valid_from_ns != null) {
+    where[time + '_ge'] = item.valid_from_ns;
+    where[time + '_lt'] = item.valid_until_ns;
+  }
+  const [{capture_point, scope, address}] = nodes;
+  return {where, selector: nodes.length === 1 ? {capture_point, scope, address} : {}};
+}
+
+export function wholeNumber(text, name, maximum) {
+  const value = /^(\d+|0x[0-9a-f]+)$/i.test(text) ? Number(text) : NaN;
+  if (!(value <= maximum)) throw Error(`${name} must be a whole number from 0 to ${maximum}.`);
+  return value;
+}
+
+// A form for one kind of search and the pages of its results. `fields` makes the inputs, of which
+// one is the device. `query` makes the request from what they hold, and `row` shows one result.
+// `relation` is the one to decode with.
+export function searchPanel(context, {id, name, hint, relation, things, fields: inputs, query: ask, row: show}) {
+  let fields;
+  return taskPanel(context, id, name, ({snapshot, form, output, send, action}) => {
+    const before = fields;
+    fields = inputs(snapshot, send);
+    for (const [key, old] of Object.entries(before ?? {})) fields[key].field.value = old.field.value;
+
+    async function results(query, cursors = [], progress = null) {
+      const page = cursors.length ? {cursor: cursors.at(-1)} : {};
+      const data = await send('search-transactions', {snapshot, mode: 'available', ...query, ...page});
+      const {counts} = data;
+      const readings = new Map(data.maps.map(item => [item.row_id, item]));
+      const notes = coverageNotes(data, things);
+      const first = cursors.length * PAGE;
+      const more = action('Decode and search again', async () =>
+        results(query, [], await decodeSessions(send, snapshot, query.selector, relation)));
+      output.replaceChildren(
+        el('div', {class: 'register-summary', 'data-complete': String(!notes.length)},
+          el('strong', {}, data.rows.length
+            ? `${first + 1} to ${first + data.rows.length} of ${counts.matched}, oldest first`
+            : counts.evaluated ? 'Nothing matched in the decoded sessions.'
+            : counts.candidates ? 'Nothing decoded yet.' : 'No TCP session involves this device and time.'),
+          notes.length ? el('ul', {}, notes.map(text => el('li', {}, text)))
+            : el('small', {}, quantity(counts.evaluated, counts.parts ? 'session part' : 'session'), ' searched in full.'),
+          counts.candidate_pairs || counts.ambiguous_pairs ? el('small', {}, `Of ${counts.matched}, ` +
+            [[counts.verified_pairs, 'with a verified reply'], [counts.candidate_pairs, 'with a reply that is not verified'],
+              [counts.ambiguous_pairs, 'with several possible replies']]
+              .filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(', ') + '.') : null,
+          progress ? taskHint(progress) : null,
+          canDecode(data) ? more : null),
+        ...data.rows.map(row => show(row, readings.get(row.id), () =>
+          context.openTransaction(row, {operation: 'search-transactions', snapshot, ...query}))),
+        taskLine(cursors.length ? action('Previous page', () => results(query, cursors.slice(0, -1))) : null,
+          data.next_cursor ? action('Next page', () => results(query, [...cursors, data.next_cursor])) : null),
+        taskDetails('Search as sent', query));
+    }
+
+    const search = action('Search', async () => {
+      output.replaceChildren();
+      const read = Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.read()]));
+      return results(ask(read, read.device ? await fields.device.load() : null));
+    }, true);
+    form.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
+        event.preventDefault();
+        search.click();
+      }
+    });
+    form.append(taskHint(hint), taskGrid(...Object.values(fields).map(item => item.label)), taskLine(search));
+  });
+}

@@ -13,6 +13,7 @@ import {transactionPages} from './witnesses.mjs';
 import {qualityPanel} from './quality.mjs';
 import {devicePanel, topologyPanel} from './topology.mjs';
 import {registerPanel} from './register-search.mjs';
+import {pointPanel} from './point-search.mjs';
 import {recorderPanel} from './recorders.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
@@ -162,7 +163,7 @@ export async function investigator(main, binding) {
 
   // Snapshot panels share the workspace queue and evidence inspector. Rebind
   // them only when adopting a snapshot, never on import or session paging.
-  const snapshotPanels = [registerPanel, questionPanel, devicePanel, qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel, casePanel].map(create => create({
+  const snapshotPanels = [registerPanel, pointPanel, questionPanel, devicePanel, qualityPanel, topologyPanel, timelinePanel, observationPanel, sensorPanel, baselinePanel, casePanel].map(create => create({
     current,
     adopt,
     openTransaction,

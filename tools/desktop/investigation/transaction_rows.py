@@ -4,15 +4,19 @@
 `exchanges` hold one entry for every Modbus request, with or without its
 response, and for every response without a request. Reads of packed bits, mask
 writes, rejected and unanswered requests appear only there. `gaps` hold the time
-of bytes that belong to no message.
+of bytes that belong to no message. `points` hold what the messages of the other two protocols
+say, which `point_rows` explains, and `unread` why a search of them is not complete.
 
 A long connection is decoded in parts. Each message is in the rows of one part. If the
 response is in a later part than its request, both have an entry. Its identifier follows
 from the first byte of the message, so it is the same however the connection is divided.
 """
 
+import hashlib
 from collections import defaultdict
+from pathlib import Path
 
+from . import point_rows
 from .common import MAX_REPLAY, Problem, canonical, digest
 
 SCHEMA = "pcap-evidence.transaction-row.v1"
@@ -65,6 +69,7 @@ def order(row):
         int(row["revision"]),
         row["session"],
         int(row["first_frame"]),
+        row.get("offset", 0),
         row.get("ordinal", 0),
         row["id"],
     )
@@ -123,6 +128,12 @@ class _Beside:
         return "asked_earlier" if ":".join(map(str, key)) in self.open else "no_request"
 
 
+def _reported(bundle, side, message):
+    """Whether this part has the rows of a message, and not one of the parts next to it."""
+    reported = bundle.get("reported", {}).get(side)
+    return reported is None or str(message) in reported
+
+
 def _messages(bundle, candidate, analysis, packets):
     # #13 emits one MBAP header per ADU, in the candidate's message order.
     # Keep repeated requests separate even when their transaction IDs match.
@@ -135,8 +146,6 @@ def _messages(bundle, candidate, analysis, packets):
             groups[role].append(defaultdict(list))
         groups[role][-1][field["name"]].append(field)
     for role, fields in groups.items():
-        # A part leaves some messages to the parts next to it.
-        reported = bundle.get("reported", {}).get(role + "s")
         for i, (values, event) in enumerate(zip(fields, candidate[role + "s"], strict=True)):
             app = analysis["applications"][int(event["application"])]
             msg = app["data"]["messages"][int(event["message"])]
@@ -161,7 +170,7 @@ def _messages(bundle, candidate, analysis, packets):
                 server=packet["destination" if role == "request" else "source"],
                 client=packet["source" if role == "request" else "destination"],
                 reference=values["transaction_id"][0]["reference"],
-                reported=reported is None or str(i) in reported,
+                reported=_reported(bundle, role + "s", i),
                 framing="verified" if msg["boundary_verified"] else "candidate",
             )
 
@@ -435,7 +444,7 @@ def _build(result, entry, services_only):
     analysis = result["replay"]["analysis"]
     candidates = defaultdict(list)
     for candidate in analysis["transaction_candidates"]:
-        if candidate["protocol"] in ("modbus", "dnp3"):
+        if candidate["protocol"] in ("modbus", *point_rows.PROTOCOLS):
             candidates[candidate["flow"]].append(candidate)
     packets = _positions(result["export"], analysis["packets"])
     part = result["export"].get("part")
@@ -452,7 +461,7 @@ def _build(result, entry, services_only):
         base["part"] = result["inputs"]["part"]
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
     beside = _Beside(part)
-    rows, exchanges, maps, replied, units = [], [], [], [], {}
+    rows, exchanges, maps, replied, units, points = [], [], [], [], {}, []
     # The engine decodes nothing when a connection could be two protocols.
     regions = {
         ("flow", app["flow"]): "protocol_ambiguous"
@@ -467,6 +476,7 @@ def _build(result, entry, services_only):
         # Packets that could belong to another connection as well were left out.
         if edge["reason"] in ("ambiguous_excluded", "fragment_unassigned"):
             regions[edge["reason"]] = edge["reason"]
+    unread = dict(regions)
     clocks = [p["metadata"]["timestamp"]["unix_ns"] for p in analysis["packets"]]
     known = [int(t) for t in clocks if t is not None]
     extent = (min(known), max(known)) if known else (None, None)
@@ -479,10 +489,23 @@ def _build(result, entry, services_only):
         if remaining < 0:
             raise Problem("view_limit", artifact, "reduce_input", limit=MAX_REPLAY)
 
+    reader = point_rows.Reader(analysis, packets, _origin, _require, _reported)
     for bundle in result["bundles"]:
+        _require(bundle["snapshot_sha256"] == base["analysis_key"])
+        if bundle["protocol"] in point_rows.PROTOCOLS:
+            unread |= {item["reference"]: item["reason"] for item in bundle["undecoded"]}
+            if bundle["fields"]:
+                flow = str(bundle["flow"])
+                candidate = candidates[flow][int(bundle["transaction"])]
+                _require(candidate["protocol"] == bundle["protocol"])
+                scoped = dict(base, scope=scopes[flow])
+                for row in reader.rows(bundle, candidate, scoped, association, _id):
+                    charge(row, "point_rows")
+                    if not services_only:
+                        points.append(row)
+            continue
         if bundle["protocol"] != "modbus":
             continue
-        _require(bundle["snapshot_sha256"] == base["analysis_key"])
         references = {r["sha256"]: r for r in bundle["references"]}
         for item in bundle["undecoded"]:
             regions[item["reference"]] = item["reason"]
@@ -537,6 +560,8 @@ def _build(result, entry, services_only):
         replied=sorted(replied, key=order),
         undecoded=list(regions.values()),
         gaps=list(gaps.values()),
+        points=sorted(points, key=order),
+        unread=list(unread.values()),
     )
 
 
@@ -572,9 +597,7 @@ def _validated(result, data, *, services_only):
 
 def identity():
     """The snapshot names the code that emits these typed rows."""
-    import hashlib
-    from pathlib import Path
-
-    return dict(
-        schema_version=1, builder_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    )
+    code = hashlib.sha256()
+    for path in (__file__, point_rows.__file__):
+        code.update(hashlib.sha256(Path(path).read_bytes()).digest())
+    return dict(schema_version=1, builder_sha256=code.hexdigest())
