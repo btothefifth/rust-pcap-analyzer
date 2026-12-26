@@ -16,6 +16,7 @@ from . import (
     parts,
     records,
     snapshots,
+    transaction_store,
 )
 from .common import MAX_RESULT, Problem, checked, digest, incoming, read, read_sealed, seal, sync
 from .repository import file_hash
@@ -197,11 +198,13 @@ class Replay:
     def reopen(self, job, manifest=None):
         """Read a result. Make it again in a scratch directory if it is gone by now. Without
         a record of it, `manifest` is the digest that it had."""
-        manifest = self.jobs.expected(job["key"]) or manifest
         try:
             return self.read_result(job)
         except Problem as problem:
             if problem.code not in ("cache_entry_missing", "job_missing"):
+                raise
+            manifest = self.jobs.expected(job["key"]) or manifest or self._source(job)
+            if manifest is None:
                 raise
         deadline = time.monotonic_ns() + job["limits"]["timeout_ms"] * 1_000_000
 
@@ -216,6 +219,14 @@ class Replay:
             if digest(made) != manifest:
                 raise Problem("reproduction_mismatch", job["key"], "inspect_worker")
             return self.contents(job, stage)
+
+    def _source(self, job):
+        """The digest of the result that a search has the rows of. Nothing else is known of a
+        result if it was decoded in advance."""
+        snapshot, _ = self.selection(job)
+        options = {flag: job["inputs"][flag] for flag in job_key.FLAGS}
+        with transaction_store.Store(self.repo.path, snapshot, options).reader() as rows:
+            return rows and rows.source(job)
 
     def contents(self, job, path, wanted=None):
         """The packets of a result are always verified. If one bundle is wanted, only that one

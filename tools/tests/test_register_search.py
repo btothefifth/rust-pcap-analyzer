@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from tools.desktop.investigation import derivations, replay, topology
+from tools.desktop.investigation import derivations, replay, topology, transaction_rows
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.tests import ROOT
 from tools.tests.captures import CLIENT, SERVER, Plant, Site
@@ -160,6 +160,30 @@ class RegisterSearch(unittest.TestCase):
             self.assertEqual(found.search("available")["reasons"], [reason])
         self.assertEqual(found.search()["coverage"], "complete")
         self.assertEqual(found.search("available")["coverage"], "complete")
+
+    def test_a_connection_whose_rows_are_refused_does_not_hide_the_others(self):
+        plant = Plant().connect("a").write("a", 100, 1).close("a")
+        plant.connect("b", client="192.0.2.7").write("b", 100, 2).close("b")
+        for ahead in (0, 1):
+            with self.subTest(ahead=ahead):
+                found = Site(self, {("x.pcap", "local"): plant})
+                found.workspace.ahead = ahead
+                build = transaction_rows.build
+
+                def refuse(result, data, build=build):
+                    made = build(result, data)
+                    if made["rows"][0]["value"] == 1:
+                        raise Problem("transaction_evidence_mismatch", "replay", "verify_job")
+                    return made
+
+                with patch.object(transaction_rows, "build", side_effect=refuse):
+                    result = found.search()
+                    read = found.search("available")
+                for one in (result, read):
+                    self.assertEqual([row["value"] for row in one["rows"]], [2])
+                    self.assertEqual(one["counts"]["unavailable"], 1)
+                    self.assertEqual(one["reasons"], ["replay_failed"])
+                self.assertEqual(found.search()["coverage"], "complete")
 
     def test_one_transaction_opens_without_the_rest_of_its_connection(self):
         plant = Plant().connect("a")

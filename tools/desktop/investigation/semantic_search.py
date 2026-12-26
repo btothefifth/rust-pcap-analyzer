@@ -277,6 +277,13 @@ def why(code):
     return code if code in ("source_quarantined", "member_missing") else "replay_failed"
 
 
+def _refused(problem):
+    """The reason if the rows of one connection do not fit its packets. The others have theirs."""
+    if problem.code != "transaction_evidence_mismatch":
+        raise problem
+    return why(problem.code)
+
+
 def given_up(service, key):
     """Why the last attempt failed for good. A budget set by one query is no such reason, and
     neither is a disk that was full."""
@@ -424,7 +431,11 @@ def project(service, tx, job, data, budget, complete, retained, where=None):
             made = digest(manifest), rows
     if made is None:
         manifest, result = service.read_verified(job)
-        made = digest(manifest), helpers.rows(service, job, result, service.jobs.results / key)
+        try:
+            rows = helpers.rows(service, job, result, service.jobs.results / key)
+        except Problem as exc:
+            return "unavailable", None, _refused(exc)
+        made = digest(manifest), rows
     return "projected", keep(tx, job, data, *made), None
 
 
@@ -515,8 +526,12 @@ def _committed(workspace, tx, data, job, manifests, where):
         if error.code != "cache_entry_corrupt":
             raise
         return "unavailable", None, "replay_failed"
+    try:
+        projection = transaction_rows.build(result, data)
+    except Problem as exc:
+        return "unavailable", None, _refused(exc)
     manifests.append((job["key"], digest(manifest)))
-    return "projected", transaction_rows.build(result, data), None
+    return "projected", projection, None
 
 
 def search(workspace, request, *, read_only=False, observe=None):

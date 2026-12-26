@@ -6,13 +6,15 @@ import random
 import struct
 import unittest
 from collections import Counter
+from ipaddress import ip_address
 from unittest.mock import patch
 
-from scripts.fixture_builder import modbus_adu
+from scripts.fixture_builder import ethernet, ipv4, modbus_adu
 from tools.desktop.investigation import (
     case_reader,
     casefile,
     job_key,
+    quality,
     quality_evidence,
     semantic_search,
     timeline_service,
@@ -20,7 +22,18 @@ from tools.desktop.investigation import (
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import ACK, SECOND, START, Plant, Site, register, register_map
+from tools.tests.captures import (
+    ACK,
+    CLIENT,
+    RST,
+    SECOND,
+    SERVER,
+    START,
+    Plant,
+    Site,
+    register,
+    register_map,
+)
 from tools.tests.test_parts import late, small
 
 LOST = (10, 33, 34)
@@ -96,6 +109,72 @@ class Findings(unittest.TestCase):
                     self.assertLessEqual({row[0] for row in found - whole}, {"inferred_loss"})
                     # A request at the very end may have lost its response in the next part.
                     self.assertLessEqual((whole - found).total(), 1)
+
+    def test_a_packet_that_was_left_out_is_told_once(self):
+        # Some packets could belong to two connections, for example if the same two ports are
+        # used again right after a reset, and part of an IP packet can come without its ports.
+        # They are in no connection, and the parts of a long one name them.
+        reused, broken = Plant().connect("a"), Plant().connect("a")
+        ends = [ip_address(name).packed for name in (CLIENT, SERVER)]
+        for n in range(60):
+            reused.at(1 + n).read("a", 100, n)
+            broken.at(1 + n).read("a", 100, n)
+            if n % 7 == 3:
+                broken.frame(ethernet(ipv4(bytes(16), 6, *ends, fragment=2)))
+        reused.send("a", 1, flags=RST)
+        reused.connect("again", port=42000, sequence=(90_000, 1)).read("again", 100, 7)
+        # The request of the second connection is one of those left out.
+        for reason, built, count, outcomes in (
+            ("ambiguous_excluded", reused, 4, dict(answered=60, no_request=1)),
+            ("fragment_unassigned", broken, 8, dict(answered=60)),
+        ):
+            site = Site(self, {("x.pcap", "local"): built})
+            ws = site.workspace
+            snapshot, inputs = ws.repo.open_snapshot(ws.repo.load(), site.pin)
+            ((_, data),) = inputs.items()
+            told = []
+            for size in (10_000, 40, 30):
+                with self.subTest(reason, size=size), small(size):
+                    found = site.search(page_size=200)
+                    self.assertEqual(found["counts"]["evaluated"], found["counts"]["candidates"])
+                    self.assertEqual(Counter(row["outcome"] for row in found["rows"]), outcomes)
+                    left = Counter(
+                        (link["session"], link["frame"])
+                        for row in quality.build(ws, snapshot, data)["rows"]
+                        if row["reason"] == reason
+                        for link in row["links"]
+                        if "session" in link
+                    )
+                    self.assertEqual(sorted(left.values()), [1] * count)
+                    told.append(left)
+            self.assertEqual(told, told[:1] * 3)
+
+    def test_the_first_part_that_shows_a_place_tells_it(self):
+        rng = random.Random(5)
+        for _ in range(60):
+            places = [(member, frame) for member in range(3) for frame in range(40)]
+            left = set(rng.sample(places, 30))
+            shown = [at for at in places if at not in left and at[1]]
+            cuts = sorted({0, len(shown), *rng.sample(range(1, len(shown)), 3)})
+            told, before = Counter(), 0
+            for start, end in zip(cuts, cuts[1:], strict=False):
+                # Each shows some more packets on both sides.
+                first = max(0, start - rng.randrange(12))
+                last = max(before, min(len(shown), end + rng.randrange(12)))
+                part = dict(
+                    first=str(start + 1),
+                    continues=last < len(shown),
+                    previous_last_frame=str(max(0, before - first)),
+                )
+                packets = [dict(origin=dict(member=m, frame=str(n))) for m, n in shown[first:last]]
+                share = quality_evidence._Share(dict(part=part, packets=packets))
+                for at in left | {(member, 0) for member in range(3)}:
+                    if (first == 0 or at > shown[first]) and (
+                        last == len(shown) or at <= shown[last - 1]
+                    ):
+                        told[at] += share.holds("ambiguous_excluded", [(at[0], str(at[1]))])
+                before = last
+            self.assertEqual(set(told.values()), {1})
 
 
 class Views(unittest.TestCase):

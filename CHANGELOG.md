@@ -2,6 +2,14 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with
+  `reproduction_mismatch`, because only the rows are left of such traffic.
+- A search no longer fails with `invalid_request` for a whole snapshot if a long connection has packets
+  near it that could belong to several connections. That happens if a part of an IP packet came without the
+  others, or if the same ports were used again right after a reset. The quality view tells each such
+  packet once, whatever the parts.
+- If the rows of one connection do not fit its packets, a search says so with `replay_failed` and shows
+  the rows of the others. Before, it showed none, and a recorder stopped its decoding.
 - One request without a reply no longer hides what comes after it, if the client sends every request with
   one transaction ID. The later replies are shown as [candidates](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
   for the request right before them. Before, all of them were without a request, and with more than about
