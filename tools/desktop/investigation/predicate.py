@@ -64,7 +64,10 @@ _LIMIT = {
     "member": 2**32 - 1,
     "ordinal": 2**32 - 1,
 }
-_DECIMAL = {"request_time_ns", "response_time_ns", "revision", "frame", "first_frame"}
+_DECIMAL = {
+    *("time_ns", "request_time_ns", "response_time_ns"),
+    *("revision", "frame", "first_frame"),
+}
 _NUMERIC = _LIMIT.keys() | _DECIMAL | {"map_value"}
 _TEXT = {"pairing_reason", "map_id", "map_version", "map_name", "map_unit", "map_reason"}
 _DIGEST = {"epoch", "session", "analysis_key", "map_sha256"}
@@ -198,6 +201,13 @@ def literal_of(field, value):
     return value
 
 
+def message_time(row):
+    """The field with the time of the message that a row is about: the one with the value that was
+    read or written, or the one that an exchange stands for. The other one can be far from it."""
+    asks = row["role"] == "request" if "role" in row else row["operation"] == "write"
+    return "request_time_ns" if asks else "response_time_ns"
+
+
 def _compare(field, op, literal):
     need(op in ("eq", "ne") or field in _NUMERIC and field != "covers")
     target = literal_of(field, literal)
@@ -243,6 +253,8 @@ def _compare(field, op, literal):
         elif field in ("server", "server_port", "client", "client_port"):
             endpoint, _, part = field.partition("_")
             value = row[endpoint][part or "address"]
+        elif field == "time_ns":
+            value = row[message_time(row)]
         else:
             value = row[field]
         if value is None:
@@ -350,9 +362,10 @@ def _compare_options(field, op, literal):
     def options(exact, spans):
         if all(name in exact for name in members):
             return frozenset((evaluate(exact, None),))
-        if field not in spans:
+        name = message_time(exact) if field == "time_ns" else field
+        if name not in spans:
             return ANY
-        low, high, absent = spans[field]
+        low, high, absent = spans[name]
         found = {None} if absent else set()
         if low is not None:
             target, comparison = literal_of(field, literal), OPS[op]

@@ -77,7 +77,7 @@ def _target(field, literal):
     elif field in (*_ENDS, "endpoint"):
         return predicate.literal_of("server", literal)
     elif field in _DECIMAL:
-        return predicate.literal_of("request_time_ns" if field == "time_ns" else field, literal)
+        return predicate.literal_of(field, literal)
     else:
         need(field in _SAME)
         return predicate.literal_of(field, literal)

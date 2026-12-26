@@ -58,6 +58,11 @@
   view of the whole capture, which there is only up to 4,096 connections and 1 GiB. Without one it has the
   coverage of its own connections, and names the `limit` in `inputs`. The map of devices counts only the
   sessions that its filters leave against its limit of 65,536. Before, a larger workspace had no map for any period.
+- **From** and **Until** in the [register search](docs/search/TRANSACTIONS.md#search-in-the-desktop) test the message that a row
+  shows: the reply with a value that was read, and the request of a value that was written. Before, they always tested the request. So
+  a reply without a captured request was never found with a period, and neither was one whose request came before
+  it. A field chooses the request or the reply instead, also for points. A search has the condition `time_ns`,
+  and the orders `time` and `latest` follow it.
 - Devices that listen on [other ports than usual](docs/product/INVESTIGATOR.md#devices-on-other-ports) can be named:
   in the desktop beside **Refresh snapshot**, with `refresh` and `ports`, or in the `decode` of a recorder. Before, no
   register of a Modbus device on another port than 502 was found. `pcap-session` has `--modbus-port`, `--dnp3-port` and

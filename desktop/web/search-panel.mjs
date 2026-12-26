@@ -1,5 +1,6 @@
 // What the searches of messages share: the device field, what a search left out, and its results.
 import {el} from './ui.mjs';
+import {utcPeriod, utcText} from './model.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 
 const PAGE = 25;
@@ -10,6 +11,9 @@ export const VALUE_CHOICES = [['eq', 'equal to'], ['ne', 'not equal to'], ['gt',
   ['ge', 'at least'], ['lt', 'below'], ['le', 'at most']];
 export const MATCH_CHOICES = [['', 'Any, or no reply'], ['verified', 'Verified only'],
   ['candidate', 'Not verified only']];
+// Which message of an exchange has to lie within the period, and the field with its time.
+const TIME_OF = {'': ['The message shown', 'time_ns'], request: ['Its request', 'request_time_ns'],
+  response: ['Its reply', 'response_time_ns']};
 
 const LIMIT_WORDS = {
   candidates: 'sessions',
@@ -144,6 +148,42 @@ export function deviceTerms(text, {endpoints, annotations}, end, time) {
   return {where, selector: nodes.length === 1 ? {capture_point, scope, address} : {}};
 }
 
+// The fields for a period, and what they ask for.
+export function periodInputs(input) {
+  return {
+    from: input('from', 'From · UTC', {placeholder: '2024-01-31 08:00:00'}),
+    until: input('until', 'Until · UTC, not included', {placeholder: '2024-01-31 09:00:00'}),
+    time: input('time', 'From and until are for', {choices: Object.entries(TIME_OF).map(([key, [name]]) => [key, name])})
+  };
+}
+
+// The field with the time that a period is for. A name of a device has to be valid at that time too.
+export function periodField(read) {
+  return TIME_OF[read.from || read.until ? read.time : ''][1];
+}
+
+export function periodTerms(read) {
+  const {start, end, time_ns} = utcPeriod(read.from, read.until);
+  const field = periodField(read);
+  return {terms: [...start ? [{[field + '_ge']: start}] : [], ...end ? [{[field + '_lt']: end}] : []],
+    selector: time_ns ? {time_ns} : {}};
+}
+
+export const PERIOD_HINT = '“From” and “Until” test the message that a row shows, or its request or its reply if you choose ' +
+  'so. A long connection is decoded in parts, and a row can only be tested by the other message if both are in one part.';
+
+// A row of a part does not know a message in another part, whose time could be in the period.
+export function periodNotes(read, {parts}) {
+  return parts && periodField(read) !== TIME_OF[''][1] ? ['Long connections are decoded in parts. If a request and its reply ' +
+    `are in different parts, their rows can be missing here. Choose “${TIME_OF[''][0]}” to test each by its own time.`] : [];
+}
+
+// When the message of a row was sent. A tooltip has the times of both messages.
+export function rowTime(row, time) {
+  const both = [['Request', row.request_time_ns], ['Reply', row.response_time_ns]].filter(([, at]) => at != null);
+  return el('time', {title: both.map(([name, at]) => name + ' ' + utcText(at)).join(' · ')}, utcText(time));
+}
+
 export function wholeNumber(text, name, maximum) {
   const value = /^(\d+|0x[0-9a-f]+)$/i.test(text) ? Number(text) : NaN;
   if (!(value <= maximum)) throw Error(`${name} must be a whole number from 0 to ${maximum}.`);
@@ -160,15 +200,15 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
     fields = inputs(snapshot, send);
     for (const [key, old] of Object.entries(before ?? {})) fields[key].field.value = old.field.value;
 
-    async function results(query, cursors = [], progress = null) {
+    async function results(read, query, cursors = [], progress = null) {
       const page = cursors.length ? {cursor: cursors.at(-1)} : {};
       const data = await send('search-transactions', {snapshot, mode: 'available', ...query, ...page});
       const {counts} = data;
       const readings = new Map(data.maps.map(item => [item.row_id, item]));
-      const notes = coverageNotes(data, things);
+      const notes = [...coverageNotes(data, things), ...periodNotes(read, counts)];
       const first = cursors.length * PAGE;
       const more = action('Decode and search again', async () =>
-        results(query, [], await decodeSessions(send, snapshot, query.selector, relation)));
+        results(read, query, [], await decodeSessions(send, snapshot, query.selector, relation)));
       output.replaceChildren(
         el('div', {class: 'register-summary', 'data-complete': String(!notes.length)},
           el('strong', {}, data.rows.length
@@ -185,15 +225,15 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
           canDecode(data) ? more : null),
         ...data.rows.map(row => show(row, readings.get(row.id), () =>
           context.openTransaction(row, {operation: 'search-transactions', snapshot, ...query}))),
-        taskLine(cursors.length ? action('Previous page', () => results(query, cursors.slice(0, -1))) : null,
-          data.next_cursor ? action('Next page', () => results(query, [...cursors, data.next_cursor])) : null),
+        taskLine(cursors.length ? action('Previous page', () => results(read, query, cursors.slice(0, -1))) : null,
+          data.next_cursor ? action('Next page', () => results(read, query, [...cursors, data.next_cursor])) : null),
         taskDetails('Search as sent', query));
     }
 
     const search = action('Search', async () => {
       output.replaceChildren();
       const read = Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, input.read()]));
-      return results(ask(read, read.device ? await fields.device.load() : null));
+      return results(read, ask(read, read.device ? await fields.device.load() : null));
     }, true);
     form.addEventListener('keydown', event => {
       if (event.key === 'Enter' && event.target.tagName === 'INPUT') {
