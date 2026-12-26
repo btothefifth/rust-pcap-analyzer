@@ -68,6 +68,9 @@
   the topology names the packet that opened them only if they were opened whole, and a group of Modbus messages with
   sensors can no longer be cited from a part. A search in the mode `available` does not see a whole replay of one. A follower
   decodes what it has once more after the update. Without one, run a complete search.
+- The [topology](docs/product/TOPOLOGY.md) knows who opened a connection also if the capture has its normal end. Before,
+  `pcap-history` left the last acknowledgement of such a connection out, so the topology only named the first observed sender.
+  The digests of a [history](docs/history/CONTRACT.md) with such a connection are different now. Build it again.
 - A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
   parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
   command `session-parts` lists them.

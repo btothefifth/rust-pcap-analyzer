@@ -380,7 +380,7 @@ class Views(unittest.TestCase):
             before.keys(),
             {
                 ("first_observed_sender", True),
-                ("first_observed_sender", False),
+                # One of these also ends in the capture.
                 ("opening_syn", False),
             },
         )

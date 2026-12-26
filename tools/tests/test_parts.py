@@ -873,7 +873,7 @@ class Rotated(unittest.TestCase):
         for n in range(1000):
             built.at(1 + n / 100).read("a", 100, n)
         site = Site(self, {})
-        (site.sources / "1.pcap").write_bytes(built.pcap())
+        (site.sources / "1.pcap").write_bytes(built.close("a").pcap())
         member = dict(
             sequence=1,
             object=dict(store="local", key="1.pcap", version="v1"),

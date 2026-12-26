@@ -57,7 +57,9 @@ It is an analysis identity, not proof of an endpoint's actual connection history
 An observed SYN without ACK establishes a generation candidate. Repeated identical
 open SYNs and simultaneous-open shapes remain explicitly described hypotheses.
 SYN-ACK association checks observed peer SYN information where available. Missing
-handshakes remain midstream. FIN positions and RST are retained. Closed generations
+handshakes remain midstream. FIN positions and RST are retained. After a FIN from both sides,
+the segment without payload that acknowledges the peer's FIN still belongs to the generation and
+is not late. Closed generations
 are not discarded merely because a later tuple is reused: late observations can
 remain candidates for old and new generations.
 

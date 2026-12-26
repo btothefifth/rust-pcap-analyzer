@@ -33,6 +33,20 @@ impl Generation {
     pub fn closed(&self) -> bool {
         self.reset || self.fin.iter().all(Option::is_some)
     }
+    /// The offset of a segment without payload that acknowledges the FIN of its peer after
+    /// both sides have sent one. A FIN takes a sequence number, so this lies one past the data.
+    fn last_acknowledgement(&self, p: &Control) -> Option<i64> {
+        if self.reset || p.syn() || p.fin() || p.rst() || !p.ack() {
+            return None;
+        }
+        let after = |side: usize, sequence: u32| {
+            let at = self.fin[side]?.checked_add(1)?;
+            let expected = i64::from(self.anchor[side]?).checked_add(at)?;
+            (expected.rem_euclid(MODULUS) == i64::from(sequence)).then_some(at)
+        };
+        after(p.peer(), p.acknowledgement)?;
+        after(p.direction, p.sequence)
+    }
     fn encode(&self, e: &mut Encoder) {
         e.hash(&self.id);
         e.u64(self.birth);
@@ -328,6 +342,7 @@ impl TupleState {
             &EpochOwnership {
                 state: self,
                 config: c,
+                payload: !p.payload().is_empty(),
             },
             &control,
         )?;
@@ -388,7 +403,8 @@ impl TupleState {
         if let Some(j) = selected {
             let (i, at) = candidates[j];
             let g = &mut self.generations[i];
-            if g.closed() {
+            let last = g.last_acknowledgement(&control) == Some(at);
+            if g.closed() && !last {
                 reasons.push(Reason::LateAfterClose);
             }
             if p.when()
@@ -414,8 +430,10 @@ impl TupleState {
                     reasons.push(Reason::PayloadBeyondFin);
                 }
             }
-            g.low[direction] = g.low[direction].min(at);
-            g.high[direction] = g.high[direction].max(end);
+            if !last {
+                g.low[direction] = g.low[direction].min(at);
+                g.high[direction] = g.high[direction].max(end);
+            }
             if p.fin() {
                 if g.fin[direction].is_some_and(|old| old != end) {
                     reasons.push(Reason::ConflictingFin);
@@ -453,6 +471,8 @@ impl TupleState {
 struct EpochOwnership<'a> {
     state: &'a TupleState,
     config: &'a Config,
+    /// Whether the segment carries any.
+    payload: bool,
 }
 
 impl OwnershipPolicy for EpochOwnership<'_> {
@@ -495,6 +515,8 @@ impl OwnershipPolicy for EpochOwnership<'_> {
                 high = high
                     .checked_add(c.sequence_horizon)
                     .ok_or_else(|| Error::limit("sequence_span"))?;
+            } else if !self.payload {
+                high = high.max(g.last_acknowledgement(p).unwrap_or(high));
             }
             let low = if g.syn[direction].is_some() {
                 0
