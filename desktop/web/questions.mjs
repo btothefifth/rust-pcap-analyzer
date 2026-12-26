@@ -43,6 +43,11 @@ function questionAnswer(data, open, more) {
   const matched = coverage?.counts.matched ?? 0;
   const earlier = matched - data.evidence.length;
   const notes = [...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
+  const candidates = data.claims.filter(claim => claim.outcome === 'candidate').length;
+  if (candidates) {
+    notes.push(`Marked as candidate, because packets of the connection were not captured: ${candidates}. ` +
+      'Their replies could belong to other requests.');
+  }
   if (data.reasons.includes('earlier_writes_not_listed')) {
     notes.unshift(`${earlier} earlier writes are counted but not listed. Choose an earlier time to see them.`);
   }

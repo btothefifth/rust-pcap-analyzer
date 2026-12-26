@@ -78,9 +78,12 @@
         "minimum_coverage": {
           "$ref": "#/$defs/fraction"
         },
-        "verified_pairs": {
-          "description": "process_range uses only values whose response was matched with nothing missing.",
-          "const": true
+        "certainty": {
+          "description": "Without it, or with verified, a rule uses only values whose reply is certainly that of their request, and requests of which it is certain where they begin. With candidate it uses the others as well, and gives candidate alerts.",
+          "enum": [
+            "verified",
+            "candidate"
+          ]
         }
       },
       "required": [

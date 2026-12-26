@@ -146,6 +146,46 @@ class Questions(unittest.TestCase):
             sent = {5: b"\xff\x00", 15: b"\xcd\x01"}.get(write["source_function"], sent)
             self.assertEqual(words(item["spans"]["value"]), sent)
 
+    def test_a_reply_that_may_belong_to_another_request_is_never_called_the_answer(self):
+        """The reply to the second of four writes is lost. All bytes of the others were captured,
+        but the lost ones could hold a reply with the same number."""
+        built = Plant().connect("a").at(1).write("a", 100, 1)
+        built.at(2).write("a", 100, 2, lost=[1]).at(3).write("a", 100, 3)
+        built.at(4).exchange("a", "0600640004", "8602").close("a")
+        found = site(self, built)
+        answer = ask(found)
+        self.assertEqual(valid(answer), [])
+        unsure = (
+            ". Part of the connection was not captured, so this reply could belong to another "
+            "request."
+        )
+        replies = [text.partition("(function 6). ")[2] for text in writes(answer)]
+        self.assertEqual(
+            replies,
+            [
+                "A matching reply accepts it" + unsure,
+                "Missing or undecoded packets leave its reply unknown.",
+                "A matching reply accepts it" + unsure,
+                "A matching reply rejects it with exception 2 (illegal data address)" + unsure,
+            ],
+        )
+        claims = [claim for claim in answer["claims"] if claim["kind"] == "write"]
+        self.assertEqual(
+            [claim["outcome"] for claim in claims],
+            ["candidate", "verified", "candidate", "candidate"],
+        )
+        self.assertEqual(claims[-1]["label"], "candidate (stored_bundle)")
+        # A candidate was reported, so it is not among what the answer leaves out.
+        self.assertEqual(answer["omitted"], [])
+
+    def test_a_request_after_a_loss_may_begin_elsewhere(self):
+        built = Plant().connect("a")
+        built.records.clear()
+        answer = ask(site(self, built.at(1).write("a", 100, 1).close("a")))
+        (text,) = writes(answer)
+        self.assertTrue(text.endswith("It is also not certain where this message begins."))
+        self.assertEqual(answer["claims"][0]["outcome"], "candidate")
+
     def test_what_the_answer_leaves_out_is_counted_and_named(self):
         mixed = Plant().connect("a").write("a", 100, 1)
         for unit in (0, 5, 5):

@@ -2,13 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:pcap-evidence.search-coverage.v1",
   "title": "Transaction search coverage for one candidate session or part of one, v1",
-  "$comment": "The coverage identity is session, epoch, revision and analysis_key. Each distinct undecoded region contributes one reason, including repeated reasons. Matched, unverified_pairs and unknown_predicate count wire items before pagination. The second is a share of the first.",
+  "$comment": "The coverage identity is session, epoch, revision and analysis_key. Each distinct undecoded region contributes one reason, including repeated reasons. Matched, the pairs and unknown_predicate count wire items before pagination. The pairs are the matched ones that have a reply, by how sure it is that it is theirs.",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema", "session", "epoch", "revision", "analysis_key", "receipts", "gaps",
     "status", "reason", "undecoded_count", "undecoded", "time_unknown", "matched",
-    "unverified_pairs", "unknown_predicate"
+    "verified_pairs", "candidate_pairs", "ambiguous_pairs", "unknown_predicate"
   ],
   "properties": {
     "schema": {"const": "pcap-evidence.search-coverage.v1"},
@@ -34,7 +34,9 @@
     },
     "time_unknown": {"type": "boolean"},
     "matched": {"$ref": "#/$defs/count"},
-    "unverified_pairs": {"$ref": "#/$defs/count"},
+    "verified_pairs": {"$ref": "#/$defs/count"},
+    "candidate_pairs": {"$ref": "#/$defs/count"},
+    "ambiguous_pairs": {"$ref": "#/$defs/count"},
     "unknown_predicate": {"$ref": "#/$defs/count"}
   },
   "allOf": [
@@ -46,7 +48,8 @@
     {
       "if": {"properties": {"status": {"enum": ["pending","stale","unavailable"]}}},
       "then": {"properties": {
-        "matched": {"const": 0}, "unverified_pairs": {"const": 0},
+        "matched": {"const": 0}, "verified_pairs": {"const": 0},
+        "candidate_pairs": {"const": 0}, "ambiguous_pairs": {"const": 0},
         "unknown_predicate": {"const": 0}, "undecoded_count": {"const": 0}
       }}
     },

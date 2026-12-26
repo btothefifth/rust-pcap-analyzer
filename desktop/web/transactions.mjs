@@ -9,6 +9,12 @@ function transactionLabel(bundle) {
   return `${bundle.protocol.toUpperCase()} · Flow ${bundle.flow} · Transaction ${bundle.transaction}`;
 }
 
+// A pair is a candidate if part of the connection was not captured. The names end alike
+// for every protocol, see docs/streaming/CONTRACT.md.
+function pairState({status, reason}) {
+  return status === 'paired' && reason.endsWith('unverified_boundary') ? 'candidate' : status;
+}
+
 function layer(number, title, ...body) {
   return el('section', {class: 'tx-layer'}, el('h3', {}, el('span', {}, number), title), ...body);
 }
@@ -90,6 +96,7 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
   const byReference = new Map(bundle.fields.map(field => [field.reference, field]));
   const obs = bundle.observations;
   const pair = bundle.pairing;
+  const state = pairState(pair);
   let active;
   let initial;
 
@@ -172,8 +179,8 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
     ], subject, 'tx-field', issue < 0 && i === 0);
     if (!f.address_reference) return field;
     const address = 'Register ' + f.address;
-    return el('div', {}, field, pick([address, evidenceState(pair.status)], {
-      title: address, status: pair.status, note: pair.reason, reference: f.address_reference
+    return el('div', {}, field, pick([address, evidenceState(state)], {
+      title: address, status: state, note: pair.reason, reference: f.address_reference
     }, 'tx-address'));
   });
 
@@ -190,8 +197,8 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
         }, 'tx-address');
       })));
 
-  const pairing = pick([el('span', {}, pair.reason), evidenceState(pair.status)], {
-    title: 'Transaction pairing', status: pair.status, note: pair.reason, reference: pair.reference
+  const pairing = pick([el('span', {}, pair.reason), evidenceState(state)], {
+    title: 'Transaction pairing', status: state, note: pair.reason, reference: pair.reference
   }, 'tx-pair');
   const overlay = layer('04', 'Interpretations', workspace && !bundle.interpretations.length
     ? el('small', {}, 'No register interpretations in this snapshot.')
@@ -218,6 +225,7 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
     layer('02', 'Decoded values', undecoded, fields,
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
     layer('03', 'Transaction pairing', pairing,
+      state === 'candidate' ? el('small', {}, 'Part of the connection was not captured. The reply could belong to another request.') : null,
       pair.boundaries.length ? el('small', {}, 'Limiting boundaries · ', pair.boundaries.join(', ')) : null),
     overlay);
   show(initial.subject, initial.control);
@@ -278,7 +286,7 @@ export function transactionList(main, binding, bundles, settings, workspace = nu
   const options = el('select', {'aria-label': 'Transaction'});
   for (const [i, b] of bundles.entries()) {
     if (b.payload_bytes_omitted !== settings.payload_bytes_omitted) throw Error('Unexpected payload mode');
-    options.append(el('option', {value: i}, transactionLabel(b) + ' · ' + b.pairing.status));
+    options.append(el('option', {value: i}, transactionLabel(b) + ' · ' + pairState(b.pairing)));
   }
   const body = el('div');
   const position = el('small');

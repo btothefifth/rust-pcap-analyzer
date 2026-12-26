@@ -2,6 +2,19 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A reply that may belong to another request is a [candidate](docs/search/TRANSACTIONS.md#how-sure-a-reply-is)
+  everywhere. It is so if the start of its connection or some of its packets were not captured. Before,
+  only the search said so. The timeline called such a reply an acknowledgement and compared its value
+  with others, an answer called it verified, and a baseline alerted on it. Now the timeline keeps
+  candidates apart, an answer marks them, and a baseline uses them only for a `candidate_alert`.
+- Rows have the fields `association` and `framing`. They replace the filter `pairing_verified`. The counts
+  `verified_pairs`, `candidate_pairs` and `ambiguous_pairs` replace `unverified_pairs`, and `certainty`
+  replaces `verified_pairs` in a baseline rule.
+- A search result says in [`completeness`](docs/search/TRANSACTION_PREDICATES.md#unknown-values-and-coverage)
+  whether the search did all of its work, whether all traffic was decoded, whether each filter could be
+  decided and whether each reply is verified.
+- The quality view of a long connection no longer leaves out lost bytes of a part if a shorter range in the
+  part before touches them.
 - A transaction search does not read the rows of connections in which nothing can match. It knows
   that from a [short outline](docs/search/TRANSACTIONS.md#storage-and-rebuilding) of them, so one
   write among 800,000 values is found in 0.1 s instead of 2.7 s.

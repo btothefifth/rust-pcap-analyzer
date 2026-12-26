@@ -27,12 +27,17 @@ def job(name):
     )
 
 
+def pairs(*kinds):
+    """Matched rows with replies of these kinds."""
+    return [dict(association=kind) for kind in kinds]
+
+
 def golden():
     return predicate.coverage(
         json.loads(JOB.read_bytes()),
         "projected",
         entry=ENTRY,
-        matched=2,
+        matched=pairs("verified", "candidate"),
         unknown_predicate=1,
         time_unknown=True,
         undecoded=["missing_capture_bytes", "conflicting_capture_bytes"],
@@ -57,6 +62,8 @@ class Predicates(unittest.TestCase):
                     server=dict(address=session["server"], port=session["server_port"]),
                     unit_id=session["unit_id"],
                     source_function=session["function"],
+                    association="none" if name == "unpaired" else "verified",
+                    framing="verified",
                     request_time_ns=session["request_time_ns"],
                 )
                 for i, row in enumerate(session["rows"])
@@ -76,7 +83,7 @@ class Predicates(unittest.TestCase):
                     job(name),
                     "projected",
                     entry=ENTRY,
-                    matched=results.count(True),
+                    matched=[row for row, held in zip(items, results, strict=True) if held],
                     unknown_predicate=results.count(None),
                     undecoded=self.oracle["sessions"][name]["undecoded"],
                 )
@@ -84,6 +91,7 @@ class Predicates(unittest.TestCase):
         self.assertEqual(matches, self.oracle["matches"])
         result = predicate.summary(coverage)
         self.assertEqual(result["counts"]["matched"], 3)
+        self.assertEqual(result["counts"]["verified_pairs"], 3)
         self.assertEqual(result["counts"]["unknown_predicate"], 0)
         self.assertEqual(result["counts"]["evaluated_with_undecoded_regions"], 2)
         self.assertEqual(result["reasons"], ["conflicting_capture_bytes", "missing_capture_bytes"])
@@ -267,7 +275,7 @@ class Coverage(unittest.TestCase):
                         entry=ENTRY,
                         reason="budget_exhausted" if status == "unavailable" else None,
                         time_unknown=n == 0,
-                        matched=int(n == 0),
+                        matched=pairs("verified") if n == 0 and status == "projected" else (),
                     )
                 )
             return predicate.summary(records, exhausted=budget)
@@ -281,13 +289,21 @@ class Coverage(unittest.TestCase):
                     parts=0,
                     evaluated=2,
                     matched=1,
-                    unverified_pairs=0,
+                    verified_pairs=1,
+                    candidate_pairs=0,
+                    ambiguous_pairs=0,
                     pending=3,
                     unavailable=0,
                     stale_excluded=0,
                     time_unknown=1,
                     evaluated_with_undecoded_regions=0,
                     unknown_predicate=0,
+                ),
+                completeness=dict(
+                    execution="incomplete",
+                    decoding="complete",
+                    predicate="complete",
+                    association="complete",
                 ),
                 coverage="incomplete",
                 reasons=["pending"],
@@ -308,7 +324,7 @@ class Coverage(unittest.TestCase):
             "projected",
             entry=ENTRY,
             undecoded=["missing_capture_bytes", "missing_capture_bytes"],
-            matched=4,
+            matched=pairs("verified", "candidate", "ambiguous", "none"),
             unknown_predicate=2,
         )
         second = predicate.coverage(job("s"), "stale", entry=dict(ENTRY, epoch=digest("epoch B")))
@@ -320,17 +336,45 @@ class Coverage(unittest.TestCase):
         self.assertEqual(
             result["reasons"], ["missing_capture_bytes", "source_quarantined", "stale_excluded"]
         )
-        self.assertEqual(result["counts"]["matched"], 4)
-        self.assertEqual(result["counts"]["unknown_predicate"], 2)
+        counts = result["counts"]
+        self.assertEqual(counts["matched"], 4)
+        self.assertEqual([counts[name] for name in predicate.PAIRS], [1, 1, 1])
+        self.assertEqual(counts["unknown_predicate"], 2)
         self.assertEqual((result["counts"]["candidates"], result["counts"]["parts"]), (3, 0))
         self.assertEqual(result["counts"]["evaluated_with_undecoded_regions"], 1)
         with self.assertRaisesRegex(Problem, "invalid_projection"):
             predicate.summary([first, first])
         for invalid in (
-            dict(status="pending", matched=1),
+            dict(status="pending", matched=pairs("verified")),
             dict(status="unavailable"),
             dict(status="stale", undecoded=["chain_gap"]),
             dict(status="novel"),
         ):
             with self.assertRaisesRegex(Problem, "invalid_projection"):
                 predicate.coverage(job("s"), entry=ENTRY, **invalid)
+
+    def test_a_complete_search_still_says_what_is_uncertain(self):
+        """Doing all of the work, reading all of the traffic, deciding each filter and knowing
+        whose reply it is are four things. One of them says nothing of the others."""
+
+        def doubts(*records, **ended):
+            result = predicate.summary(records, **ended)
+            return {k for k, v in result["completeness"].items() if v != "complete"}
+
+        def searched(name="s", **found):
+            return predicate.coverage(job(name), "projected", entry=ENTRY, **found)
+
+        self.assertEqual(doubts(searched(matched=pairs("verified", "none"))), set())
+        for kind in ("candidate", "ambiguous"):
+            self.assertEqual(doubts(searched(matched=pairs("verified", kind))), {"association"})
+        self.assertEqual(doubts(searched(unknown_predicate=1)), {"predicate"})
+        self.assertEqual(doubts(searched(undecoded=["missing_capture_bytes"])), {"decoding"})
+        self.assertEqual(doubts(searched(), exhausted=True), {"execution"})
+        self.assertEqual(doubts(searched(), gaps=True), {"decoding"})
+        for status, reason, doubt in (
+            ("pending", None, "execution"),
+            ("stale", None, "execution"),
+            ("unavailable", "replay_failed", "decoding"),
+        ):
+            other = predicate.coverage(job("other"), status, reason=reason, entry=ENTRY)
+            self.assertEqual(doubts(searched(), other), {doubt})

@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import predicate, quality_frames, semantic_search
+from . import quality_frames, semantic_search
 from .common import MAX_SOURCE, canonical, confined
 from .quality_headers import Pass
 
@@ -138,7 +138,10 @@ def _evidence(row, link, written=(), value=None):
         analysis_key=row["analysis_key"],
         flow=row["flow"],
         transaction=row["transaction"],
+        association=row["association"],
+        framing=row["framing"],
         pairing_status=row["pairing_status"],
+        pairing_reason=row["pairing_reason"],
         references=sorted(
             {
                 row[k]
@@ -192,7 +195,13 @@ def _requests(projection, link, point):
         if row["role"] == "request":
             evidence = _evidence(row, link, written[_message(row)])
             point.requests.append(
-                _observation(row, "request_time_ns", evidence, write=row["write"] is not None)
+                _observation(
+                    row,
+                    "request_time_ns",
+                    evidence,
+                    write=row["write"] is not None,
+                    verified=row["framing"] == "verified",
+                )
             )
         elif row["outcome"] == "no_request":
             at = _nanoseconds(row, "response_time_ns")
@@ -233,7 +242,7 @@ def _readings(projection, link, session, point):
                 model=model,
                 value=value,
                 reason=reason,
-                verified=predicate.verified_pair(row),
+                verified=row["association"] == "verified",
             )
         )
 

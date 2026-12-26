@@ -36,6 +36,7 @@ test('an answer shows each write with its label beside it, and what is left out'
       if (n.tag === 'details') assert.equal(n.attrs.id, 'ws-questions');
     }
   }
+  assert.doesNotMatch(ui.text(), /Marked as candidate/);
   assert.ok(!ui.all().some(n => n.tag === 'img'));
   for (const note of [/4 writes before 2023-11-14 22:13:35 UTC\. This answer is incomplete/,
     /you asked about one unit: requests to unit 5 \(2\)/, /Writes at an unknown time: 2/,
@@ -44,6 +45,14 @@ test('an answer shows each write with its label beside it, and what is left out'
   assert.equal(ui.opened[0].row, data.claims[1].citation.row);
   ui.fill('ws-question-unit', '2');
   assert.doesNotMatch(ui.text(), /incomplete|fabricated/);
+});
+
+test('writes whose reply could belong to another request are counted as candidates', async () => {
+  const data = structuredClone(sample);
+  Object.assign(data.claims[1], {outcome: 'candidate', label: 'candidate (stored_bundle)'});
+  const ui = asking(() => data);
+  await ui.press('Show writes');
+  assert.match(ui.text(), /Marked as candidate, because packets of the connection were not captured: 1\..*candidate \(stored_bundle\)/);
 });
 
 test('writes that are counted but not listed are described', async () => {

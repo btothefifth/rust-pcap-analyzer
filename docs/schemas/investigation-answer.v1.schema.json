@@ -40,7 +40,7 @@
       "additionalProperties": false,
       "required": ["counts", "coverage", "reasons", "exhausted", "missing_members"],
       "properties": {
-        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "unverified_pairs", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
+        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "verified_pairs", "candidate_pairs", "ambiguous_pairs", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
         "coverage": {"enum": ["complete", "incomplete"]},
         "reasons": {"$ref": "#/$defs/reasons"},
         "exhausted": {"$ref": "#/$defs/reasons"},
@@ -84,15 +84,15 @@
         "citation": {"type": "object", "required": ["snapshot"]},
         "asserted": {"anyOf": [{"$ref": "#/$defs/write"}, {"type": "integer", "minimum": 0}]},
         "resolution": {"const": "resolved"},
-        "outcome": {"const": "verified"},
-        "label": {"enum": ["verified (stored_bundle)", "verified (search_result)"]}
+        "outcome": {"enum": ["verified", "candidate"]},
+        "label": {"enum": ["verified (stored_bundle)", "candidate (stored_bundle)", "verified (search_result)"]}
       }
     },
     "span": {"type": "object", "additionalProperties": false, "required": ["member", "frame", "record_sha256", "record_offset", "start", "length"], "properties": {"member": {"type": "integer", "minimum": 0}, "frame": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "record_sha256": {"$ref": "#/$defs/hash"}, "record_offset": {"type": "string", "pattern": "^[0-9]{1,20}$"}, "start": {"type": "integer", "minimum": 0}, "length": {"type": "integer", "minimum": 1}}},
     "write": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["request_time_ns", "client", "server", "unit_id", "transaction_id", "source_function", "space", "span", "values", "masks", "readings", "outcome", "exception_code"],
+      "required": ["request_time_ns", "client", "server", "unit_id", "transaction_id", "source_function", "space", "span", "values", "masks", "readings", "outcome", "exception_code", "association", "framing"],
       "properties": {
         "request_time_ns": {"$ref": "#/$defs/time"},
         "client": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}},
@@ -106,7 +106,9 @@
         "masks": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["and", "or"], "properties": {"and": {"type": "integer", "minimum": 0, "maximum": 65535}, "or": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]},
         "readings": {"type": "array", "maxItems": 123, "items": {"type": "object", "additionalProperties": false, "required": ["address", "name", "value", "unit"], "properties": {"address": {"type": "integer", "minimum": 0, "maximum": 65535}, "name": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"}}}},
         "outcome": {"enum": ["answered", "exception", "unanswered", "no_response_expected", "ambiguous", "unresolved"]},
-        "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]}
+        "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
+        "association": {"enum": ["verified", "candidate", "ambiguous", "none"]},
+        "framing": {"enum": ["verified", "candidate"]}
       }
     },
     "evidence": {
@@ -116,7 +118,7 @@
       "properties": {
         "row": {"$ref": "#/$defs/hash"},
         "citation": {"type": "object", "additionalProperties": false, "required": ["snapshot", "row"], "properties": {"snapshot": {"$ref": "#/$defs/hash"}, "row": {"$ref": "#/$defs/hash"}}},
-        "write": {"type": "object", "additionalProperties": false, "required": ["request_time_ns", "client", "server", "unit_id", "transaction_id", "source_function", "space", "span", "values", "masks", "readings", "outcome", "exception_code"], "properties": {"request_time_ns": {"$ref": "#/$defs/time"}, "client": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}}, "server": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}}, "unit_id": {"type": "integer", "minimum": 0, "maximum": 255}, "transaction_id": {"type": "integer", "minimum": 0, "maximum": 65535}, "source_function": {"enum": [5, 6, 15, 16, 22, 23]}, "space": {"enum": ["holding_register", "coil"]}, "span": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["start", "quantity"], "properties": {"start": {"type": "integer", "minimum": 0, "maximum": 65535}, "quantity": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]}, "values": {"anyOf": [{"type": "array", "minItems": 1, "maxItems": 1968, "items": {"type": "integer", "minimum": 0, "maximum": 65535}}, {"type": "null"}]}, "masks": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["and", "or"], "properties": {"and": {"type": "integer", "minimum": 0, "maximum": 65535}, "or": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]}, "readings": {"type": "array", "maxItems": 123, "items": {"type": "object", "additionalProperties": false, "required": ["address", "name", "value", "unit"], "properties": {"address": {"type": "integer", "minimum": 0, "maximum": 65535}, "name": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"}}}}, "outcome": {"enum": ["answered", "exception", "unanswered", "no_response_expected", "ambiguous", "unresolved"]}, "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]}}},
+        "write": {"type": "object", "additionalProperties": false, "required": ["request_time_ns", "client", "server", "unit_id", "transaction_id", "source_function", "space", "span", "values", "masks", "readings", "outcome", "exception_code", "association", "framing"], "properties": {"request_time_ns": {"$ref": "#/$defs/time"}, "client": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}}, "server": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}}, "unit_id": {"type": "integer", "minimum": 0, "maximum": 255}, "transaction_id": {"type": "integer", "minimum": 0, "maximum": 65535}, "source_function": {"enum": [5, 6, 15, 16, 22, 23]}, "space": {"enum": ["holding_register", "coil"]}, "span": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["start", "quantity"], "properties": {"start": {"type": "integer", "minimum": 0, "maximum": 65535}, "quantity": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]}, "values": {"anyOf": [{"type": "array", "minItems": 1, "maxItems": 1968, "items": {"type": "integer", "minimum": 0, "maximum": 65535}}, {"type": "null"}]}, "masks": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["and", "or"], "properties": {"and": {"type": "integer", "minimum": 0, "maximum": 65535}, "or": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]}, "readings": {"type": "array", "maxItems": 123, "items": {"type": "object", "additionalProperties": false, "required": ["address", "name", "value", "unit"], "properties": {"address": {"type": "integer", "minimum": 0, "maximum": 65535}, "name": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"}}}}, "outcome": {"enum": ["answered", "exception", "unanswered", "no_response_expected", "ambiguous", "unresolved"]}, "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]}, "association": {"enum": ["verified", "candidate", "ambiguous", "none"]}, "framing": {"enum": ["verified", "candidate"]}}},
         "session": {"$ref": "#/$defs/hash"},
         "analysis_key": {"$ref": "#/$defs/hash"},
         "part": {"type": "object", "additionalProperties": false, "required": ["first", "last"], "properties": {"first": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "last": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}}},

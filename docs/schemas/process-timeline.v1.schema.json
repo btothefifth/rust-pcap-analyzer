@@ -36,11 +36,12 @@
     "request": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["selector", "filters", "bin_ns"],
+      "required": ["selector", "filters", "bin_ns", "candidates"],
       "properties": {
         "selector": {"type": "object"},
         "filters": {"type": "object"},
-        "bin_ns": {"type": "integer", "minimum": 1}
+        "bin_ns": {"type": "integer", "minimum": 1},
+        "candidates": {"type": "boolean"}
       }
     },
     "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}, "maxItems": 16384},
@@ -120,7 +121,7 @@
       }
     },
     "kind": {
-      "enum": ["value_reported", "write_requested", "write_acknowledged", "write_response_observed", "write_rejected", "write_unconfirmed", "raw_value", "undecoded", "change_observed"]
+      "enum": ["value_reported", "write_requested", "write_acknowledged", "write_response_observed", "write_rejected", "write_unconfirmed", "raw_value", "undecoded", "change_observed", "value_candidate", "write_reply_candidate", "change_candidate"]
     },
     "model": {
       "type": "object",
@@ -155,7 +156,7 @@
     "wire": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "pairing_status", "pairing_reason", "reason"],
+      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "association", "framing", "pairing_status", "pairing_reason", "reason"],
       "properties": {
         "device": {"$ref": "#/$defs/device"},
         "flow": {"$ref": "#/$defs/u32"},
@@ -168,6 +169,8 @@
         "kind": {"$ref": "#/$defs/kind"},
         "raw_words": {"type": "array", "items": {"$ref": "#/$defs/u16"}, "maxItems": 1},
         "time": {"$ref": "#/$defs/timestamp"},
+        "association": {"enum": ["verified", "candidate", "ambiguous", "none", null]},
+        "framing": {"enum": ["verified", "candidate", null]},
         "pairing_status": {"type": "string"},
         "pairing_reason": {"type": "string"},
         "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]}
@@ -176,7 +179,7 @@
     "row": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "pairing_status", "pairing_reason", "reason", "id", "input", "analysis_key", "bundle_sha256", "scope", "transaction_row_id", "coverage", "physical_effect_verified", "status", "references", "previous", "intervals"],
+      "required": ["device", "flow", "transaction", "space", "address", "transaction_id", "source_function", "session", "kind", "raw_words", "time", "association", "framing", "pairing_status", "pairing_reason", "reason", "id", "input", "analysis_key", "bundle_sha256", "scope", "transaction_row_id", "coverage", "physical_effect_verified", "status", "references", "previous", "intervals"],
       "properties": {
         "device": {"$ref": "#/$defs/device"},
         "flow": {"$ref": "#/$defs/u32"},
@@ -189,6 +192,8 @@
         "kind": {"$ref": "#/$defs/kind"},
         "raw_words": {"type": "array", "items": {"$ref": "#/$defs/u16"}, "maxItems": 1},
         "time": {"$ref": "#/$defs/timestamp"},
+        "association": {"enum": ["verified", "candidate", "ambiguous", "none", null]},
+        "framing": {"enum": ["verified", "candidate", null]},
         "pairing_status": {"type": "string"},
         "pairing_reason": {"type": "string"},
         "reason": {"anyOf": [{"type": "string"}, {"type": "null"}]},
@@ -211,6 +216,7 @@
         "previous": {"$ref": "#/$defs/optionalHash"},
         "intervals": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
         "basis": {"type": "string"},
+        "candidate_for": {"enum": ["write_acknowledged", "write_response_observed", "write_rejected"]},
         "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
         "before": {
           "type": "object",
@@ -249,7 +255,7 @@
         "id": {"$ref": "#/$defs/hash"},
         "map_id": {"type": "string"},
         "map_sha256": {"$ref": "#/$defs/hash"},
-        "operation": {"enum": ["read", "write"]},
+        "operation": {"enum": ["read", "write", "candidate_read"]},
         "points": {"type": "array", "items": {"$ref": "#/$defs/hash"}, "minItems": 1},
         "space": {"enum": ["holding_register", "input_register", "coil"]},
         "unit": {"type": "string"},
@@ -285,7 +291,7 @@
         "intervals": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
         "row": {"$ref": "#/$defs/hash"},
         "status": {
-          "enum": ["requested", "acknowledged", "rejected", "response_observed", "unconfirmed", "read_back", "read_back_different"]
+          "enum": ["requested", "acknowledged", "rejected", "response_observed", "unconfirmed", "reply_candidate", "read_back", "read_back_different", "candidate_read_back", "candidate_read_back_different"]
         }
       }
     },

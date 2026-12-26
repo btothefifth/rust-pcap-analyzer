@@ -3,6 +3,8 @@
 from . import transaction_rows
 from .common import digest
 
+_MAPPED = ("value_reported", "value_candidate", "write_requested", "raw_value")
+
 
 def _clock(row, side):
     return dict(
@@ -28,17 +30,18 @@ def _row(base, kind, time, references, *, reason=None, **extra):
 
 
 def _events(base, row, bundle):
+    """What the capture shows of a register word. A reply that may belong to another request
+    gives candidates only: an address that it may have, or an answer that a write may have got."""
     write = row["operation"] == "write"
+    verified = row["association"] == "verified"
     references = [v for k, v in row.items() if k.endswith("_reference")]
     if not write:
-        known = row["address"] is not None
-        yield _row(
-            base,
-            "value_reported" if known else "raw_value",
-            _clock(row, "response"),
-            references,
-            reason=None if known else "address_not_established",
-        )
+        kind, reason = "value_reported", None
+        if row["address"] is None:
+            kind, reason = "raw_value", "address_not_established"
+        elif not verified:
+            kind, reason = "value_candidate", "reply_not_verified"
+        yield _row(base, kind, _clock(row, "response"), references, reason=reason)
         return
     yield _row(base, "write_requested", _clock(row, "request"), references)
     if row["pairing_status"] != "paired":
@@ -72,9 +75,11 @@ def _events(base, row, bundle):
     else:
         kind = "write_acknowledged"
         basis = "address_value_echo" if row["source_function"] in (5, 6) else "start_quantity_echo"
-    yield _row(
-        base, kind, _clock(row, "response"), references, basis=basis, exception_code=exception
-    )
+    extra = dict(basis=basis, exception_code=exception)
+    reason = None
+    if not verified:
+        kind, reason, extra["candidate_for"] = "write_reply_candidate", "reply_not_verified", kind
+    yield _row(base, kind, _clock(row, "response"), references, reason=reason, **extra)
 
 
 def _packets(bundle, region):
@@ -92,6 +97,8 @@ def _marker(bundle, region, stamp, base):
             transaction_row_id=None,
             transaction_id=None,
             source_function=None,
+            association=None,
+            framing=None,
             pairing_status=pair["status"],
             pairing_reason=pair["reason"],
             address=None,
@@ -150,6 +157,8 @@ def observations(name, data, result, clocks, regions):
             transaction_row_id=r["id"],
             transaction_id=r["transaction_id"],
             source_function=r["source_function"],
+            association=r["association"],
+            framing=r["framing"],
             pairing_status=r["pairing_status"],
             pairing_reason=r["pairing_reason"],
             address=r["address"],
@@ -159,7 +168,7 @@ def observations(name, data, result, clocks, regions):
         model = models.get(r["id"])
         for event in _events(base, r, bundle):
             overlay = None
-            if model and event["kind"] in ("value_reported", "write_requested", "raw_value"):
+            if model and event["kind"] in _MAPPED:
                 overlay = dict(
                     model,
                     row_id=event["id"],

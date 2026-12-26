@@ -97,8 +97,9 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   recording, separately from inferred loss.
 - **Register search** ([walkthrough](search/TRANSACTIONS.md)). The local
   workspace can search read and write items, or whole requests with their
-  outcome, with explicit coverage and open the original evidence. External
-  search parity is unverified.
+  outcome, with explicit coverage and open the original evidence. A reply that could belong
+  to another request is marked as a [candidate](search/TRANSACTIONS.md#how-sure-a-reply-is) here, in
+  the timeline, in answers and in baselines. External search parity is unverified.
 - **Local replay** ([jobs](product/replay-jobs.md)). Reuse a committed
   analysis when its inputs match and compare old and new interpretations
   against the same packet bytes.
@@ -615,6 +616,9 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 - An evidence export holds about 4,000 register values with their links. More need several
   exports of shorter periods.
+- One lost packet leaves [no verified reply](search/TRANSACTIONS.md#how-sure-a-reply-is) in its whole
+  connection, also before the loss. The parts of a long connection do not tell each other what they
+  know, so only its first part can have verified replies.
 - A response that comes after everything its part shows stays unmatched, and its request
   counts as unanswered. The next part can show the same request with its response.
 - Live recordings, shared workspaces and one exported part or session still take

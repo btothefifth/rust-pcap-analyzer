@@ -101,8 +101,16 @@ def _between(bands, before, after):
     ]
 
 
-def derive(rows, models, bands, read_requests):
-    """Compare raw words only, and name both observations behind each change."""
+# What two readings of a register can show, and how a reading after a write is named.
+_VERIFIED = {"value_reported": ("change_observed", "read_back")}
+_CANDIDATE = {"value_candidate": ("change_candidate", "candidate_read_back")}
+
+
+def derive(rows, models, bands, read_requests, candidates=False):
+    """Compare raw words only, and name both observations behind each change. A reading that may
+    belong to another register is never compared with one that does not. With `candidates` such
+    readings are compared with each other, and all that this gives is named a candidate."""
+    tracks = _VERIFIED | (_CANDIDATE if candidates else {})
     previous = {}
     writes = {}
     history = {}
@@ -117,8 +125,13 @@ def derive(rows, models, bands, read_requests):
                 write=rid, events=[dict(row=rid, status="requested", elapsed_ns=None, intervals=[])]
             )
             if _ns(row) is not None:
-                writes[key] = row
-        elif kind == "value_reported" and _ns(row) is not None:
+                for track in tracks:
+                    # After a loss it is as uncertain where a message begins as whose reply it is.
+                    if track == "value_candidate" or row["framing"] == "verified":
+                        writes[track, key] = row
+        elif kind in tracks and _ns(row) is not None:
+            changed, read_back = tracks[kind]
+            key = kind, key
             before = previous.get(key)
             previous[key] = row
             if (
@@ -129,8 +142,8 @@ def derive(rows, models, bands, read_requests):
                 change = dict(
                     row,
                     id=digest(["change", before["id"], rid]),
-                    kind="change_observed",
-                    status="change_observed",
+                    kind=changed,
+                    status=changed,
                     previous=before["id"],
                     before=dict(row=before, interpretation=models.get(before["id"])),
                     intervals=_between(bands, before, row),
@@ -151,11 +164,8 @@ def derive(rows, models, bands, read_requests):
                 and requested is not None
                 and int(_ns(written)) < int(requested) <= int(_ns(row))
             ):
-                status = (
-                    "read_back"
-                    if written["raw_words"] == row["raw_words"]
-                    else "read_back_different"
-                )
+                same = written["raw_words"] == row["raw_words"]
+                status = read_back if same else read_back + "_different"
                 history[written["transaction_row_id"]]["events"].append(
                     dict(
                         row=rid,
@@ -176,6 +186,9 @@ def derive(rows, models, bands, read_requests):
     yield from history.values()
 
 
+_PLOTTED = dict(write_requested="write", value_reported="read", value_candidate="candidate_read")
+
+
 def series(rows, models, width, budget):
     groups = {}
     bins = defaultdict(dict)
@@ -183,7 +196,7 @@ def series(rows, models, width, budget):
     for row in rows:
         rid = row["id"]
         model = models.get(rid)
-        if row["kind"] not in ("write_requested", "value_reported") or _ns(row) is None:
+        if row["kind"] not in _PLOTTED or _ns(row) is None:
             continue
         if not model or model["status"] != "interpreted" or model["value"] is None:
             continue
@@ -191,7 +204,7 @@ def series(rows, models, width, budget):
             device=row["device"],
             space=row["space"],
             address=row["address"],
-            operation="read" if row["kind"] == "value_reported" else "write",
+            operation=_PLOTTED[row["kind"]],
             map_id=model["map_id"],
             map_sha256=model["map_sha256"],
             version=model["version"],

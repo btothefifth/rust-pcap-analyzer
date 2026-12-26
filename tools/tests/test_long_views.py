@@ -335,7 +335,10 @@ class Views(unittest.TestCase):
         report = site.call("timeline", dict(self.request))
         self.assertEqual([row["reason"] for row in report["omitted"]], ["no_modbus_sign"])
         self.assertEqual(schema("process-timeline").errors(report), [])
-        self.assertGreater(len(report["rows"]), 100)
+        # All others are read. One reply is lost, and two have lost their request.
+        kinds = Counter(row["kind"] for row in report["rows"] if row["kind"] != "change_observed")
+        self.assertEqual(kinds["value_reported"] + kinds["value_candidate"], 58)
+        self.assertEqual(kinds["raw_value"], 2)
 
     def test_more_parts_than_a_timeline_takes(self):
         site = self.site()

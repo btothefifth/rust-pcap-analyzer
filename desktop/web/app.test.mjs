@@ -526,6 +526,21 @@ test('DNP3 duplicate witnesses, conflicting alternatives and a sequence gap rema
   assert.match(inspector.textContent, /Transaction pairingunpaired/);
 });
 
+test('a reply that may belong to another request is shown as a candidate, and so is its address', async () => {
+  const bundle = sampleBundle('modbus_fc23_split');
+  bundle.pairing.reason = 'candidate_unverified_boundary';
+  Object.assign(bundle.fields[1], {address: 100, address_reference: bundle.pairing.reference});
+  const ui = await transactionUI(() => [bundle, sampleBundle('modbus_fc23_split', false, '1')]);
+  const main = ui.roots.get('main');
+  assert.match(main.textContent, /Transaction 0 · candidate.*Transaction 1 · paired/s);
+  assert.match(main.textContent, /Register 100candidate/);
+  assert.match(main.textContent, /candidate_unverified_boundarycandidatePart of the connection was not captured/);
+  await ui.click(ui.find('Register 100'));
+  assert.match(ui.roots.get('inspector').textContent, /Register 100candidate/);
+  await ui.click(ui.find('→'));
+  assert.doesNotMatch(main.textContent, /was not captured/);
+});
+
 test('the check names each basis, clears old results on failure and drops stale field replies', async () => {
   const cut = barrier();
   const calls = [];
@@ -1472,7 +1487,11 @@ test('a baseline takes UTC times and shows who did what, when, and what was not 
     assert.deepEqual([rule.baseline, rule.held_out, rule.bin_ns, rule.minimum_coverage], [
       ['1700000040000000000', '1700000340000000000'], ['1700086440000000000', '1700086740000000000'],
       60000000000, {numerator: 3, denominator: 4}]);
+    assert.ok(!('certainty' in rule));
   }
+  const alerts = run.results.flatMap(row => row.bins).filter(bin => bin.alert);
+  assert.match(main.textContent, new RegExp(`Alerts${alerts.length}Candidate alerts0`));
+  assert.doesNotMatch(main.textContent, /rests on a connection of which packets are missing/);
   for (const shown of [
     /Client 192\.0\.2\.9 · Server 192\.0\.2\.2:502 · Unit 1/, /Requests in this bin: 2; in the baseline: 0/,
     /Writes in this bin: 5; most in one baseline bin: 1/, /pressure \(input register 200\)/,
@@ -1480,6 +1499,11 @@ test('a baseline takes UTC times and shows who did what, when, and what was not 
     /Not evaluated: \[2001:db8::1\]:41000 → \[2001:db8::2\]:502 · 2023-11-14 22:14:00\.000 UTC to Time unknown · replay_limit/,
     /5 of 5 baseline bins covered/
   ]) assert.match(main.textContent, shown);
+  field('Connections with missing packets').value = 'candidate';
+  alerts[0].outcome = 'candidate_alert';
+  await ui.action('Run baseline');
+  assert.ok(ui.calls.at(-1)[1].rules.rules.every(rule => rule.certainty === 'candidate'));
+  assert.match(main.textContent, new RegExp(`Alerts${alerts.length - 1}Candidate alerts1.*rests on a connection of which packets are missing.*candidate_alert`, 's'));
   const link = walk(main).find(n => n.tag === 'button' && n.textContent.includes('192.0.2.9:'));
   assert.match(link.textContent, /^2023-11-15 22:.* · 192\.0\.2\.9:\d+ → 192\.0\.2\.2:502 · function \d+ · /);
   await ui.click(link);

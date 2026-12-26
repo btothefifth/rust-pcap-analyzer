@@ -208,7 +208,7 @@ class Observations(Case):
         level = self.row(run, "process_range", address=100)
         self.assertEqual(
             level["observed"],
-            dict(minimum="20", maximum="90", readings=5, unverified_pairs=0),
+            dict(minimum="20", maximum="90", readings=5, candidates=0),
             level["reason"],
         )
         self.assertEqual([e["value"] for e in level["evidence"]], ["90", "20", "20", "20", "20"])
@@ -216,7 +216,7 @@ class Observations(Case):
         self.assertEqual((low["baseline"]["minimum"], low["outcome"]), ("7/100", "alert"))
         self.assertEqual([e["value"] for e in low["evidence"]], ["20"] * 4 + ["3/100"])
 
-    def test_a_rule_can_leave_out_values_whose_response_is_not_verified(self):
+    def test_only_a_rule_that_asks_for_candidates_uses_what_is_not_verified(self):
         # The second connection was open before the capture. Its responses pair all the same.
         plant = Plant().at(0).connect("whole").connect("open", handshake=False)
         for second in range(5):
@@ -234,20 +234,50 @@ class Observations(Case):
             }
             return found, omitted
 
-        whole = dict(minimum="20", maximum="20", readings=4, unverified_pairs=0)
-        found, omitted = compare()
+        whole = dict(minimum="20", maximum="20", readings=4, candidates=0)
+        for certainty in ({}, dict(certainty="verified")):
+            self.assertEqual(compare(**certainty), ({100: whole}, {"reply_not_verified": 5}))
+        found, omitted = compare(certainty="candidate")
         self.assertEqual(found[100], whole)
-        self.assertEqual(
-            found[101], dict(minimum="30", maximum="30", readings=4, unverified_pairs=4)
-        )
-        self.assertNotIn("pairing_not_verified", omitted)
-        found, omitted = compare(verified_pairs=True)
-        self.assertEqual(found, {100: whole})
-        self.assertEqual(omitted, {"pairing_not_verified": 5})
-        # Only this rule uses responses.
+        self.assertEqual(found[101], dict(minimum="30", maximum="30", readings=4, candidates=4))
+        self.assertEqual(omitted, {})
         with self.assertRaises(Problem) as refused:
-            self.compare(site, rule_set("new_peer", verified_pairs=True))
-        self.assertEqual(refused.exception.artifact, "verified_pairs")
+            compare(certainty="likely")
+        self.assertEqual(refused.exception.artifact, "rules")
+
+    def test_what_is_not_verified_gives_no_alert_and_hides_others(self):
+        # Both connections were open before the capture, and the new client came later.
+        plant = Plant().at(0).connect("poll", handshake=False).read("poll", 100, 2000)
+        for second in range(4):
+            plant.at(second + 0.1).read("poll", 100, 2000)
+        plant.at(4.1).connect("late", client=INTRUDER, handshake=False).read("late", 100, 9000)
+        plant.write("late", 100, 1).at(6).read("poll", 100, 2000)
+        site = Site(self, {("a.pcap", "local"): in_order(plant)}, model=register_map())
+        sure = self.compare(site)
+        self.assertNotIn("alert", {row["outcome"] for row in rules.comparisons(sure)})
+        self.assertLessEqual(
+            {"framing_not_verified", "reply_not_verified"}, {r["reason"] for r in sure["skipped"]}
+        )
+        run = self.compare(site, rule_set(certainty="candidate"))
+        found = {
+            row["rule"]["feature"]: row
+            for row in rules.comparisons(run)
+            if row["outcome"] == "candidate_alert"
+        }
+        self.assertEqual(found.keys(), guide.THRESHOLDS.keys())
+        self.assertNotIn("alert", {row["outcome"] for row in rules.comparisons(run)})
+        (evidence, *_) = found["process_range"]["evidence"]
+        self.assertEqual((evidence["association"], evidence["framing"]), ("candidate",) * 2)
+        self.assertEqual(evidence["pairing_reason"], "candidate_unverified_boundary")
+
+    def test_a_client_that_is_only_uncertain_in_the_baseline_is_not_new(self):
+        plant = polling()
+        plant.at(1.5).connect("before", client=INTRUDER, handshake=False).read("before")
+        plant.at(4.5).connect("after", client=INTRUDER).read("after")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        row = self.row(self.compare(site), "new_peer", client=INTRUDER)
+        self.assertEqual((row["outcome"], row["reason"]), ("partial_scope", "baseline_coverage"))
+        self.assertEqual(self.uncovered(row), [(1, 2, "framing_not_verified")])
 
     def test_a_value_below_its_range_is_outside_it(self):
         plant = Plant().at(0).connect("poll")
@@ -380,7 +410,8 @@ class Coverage(Case):
             plant.exchange("new", f"{function:02x}00640000" + "0000" * (function == 22), None)
         model = register_map()
         model["maps"] += register_map(server="192.0.2.3", identifier="b")["maps"]
-        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}, model=model))
+        site = Site(self, {("a.pcap", "local"): in_order(plant)}, model=model)
+        run = self.compare(site, rule_set(certainty="candidate"))
 
         def row(feature, server="192.0.2.2", vlans=(), **key):
             scope = dict(interface=0, link_interface=None, tunnel_path=[], vlans=list(vlans))
@@ -392,7 +423,23 @@ class Coverage(Case):
         self.assertEqual(self.uncovered(row("new_peer", client="192.0.2.1")), gap)
         # Only the panel's own connection lost bytes. The new host was never seen before.
         new = row("new_peer", client=INTRUDER)
-        self.assertEqual((self.uncovered(new), new["outcome"]), ([], "alert"))
+        self.assertEqual((self.uncovered(new), new["outcome"]), ([], "candidate_alert"))
+        # After the loss it is not certain where a message of that connection begins.
+        sure = self.row(
+            self.compare(site),
+            "new_peer",
+            client="192.0.2.1",
+            server=dict(address="192.0.2.2", port=502),
+            scope=new["feature_key"]["scope"],
+        )
+        self.assertEqual(
+            self.uncovered(sure),
+            [
+                (1, 2, "missing_capture_bytes"),
+                (2, 3, "framing_not_verified", "missing_capture_bytes"),
+                (3, 4, "framing_not_verified"),
+            ],
+        )
         # The lost request may have used any function of that server.
         coil = row("new_function_code", function=5)
         self.assertEqual((self.uncovered(coil), coil["outcome"]), (gap, "partial_scope"))
@@ -442,7 +489,8 @@ class Coverage(Case):
         plant = Plant().at(0).connect("poll").exchange("poll", "0500640000", None, lost=(0,))
         for second in range(2, 6):
             plant.at(second + 0.5).read("poll")
-        run = self.compare(Site(self, {("a.pcap", "local"): plant}), rule_set("write_rate"))
+        site = Site(self, {("a.pcap", "local"): plant})
+        run = self.compare(site, rule_set("write_rate", certainty="candidate"))
         self.assertEqual(
             self.uncovered(self.row(run, "write_rate")), [(0, 3, "missing_capture_bytes")]
         )
@@ -474,7 +522,8 @@ class Coverage(Case):
         plant.exchange("poll", None, "03020001")
         for second in range(6):
             plant.at(second + 0.5).read("poll")
-        run = self.compare(Site(self, {("a.pcap", "local"): plant}), rule_set("new_function_code"))
+        site = Site(self, {("a.pcap", "local"): plant})
+        run = self.compare(site, rule_set("new_function_code", certainty="candidate"))
         row = self.row(run, "new_function_code")
         self.assertEqual(self.uncovered(row), [(0, 1, "request_not_observed")])
         self.assertEqual(
@@ -565,8 +614,8 @@ class Files(Case):
                 (
                     "outside_baseline_range",
                     "192.0.2.1",
-                    dict(minimum="4", maximum="22/5", readings=15, unverified_pairs=0),
-                    dict(minimum="43/10", maximum="9", readings=3, unverified_pairs=0),
+                    dict(minimum="4", maximum="22/5", readings=15, candidates=0),
+                    dict(minimum="43/10", maximum="9", readings=3, candidates=0),
                 ),
             ],
         )
@@ -589,13 +638,14 @@ class Files(Case):
         late = Plant()
         late.records = [record for record in plant.records if record[0] >= START + 4 * SECOND]
         site = Site(self, {("a.pcap", "local"): plant, ("late.pcap", "local"): late})
-        run = self.compare(site)
+        # The second file begins within a connection.
+        run = self.compare(site, rule_set(certainty="candidate"))
         (overlap,) = run["overlaps"]
         self.assertEqual((int(overlap["first_ns"]) - START) // SECOND, 4)
         rate = self.row(run, "write_rate")
         self.assertEqual((rate["reason"], rate["observed"]), ("overlapping_files", None))
         self.assertEqual(self.uncovered(rate, "held_out"), [(4, 5, "overlapping_files")])
-        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "alert")
+        self.assertEqual(self.outcome(run, "new_peer", client=INTRUDER)[0], "candidate_alert")
 
     def test_another_point_or_vlan_is_no_baseline_for_this_one(self):
         def visits(plant, *seconds):
@@ -908,6 +958,7 @@ class Rules(unittest.TestCase):
                     client="192.0.2.1",
                     function=6,
                     write=True,
+                    verified=True,
                     evidence=dict(id=str(n)),
                 )
             )

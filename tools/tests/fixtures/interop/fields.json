@@ -75,6 +75,7 @@
         "address_basis",
         "address_reference",
         "analysis_key",
+        "association",
         "bundle_sha256",
         "capture_point",
         "epoch",
@@ -82,6 +83,7 @@
         "first_frame",
         "flow",
         "frame",
+        "framing",
         "function_reference",
         "id",
         "member",
@@ -120,7 +122,9 @@
     },
     "pcap-evidence.search-coverage.v1": {
       "csv_scalar_if_selected": [
+        "ambiguous_pairs",
         "analysis_key",
+        "candidate_pairs",
         "epoch",
         "matched",
         "reason",
@@ -131,7 +135,7 @@
         "time_unknown",
         "undecoded_count",
         "unknown_predicate",
-        "unverified_pairs"
+        "verified_pairs"
       ],
       "csv_omitted": [
         "gaps",

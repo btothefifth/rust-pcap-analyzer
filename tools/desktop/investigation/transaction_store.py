@@ -638,18 +638,7 @@ class _Batch:
         neutral = predicate.coverage(
             job, "projected", entry=entry, undecoded=projection["undecoded"]
         )
-        _require(
-            canonical(
-                dict(
-                    coverage,
-                    matched=0,
-                    unverified_pairs=0,
-                    unknown_predicate=0,
-                    time_unknown=False,
-                )
-            )
-            == canonical(neutral)
-        )
+        _require(canonical(coverage | predicate.NEUTRAL) == canonical(neutral))
         for items, schema in (
             (projection["rows"], ROW_SCHEMA),
             (projection["exchanges"], EXCHANGE),

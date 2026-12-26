@@ -109,6 +109,11 @@ plant did afterwards. A rejected request names the exception code. A request
 without a captured reply says so. When packets are missing, or two messages
 share a transaction ID, the reply is reported as unknown or uncertain.
 
+A reply can fit although part of its connection is missing. Then it
+[may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is). The statement says
+that a matching reply accepts or rejects the write, and why this is not certain. Its label is
+`candidate (stored_bundle)` instead of `verified (stored_bundle)`.
+
 `excluded` counts these requests and replies to the same address:
 
 - `units`: writes to other units, when you asked about one.

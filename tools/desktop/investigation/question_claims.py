@@ -106,6 +106,8 @@ def _item(pin, exchange, projection, bundle):
                     "space",
                     "outcome",
                     "exception_code",
+                    "association",
+                    "framing",
                 )
             },
             span=exchange["write"],
@@ -189,16 +191,29 @@ def sentence(write):
     if named:
         action += f" ({', '.join(named)})"
     code = write["exception_code"]
-    if code is not None:
-        reply = f"The device rejected it with exception {code}"
-        reply += f" ({_EXCEPTIONS[code]})." if code in _EXCEPTIONS else "."
+    exception = f"exception {code}" + (f" ({_EXCEPTIONS[code]})" if code in _EXCEPTIONS else "")
+    if write["association"] == "candidate":
+        reply = "A matching reply " + (
+            "accepts it" if code is None else f"rejects it with {exception}"
+        )
+        reply += ". Part of the connection was not captured, so this reply could belong to another "
+        reply += "request."
+    elif code is not None:
+        reply = f"The device rejected it with {exception}."
     else:
         reply = _REPLIES.get(write["outcome"], _REPLIES["unresolved"])
+    if write["framing"] == "candidate":
+        reply += " It is also not certain where this message begins."
     return (
         f"{utc(write['request_time_ns'])}: {write['client']['address']} asked "
         f"{write['server']['address']} unit {write['unit_id']} to {action} "
         f"(function {write['source_function']}). {reply}"
     )
+
+
+def _certain(write):
+    """Whether the evidence shows what the sentence is about, and does not only suggest it."""
+    return write["framing"] == "verified" and write["association"] != "candidate"
 
 
 def _resolve(answer, citation, items):
@@ -243,7 +258,8 @@ def _check(answer, claim, items):
     else:
         actual, basis = cited["matched"], "search_result"
         text = f"The search matched {actual} write request{'' if actual == 1 else 's'}."
-    outcome = "verified"
+    # The bytes are checked either way. A candidate says that they may belong to something else.
+    outcome = "verified" if kind == "count" or _certain(actual) else "candidate"
     if canonical(claim["asserted"]) != canonical(actual):
         outcome, text = "contradicted", "The provider stated something else. Evidence: " + text
     label = f"{outcome} ({basis})"
@@ -251,14 +267,16 @@ def _check(answer, claim, items):
 
 
 def check(answer, completion):
-    """Check every claim, and list the evidence which no verified claim reports."""
+    """Check every claim, and list the evidence which no claim that agrees with it reports."""
     _require(isinstance(completion, dict) and completion.keys() == {"claims"})
     claims = completion["claims"]
     _require(isinstance(claims, list) and len(claims) <= 512)
     items = {item["row"]: item for item in answer["evidence"]}
     checked = [_check(answer, claim, items) for claim in claims]
     reported = {
-        c["citation"]["row"] for c in checked if c["kind"] == "write" and c["outcome"] == "verified"
+        c["citation"]["row"]
+        for c in checked
+        if c["kind"] == "write" and c["outcome"] in ("verified", "candidate")
     }
     omitted = [
         dict(row=row, text=sentence(item["write"]))

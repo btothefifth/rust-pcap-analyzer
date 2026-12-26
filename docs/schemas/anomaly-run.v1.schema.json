@@ -78,9 +78,12 @@
         "minimum_coverage": {
           "$ref": "#/$defs/fraction"
         },
-        "verified_pairs": {
-          "description": "process_range uses only values whose response was matched with nothing missing.",
-          "const": true
+        "certainty": {
+          "description": "Without it, or with verified, a rule uses only values whose reply is certainly that of their request, and requests of which it is certain where they begin. With candidate it uses the others as well, and gives candidate alerts.",
+          "enum": [
+            "verified",
+            "candidate"
+          ]
         }
       },
       "required": [
@@ -476,12 +479,30 @@
           "type": "integer",
           "minimum": 0
         },
+        "association": {
+          "enum": [
+            "verified",
+            "candidate",
+            "ambiguous",
+            "none"
+          ]
+        },
+        "framing": {
+          "enum": [
+            "verified",
+            "candidate"
+          ]
+        },
         "pairing_status": {
           "enum": [
             "paired",
             "unpaired",
             "ambiguous"
           ]
+        },
+        "pairing_reason": {
+          "type": "string",
+          "minLength": 1
         },
         "references": {
           "type": "array",
@@ -562,7 +583,10 @@
         "analysis_key",
         "flow",
         "transaction",
+        "association",
+        "framing",
         "pairing_status",
+        "pairing_reason",
         "references",
         "time_ns",
         "client",
@@ -604,8 +628,8 @@
               "type": "integer",
               "minimum": 1
             },
-            "unverified_pairs": {
-              "description": "The readings whose response was matched although the start of the connection or some of its packets are missing.",
+            "candidates": {
+              "description": "The readings whose reply could belong to another request.",
               "type": "integer",
               "minimum": 0
             }
@@ -614,7 +638,7 @@
             "minimum",
             "maximum",
             "readings",
-            "unverified_pairs"
+            "candidates"
           ],
           "additionalProperties": false
         }
@@ -632,6 +656,7 @@
         "outcome": {
           "enum": [
             "alert",
+            "candidate_alert",
             "no_alert",
             "partial_scope",
             "insufficient_data",
@@ -704,7 +729,10 @@
       "if": {
         "properties": {
           "outcome": {
-            "const": "alert"
+            "enum": [
+              "alert",
+              "candidate_alert"
+            ]
           }
         }
       },

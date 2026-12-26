@@ -552,6 +552,8 @@ export function baselinePanel(context) {
       taskInput(name + ' · UTC', {placeholder: '2023-11-14 22:13:00'}));
     const width = taskInput('Bin width · seconds', {value: '60'});
     const minimum = taskInput('Baseline bins that must be covered', {choices: [['3/4', 'Three quarters'], ['1/1', 'All'], ['1/2', 'Half']]});
+    const certainty = taskInput('Connections with missing packets', {choices: [['', 'Leave out what is not verified'],
+      ['candidate', 'Use it, for candidate alerts']]});
     const custom = taskInput('Override all fields with a versioned rules document · JSON', {id: 'ws-rules', rows: 4});
     const old = taskInput('Earlier run · SHA-256');
     const latest = taskInput('Selected run · SHA-256');
@@ -570,7 +572,8 @@ export function baselinePanel(context) {
           id: feature, feature, threshold, version: 1, exclusions: [],
           scope: {capture_point: point.read(), protocol: 'modbus'}, denominator: 'covered_bins',
           baseline: bounds.slice(0, 2).map(String), held_out: bounds.slice(2).map(String), bin_ns: size,
-          minimum_coverage: {numerator, denominator}
+          minimum_coverage: {numerator, denominator},
+          ...(certainty.read() && {certainty: certainty.read()})
         }))};
     }
     function display(data) {
@@ -580,7 +583,10 @@ export function baselinePanel(context) {
       const all = data.results.flatMap(({bins, ...basis}) => bins.map(bin => ({...basis, ...bin})));
       const alerts = all.filter(r => r.alert);
       const rows = [...alerts, ...all.filter(r => !r.alert)];
-      output.replaceChildren(facts({'Run': data.run, 'Alerts': alerts.length, 'Compared bins': rows.length}),
+      const sure = alerts.filter(r => r.outcome === 'alert').length;
+      output.replaceChildren(facts({'Run': data.run, 'Alerts': sure,
+        'Candidate alerts': alerts.length - sure, 'Compared bins': rows.length}),
+        ...(alerts.length > sure ? [taskHint('A candidate alert rests on a connection of which packets are missing, so it could be wrong.')] : []),
         baselineSources(data), taskDetails('Applied rules and inputs', {rules: data.rules, basis: data.basis}),
         transactionPages(rows, row => el('article', {class: 'ws-detail'},
           el('strong', {class: row.alert ? 'tx-caution' : ''}, row.outcome), ' · ', row.rule.id, ' · ', el('span', {}, row.reason),
@@ -603,7 +609,7 @@ export function baselinePanel(context) {
     }
     form.append(taskHint('Compare two times at one capture point. Checks for new clients, new functions, more than twice the earlier peak of writes, and values outside their earlier range.'),
       ...namingHint(task.inputs, inputs),
-      taskGrid(point.label, ...windows.map(field => field.label), width.label, minimum.label),
+      taskGrid(point.label, ...windows.map(field => field.label), width.label, minimum.label, certainty.label),
       el('details', {}, el('summary', {}, 'Custom rules'), custom.label),
       taskLine(action('Run baseline', async () => display(await send('baseline-run', {snapshot, rules: rules()})), true)),
       taskGrid(old.label, latest.label), taskLine(action('Open selected run', async () => {

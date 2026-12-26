@@ -93,13 +93,17 @@ function processChunks(entries, size, draw) {
   return transactionPages(groups, draw, 1);
 }
 
+// The observations that each kind of series plots.
+const PLOTTED = {read: 'value_reported', write: 'write_requested', candidate_read: 'value_candidate'};
+const CANDIDATES = ['value_candidate', 'write_reply_candidate', 'change_candidate'];
+
 function processPlot(series, ctx, ids) {
   const values = ids.map(id => {
     const row = ctx.rows.get(id);
     const model = ctx.models.get(id);
     if (row?.time.unix_ns == null || model?.status !== 'interpreted' || model.value == null ||
         model.map_sha256 !== series.map_sha256 || model.unit !== series.unit ||
-        row.kind !== (series.operation === 'read' ? 'value_reported' : 'write_requested')) {
+        row.kind !== PLOTTED[series.operation]) {
       throw Error('Invalid timeline point');
     }
     // Display coordinates may round. Labels retain the producer's exact value.
@@ -119,7 +123,7 @@ function processPlot(series, ctx, ids) {
     b.from_ns != null && b.to_ns != null && BigInt(b.from_ns) <= end && BigInt(b.to_ns) >= start);
   const draw = shown => {
     const svg = processSvg('svg', {class: 'pt-chart', viewBox: '0 0 720 132', role: 'group',
-      'aria-label': series.operation + ' markers in ' + series.unit});
+      'aria-label': series.operation.replaceAll('_', ' ') + ' markers in ' + series.unit});
     for (const b of shown) {
       const from = x(BigInt(b.from_ns) < start ? start : BigInt(b.from_ns));
       const to = x(BigInt(b.to_ns) > end ? end : BigInt(b.to_ns));
@@ -153,7 +157,8 @@ function processPlot(series, ctx, ids) {
 }
 
 function processSeries(series, ctx) {
-  const writing = series.operation === 'write';
+  const candidate = series.operation === 'candidate_read';
+  const title = {read: 'Reported', write: 'Requested', candidate_read: 'Possibly reported'}[series.operation];
   const bin = item => {
     const links = ['first', 'min', 'max', 'last'].map(k =>
       button(k + ' · ' + processValue(ctx.models.get(item[k])), () => ctx.show(item[k]), {'data-link': item[k]}));
@@ -161,9 +166,10 @@ function processSeries(series, ctx) {
       el('div', {class: 'ws-actions'}, links), transactionPages(item.rows, id => ctx.link(id), 6));
   };
   return el('section', {class: 'pt-series', 'data-series': series.id, 'data-operation': series.operation},
-    el('h4', {}, writing ? 'Requested' : 'Reported', ' · ', series.space, ' ', series.address,
+    el('h4', {}, title, ' · ', series.space, ' ', series.address,
       ' · ', ctx.models.get(series.points[0])?.name, ' (', series.unit, ')'),
     el('small', {}, processLocation(series.device), ' · ', series.map_id, ' v', series.version),
+    candidate ? el('small', {class: 'tx-caution'}, 'Part of the connection was not captured, so each value could be from another address.') : null,
     el('small', {}, series.points.length, ' points', series.points.length > 96 ? ' · 96 per chart page' : ''),
     processChunks(series.points, 96, ids => processPlot(series, ctx, ids)),
     el('details', {}, el('summary', {}, 'Time bins · ', series.bins.length), transactionPages(series.bins, bin, 4)));
@@ -200,7 +206,8 @@ function processDetail(row, model, ctx) {
   const clock = row.time.raw;
   const location = {Device: processLocation(row.device), 'Packet scope': JSON.stringify(row.scope),
     'Wire words': (model?.raw_words ?? row.raw_words).join(' · ') || 'Undecoded',
-    Function: row.source_function, Pairing: row.pairing_status, Reason: row.reason ?? row.pairing_reason,
+    Function: row.source_function, Pairing: row.pairing_status, 'Reply match': row.association,
+    'Start of message': row.framing, 'Pairing reason': row.pairing_reason, Reason: row.reason ?? 'None',
     'Response basis': row.basis, 'Exception code': row.exception_code,
     'Time basis': row.time.basis, 'Unix ns': row.time.unix_ns,
     Ticks: clock?.ticks, 'Resolution code': clock?.resolution_code, 'Offset seconds': clock?.offset_seconds};
@@ -305,6 +312,7 @@ function processReport(data, access) {
       ctx.link(event.row), transactionPages(event.intervals, id => ctx.band(id), 4))));
   const raw = data.rows.filter(r => r.kind === 'undecoded' || r.kind === 'raw_value' || models.get(r.id)?.reason);
   const changes = data.rows.filter(r => r.kind === 'change_observed');
+  const candidates = data.rows.filter(r => CANDIDATES.includes(r.kind));
   const lane = (title, entries, draw, open = false) => el('details', {class: 'pt-lane', open},
     el('summary', {}, title, ' · ', entries.length), transactionPages(entries, draw, 6));
   return el('div', {class: 'pt-report'},
@@ -323,6 +331,7 @@ function processReport(data, access) {
       })) : null,
     lane('Configuration history', data.history, writes),
     lane('Changes in reported values', changes, r => ctx.link(r.id)),
+    lane('Values and replies that are not verified', candidates, r => ctx.link(r.id)),
     lane('All observations', data.rows, r => ctx.link(r.id)),
     el('details', {}, el('summary', {}, 'Timeline identity'),
       facts({Snapshot: data.snapshot, Timeline: data.key, Builder: data.projection.builder_sha256})));
@@ -361,6 +370,7 @@ export function timelinePanel({request, current, openSession}) {
     const unit = control('unit', 'Unit ID');
     const fn = control('function', 'Function', [['', 'All functions'], ...[3, 4, 6, 16, 23].map(n => [n, 'FC' + n])]);
     const width = control('bin', 'Time bin', [[1000000000, '1 second'], [1000000, '1 millisecond'], [60000000000, '1 minute']]);
+    const candidates = control('candidates', 'Values not verified', [['', 'Show apart'], ['compare', 'Show apart and compare']]);
     const start = control('start', 'From · UTC', null, '2024-01-31 08:00:00');
     const end = control('end', 'Until · UTC, not included', null, '2024-01-31 09:00:00');
     function mounted() {
@@ -390,6 +400,7 @@ export function timelinePanel({request, current, openSession}) {
         if (time_ns) selector.time_ns = time_ns;
         const body = {snapshot, selector, bin_ns: Number(width.value)};
         if (fn.value) body.filters = {functions: [Number(fn.value)]};
+        if (candidates.value) body.candidates = true;
         progress.textContent = 'Preparing observations…';
         const data = await request('timeline', body, guard);
         guard();
@@ -406,7 +417,9 @@ export function timelinePanel({request, current, openSession}) {
     root.append(el('details', {class: 'ws-section'},
       el('summary', {}, 'Process and configuration timeline'),
       el('p', {}, 'Inspect reported registers and write requests under the snapshot’s map. ',
-        'A matching echo cannot verify a physical effect.'), controls,
+        'A matching echo cannot verify a physical effect. ',
+        'A value is not verified if part of its connection was not captured. ',
+        'It is never compared with a verified one.'), controls,
       el('div', {class: 'ws-actions'}, button('Show timeline', load), progress), output));
   }
   return {root, adopt};

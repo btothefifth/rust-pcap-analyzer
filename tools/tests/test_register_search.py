@@ -87,13 +87,17 @@ class RegisterSearch(unittest.TestCase):
         site = Site(self, {("x.pcap", "local"): polls(lost=(1,))})
         lossy = site.search(where={"address": 100})
         self.assertEqual(values(lossy), [500, 777, 777, 777])
-        self.assertEqual(lossy["counts"]["unverified_pairs"], 4)
-        self.assertEqual(found["counts"]["unverified_pairs"], 0)
-        for verified, count in ((True, 0), (False, 4)):
-            rows = site.search(where=dict(address=100, pairing_verified=verified))["rows"]
+        for result, verified, candidates in ((found, 5, 0), (lossy, 0, 4)):
+            self.assertEqual(result["counts"]["verified_pairs"], verified)
+            self.assertEqual(result["counts"]["candidate_pairs"], candidates)
+            sure = "incomplete" if candidates else "complete"
+            self.assertEqual(result["completeness"]["association"], sure)
+        for association, count in (("verified", 0), ("candidate", 4), ("none", 0)):
+            rows = site.search(where=dict(address=100, association=association))["rows"]
+            self.assertEqual({row["association"] for row in rows}, {association} if rows else set())
             self.assertEqual(len(rows), count)
         with self.assertRaisesRegex(Problem, "invalid_query"):
-            site.search(where=dict(pairing_verified="yes"))
+            site.search(where=dict(association="yes"))
         self.assertEqual(
             {row["pairing_reason"] for row in lossy["rows"]},
             {"matched_by_order_unverified_boundary", "candidate_unverified_boundary"},

@@ -4,6 +4,7 @@ import copy
 import math
 import operator
 import re
+from collections import Counter
 from fractions import Fraction
 from ipaddress import ip_address
 
@@ -35,6 +36,8 @@ _ENUM = {
         "starting_address_plus_record_ordinal",
         "pairing_read_mapping",
     ),
+    "association": ("verified", "candidate", "ambiguous", "none"),
+    "framing": ("verified", "candidate"),
     "pairing_status": ("paired", "unpaired", "ambiguous"),
     "map_conversion": ("exact_rational", "binary_float_with_rounding"),
     "map_status": ("interpreted", "unavailable"),
@@ -84,17 +87,6 @@ _ITEM = {
 } | {f"map_{k}" for k in ("id", "version", "sha256", "name", "unit", "reason", "value")}
 _ITEM |= {"map_conversion", "map_status"}
 _EXCHANGE = {"client", "client_port", "covers"}
-
-
-def verified_pair(row):
-    """Whether a reply was matched to its request with the start of the connection and all of its
-    packets there. Otherwise the reply could belong to another request."""
-    reason = row["pairing_reason"]
-    return row["pairing_status"] == "paired" and not reason.endswith("unverified_boundary")
-
-
-def unverified_pair(row):
-    return row["pairing_status"] == "paired" and not verified_pair(row)
 
 
 def _need(ok, code="invalid_query"):
@@ -160,8 +152,6 @@ def _literal(field, value):
         return n
     elif field in _ENUM:
         _need(value in _ENUM[field])
-    elif field == "pairing_verified":
-        _need(type(value) is bool)
     elif field in _TEXT:
         _text(value)
     elif field in _DIGEST:
@@ -239,8 +229,6 @@ def _compare(field, op, literal):
             value = model[field if field in ("map_id", "map_sha256") else field[4:]]
         elif field == "device":
             value = {k: row[k] for k in target}
-        elif field == "pairing_verified":
-            value = verified_pair(row)
         elif field == "covers":
             spans = [span for span in (row["read"], row["write"]) if span]
             if not spans and row["space"]:
@@ -345,7 +333,6 @@ _ANY = frozenset((True, False, None))
 _MEMBERS = {
     "covers": ("read", "write", "space"),
     "device": ("capture_point", "scope", "server", "unit_id"),
-    "pairing_verified": ("pairing_status", "pairing_reason"),
     "server_port": ("server",),
     "client_port": ("client",),
     **dict.fromkeys(("vlan", *_SCOPE), ("scope",)),
@@ -401,6 +388,12 @@ def compile_options(filters):
     return compile_expression(filters, _compare_options, _combine_options, _negate_options)
 
 
+# How many of the matched rows have a reply, by how sure it is that it is theirs.
+PAIRS = {k + "_pairs": k for k in ("verified", "candidate", "ambiguous")}
+# What a coverage record says of one query, and not of the result itself.
+NEUTRAL = dict(matched=0, **dict.fromkeys(PAIRS, 0), unknown_predicate=0, time_unknown=False)
+
+
 def coverage(
     job,
     status,
@@ -409,8 +402,7 @@ def coverage(
     reason=None,
     undecoded=(),
     time_unknown=False,
-    matched=0,
-    unverified_pairs=0,
+    matched=(),
     unknown_predicate=0,
 ):
     """One candidate in this query, retaining receipt pins and every region reason."""
@@ -418,8 +410,8 @@ def coverage(
         status not in ("projected", "pending", "stale", "unavailable")
         or (reason not in _UNAVAILABLE if status == "unavailable" else reason is not None)
         or type(time_unknown) is not bool
-        or any(type(n) is not int or n < 0 for n in (matched, unverified_pairs, unknown_predicate))
-        or unverified_pairs > matched
+        or type(unknown_predicate) is not int
+        or unknown_predicate < 0
         or not isinstance(undecoded, (list, tuple))
         or any(not isinstance(s, str) or not s for s in undecoded)
         or status != "projected"
@@ -427,6 +419,7 @@ def coverage(
     ):
         raise Problem("invalid_projection", "coverage", "rebuild")
     inputs = job["inputs"]
+    tally = Counter(row["association"] for row in matched)
     # A long session is searched in parts, each with its own record.
     part = {"part": inputs["part"]} if "part" in inputs else {}
     return dict(
@@ -443,14 +436,15 @@ def coverage(
         undecoded_count=len(undecoded),
         undecoded=list(undecoded),
         time_unknown=time_unknown,
-        matched=matched,
-        unverified_pairs=unverified_pairs,
+        matched=len(matched),
+        **{name: tally[association] for name, association in PAIRS.items()},
         unknown_predicate=unknown_predicate,
     )
 
 
 class Summary:
-    """Count each session or part once. Matched, unverified and unknown counts refer to items."""
+    """Count each session or part once. The counts of matched and unknown ones, and of pairs,
+    refer to items."""
 
     def __init__(self):
         self.counts = dict(
@@ -458,7 +452,7 @@ class Summary:
             parts=0,
             evaluated=0,
             matched=0,
-            unverified_pairs=0,
+            **dict.fromkeys(PAIRS, 0),
             pending=0,
             unavailable=0,
             stale_excluded=0,
@@ -481,9 +475,8 @@ class Summary:
         status = record["status"]
         if status == "projected":
             counts["evaluated"] += 1
-            counts["matched"] += record["matched"]
-            counts["unverified_pairs"] += record["unverified_pairs"]
-            counts["unknown_predicate"] += record["unknown_predicate"]
+            for name in ("matched", *PAIRS, "unknown_predicate"):
+                counts[name] += record[name]
             if record["undecoded"]:
                 counts["evaluated_with_undecoded_regions"] += 1
                 reasons.update(record["undecoded"])
@@ -496,11 +489,20 @@ class Summary:
             reasons.add(label)
 
     def result(self, *, exhausted=False, gaps=False):
+        counts = self.counts
         reasons = self.reasons | ({"budget_exhausted"} if exhausted else set())
         if gaps:
             reasons.add("chain_member_missing")
+        # Four questions, because a search can do all of its work and still leave doubts.
+        incomplete = dict(
+            execution=exhausted or counts["pending"] or counts["stale_excluded"],
+            decoding=gaps or counts["unavailable"] or counts["evaluated_with_undecoded_regions"],
+            predicate=counts["unknown_predicate"],
+            association=counts["candidate_pairs"] or counts["ambiguous_pairs"],
+        )
         return dict(
-            counts=dict(self.counts),
+            counts=dict(counts),
+            completeness={k: "incomplete" if v else "complete" for k, v in incomplete.items()},
             coverage="incomplete" if reasons else "complete",
             reasons=sorted(reasons),
         )

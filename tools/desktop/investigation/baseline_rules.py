@@ -42,6 +42,7 @@ REASONS = dict(
     process_range="outside_baseline_range",
 )
 WINDOWS = ("baseline", "held_out")
+ALERTS = ("alert", "candidate_alert")
 
 
 class Budget:
@@ -93,7 +94,6 @@ def validate(rules):
             ),
             "threshold",
         )
-        need(feature == "process_range" or "verified_pairs" not in rule, "verified_pairs")
         if "minimum_coverage" in rule:
             need(fraction(rule["minimum_coverage"]) <= 1, "minimum_coverage")
         width = rule["bin_ns"]
@@ -230,9 +230,26 @@ def _register(row):
     return canonical([row[k] for k in ("scope", "server", "unit_id", "space", "address")])
 
 
+def candidate(rule):
+    """Whether a rule also uses what may belong to another request. Its alerts are candidates."""
+    return rule.get("certainty") == "candidate"
+
+
+def doubts(rule, point):
+    """Requests of which it is not certain where they begin hide what was there instead."""
+    if candidate(rule) or rule["feature"] == "process_range":
+        return
+    for row in point.requests:
+        if not row["verified"]:
+            ends = ((row["client"], None), (row["server"]["address"], row["server"]["port"]))
+            scope = canonical(row["scope"]).decode()
+            yield Loss("framing_not_verified", row["at"], row["at"], scope, ends)
+
+
 def _group(rule, point, budget):
     """Observations by key, unusable readings by register, and a count for each skip."""
     feature = rule["feature"]
+    unsure = "reply_not_verified" if feature == "process_range" else "framing_not_verified"
     groups, unread, skipped = {}, defaultdict(list), Counter()
 
     def outside(at):
@@ -242,10 +259,12 @@ def _group(rule, point, budget):
         if outside(row["at"]) or feature == "write_rate" and not row["write"]:
             continue
         reason = row.get("reason")
-        if rule.get("verified_pairs") and row["value"] is not None and not row["verified"]:
-            reason = "pairing_not_verified"
+        if not reason and not row["verified"] and not candidate(rule):
+            reason = unsure
         if reason:
             skipped[reason] += 1
+            if feature != "process_range":
+                continue
             loss = Loss(reason, row["at"], row["at"], readings=True)
             unread[_register(row)].append(loss)
             continue
@@ -278,12 +297,11 @@ def _statistics(feature, bins):
         values = [Fraction(row["value"]) for rows in bins for row in rows]
         if not values:
             return None
-        unverified = sum(not row["verified"] for rows in bins for row in rows)
         return dict(
             minimum=str(min(values)),
             maximum=str(max(values)),
             readings=len(values),
-            unverified_pairs=unverified,
+            candidates=sum(not row["verified"] for rows in bins for row in rows),
         )
     sizes = [len(rows) for rows in bins]
     return max(sizes, default=0) if feature == "write_rate" else sum(sizes)
@@ -322,7 +340,9 @@ def _decide(rule, basis, status, observed, *, doubled, unread, hidden):
     # An observation without a time cannot make a known peer or function new.
     if basis["unknown_time"] and not (feature in NOVELTY and baseline):
         return "partial_scope", "unknown_time"
-    return ("alert", REASONS[feature]) if differs else ("no_alert", "condition_not_met")
+    if not differs:
+        return "no_alert", "condition_not_met"
+    return "candidate_alert" if candidate(rule) else "alert", REASONS[feature]
 
 
 def _proof(rule, rows, baseline, limit):
@@ -394,7 +414,7 @@ def _result(rule, key, rows, point, losses, unread, run_key, budget):
             hidden=hidden,
         )
         item = dict(start_ns=str(start), observed=observed, outcome=outcome, reason=reason)
-        if outcome == "alert":
+        if outcome in ALERTS:
             budget.charge("alerts")
             item.update(
                 alert=digest([run_key, rule["id"], rule["version"], key, str(start)]),
@@ -416,7 +436,7 @@ def evaluate(rules, points, run_key, budget):
                 start=None if loss.start is None else loss.start // width * width,
                 end=None if loss.end is None else loss.end // width * width,
             )
-            for loss in point.losses
+            for loss in (*point.losses, *doubts(rule, point))
         }
         groups, unread, skipped = _group(rule, point, budget)
         omitted.extend(dict(rule=rule["id"], reason=k, count=n) for k, n in sorted(skipped.items()))

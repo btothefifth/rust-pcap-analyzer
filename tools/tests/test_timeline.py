@@ -20,6 +20,7 @@ from tools.desktop.investigation import (
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
 from tools.schemas import Validator
+from tools.tests.captures import Plant, Site, register, register_map
 from tools.tests.native import require_binary
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -245,22 +246,25 @@ class TimelineTests(unittest.TestCase):
 
     def test_series_bins_and_quality_boundary_kinds(self):
         self.assertTrue(all(s["connectors"] == [] for s in self.report["series"]))
-        (pressure,) = [s for s in self.report["series"] if s["address"] == 200]
-        self.assertEqual(len(pressure["points"]), 12)
-        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 2, 2, 4])
+        pressures = {s["operation"]: s for s in self.report["series"] if s["address"] == 200}
+        self.assertEqual(
+            {k: len(s["points"]) for k, s in pressures.items()}, dict(read=8, candidate_read=4)
+        )
+        pressure = pressures["read"]
+        self.assertEqual([b["count"] for b in pressure["bins"]], [4, 4])
         for b in pressure["bins"]:
             extremes = [b[k] for k in ("first", "max", "min", "last")]
             self.assertEqual(set(extremes), set(b["rows"]))
             self.assertEqual((extremes[0], extremes[-1]), (b["rows"][0], b["rows"][-1]))
         # Two exchanges are missing in the middle of this connection. The other
-        # four were read whole, and say that their pairing is qualified.
+        # four were read whole, but their replies could belong to a missing request.
         for i in range(4):
-            reported, change = self.rows("gap" + str(i))
+            (possible,) = self.rows("gap" + str(i))
             self.assertEqual(
-                (reported["kind"], change["kind"]), ("value_reported", "change_observed")
+                (possible["kind"], possible["reason"]), ("value_candidate", "reply_not_verified")
             )
-            self.assertEqual(reported["pairing_reason"], "candidate_unverified_boundary")
-            self.assertIn(reported["id"], self.plotted)
+            self.assertEqual(possible["pairing_reason"], "candidate_unverified_boundary")
+            self.assertIn(possible["id"], pressures["candidate_read"]["points"])
         self.assertEqual({s["unit"] for s in self.report["series"]}, {"psi", "degC", "cycles"})
         self.assertEqual(
             {(s["version"], s["operation"]) for s in self.report["series"] if s["address"] == 100},
@@ -273,6 +277,58 @@ class TimelineTests(unittest.TestCase):
             [b["breaks_series"] for b in timeline_series.bands(self.name, control, {}, [])],
             [False, True, True],
         )
+
+    def test_values_that_are_not_verified_are_compared_only_with_each_other(self):
+        """And only on request. What is verified stays the same."""
+        report = self.build(candidates=True)
+        self.assertTrue(report["request"]["candidates"])
+        self.assertEqual(Validator(json.loads(SCHEMA.read_bytes())).errors(report), [])
+        rows = {r["id"]: r for r in report["rows"]}
+        extra = [r for r in rows.values() if r["id"] not in self.by_id]
+        self.assertEqual({r["kind"] for r in extra}, {"change_candidate"})
+        for r in extra:
+            self.assertEqual(
+                (r["association"], rows[r["previous"]]["kind"]), ("candidate", "value_candidate")
+            )
+        self.assertEqual(len(extra), 3)
+        for r in self.report["rows"]:
+            self.assertEqual(rows[r["id"]], r)
+            if r["kind"] == "change_observed":
+                self.assertEqual(rows[r["previous"]]["association"], "verified")
+        self.assertEqual(report["wire"], self.report["wire"])
+        with self.assertRaises(Problem):
+            self.build(candidates="yes")
+
+    def test_a_write_with_a_reply_that_may_not_be_its_own_is_never_confirmed(self):
+        """The capture misses the start of the connection, so each reply could be a late one."""
+        plant = Plant().connect("a")
+        del plant.records[:]
+        plant.at(1).write("a", 100, 7).at(2).read("a", 100, 7).at(3).read("a", 100, 8)
+        plant.at(4).exchange("a", "060064000a", "8602").at(5).close("a")
+        site = Site(
+            self, {("x.pcap", "local"): plant}, model=register_map(register("setpoint", 100))
+        )
+        request = dict(snapshot=site.pin)
+
+        def told(**options):
+            report = site.call("timeline", dict(request, **options))
+            kinds = [r["kind"] for r in report["rows"]]
+            return report, kinds, [[e["status"] for e in h["events"]] for h in report["history"]]
+
+        report, kinds, history = told()
+        self.assertEqual(
+            kinds,
+            ["write_requested", "write_reply_candidate", "value_candidate", "value_candidate"]
+            + ["write_requested", "write_reply_candidate"],
+        )
+        replies = [r["candidate_for"] for r in report["rows"] if "candidate_for" in r]
+        self.assertEqual(replies, ["write_acknowledged", "write_rejected"])
+        self.assertEqual({r["framing"] for r in report["rows"]}, {"candidate"})
+        self.assertEqual(history, [["requested", "reply_candidate"]] * 2)
+        report, kinds, history = told(candidates=True)
+        self.assertEqual(kinds.count("change_candidate"), 1)
+        self.assertNotIn("change_observed", kinds)
+        self.assertEqual(history[0], ["requested", "reply_candidate", "candidate_read_back"])
 
     def test_quality_band_stays_in_the_selected_vlan(self):
         # Use the same receipt and timestamps. Only the logical packet scope varies.
@@ -366,7 +422,7 @@ class TimelineTests(unittest.TestCase):
                 samples.append(current)
         self.assertEqual(canonical(samples[0]) + b"\n", SAMPLE.read_bytes())
         self.assertEqual(
-            digest(samples[1]), "f2d5c444c909e2d26904ea61d3877e0b3ecc0b8d5331fdcae99940e06259764b"
+            digest(samples[1]), "aa948ecfaf1988e8dcc00d6952b3352d899293b0aa8b7d122fa0e7e68ab5138f"
         )
         self.assertEqual(canonical(samples[0]["wire"]), canonical(samples[1]["wire"]))
         self.assertNotEqual(samples[0]["interpretations"], samples[1]["interpretations"])

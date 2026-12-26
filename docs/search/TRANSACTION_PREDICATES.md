@@ -41,7 +41,8 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds |
 | `epoch`, `session`, `analysis_key`, `map_sha256` | Lowercase SHA-256 hex |
 | `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row |
-| `pairing_verified` | `true` or `false`. A reply is verified if it was matched to its request and the capture has the start of the connection and all of its packets. |
+| `association` | `verified`, `candidate`, `ambiguous` or `none`. [How sure it is](TRANSACTIONS.md#how-sure-a-reply-is) that the reply belongs to the request. |
+| `framing` | `verified` or `candidate`. How sure it is where the message begins. |
 | `map_id`, `map_version`, `map_name`, `map_unit`, `map_status`, `map_reason`, `map_conversion` | Exact text in the attached interpretation |
 | `map_value` | A number or decimal or rational string, such as `"1/3"` |
 
@@ -85,8 +86,9 @@ execution. An out-of-range wire integer gives `query_literal_out_of_range`.
 
 [Coverage](../schemas/search-coverage.v1.schema.json) names the session,
 epoch, revision, analysis key and input receipts. `matched` and
-`unknown_predicate` count items. `unverified_pairs` says how many of the matched ones
-have a reply that is not verified (`pairing_verified`). The other counts refer to sessions.
+`unknown_predicate` count items. `verified_pairs`, `candidate_pairs` and `ambiguous_pairs` say
+how many of the matched ones have a reply of each kind (`association`). The other counts refer to
+sessions.
 A projected session can have no rows and still have undecoded regions.
 One is `protocol_ambiguous`: the content looks like Modbus on a port that is
 not set for it, and the other port is set for DNP3 or IEC 104. Another one is
@@ -97,3 +99,16 @@ each reason once. Pending, unavailable or stale candidates, undecoded
 regions and exhausted budgets make coverage incomplete. Unknown times and
 unknown item predicates have their own counts even when every candidate
 was evaluated.
+
+A search can do all of its work and still leave doubts, so `completeness` answers four questions
+apart. Each is `complete` or `incomplete`:
+
+| Field | It is `complete` if |
+| --- | --- |
+| `execution` | every selected session was searched and no limit stopped the search |
+| `decoding` | each of them could be decoded in full, and no declared capture file is absent |
+| `predicate` | each item could be compared with the whole filter |
+| `association` | no matched row has a reply that is a `candidate` or `ambiguous` |
+
+`coverage` is `complete` if the first two are. A search that asks only for `verified` replies has
+a complete `association`, because what it leaves out does not match.
