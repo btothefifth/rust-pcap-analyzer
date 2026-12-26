@@ -23,6 +23,9 @@
 - When a workspace is nearly full, a follower takes fewer files at a time. What it has is still published and decoded,
   and `follow-status` says why the last step stopped. An operation that does not fit, whatever is dropped
   for it, no longer drops anything.
+- A quality view with `active_flows` works for busy and long connections. Before, it failed with
+  `quality_stream_failed` if one window had about 40 polls or 4,000 packets. `pcap-stream` has
+  `--no-protocols` for it.
 - The search limit `replay_bytes` is gone, because a search keeps no replay results. A request with it gets
   `invalid_request`.
 - A question about traffic that a recorder decoded in advance gets its answer. Before, it failed with

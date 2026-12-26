@@ -131,7 +131,8 @@ between two parts, or over several, are one row with the length of all of it, an
 To inspect a separate physical export stream, supply `active_flows` from 1
 through 256. This runs the pinned streaming producer on verified exported
 sessions. Its physical interfaces can differ from the logical interfaces
-used in session replay. Its resource boundaries describe that run.
+used in session replay. Its resource boundaries describe that run. Such a view needs 144 MiB of free
+space in the workspace, and one without `active_flows` 64 MiB.
 
 A page returns up to 200 rows. By default, the frame pass starts with
 one-second bins. If it reaches the bin or document limit, it tries one-minute

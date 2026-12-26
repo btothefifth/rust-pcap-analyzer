@@ -11,12 +11,12 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import quality
+from tools.desktop.investigation import quality, quality_replay
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.investigation.replay import Replay
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
-from tools.tests.captures import open_all
+from tools.tests.captures import ACK, Plant, Site, open_all
 from tools.tests.native import binary
 
 
@@ -197,6 +197,44 @@ class Quality(unittest.TestCase):
         self.assertEqual(self.call("topology", dict(snapshot=pin))["quality"], graph["quality"])
         path.unlink()
         self.assertNotEqual(quality()["view_sha256"], view["view_sha256"])
+
+    def test_the_stream_of_a_busy_connection(self):
+        """More polls and packets in one window than there would be room for messages."""
+        polls = Plant().connect("a")
+        for n in range(300):
+            polls.read("a", 100, n)
+        for n in range(4200):
+            polls.send("a", n % 2, flags=ACK)
+        site = Site(self, {("x.pcap", "local"): polls.close("a")})
+        site.search()
+        request = dict(snapshot=site.pin, active_flows=1)
+        # The largest stream has 4 KB for each of 16,384 packets and of one window more.
+        budget = site.workspace.budget
+        for peak, options in ((144 << 20, dict(active_flows=1)), (64 << 20, {})):
+            asked = dict(snapshot=site.pin, **options)
+            with patch.object(budget, "reserve", wraps=budget.reserve) as reserve:
+                view = site.call("quality", asked)
+            self.assertEqual(reserve.call_args.args[1], peak)
+        run, sizes = quality_replay.process.run, []
+
+        def measured(argv, *args, **options):
+            result = run(argv, *args, **options)
+            with open(result["stdout"], "rb") as log:
+                lines = [len(line) for line in log]
+            longest = int(argv[argv.index("--event-bytes") + 1])
+            sizes.append((max(lines) / longest, sum(lines) / options["max_log_bytes"]))
+            return result
+
+        with patch.object(quality_replay.process, "run", measured):
+            view = site.call("quality", request)
+        # Neither limit is near.
+        self.assertEqual(len(sizes), 1)
+        self.assertLess(max(sizes[0]), 0.5)
+        found = [row for row in view["rows"] if row.get("source") == "physical_export_stream"]
+        self.assertEqual(
+            [(row["reason"], row["links"][0]["frame"]) for row in found],
+            [("reconstruction_window_budget", "4096"), ("eof", "4806")],
+        )
 
     def test_diff_ignores_link_position_and_bounds_the_combined_document(self):
         pin = self.single()
