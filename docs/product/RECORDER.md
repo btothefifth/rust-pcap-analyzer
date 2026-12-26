@@ -39,6 +39,7 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `first` | The first number to expect. Without it, the first file that is there. |
 | `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
+| `keep_files` | Give up what is older than so many of the newest files. Without it, the workspace keeps all. See [below](#give-up-old-files-by-a-rule). |
 | `decode` | TCP ports of Modbus, DNP3 and IEC 104 servers to decode in advance, so that a search does not have to. A list, or the ports of each protocol. See [below](#decode-in-advance). |
 
 The files, their folder and the description must not be
@@ -185,7 +186,8 @@ file, or what the follower itself printed, can tell.
 | `packets_dropped_by_recorder` | What the recorder says it lost itself. `null` if no file says anything. See [below](#what-the-recorder-lost). |
 | `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
 | `changed_after_import` | Files in the folder that are different now from what was imported. |
-| `too_late` | Files without a place: they come before the first imported one or before `first` of the description, or their input was removed. |
+| `too_late` | Files without a place: they come before the first imported one or before `first` of the description, or their input was removed. Also files with a number that [the rule](#give-up-old-files-by-a-rule) gave up, if they are not the files that it gave up. |
+| `expired` | What [the rule](#give-up-old-files-by-a-rule) of `keep_files` removed: how many `inputs` and `files`, and the last file `through` which that is so. `next` lists the inputs that the next step gives up, also those that somebody removed by hand before, and `still_there` those that take space until a snapshot or something that cites one is gone. |
 | `history` | Files that were `refused`, `changed` after the import, or `crashed` a program, also if they have left the folder since. Each has a count and the latest 20, with the time of the first and the last try. |
 
 These are different problems with different causes. Packets that a recorder dropped never reached
@@ -256,8 +258,9 @@ a look, and so does `silent` with any of them.
 | `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
 | `failing`, `workspace_disk_budget` | The workspace or the disk is full. While a run of **Analyze** goes on in the desktop, it has almost all of the free space. | Wait for the end of the run. Otherwise [make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
 | `failing`, `workspace_disk_budget` with `"limit":"entries"` | The workspace holds too many [files and directories](#limits). More disk space does not help. | [Remove old inputs](#make-room) and discard the snapshots that still have them. |
-| `failing`, `input_limit` | The workspace has 64 inputs, and the next file needs a new one. | [Remove the oldest inputs](#make-room). If `files_per_input` is small, a larger one lasts longer. |
+| `failing`, `input_limit` | The workspace has 64 inputs, and the next file needs a new one. | Remove [old inputs](#give-up-old-files-by-hand). Old files still go by a [rule](#give-up-old-files-by-a-rule), if there is one. If `files_per_input` is small, a larger one lasts longer. |
 | `workspace_denied` when the command starts | The workspace belongs to another user, holds a link or a special file, or has more files than allowed. | `detail` has the reason. |
+| `failing`, only `error` in `expired` | Old files could not be removed. New ones are imported as before. | Look at the reason. A damaged workspace removes nothing, so check it with `verify-workspace`. It is tried again each minute. |
 | `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
 | `failing`, `port_of_two_protocols` as `decode_error` | A port of this recorder has another protocol in the workspace. New files are imported as before, but not decoded as this description says. With `too_many_ports` there would be more than 128. | Correct the description, or the [ports of the workspace](INVESTIGATOR.md#devices-on-other-ports). |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
@@ -291,12 +294,59 @@ once more. To go back, restore that backup with the old programs.
 
 [`storage`](INVESTIGATOR.md#see-what-takes-the-space) shows what each kind of data takes. New files stop
 before the workspace is full, so that you can still search what is there and save a case. In a
-workspace of 1 GiB a quarter stays free, and in a larger one at most 400 MiB.
+workspace of 1 GiB a quarter stays free, and in a larger one at most 400 MiB. So much stays free on the disk too, and an
+import needs at least 128 MiB more. So new files wait if the disk has less than about 550 MB left.
 
 Each file takes about two to three times its size: the copy of the capture and its index. Small
 files take more. The recorder may delete a file once it is below `searchable_through`,
-unless you want to keep it for your own reasons. The workspace never deletes captures on
-its own. To give up old traffic, see
+unless you want to keep it for your own reasons. The workspace deletes its copies of captures only
+if you say so, by hand or by a rule.
+
+### Give up old files by a rule
+
+```json
+"files_per_input": 60,
+"keep_files": 1440
+```
+
+With a new file each minute this keeps at least the last day. The follower never deletes a file in the
+folder of the recorder. It removes only what this workspace made from it: its copy, the index and the
+decoded results. **If the recorder has deleted the file too, the traffic is gone for good.** Without
+`keep_files` nothing goes by itself.
+
+- The rule counts files and not hours, because the clock of a recorder can jump. Files that never came do not count.
+- An input goes as a whole, once so many newer files are there. So up to `files_per_input` files
+  more than `keep_files` stay. A smaller number frees the space in smaller steps, but connections are cut
+  where an input ends. The last input always stays.
+- `keep_files` can be at most 32 times `files_per_input`. More is refused. A workspace has room for 64 inputs, and the
+  other half is for files that never came, inputs that began early, and other captures. All recorders share the 64. It also has room for only
+  [about 10,000 files](#limits).
+- New snapshots go on without the input at once. The earlier ones that have it stay for ten minutes
+  more, for the people who look at one, and as long as they are being decoded. If a new file has no
+  room, they go at once. After that, opening one says `snapshot_discarded`. The workspace remembers the last 1,000 that went.
+  Older ones say `snapshot_dependency_missing`.
+- A pin, a baseline or another saved result keeps the snapshot that it cites, with all inputs of it, for as long as it is there.
+  Saving a case makes a pin. If you release that pin, the case stays and its snapshot can go.
+  `still_there` in the status names those inputs in `held_by`. Their space is not freed, so watch it if you save many cases.
+- An input of this recorder that somebody removed by hand goes too, once so many newer files are there. The rule never
+  removes any other capture. If somebody removed one by hand and only one snapshot still has all of it, this snapshot stays
+  with all it has, and `held_by` says `only_here`. That also holds for what the rule of another recorder gave up, if nobody
+  follows that one any more. Discard it by hand if nobody needs it. While a snapshot
+  is being decoded, `held_by` says `decoding`.
+- Files that are older than the rule and still in the folder are not imported again. If the recorder is started again
+  with low numbers, the new files are not imported either, and `too_late` names them. Give it a new `recording`.
+- If the notes of the follower are lost and no snapshot has the old inputs any more, `too_late` names the old files too.
+- If you raise the number later, what is gone does not come back. What waits to go stays, if the rule would keep it now. The
+  same holds if you remove newer inputs by hand. If you take out the rule, let the follower make one more step. Before
+  that, what it gave up can still go with the snapshots of another recorder.
+- To see beforehand what goes, stop the follower, write the rule and ask for the [status](#read-its-status). `next` in `expired` lists it,
+  and nothing is removed.
+- If the disk is nearly full, importing and decoding stop, and the snapshots that can go make room by themselves. They
+  need almost no room for that.
+
+### Give up old files by hand
+
+See
 [free space](INVESTIGATOR.md#free-space-from-old-snapshots). `inputs` in the status
 lists the inputs of a recording, the oldest first. Remove the oldest ones and discard the
 snapshots that still have them. The follower does not import those files again as long as a
@@ -304,13 +354,13 @@ later input is there. Without any it begins with the files in the folder again, 
 snapshot still has comes back as it was. A smaller `files_per_input` gives smaller pieces to
 remove.
 
-Cases, pins and saved results keep the snapshots that they cite.
+Pins, also those of cases, and saved results keep the snapshots that they cite.
 
 Decoding in advance keeps about 1.3 KB for each request, and the results of the last eight
 snapshots that were decoded or searched, in a store of at most 1 GiB. The oldest make room for new
 ones, and when the workspace itself is full the whole store goes first, because it can be
 decoded again. If `decode_storage_full` is set, there is no
-room for more results and decoding waits. It needs about 420 MB of the disk budget to be free, so
+room for more results and decoding waits. It needs about 420 MB to be free, both of the disk budget and on the disk, so
 that it never takes the space of the next import. To stop it, remove `decode` from the description. Searches
 then decode what they need.
 

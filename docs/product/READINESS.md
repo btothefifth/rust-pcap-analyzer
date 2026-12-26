@@ -26,7 +26,7 @@ stop, end the program. Do not let it be the only copy of a capture.
 | Gate | Needed | State |
 |---|---|---|
 | 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now. |
-| 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. The last part of a long connection is decoded again after each file, the stored results are up to 98 times as large as the captures, and nothing is removed by a rule. Where one input ends, connections are cut. |
+| 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. The last part of a long connection is decoded again after each file and the stored results are up to 98 times as large as the captures. [A rule](RECORDER.md#give-up-old-files-by-a-rule) can remove the old files of a recorder. Where one input ends, connections are cut. |
 | 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets [opens in parts](INVESTIGATOR.md#open-a-long-session), if it looks like Modbus, DNP3 or IEC 104. The packets of any other one [can be listed](INVESTIGATOR.md#look-at-the-packets-of-a-session). Requests are [fast enough](#measured-with-synthetic-traffic) for one person in the first minutes, and just miss a target after half an hour or with four people. |
 | 3. A real network | The owner's recorder, traffic, targets, comparison and users. | **Blocked.** Needs the owner. |
 | 4. A supported installation | Packages, updates, other systems, security review. | **Blocked** in part. Only Linux from a checkout or a staged folder. |
@@ -215,9 +215,9 @@ What this means:
 - **The workspace is much larger than captures of small packets**: 3.6 GB for 71 MB with `dense-ot`, 98 times as large with
   `long-polls`, and 3.5 GB for 807 MB with `mixed`. The 30 minutes took 13.9 GB for 2.4 GB. Most of it can be made again, and the oldest
   is removed when room is needed.
-- **Old captures are not removed by themselves.** A day of `mixed` at its normal rate is 116 GB of
-  captures. When the disk budget is used up, importing stops and says so until somebody removes old
-  inputs. Plan the budget for the length of a trial.
+- **Old captures are removed only if [a rule](RECORDER.md#give-up-old-files-by-a-rule) says so.** A day of `mixed` at its normal rate is 116 GB of
+  captures. When the disk budget is used up, importing stops and says so until there is room again. Plan the
+  budget for the length of a trial, or for the number of files to keep. No run here used the rule.
 
 The [receipts](../archive/2026/qualification/README.md) have all numbers. Not measured: a slower or a
 network disk, a computer with little memory, more than 30 minutes, and several recorders at the same time.
@@ -235,7 +235,7 @@ or an independent product.
 | What a recorder lost, in the order of the recording and for each interface | yes | yes | | no | [Guide](RECORDER.md#what-the-recorder-lost). Not tried with a real recorder that loses packets. `test_follow` |
 | Recovery after a kill, private files, limits on time, output and memory | yes | yes | | no | An empty marker after a power cut is deleted by hand. The memory limit works on Linux only. |
 | A rotation is stored once and read once | yes | yes | yes | no | [ADR 0006](../adr/0006-rotation-store.md). An import still takes a little longer for every file that is there. `test_rotation_store` |
-| Automatic retention | no | | | | People remove old inputs and snapshots. Pinned cases stay. |
+| Automatic retention | part | yes | | no | A recorder's description can say how many files the workspace keeps. Pinned cases stay. Inputs that no recorder brought are removed by hand. [Rule](RECORDER.md#give-up-old-files-by-a-rule). `test_follow` |
 | The same transactions however a connection is divided, in every view, export and comparison | yes | yes | yes | part | Every message has one row with a lasting name. A few pairs near an edge are less certain than in the whole, and a few before a loss are more certain. 576,000 random polls with losses, copies and wrong order had no false pair among the verified ones, in the whole or in parts. An export holds about 4,000 register values. The comparison with the log of one public Zeek capture agrees in 39,971 of 39,972 messages. `test_parts`, `test_long_views`, `crates/bundle/tests/it/truth.rs` |
 | Pairs after lost bytes or a request without a response when a client reuses one identifier | yes | yes | yes | no | Such pairs are marked, and a filter hides them. They are right for clients that wait for each response. A device that is always one answer behind cannot be told from a normal one, and gets pairs with the request before. [Rules](../streaming/CONTRACT.md#transactions) |
 | Results that later files do not make worthless | yes | yes | yes | no | [Replay jobs](replay-jobs.md). `test_replay_keys` |
@@ -257,7 +257,7 @@ or an independent product.
 
 Without the owner of a network, in this order:
 
-1. Keep the state of a connection from one input to the next, so that it is not cut there. Store decoded values in less space, and remove old captures by a rule.
+1. Keep the state of a connection from one input to the next, so that it is not cut there. Store decoded values in less space.
 2. Repeat the measurements above for a day, and on a computer with less memory and a slower disk.
 3. Run Arkime, Zeek and TShark on the same captures.
 

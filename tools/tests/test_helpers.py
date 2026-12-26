@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import drilldown, helpers, job_key, replay, semantic_search
 from tools.desktop.investigation.common import RESULT_PEAK, Problem, canonical
-from tools.desktop.storage import WorkspaceBusy, ownership
+from tools.desktop.storage import WorkspaceBusy, census, ownership
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site
 from tools.tests.test_parts import mixed, small
@@ -328,7 +328,7 @@ class Kept(unittest.TestCase):
 
     def test_a_person_gets_as_much_space_as_without_them(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for room, stays in ((4, False), (5, True)):
             with self.subTest(room=room):
                 self.work("a")
@@ -341,9 +341,14 @@ class Kept(unittest.TestCase):
                     self.assertEqual(workspace.ahead, 4)
                 self.assertEqual("a" in self.pool.kept, stays)
 
+    def test_nothing_of_a_snapshot_is_read_while_it_goes(self):
+        self.work("a")
+        with self.site.workspace.removing():
+            self.assertEqual((self.pool.kept, self.killed), ({}, ["a"]))
+
     def test_an_import_goes_before_them(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for spare, stays in ((RESULT_PEAK, False), (0, True)):
             with self.subTest(spare=spare):
                 self.work("a")
@@ -356,7 +361,7 @@ class Kept(unittest.TestCase):
 
     def test_decoding_keeps_them_if_there_is_space_for_as_many(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for room, stays in ((2, True), (1, False)):
             with self.subTest(room=room):
                 self.work("a")

@@ -185,6 +185,14 @@ def read(path, limit=None):
     return parse(data, limit)
 
 
+def read_notes(path):
+    """Read what `publish_state` wrote for a program alone. It can name more files than a
+    document may have names, so only its size is limited."""
+    if path.is_symlink() or path.stat().st_size > MAX_DOC:
+        raise Problem("document_bytes", path.name, "reduce_input")
+    return json.loads(path.read_bytes())
+
+
 def read_sealed(path):
     """Read a document whose bytes a manifest pins. It was `sealed` from what a program of
     this workspace wrote, so only its size is limited."""

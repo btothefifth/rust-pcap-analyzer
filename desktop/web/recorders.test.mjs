@@ -159,6 +159,24 @@ test('a limit that more disk space does not help is named in plain words', async
     .includes('workspace_disk_budget · workspace · free_space_or_raise_budget'));
 });
 
+test('files that were given up on purpose are named, and what still needs them', async () => {
+  const expired = {keep_files: 1000, files: 2048, through: 2048, error: null, still_there: [
+    {first: 1, last: 1024, held_by: [{kind: 'pin', pin: PIN}]}, {first: 1025, last: 2048, held_by: []},
+    {first: 2049, last: 2050, held_by: [{kind: 'only_here', input: 'e'.repeat(64)}]}]};
+  const {text} = await opened(() => [
+    {path: 'a', report: report({expired})},
+    {path: 'b', report: report({expired: {...expired, files: 0, through: null, still_there: [],
+      error: {error: 'invalid_projection', artifact: 'x', action: 'rebuild'}}})},
+    {path: 'c', report: report({expired: null})}
+  ]);
+  assert.equal(text().split('Older than').length, 3);
+  for (const part of ['Older than the newest 1,000 files and removed2,048 up to 2048 · still needed by a case, ' +
+    'a pin or a saved result: 1 to 1024 · kept because the last snapshot of another capture has them too: 2049 to 2050', 'removedNone yet',
+  'Old files cannot be removed: invalid_projection · x · rebuild']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+});
+
 const NEWEST = 'Show the newest files';
 const DECODED = 'Show the newest decoded files';
 const [OLD, OTHER] = ['c'.repeat(64), 'd'.repeat(64)];

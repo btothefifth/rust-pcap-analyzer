@@ -74,6 +74,19 @@ function recorderSilence({seconds, usual_seconds: usual}, age) {
   return `${since}${often} Is the recorder still running?`;
 }
 
+// What the description no longer keeps, and what of it is still there because something cites it.
+function recorderExpired({files, through, still_there: left}) {
+  const lines = [files ? `${count(files)} up to ${through}` : 'None yet'];
+  for (const [what, kinds] of [
+    ['still needed by a case, a pin or a saved result', ['pin', 'saved_result']],
+    ['kept because the last snapshot of another capture has them too', ['only_here']],
+    ['still being decoded', ['decoding']]]) {
+    const held = left.filter(row => row.held_by.some(({kind}) => kinds.includes(kind)));
+    if (held.length) lines.push(`${what}: ${held.map(row => `${row.first} to ${row.last}`).join(', ')}`);
+  }
+  return lines.join(' · ');
+}
+
 function recorderTrouble(report) {
   const found = [];
   const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late} = report;
@@ -96,6 +109,8 @@ function recorderTrouble(report) {
   if (report.decode_storage_full) found.push('There is no space for more decoded results.');
   const {decode_error: broken, not_decoded: undecoded} = report;
   if (broken) found.push('Decoding fails: ' + [broken.error, broken.artifact, broken.action].filter(Boolean).join(' · '));
+  const stays = report.expired?.error;
+  if (stays) found.push('Old files cannot be removed: ' + [stays.error, stays.artifact, stays.action].filter(Boolean).join(' · '));
   if (undecoded?.count) found.push(`Connections that could not be decoded: ${count(undecoded.count)}`);
   return found;
 }
@@ -137,7 +152,9 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
       'Lost by the recorder itself': recorderLosses(dropped),
       ...dropped?.restarts.count && {'Recorder started again': recorderRestarts(dropped.restarts)},
       ...uncounted && {'Files without counts': count(uncounted)},
-      ...past && {'Files with trouble so far': past}
+      ...past && {'Files with trouble so far': past},
+      ...report.expired && {[`Older than the newest ${count(report.expired.keep_files)} files and removed`]:
+        recorderExpired(report.expired)}
     }), choice);
 }
 
