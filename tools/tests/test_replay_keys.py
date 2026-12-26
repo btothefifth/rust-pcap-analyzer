@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import basis, drilldown, job_key
 from tools.desktop.investigation.common import Problem
+from tools.desktop.storage import census
 from tools.tests.captures import Plant
 from tools.tests.test_parts import small
 from tools.tests.test_rotation_store import Rotation
@@ -62,8 +63,9 @@ class Growing(Rotation):
         workspace.named = frozenset()  # What the last request named is still protected.
         missing = workspace.budget.short(0, 0)
         jobs = self.repo.path / "replay-jobs"
+        everything = sum(census(self.repo.path / name).entries for name in ("results", jobs.name))
         with self.repo.held():
-            workspace._make_room(0, 10_000 - missing[1])
+            self.assertTrue(workspace._make_room(0, everything - missing[1]))
         self.assertEqual(list((self.repo.path / "results").iterdir()), [])
         self.assertEqual([path for path in jobs.iterdir() if path.is_dir()], [])
 

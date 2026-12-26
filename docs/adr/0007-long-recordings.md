@@ -1,6 +1,6 @@
 # ADR 0007 — Decode a long recording once, and keep what was found small
 
-Proposed. The first three steps are built, see [the order](#order). This extends
+Proposed. The first four steps are built, see [the order](#order). This extends
 [ADR 0005](0005-query-storage.md) and [ADR 0006](0006-rotation-store.md) and keeps both.
 
 ## Problem
@@ -130,9 +130,11 @@ time. The file of the present is written. When its time is over it is closed, an
 | Journals and scratch | Nothing needs them | At the end of the step |
 | Backup | It is outside | By its owner |
 
-- `workspace-status` shows the bytes and files of each kind, as the disk counts them, and the highest
-  that a step needed. Each kind has a budget of its own. The evidence cache can then not push out rows,
-  and rows cannot stop an import.
+- [`storage`](../product/INVESTIGATOR.md#see-what-takes-the-space) shows the bytes and files of each
+  kind, as the disk counts them, and the highest total. The evidence cache goes first when room is needed,
+  then plans, then rows. Rows and plans have a largest size of their own. So the evidence cannot push
+  out rows, and rows cannot stop an import. The files of a recorder leave room to search and to save a
+  case.
 - A policy says how many days or bytes of captures to keep. A **dry run** lists what would go and what
   holds on to the rest. What was removed is on record, so a search says that the time is `expired` and
   not that nothing happened.
@@ -154,7 +156,7 @@ Each step is a change of its own, with a way back.
 | 1. One row for each message, named by its place | Whole and divided connections have the same messages and the same names, with late replies, copies and losses | Rows are made again |
 | 2. Rows by one native program | Its rows and digests are the same, byte by byte, as those of the present way for all fixtures and random connections. Dense traffic is decoded faster than it comes | Switch it off. The present way stays as the check |
 | 3. Checkpoints | Every division of a rotation into files gives the same parts. The work for one more file does not grow with the files before | Delete them |
-| 4. Budgets and a report for each kind | Their sum is what the disk says. Filling one kind does not stop another | Report only |
+| 4. A report for each kind, and room for the others | Their sum is what the disk says. Filling one kind does not stop another | Report only |
 | 5. Typed row files, for Modbus and then DNP3 and IEC 104 | The same answers as before, more than 65,536 connections, and measured times | Rows are made again |
 | 6. Removing old captures by a policy | Nothing that a pin, case or snapshot needs is ever removed, also after a kill at every step | Off by default |
 
