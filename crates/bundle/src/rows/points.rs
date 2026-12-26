@@ -1,6 +1,6 @@
 //! What the messages of DNP3 and IEC 104 say: `point_rows` in another language. The two share
 //! nothing, and the tests compare them.
-use super::project::{identity, optional, reported, require, Members, Packets, Pair};
+use super::project::{identity, optional, reported, require, Beside, Members, Packets, Pair};
 use super::tree::Tree;
 use crate::bad;
 use pcap_evidence_core::{json::Json as J, Result};
@@ -754,6 +754,10 @@ struct Seen<'a> {
     first: i64,
     packet: &'a J,
     framing: &'static str,
+    /// The sequence number of its first byte.
+    sequence: u32,
+    /// What the planner calls the requests that it can answer.
+    answers: Vec<String>,
     reported: bool,
 }
 
@@ -786,6 +790,7 @@ impl Seen<'_> {
 pub(super) struct Reader<'a, 'p> {
     pub analysis: &'a J,
     pub packets: &'p Packets<'a>,
+    pub beside: &'p Beside,
 }
 
 impl<'a> Reader<'a, '_> {
@@ -811,14 +816,11 @@ impl<'a> Reader<'a, '_> {
         refs: &References<'a>,
         reported: bool,
     ) -> Result<Seen<'a>> {
-        let nth = |list: &'a J, n: &J| -> Result<&'a J> {
-            let n = usize::try_from(n.int()?).map_err(|_| bad("rows_index"))?;
-            list.list()?.get(n).ok_or_else(|| bad("rows_index"))
-        };
         let app = nth(self.analysis.at("applications")?, event.at("application")?)?;
         let protocol = bundle.at("protocol")?;
         require(app.at("flow")? == bundle.at("flow")? && app.at("protocol")? == protocol)?;
-        let data = nth(app.at("data")?.at("messages")?, event.at("message")?)?;
+        let told = app.at("data")?;
+        let data = nth(told.at("messages")?, event.at("message")?)?;
         let packets = data.get("raw").unwrap_or(data).at("packets")?.list()?;
         let (earliest, first) = self.packets.earliest(packets.iter().map(Ok))?;
         let begin = message.records.first().and_then(|r| r.fields.first());
@@ -826,14 +828,31 @@ impl<'a> Reader<'a, '_> {
         let framed = data
             .get("boundary_verified")
             .is_none_or(|v| *v == J::Bool(true));
+        let direction = app.at("direction")?;
+        let stream = nth(
+            nth(self.analysis.at("flows")?, bundle.at("flow")?)?.at("streams")?,
+            direction,
+        )?;
+        let offset = match data.get("stream_offset") {
+            Some(offset) => offset.int()?,
+            None => dnp3_offset(told, data)?,
+        };
+        let sequence = stream.at("base_sequence")?.int()?.checked_add(offset);
+        let sequence = sequence.ok_or_else(|| bad("rows_sequence"))?;
+        let said = match protocol.text()? {
+            "dnp3" => dnp3(&message.records)?,
+            _ => iec104(&message.records)?,
+        };
         Ok(Seen {
+            sequence: sequence.rem_euclid(1 << 32) as u32,
+            answers: match message.role {
+                "response" => answers(data, &said, direction.int()?)?,
+                _ => vec![],
+            },
             reported,
             role: message.role,
             event,
-            said: match protocol.text()? {
-                "dnp3" => dnp3(&message.records)?,
-                _ => iec104(&message.records)?,
-            },
+            said,
             begin: self.place(begin.json, refs)?,
             first,
             packet: self.packets.at(earliest)?.1,
@@ -951,7 +970,7 @@ impl<'a> Reader<'a, '_> {
             ("item", item.kind.clone()),
             (
                 "outcome",
-                outcome(pair, one.role, refused, status.as_ref())?.into(),
+                outcome(pair, one, refused, status.as_ref(), self.beside)?.into(),
             ),
             ("command_status", status.unwrap_or(J::Null)),
             ("framing", one.framing.into()),
@@ -980,19 +999,94 @@ impl<'a> Reader<'a, '_> {
     }
 }
 
-fn outcome(pair: &Pair<'_>, role: &str, refused: bool, status: Option<&J>) -> Result<&'static str> {
+fn nth<'a>(list: &'a J, n: &J) -> Result<&'a J> {
+    let n = usize::try_from(n.int()?).map_err(|_| bad("rows_index"))?;
+    list.list()?.get(n).ok_or_else(|| bad("rows_index"))
+}
+
+/// Where the first link frame of a message begins in its stream.
+fn dnp3_offset(told: &J, message: &J) -> Result<i64> {
+    let mut first = None;
+    for fragment in message.at("fragments")?.list()? {
+        let fragment = nth(told.at("application_fragments")?, fragment)?;
+        for frame in fragment.at("link_frames")?.list()? {
+            let at = nth(told.at("link_frames")?, frame)?;
+            let at = at.at("stream_offset")?.int()?;
+            first = Some(first.map_or(at, |first: i64| first.min(at)));
+        }
+    }
+    first.ok_or_else(|| bad("rows_frames"))
+}
+
+/// The identifiers of the requests that a response from this direction can belong to.
+fn answers(message: &J, said: &Said<'_>, direction: i64) -> Result<Vec<String>> {
+    let number = |name| message.at(name)?.int();
+    let asker = 1 - direction;
+    let Some(format) = message.get("format") else {
+        return Ok(match message.at("class")?.text()? {
+            "response" => vec![format!(
+                "d{}:{}:{}",
+                number("destination")?,
+                number("source")?,
+                number("first_sequence")?
+            )],
+            _ => vec![],
+        });
+    };
+    if format.text()? != "I" {
+        return Ok(match message.at("u_function")?.known() {
+            Some(function) => match function.int()? {
+                0x0b => vec![format!("u0:{asker}")],
+                0x23 => vec![format!("u1:{asker}")],
+                0x83 => vec![format!("u2:{asker}")],
+                _ => vec![],
+            },
+            None => vec![],
+        });
+    }
+    let kinds = match number("cause")? {
+        7 => "c",
+        9 => "s",
+        44..=47 => "cs",
+        _ => "",
+    };
+    let members = said.items.first().map_or(&[][..], |item| &item.members);
+    let object = match members.iter().find(|(name, _)| *name == "point") {
+        Some((_, J::Null)) | None => String::new(),
+        Some((_, object)) => format!(":{}", object.int()?),
+    };
+    let mut keys = vec![];
+    for kind in kinds.chars() {
+        for station in [number("common_address")?, 0xffff] {
+            keys.push(format!(
+                "{kind}{asker}:{station}:{}:{}{object}",
+                number("type_id")?,
+                number("originator")?
+            ));
+        }
+    }
+    Ok(keys)
+}
+
+fn outcome(
+    pair: &Pair<'_>,
+    one: &Seen<'_>,
+    refused: bool,
+    status: Option<&J>,
+    beside: &Beside,
+) -> Result<&'static str> {
     if refused || !matches!(status, None | Some(J::Null | J::Number(0))) {
         return Ok("rejected");
     }
     if status.is_none() {
         return Ok("unresolved");
     }
-    Ok(match (pair.status.text()?, role, pair.reason.text()?) {
+    Ok(match (pair.status.text()?, one.role, pair.reason.text()?) {
         ("paired", ..) => "answered",
         ("ambiguous", ..) => "ambiguous",
         (_, "unknown", _) => "unresolved",
-        (_, _, "response_not_observed") => "unanswered",
-        (_, _, "request_not_observed") => "no_request",
+        (_, _, "response_not_observed") => beside.reply_to(one.sequence),
+        (_, _, "request_not_observed") => beside.request_of(&one.answers),
         (
             ..,
             "captured_function_explicitly_suppresses_response"

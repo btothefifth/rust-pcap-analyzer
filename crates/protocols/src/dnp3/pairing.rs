@@ -11,7 +11,7 @@
 //! loss on the flow does not keep complete messages out of pairing. A transport
 //! fragment dropped before its final segment competes with a group of its key
 //! that it could complete.
-use super::{Dnp3Result, FunctionCode, MessageClass};
+use super::{ApplicationMessage, Dnp3Result, FunctionCode, MessageClass};
 use crate::transaction::{
     Admission, Admitted, Budget, Competes, Context, Evidence, Pairing, Place, Side, Single,
 };
@@ -44,6 +44,31 @@ pub struct Key {
     pub controller: u16,
     pub outstation: u16,
     pub sequence: u8,
+}
+
+/// Whether the controller sent the message to ask for something. The codes of the answers have the
+/// highest bit.
+fn asks(message: &ApplicationMessage) -> bool {
+    match message.class() {
+        MessageClass::Request => true,
+        MessageClass::Unknown => message.function() < 0x80,
+        _ => false,
+    }
+}
+
+impl Key {
+    pub(crate) fn of(message: &ApplicationMessage) -> Self {
+        let (controller, outstation) = if asks(message) {
+            (message.source(), message.destination())
+        } else {
+            (message.destination(), message.source())
+        };
+        Self {
+            controller,
+            outstation,
+            sequence: message.first_sequence(),
+        }
+    }
 }
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,23 +104,11 @@ impl Pairing for Dnp3Pairing {
             )
         })?;
         let class = message.class();
-        // The codes of responses have the highest bit.
-        let asks = class == MessageClass::Request
-            || class == MessageClass::Unknown && message.function() < 0x80;
         let authenticates = matches!(
             FunctionCode::from_wire(message.function()),
             FunctionCode::AuthRequest | FunctionCode::AuthRequestNoAck
         );
-        let (controller, outstation) = if asks {
-            (message.source(), message.destination())
-        } else {
-            (message.destination(), message.source())
-        };
-        let key = Key {
-            controller,
-            outstation,
-            sequence: message.first_sequence(),
-        };
+        let key = Key::of(message);
         let side = match class {
             MessageClass::Request => Some(Side::Request),
             MessageClass::Response | MessageClass::Unsolicited | MessageClass::Confirm => {
@@ -137,7 +150,7 @@ impl Pairing for Dnp3Pairing {
                     // The verifier established one nonempty capture.
                     capture: message.packets()[0].capture,
                     summary: (),
-                    boundary_verified: context.boundary_verified,
+                    boundary_verified: context.boundary_verified && !at.result.contested(at.index),
                 }),
                 MessageClass::Unsolicited => Err(Single::Unsolicited),
                 MessageClass::Confirm => Err(Single::Confirmation),
@@ -168,7 +181,7 @@ impl Pairing for Dnp3Pairing {
                 // A station also answers a request that it does not know. But one to
                 // prove who asks comes in the middle of another exchange.
                 MessageClass::Unknown if authenticates => Competes::WithoutPartner(Side::Request),
-                MessageClass::Unknown if asks => Competes::With(Side::Request),
+                MessageClass::Unknown if asks(message) => Competes::With(Side::Request),
                 MessageClass::Unknown => Competes::WithoutPartner(Side::Response),
             },
         })

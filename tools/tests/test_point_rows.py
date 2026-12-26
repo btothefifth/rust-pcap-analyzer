@@ -577,6 +577,31 @@ class Rows(unittest.TestCase):
         with small(40):
             self.assertGreater(self.compare(stations.wild(random.Random(9))), 200)
 
+    def test_a_reply_in_a_later_part(self):
+        """The request is not called unanswered."""
+        ask, tell = stations.points(30, 2, 7, b"\1\2\0"), stations.at(5) + b"\1"
+        one = Plant().connect("a", service=stations.DNP3)
+        two = Plant().connect("a", service=stations.IEC104)
+        for n in range(70):
+            sequence = 15 if n in (0, 69) else n % 14
+            if n < 69:
+                one.at(1 + n).send("a", 0, stations.dnp3(1, stations.EVERYTHING, sequence=sequence))
+            if n:
+                one.at(1.5 + n).send("a", 1, stations.dnp3(129, ask, sequence=sequence))
+            report = stations.at(7) + struct.pack("<fB", n, 0)
+            two.at(1 + n)
+            if n == 0:
+                two.send("a", 0, stations.iec104(0, 0, 45, 6, tell))
+            message = (45, 7, tell) if n == 69 else (13, 3, report)
+            two.send("a", 1, stations.iec104(n, 1, *message))
+        for built, where in ((one, dict(sequence=15)), (two, dict(type="45"))):
+            with self.subTest(where=where), small(20):
+                self.compare(built)
+                found = rows(Site(self, {("a.pcap", "x"): built}), where=where)
+                *asked, answer = [row["outcome"] for row in found]
+                self.assertEqual(set(asked), {"answered_later"})
+                self.assertIn(answer, ("asked_earlier", "answered"))
+
     def test_every_kind(self):
         for protocol in tshark_points.CAPTURES:
             self.assertGreater(self.compare(tshark_points.capture(protocol)), 150)
@@ -838,6 +863,117 @@ class Searches(unittest.TestCase):
         self.assertGreater(len(whole), 300)
         with small(60):
             self.assertEqual(places(), whole)
+
+    def test_the_start_byte_within_a_value_does_not_hide_messages(self):
+        """Each report has two packets, and the second one begins with the byte 0x68. The control
+        center acknowledges between them, so that nothing else is under way there."""
+        built = Plant().connect("a", service=stations.IEC104)
+        for n in range(80):
+            value = struct.pack("<H", n) + b"\x68\x41\x00"
+            report = stations.iec104(n, 0, 13, 3, stations.at(7) + value)
+            built.at(1 + n).send("a", 1, report[:-3])
+            built.send("a", 0, stations.acknowledge(n))
+            built.send("a", 1, report[-3:])
+        captures = {("a.pcap", "x"): built.close("a")}
+        for size in (8, 11, 20):
+            with self.subTest(size=size), small(size):
+                site = Site(self, captures)
+                self.assertEqual(len(rows(site)), 80)
+                self.assertEqual(site.search(relation="points")["reasons"], [])
+
+    def test_one_station_does_not_confirm_for_all(self):
+        """What the whole connection cannot decide, no part of it may call certain."""
+        ask = stations.at(0) + b"\x14"
+        for again in (False, True):
+            built, sent = Plant().connect("a", service=stations.IEC104), [0, 0]
+
+            def send(side, *message, sent=sent, built=built, **options):
+                data = stations.iec104(sent[side], sent[1 - side], *message, **options)
+                built.at(1 + sum(sent)).send("a", side, data)
+                sent[side] += 1
+
+            send(0, 100, 6, ask, station=0xFFFF)
+            send(1, 100, 7, ask, station=2)
+            for n in range(100):
+                send(1, 13, 3, stations.at(7) + struct.pack("<fB", n, 0), station=2)
+            if again:
+                send(0, 100, 6, ask, station=1)
+            send(1, 100, 7, ask, station=1)
+            for n in range(20):
+                send(1, 13, 3, stations.at(7) + struct.pack("<fB", n, 0), station=2)
+            captures = {("a.pcap", "x"): built.close("a")}
+            for size in (20, 40):
+                with self.subTest(again=again, size=size), small(size):
+                    found = rows(Site(self, captures), where=dict(type="100"))
+                    self.assertEqual(len(found), 3 + again)
+                    self.assertGreater(Rows.compare(self, built), 100)
+                    for row in found:
+                        self.assertNotEqual(row["association"], "verified")
+                        self.assertNotIn(row["outcome"], ("no_request", "unanswered"))
+
+    def test_a_number_that_an_unanswered_dnp3_request_had_proves_nothing(self):
+        """The answer could be a late one to the first request, which is in an earlier part."""
+        built = Plant().connect("a", service=stations.DNP3)
+        value = stations.points(30, 2, 7, b"\1\2\0")
+        for n in range(62):
+            sequence = 5 if n in (0, 61) else 6 + n % 9
+            ask = stations.dnp3(1, stations.EVERYTHING, sequence=sequence)
+            built.at(1 + n).send("a", 0, ask)
+            if n:
+                built.send("a", 1, stations.dnp3(129, value, sequence=sequence))
+        captures = {("a.pcap", "x"): built.close("a")}
+        for size in (20, 40, 500):
+            with self.subTest(size=size), small(size):
+                found = rows(Site(self, captures))
+                sure = Counter((row["sequence"] == 5, row["association"]) for row in found)
+                self.assertEqual(sure[True, "verified"], 0)
+                self.assertEqual(sure[True, "candidate"], 5)
+                self.assertEqual(sure[False, "verified"], len(found) - 9)
+
+    def answers(self, polls, fragments):
+        """Answers of so many fragments, each with ten values and in a packet of its own."""
+        built, sequence = Plant().connect("a", service=stations.DNP3), 0
+        for poll in range(polls):
+            built.at(1 + poll).send(
+                "a", 0, stations.dnp3(1, stations.EVERYTHING, sequence=sequence)
+            )
+            for n in range(fragments):
+                first = 10 * n
+                values = b"".join(struct.pack("<h", 1000 * poll + first + i) for i in range(10))
+                objects = bytes((30, 4, 1)) + struct.pack("<HH", first, first + 9) + values
+                ends = dict(first=n == 0, final=n == fragments - 1)
+                body = stations.fragment(129, objects, sequence=sequence, flags=0x20, **ends)
+                built.send("a", 1, stations.frames(body, asking=False))
+                built.send("a", 0, stations.dnp3(0, sequence=sequence))
+                sequence += 1
+        return Site(self, {("a.pcap", "x"): built.close("a")})
+
+    def test_an_answer_longer_than_a_part(self):
+        def said(site):
+            keep = ("frame", "offset", "kind", "point", "value", "outcome", "association")
+            return Counter(tuple(row[k] for k in keep) for row in rows(site))
+
+        whole = said(self.answers(3, 25))
+        self.assertEqual(sum(row[2] == "analog_input" for row in whole), 750)
+        self.assertEqual(
+            {row[5:] for row in whole if row[3] is not None}, {("answered", "verified")}
+        )
+        # It has 50 packets, and a part can grow to three times its size for it.
+        with small(20):
+            site = self.answers(3, 25)
+            self.assertEqual(said(site), whole)
+            page = site.search(relation="points")
+            self.assertEqual(page["reasons"], [])
+            self.assertGreater(page["counts"]["evaluated"], 1)
+        # Nobody can read a half of one that is still longer. The search says so.
+        with small(10):
+            site = self.answers(3, 125)
+            values = [row for row in rows(site) if row["kind"] == "analog_input"]
+            self.assertTrue(values)
+            self.assertEqual({row["outcome"] for row in values}, {"unresolved"})
+            page = site.search(relation="points")
+            self.assertEqual(page["coverage"], "incomplete")
+            self.assertIn("application_fragments_missing", page["reasons"])
 
     def test_a_long_connection_without_a_sign_of_these_protocols(self):
         built = Plant().connect("a", service=4000).connect("b", service=stations.DNP3)

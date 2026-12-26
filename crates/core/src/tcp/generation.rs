@@ -229,6 +229,14 @@ impl MissingRange {
 }
 
 impl FlowResult {
+    /// Up to where the other side had got the stream of `direction` when it last sent bytes
+    /// itself. What it sent can answer all of the stream up to there.
+    pub fn answered(&self, direction: usize) -> Option<i64> {
+        let other = self.streams.get(1usize.checked_sub(direction)?)?.as_ref()?;
+        let spans = other.chunks.iter().flat_map(|chunk| chunk.bytes.spans());
+        let told = |frame| Acknowledgement::find(&self.acknowledgements, frame)?.to;
+        spans.filter_map(|span| told(span.packet.frame)).max()
+    }
     /// What the capture lacks of both streams. `None` when the flow lost something that
     /// has no place, or holds bytes that contradict each other.
     pub fn missing(&self) -> Option<Missing> {

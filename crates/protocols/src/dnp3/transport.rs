@@ -6,6 +6,9 @@ use crate::provenance::EvidenceBytes;
 use crate::{Error, Limits, Result};
 use std::collections::BTreeMap;
 
+/// The issue of a fragment whose last segments did not come before the bytes end.
+pub(super) const ENDED: &str = "incomplete_dnp3_transport_at_gap_or_eof";
+
 /// Link (source, destination) addresses.
 pub(super) type Key = (u16, u16);
 
@@ -202,7 +205,7 @@ impl Transport {
                 out,
                 key,
                 &pending,
-                "incomplete_dnp3_transport_at_gap_or_eof",
+                ENDED,
                 pending.bytes.packets(),
                 at,
                 limits,

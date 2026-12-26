@@ -646,9 +646,7 @@ network interface. Meanwhile somebody asked for the newest sessions every five s
 
 ## Not done
 
-- Of a long DNP3 or IEC 104 connection only the replies in the first part are certain in a
-  [point search](search/POINTS.md#coverage). One of 600 to 1,000 polls can be too large to be decoded, which
-  the search says. The timeline, baselines and questions are for Modbus only.
+- The timeline, baselines and questions are for Modbus only.
 - An evidence export holds about 4,000 register values with their links. More need several
   exports of shorter periods.
 - After a lost packet no later reply in that connection is

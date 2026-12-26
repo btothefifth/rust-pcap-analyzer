@@ -5,8 +5,11 @@
 //! read the packets again. A reader refuses those that no [`Continuity`] can have.
 //!
 //! What is saved names every field, so that a new one cannot be forgotten.
-use super::{Continuity, Early, Segment, Side, CUT, LOST, RECENT, RESTART, WAITING};
-use crate::modbus::pairing::Key;
+use super::{
+    Carrier, Continuity, Early, Key, Segment, Side, Wire, CUT, INSIDE, LOST, MESSAGE, NO_ROLES,
+    RECENT, RESTART, WAITING,
+};
+use crate::{dnp3, modbus};
 use pcap_evidence_core::{
     codec::{self, Dialect},
     Error, ErrorCode, Result,
@@ -34,7 +37,7 @@ pub fn malformed(detail: &'static str) -> Error {
 }
 
 /// Every reason that a plan can give. A state has the number of one, counted from 1.
-const REASONS: [&str; 18] = [
+const REASONS: [&str; 21] = [
     LOST,
     CUT,
     RESTART,
@@ -42,7 +45,10 @@ const REASONS: [&str; 18] = [
     "bytes_out_of_order",
     "conflicting_capture_bytes",
     "copy_of_older_bytes",
-    "inside_a_message",
+    INSIDE,
+    "message_too_long",
+    "not_dnp3",
+    "not_iec104",
     "not_modbus",
     "packet_not_readable",
     "request_not_readable",
@@ -50,7 +56,7 @@ const REASONS: [&str; 18] = [
     "response_before_its_request",
     "response_without_acknowledgement",
     "response_without_request",
-    "role_unknown",
+    NO_ROLES,
     "start_not_captured",
     "too_many_open_requests",
 ];
@@ -94,17 +100,97 @@ pub fn save_count(out: &mut Encoder, count: usize) -> Result<()> {
 }
 
 pub fn save_key(out: &mut Encoder, key: &Key) {
-    out.u8(key.unit);
-    out.u16(key.transaction);
-    out.u8(key.function);
+    match *key {
+        Key::Modbus(modbus::pairing::Key {
+            unit,
+            transaction,
+            function,
+        }) => {
+            out.u8(0);
+            out.u8(unit);
+            out.u16(transaction);
+            out.u8(function);
+        }
+        Key::Dnp3(dnp3::pairing::Key {
+            controller,
+            outstation,
+            sequence,
+        }) => {
+            out.u8(1);
+            out.u16(controller);
+            out.u16(outstation);
+            out.u8(sequence);
+        }
+        Key::Link { pair, asker } => {
+            out.u8(2);
+            out.u8(pair);
+            out.u8(asker);
+        }
+        Key::Command {
+            asker,
+            station,
+            type_id,
+            originator,
+            object,
+            stop,
+        } => {
+            out.u8(3);
+            out.u8(asker);
+            out.u16(station);
+            out.u8(type_id);
+            out.u8(originator);
+            out.option_u32(object);
+            out.u8(u8::from(stop));
+        }
+    }
 }
 
 pub fn load_key(from: &mut Decoder<'_>) -> Result<Key> {
-    Ok(Key {
-        unit: from.u8()?,
-        transaction: from.u16()?,
-        function: from.u8()?,
+    Ok(match from.u8()? {
+        0 => Key::Modbus(modbus::pairing::Key {
+            unit: from.u8()?,
+            transaction: from.u16()?,
+            function: from.u8()?,
+        }),
+        1 => Key::Dnp3(dnp3::pairing::Key {
+            controller: from.u16()?,
+            outstation: from.u16()?,
+            sequence: from.u8()?,
+        }),
+        2 => Key::Link {
+            pair: from.u8()?,
+            asker: from.boolean()?.into(),
+        },
+        3 => Key::Command {
+            asker: from.boolean()?.into(),
+            station: from.u16()?,
+            type_id: from.u8()?,
+            originator: from.u8()?,
+            object: from.option_u32()?,
+            stop: from.boolean()?,
+        },
+        _ => return Err(malformed("unknown kind of request")),
     })
+}
+
+fn save_wire(out: &mut Encoder, wire: Option<Wire>) {
+    out.u8(match wire {
+        None => 0,
+        Some(Wire::Modbus { server }) => 1 + server as u8,
+        Some(Wire::Dnp3) => 3,
+        Some(Wire::Iec104) => 4,
+    });
+}
+
+fn load_wire(from: &mut Decoder<'_>) -> Result<Option<Wire>> {
+    Ok(Some(match from.u8()? {
+        0 => return Ok(None),
+        1 => Wire::Modbus { server: 0 },
+        2 => Wire::Modbus { server: 1 },
+        3 => Wire::Dnp3,
+        4 => Wire::Iec104,
+        _ => return Err(malformed("unknown protocol")),
+    }))
 }
 
 /// A set or the keys of a map, which are in order.
@@ -156,45 +242,67 @@ impl Side {
             first,
             next,
             message,
-            acknowledged,
-            packet,
+            carriers,
             doubted,
             recent,
             ahead,
             got,
             fin,
+            unknown,
         } = self;
-        for number in [first, next, acknowledged, got] {
+        for number in [first, next, got] {
             out.option_u32(*number);
         }
-        out.u64(*packet);
         out.u8(u8::from(*doubted));
         out.u8(u8::from(*fin));
+        out.option_u32(unknown.map(u32::from));
         out.bytes(message)?;
+        save_count(out, carriers.len())?;
+        for carrier in carriers {
+            out.u64(carrier.from as u64);
+            out.option_u32(carrier.acknowledged);
+            out.u64(carrier.packet);
+        }
         out.bytes(&recent.iter().copied().collect::<Vec<_>>())?;
         save_count(out, ahead.len())?;
         ahead.iter().try_for_each(|segment| segment.save(out))
     }
 
     fn load(from: &mut Decoder<'_>) -> Result<Self> {
-        let [first, next, acknowledged, got] = [
-            from.option_u32()?,
-            from.option_u32()?,
-            from.option_u32()?,
-            from.option_u32()?,
-        ];
+        let [first, next, got] = [from.option_u32()?, from.option_u32()?, from.option_u32()?];
         let mut side = Self {
             first,
             next,
-            acknowledged,
             got,
-            packet: from.u64()?,
             doubted: from.boolean()?,
             fin: from.boolean()?,
-            message: from.bytes(RECENT)?.to_vec(),
-            recent: from.bytes(RECENT)?.iter().copied().collect(),
+            unknown: match from.option_u32()?.map(u16::try_from) {
+                None => None,
+                Some(Ok(number)) => Some(number),
+                Some(Err(_)) => return Err(malformed("no number of a message")),
+            },
+            message: from.bytes(MESSAGE + RECENT)?.to_vec(),
+            carriers: Vec::new(),
+            recent: VecDeque::new(),
             ahead: Vec::new(),
         };
+        for _ in 0..from.u32()? {
+            let carrier = Carrier {
+                from: load_total(from)? as usize,
+                acknowledged: from.option_u32()?,
+                packet: from.u64()?,
+            };
+            let before = side.carriers.last().map(|last| last.from);
+            if before.map_or(carrier.from != 0, |before| carrier.from <= before) {
+                return Err(malformed("packets out of order"));
+            }
+            side.carriers.push(carrier);
+        }
+        let last = side.carriers.last().map(|last| last.from);
+        if last.map_or(!side.message.is_empty(), |last| last >= side.message.len()) {
+            return Err(malformed("packets without bytes"));
+        }
+        side.recent = from.bytes(RECENT)?.iter().copied().collect();
         let ahead = from.u32()? as usize;
         if ahead > WAITING {
             return Err(malformed("too many segments"));
@@ -211,17 +319,18 @@ impl Continuity {
     pub fn save(&self, out: &mut Encoder) -> Result<()> {
         let Self {
             sides,
-            server,
+            wire,
             open,
             doubted,
             early,
             moved: _,
             events: _,
             packets,
+            weight: _,
             broken,
         } = self;
         out.u64(*packets);
-        out.u8(*server as u8);
+        save_wire(out, *wire);
         save_reason(out, *broken)?;
         sides.iter().try_for_each(|side| side.save(out))?;
         save_count(out, open.len())?;
@@ -233,9 +342,18 @@ impl Continuity {
         save_count(out, doubted.len())?;
         doubted.iter().for_each(|key| save_key(out, key));
         save_count(out, early.len())?;
-        for Early { key, acknowledged } in early {
-            save_key(out, key);
+        for Early {
+            from,
+            keys,
+            sure,
+            acknowledged,
+        } in early
+        {
+            out.u8(*from as u8);
+            out.u8(u8::from(*sure));
             out.u32(*acknowledged);
+            save_count(out, keys.len())?;
+            keys.iter().for_each(|key| save_key(out, key));
         }
         Ok(())
     }
@@ -243,7 +361,7 @@ impl Continuity {
     pub fn load(from: &mut Decoder<'_>) -> Result<Self> {
         let mut state = Self {
             packets: load_total(from)?,
-            server: usize::from(from.boolean()?),
+            wire: load_wire(from)?,
             broken: load_reason(from)?,
             sides: [Side::load(from)?, Side::load(from)?],
             ..Self::new(None)
@@ -260,10 +378,16 @@ impl Continuity {
         })?;
         state.doubted = load_keys(from, |_| Ok(()))?.into_keys().collect();
         for _ in 0..from.u32()? {
-            state.early.push_back(Early {
-                key: load_key(from)?,
+            let mut early = Early {
+                from: from.boolean()?.into(),
+                sure: from.boolean()?,
                 acknowledged: from.u32()?,
-            });
+                keys: Vec::new(),
+            };
+            for _ in 0..from.u32()? {
+                early.keys.push(load_key(from)?);
+            }
+            state.early.push_back(early);
         }
         Ok(state)
     }

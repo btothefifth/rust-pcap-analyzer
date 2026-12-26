@@ -1,6 +1,6 @@
 //! A DNP3 master that polls its stations, one request at a time for each.
 use super::{Captured, Habits, Random, Talk, Truth, What, EXCHANGES, SILENCE};
-use pcap_evidence_testkit::dnp3::link_frame;
+use crate::dnp3::link_frame;
 
 /// The function codes of READ, DIRECT OPERATE, and DIRECT OPERATE without an answer.
 const FUNCTIONS: [u8; 3] = [1, 5, 6];
@@ -74,7 +74,7 @@ fn answer(poll: Poll, part: u8, more: bool, confirm: bool, long: bool, function:
     bytes
 }
 
-pub(super) fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
+pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
     let mut talk = Talk::new(habits, random);
     let mut states = vec![State::default(); usize::from(habits.stations)];
     for station in 0..habits.stations {

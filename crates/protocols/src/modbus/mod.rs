@@ -1,6 +1,5 @@
 //! Modbus/TCP MBAP framing with bounded common-function validation.
 //! Roles are explicit configuration, not guesses based on TCP initiator.
-pub mod continuity;
 pub mod fields;
 pub mod framing;
 #[cfg(feature = "test-instrumentation")]
@@ -21,10 +20,11 @@ pub(crate) mod pdu;
 pub mod probe;
 pub mod registers;
 pub mod transaction;
+use crate::continuity::{self, Start};
 use crate::dnp3::ProtocolIssue;
 use crate::provenance::EvidenceBytes;
 use crate::tcp::StreamResult;
-use crate::{Error, ErrorCode, Limits, Result};
+use crate::{Error, ErrorCode, Limits, ProtocolId, Result};
 use framing::Piece;
 pub use transaction::{correlation_token, mismatch_fields, pair_projection};
 
@@ -266,8 +266,16 @@ impl ModbusResult {
 
     /// The caller left out what the connection carried before `stream` begins
     /// (`resumes`) or after it ends (`continues`). A message cut off there is not a
-    /// lost one. It says nothing about the messages between.
-    pub fn cut_by_caller(&mut self, stream: &StreamResult, resumes: bool, continues: bool) {
+    /// lost one. It says nothing about the messages between. But if the other side sent
+    /// something after it had got a part of the last one (`answered`), a wrong length can hide
+    /// requests in there.
+    pub fn cut_by_caller(
+        &mut self,
+        stream: &StreamResult,
+        resumes: bool,
+        continues: bool,
+        answered: Option<i64>,
+    ) {
         let (Some(first), Some(last)) = (stream.chunks.first(), stream.chunks.last()) else {
             return;
         };
@@ -278,16 +286,19 @@ impl ModbusResult {
             let issues = &self.issues;
             self.unfinished.retain(|&(_, _, issue)| {
                 let issue = &issues[issue];
-                issue.stream_offset < last.offset || issue.code == framing::LOST
+                let hides = answered.is_some_and(|to| to > issue.stream_offset);
+                issue.stream_offset < last.offset || issue.code == framing::LOST || hides
             });
         }
     }
 
     /// The caller left out packets before `start`. Some requests in them have no response yet,
     /// so messages with their identifiers do not say which request a response belongs to.
-    pub fn after(&mut self, start: &continuity::Start) {
+    pub fn after(&mut self, start: &Start) {
+        let other = start.protocol != ProtocolId::Modbus;
         for message in &mut self.messages {
-            message.contested = start.open.contains(&pairing::Key::of(message));
+            let key = continuity::Key::Modbus(pairing::Key::of(message));
+            message.contested = other || start.open.contains(&key);
         }
     }
 }

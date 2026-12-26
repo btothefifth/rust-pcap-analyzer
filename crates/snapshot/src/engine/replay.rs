@@ -5,7 +5,7 @@ use pcap_evidence_core::{
     tcp::{Cut, FlowResult},
     Error, ErrorCode, Result,
 };
-pub use pcap_evidence_protocols::modbus::continuity::Start;
+pub use pcap_evidence_protocols::continuity::Start;
 use pcap_evidence_protocols::ProtocolId;
 use std::collections::{BTreeMap, BTreeSet};
 

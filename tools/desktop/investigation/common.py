@@ -55,7 +55,9 @@ MAX_DATASETS = 64
 MAX_ERROR = 1 << 16
 MEMORY = 4096 * MIB
 # What the packets before a part of a session say about it. The native planner writes it.
-START = re.compile(r"[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}")
+START = re.compile(
+    r"((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdsu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}"
+)
 # What the packets after it say about its requests, by the sequence number of the first byte.
 LATER = re.compile(r"none|\??[0-9]{1,10}(,\??[0-9]{1,10}){0,255}")
 HEX = re.compile("[a-f0-9]{64}")

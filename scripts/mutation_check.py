@@ -24,7 +24,7 @@ MUTANTS = [
         "an_answer_after_packets_without_data_is_reported_once",
     ),
     (
-        "crates/protocols/src/modbus/continuity.rs",
+        "crates/protocols/src/continuity.rs",
         "segment.doubted = true;",
         "segment.doubted = false;",
         "pcap-evidence-bundle",

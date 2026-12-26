@@ -4,10 +4,13 @@ use super::*;
 use pcap_evidence_core::time::{Resolution, Timestamp};
 use pcap_evidence_index::range::{MetadataEntry, MetadataKind, PacketEntry};
 use pcap_evidence_testkit::{
+    dnp3::link_frame,
     modbus::adu,
     packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4},
 };
 
+const MODBUS: u16 = 502;
+const DNP3: u16 = 20000;
 const SESSION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// A small deterministic generator (xorshift).
@@ -24,8 +27,43 @@ impl Random {
     }
 }
 
-/// Packets of a client with port 41000 and a server with port 502.
+/// A request to read something, or its response. The identifiers of some of them are the same.
+fn message(port: u16, side: usize, id: u16) -> Vec<u8> {
+    match port {
+        MODBUS => adu(id, 1, [&[3, 0, 9, 0, 1][..], &[3, 2, 0, 7]][side]),
+        DNP3 => {
+            // Another station for every 16 numbers.
+            let (station, control) = (10 + id / 16, 0xc0 | (id % 16) as u8);
+            let answer = [control, 129, 0, 0, 30, 2, 0, 0, 0, 1, 7, 0];
+            if side == 0 {
+                let read = [0xc0, control, 1, 60, 2, 6];
+                return link_frame(0xc4, station, 1, &read);
+            }
+            // Some are too long for one frame.
+            let frame =
+                |head: u8, part: &[u8]| link_frame(0x44, 1, station, &[&[head][..], part].concat());
+            match id % 5 {
+                0 => [frame(0x40, &answer[..7]), frame(0x81, &answer[7..])].concat(),
+                _ => frame(0xc0, &answer),
+            }
+        }
+        _ => {
+            let cause = [6, 7][side];
+            // Some are of a type that nobody knows.
+            let kind = if id % 11 == 7 { 200 } else { 45 };
+            let [low, high] = id.to_le_bytes();
+            vec![
+                0x68, 14, 0, 0, 0, 0, kind, 1, cause, 0, 1, 0, low, high, 0, 1,
+            ]
+        }
+    }
+}
+
+/// Packets of a client with port 41000 and a server with the port of its protocol.
 struct Line {
+    port: u16,
+    /// The last byte of the address of each.
+    hosts: [u8; 2],
     random: Random,
     sequence: [u32; 2],
     asked: Vec<u16>,
@@ -76,7 +114,8 @@ impl Line {
     }
 
     fn ip(&self, side: usize, sequence: u32, flags: u8, payload: &[u8]) -> (Ipv4, Vec<u8>) {
-        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], 502)];
+        let [client, server] = self.hosts.map(|host| [192, 0, 2, host]);
+        let ends = [(client, 41000), (server, self.port)];
         let ((from, from_port), (to, to_port)) = (ends[side], ends[1 - side]);
         let segment = Tcp {
             sequence,
@@ -101,15 +140,17 @@ impl Line {
     }
 
     fn message(&mut self, side: usize, id: u16) {
-        let pdu: &[u8] = [&[3, 0, 9, 0, 1][..], &[3, 2, 0, 7]][side];
-        let bytes = adu(id, 1, pdu);
+        let bytes = message(self.port, side, id);
         let cut = 1 + self.random.below(bytes.len() as u64 - 1) as usize;
         match self.random.below(12) {
             0 => {
                 self.send(side, &bytes[..cut]);
                 self.send(side, &bytes[cut..]);
             }
-            1 => self.send(side, &[&bytes[..], &adu(id + 1000, 1, pdu)].concat()),
+            1 => {
+                let next = message(self.port, side, id + 1000);
+                self.send(side, &[bytes, next].concat());
+            }
             _ => self.send(side, &bytes),
         }
     }
@@ -174,7 +215,13 @@ impl Line {
 
     /// `quiet` out of a hundred steps are polls.
     fn new(seed: u64, steps: u64, quiet: u64) -> Self {
+        Self::between([1, 2], seed, steps, quiet)
+    }
+
+    fn between(hosts: [u8; 2], seed: u64, steps: u64, quiet: u64) -> Self {
         let mut line = Self {
+            port: [MODBUS, DNP3, 2404][seed as usize % 3],
+            hosts,
             random: Random::new(seed),
             sequence: [5, 6],
             asked: Vec::new(),
@@ -335,5 +382,46 @@ fn a_state_belongs_to_one_plan() {
             payload_bytes,
         };
         assert!(Divider::load(&state, SESSION, size).is_err());
+    }
+}
+
+/// The side with the port of the protocol answers, whichever address is the lower one.
+#[test]
+fn the_port_says_who_answers() {
+    let plan = |hosts, seed| {
+        let mut divider = Divider::new(Size {
+            packets: 5,
+            payload_bytes: 10_000,
+        });
+        let line = Line::between(hosts, seed, 80, 100);
+        line.packets.iter().for_each(|packet| divider.push(packet));
+        divider.parts.into_iter().filter_map(|row| row.start)
+    };
+    let mut open = 0;
+    // Only these seeds are for Modbus, where a message does not say itself which side it is from.
+    for seed in (3..60).step_by(3) {
+        let turned = plan([2, 1], seed).map(|start| {
+            start.map(|start| {
+                open += start.open.len();
+                let [first, second] = start.sequences;
+                let sequences = [second, first];
+                Start { sequences, ..start }
+            })
+        });
+        assert!(turned.eq(plan([1, 2], seed)), "{seed}");
+    }
+    assert!(open > 20, "{open}");
+}
+
+/// These bytes can begin a Modbus message, or lie within one of IEC 104.
+#[test]
+fn the_port_says_what_a_packet_can_begin_with() {
+    for (seed, inside) in [(0, false), (2, true)] {
+        let mut line = Line::new(seed, 0, 100);
+        line.send(1, &[0, 1, 0, 0, 0, 6, 1, 3]);
+        let packet = line.packets.last().unwrap();
+        let datagram = edges::datagram(packet);
+        let seen = Seen::new(packet, datagram.as_ref());
+        assert_eq!(seen.inside, inside, "{}", line.port);
     }
 }

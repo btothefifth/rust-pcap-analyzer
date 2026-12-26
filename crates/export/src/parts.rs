@@ -9,7 +9,7 @@ use crate::{
     source::Store,
     Limits,
 };
-use pcap_evidence::engine::{Config, Start};
+use pcap_evidence::engine::Start;
 use pcap_evidence_core::{
     json::Json as J,
     tcp::FlowKey,
@@ -17,13 +17,10 @@ use pcap_evidence_core::{
     Result,
 };
 use pcap_evidence_protocols::{
-    modbus::{
-        continuity::{
-            self,
-            state::{self, malformed, Decoder, Encoder},
-            Continuity,
-        },
-        pairing::Key,
+    continuity::{
+        self,
+        state::{self, malformed, Decoder, Encoder},
+        Continuity, Key, Wire,
     },
     ProtocolId,
 };
@@ -38,15 +35,17 @@ const SCHEMA: &str = "pcap-evidence.session-parts.v1";
 /// The most requests without a response that a start names.
 const MOST_OPEN: usize = 256;
 
-/// The most one part owns. Every part has at least one packet, however large.
+/// The most one part owns. Every part has at least one packet, however large. One that ends inside
+/// a message can grow to the end of that, but not beyond three times this size.
 #[derive(Clone, Copy, Debug)]
 pub struct Size {
     pub packets: u64,
+    /// The values of DNP3 and IEC 104 count as well, because a byte can have eight of them.
     pub payload_bytes: u64,
 }
 
 impl Default for Size {
-    /// A transaction bundle of any Modbus poll of this size fits its limits.
+    /// A transaction bundle of any poll of this size fits its limits.
     fn default() -> Self {
         Self {
             packets: 4096,
@@ -55,8 +54,12 @@ impl Default for Size {
     }
 }
 
+/// How many times its size a part can have. An answer of a DNP3 station can have many fragments,
+/// and nobody can read half of one.
+const STRETCH: u64 = 3;
+
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 1;
+const STATE: u16 = 2;
 
 /// What one packet changed.
 struct Step {
@@ -64,33 +67,28 @@ struct Step {
     before: std::result::Result<[u32; 2], &'static str>,
     moved: Vec<(Key, bool)>,
     broken: Option<&'static str>,
+    /// How much there is to decode in what it completed, beyond its payload.
+    weight: u64,
 }
 
-/// Reads the Modbus messages of a session to find a [`Start`] for each part.
+/// Reads the messages of a session to find a [`Start`] for each part.
 #[derive(Default)]
 struct Reader {
-    /// Since the first packet, which says who the server is.
+    /// Since the first packet, whose ports can say who asks whom.
     continuity: Option<Continuity>,
     steps: Vec<Step>,
     requests: Requests,
 }
 
-/// The direction of a packet, and which one is that of the server, with its segment.
-fn segment(datagram: Option<&Datagram>) -> Option<(usize, Option<usize>, TcpSegment)> {
+/// The direction of a packet, what its ports say of the protocol, and its segment.
+fn segment(datagram: Option<&Datagram>) -> Option<(usize, Option<Wire>, TcpSegment)> {
     let datagram = datagram.filter(|d| d.fragment.is_none())?;
     let Ok(Transport::Tcp(segment)) = decode_transport(datagram, ChecksumPolicy::Observe) else {
         return None;
     };
     let scope = datagram.scope.clone();
     let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
-    let config = Config::default();
-    let ports = config.ports(ProtocolId::Modbus);
-    let server = match [key.a.port, key.b.port].map(|port| ports.contains(&port)) {
-        [true, false] => Some(0),
-        [false, true] => Some(1),
-        _ => None,
-    };
-    Some((direction, server, segment))
+    Some((direction, edges::wire_on([key.a.port, key.b.port]), segment))
 }
 
 impl Step {
@@ -105,6 +103,7 @@ impl Step {
             state::save_key(out, key);
             out.u8(u8::from(*asked));
         }
+        out.u64(self.weight);
         Ok(())
     }
 
@@ -122,6 +121,7 @@ impl Step {
             before,
             moved,
             broken,
+            weight: state::load_total(from)?,
         })
     }
 }
@@ -129,10 +129,8 @@ impl Step {
 impl Reader {
     fn push(&mut self, datagram: Option<&Datagram>) {
         let read = segment(datagram);
-        let server = read.as_ref().and_then(|(_, server, _)| *server);
-        let continuity = self
-            .continuity
-            .get_or_insert_with(|| Continuity::new(server));
+        let wire = read.as_ref().and_then(|(_, wire, _)| *wire);
+        let continuity = self.continuity.get_or_insert_with(|| Continuity::new(wire));
         let before = continuity.sequences();
         match read {
             Some((direction, _, s)) => continuity.push(direction, &s.header(), s.payload.data()),
@@ -142,6 +140,7 @@ impl Reader {
             before,
             moved: continuity.moved().to_vec(),
             broken: continuity.broken(),
+            weight: continuity.weight(),
         });
         self.requests.push(continuity.events());
     }
@@ -154,6 +153,7 @@ impl Reader {
             return Err("start_not_captured");
         };
         let sequences = first.before?;
+        let protocol = continuity.protocol().ok_or("role_unknown")?;
         let mut keys: BTreeSet<_> = moves(shown).map(|(key, _)| key).collect();
         match last.broken {
             None => {}
@@ -180,7 +180,11 @@ impl Reader {
             return Err("too_many_open_requests");
         }
         let open = open.into_keys().collect();
-        Ok(Start { sequences, open })
+        Ok(Start {
+            protocol,
+            sequences,
+            open,
+        })
     }
 }
 
@@ -213,6 +217,7 @@ impl Row {
         };
         state::save_reason(out, start.as_ref().err().copied())?;
         if let Ok(start) = start {
+            out.text(start.protocol.as_str())?;
             start.sequences.iter().for_each(|n| out.u32(*n));
             state::save_count(out, start.open.len())?;
             start.open.iter().for_each(|key| state::save_key(out, key));
@@ -232,6 +237,8 @@ impl Row {
                 true => Some(match state::load_reason(from)? {
                     Some(reason) => Err(reason),
                     None => Ok(Start {
+                        protocol: ProtocolId::from_name(&from.text(16)?)
+                            .ok_or_else(|| malformed("unknown protocol"))?,
                         sequences: [from.u32()?, from.u32()?],
                         open: state::load_keys(from, |_| Ok(()))?.into_keys().collect(),
                     }),
@@ -307,9 +314,17 @@ impl Divider {
     /// The first packet that the open part has no room for.
     fn limit(&mut self) -> Option<usize> {
         while let Some(p) = self.packets.get(self.full) {
-            let payload = self.payload.saturating_add(p.payload);
+            let weight = p
+                .payload
+                .saturating_add(self.reader.steps[self.full].weight);
+            let payload = self.payload.saturating_add(weight);
             let count = (self.full - self.start) as u64;
-            if count > 0 && (count >= self.size.packets || payload > self.size.payload_bytes) {
+            let over = |times| {
+                count >= self.size.packets.saturating_mul(times)
+                    || payload > self.size.payload_bytes.saturating_mul(times)
+            };
+            let inside = self.reader.steps[self.full].before == Err(continuity::INSIDE);
+            if count > 0 && over(if inside { STRETCH } else { 1 }) {
                 return Some(self.full);
             }
             self.payload = payload;
@@ -436,7 +451,8 @@ impl Divider {
         };
         // The open part and what lies around it. A longer one would have been closed.
         let count = from.u32()?;
-        if u64::from(count) >= size.packets.saturating_add(2 * LOOK as u64) {
+        let most = size.packets.saturating_mul(STRETCH);
+        if u64::from(count) >= most.saturating_add(2 * LOOK as u64) {
             return Err(malformed("too many open packets"));
         }
         for _ in 0..count {

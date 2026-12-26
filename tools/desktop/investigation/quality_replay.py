@@ -276,9 +276,9 @@ class Readings:
         if not self.kept and not (results.exists() and any(results.iterdir())):
             return {}
         rows = semantic_search.sessions(self.data).items()
-        long = {name: parts.modbus(row) for name, row in rows if not parts.fits(row)}
-        # A search leaves out those without any sign of Modbus, unless it is asked for one of
-        # them. Then it knows the parts.
+        long = {name: parts.suggests(row, parts.PORTS) for name, row in rows if not parts.fits(row)}
+        # A search leaves out those without any sign of a protocol that it can read, unless it is
+        # asked for one of them. Then it knows the parts.
         signs = [name for name, sign in long.items() if sign]
         plans = self.workspace.parts
         found = plans.known_of(self.data, signs)
@@ -304,7 +304,11 @@ class Readings:
         if self.divided is None:
             self.divided = self._divide()
         found, through = [], 0
-        for part in sorted(self.divided.get(session, ()), key=lambda part: int(part["first"])):
+        divided = sorted(self.divided.get(session, ()), key=lambda part: int(part["first"]))
+        if len(divided) == 1 and parts.is_whole(row, divided[0]):
+            found = self.one(session)
+            return ([found], True) if found else ([], False)
+        for part in divided:
             if reading := self.one(session, part):
                 found.append(reading)
                 if int(part["first"]) <= through + 1:
