@@ -49,9 +49,10 @@ the following:
 The previewed text leaves out raw packet bytes but holds addresses, names, times
 and values. It is not anonymized.
 
-Live capture exists only as the opt-in Linux helper described in
-[FFI_LIVE](docs/product/FFI_LIVE.md), which requires `--allow-live-capture` and
-never escalates privileges. Metadata and packet payloads can themselves be sensitive. JSON redacts Decryption Secrets Block bytes
+There are two ways to capture live, and both need the option `--allow-live-capture`.
+[`pcap-product live`](docs/product/LIVE_CAPTURE.md) starts a trusted `dumpcap`. The Linux helper
+[described in FFI_LIVE](docs/product/FFI_LIVE.md) opens a packet socket itself. Neither asks for more
+privileges than it has. Metadata and packet payloads can themselves be sensitive. JSON redacts Decryption Secrets Block bytes
 even with payload export; this is not general secret detection/redaction inside
 packet payloads or metadata.
 `packet` deliberately exports bytes of the selected packet.

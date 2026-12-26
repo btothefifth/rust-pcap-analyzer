@@ -12,9 +12,9 @@ snapshot API. The sibling `pcap_evidence_stream::analyze_reader(Read, StreamConf
 container decoder, provenance buffers, IP reassembler and TCP tracker rather than
 inventing an unrelated interpretation of those layers.
 
-The new crate is a separate workspace with a path dependency on the root. It does
-not introduce a third-party dependency into ordinary library or CLI execution.
-Python/SQLite is optional downstream tooling, not part of the Rust runtime.
+The crate is a member of the one Cargo workspace. No crate of it has a third-party
+dependency. The Python and SQLite tools read its output and are not part of the Rust
+runtime.
 
 ## Memory, ordering and reconstruction windows
 
@@ -54,7 +54,7 @@ capacity, provenance spans, packet references, plugin metadata, JSON trees and
 allocator overhead consume additional memory. The driver preserves bounded
 collections; trusted plugin code can still allocate or compute arbitrarily. Use
 OS-level memory, CPU, disk and execution limits when processing untrusted captures.
-Do not advertise 50–500 GB qualification before running `QUALIFICATION.md`.
+Captures of 50 to 500 GB were never qualified. The [plan for that](../archive/2026/streaming/QUALIFICATION.md) was not run.
 
 ## Stable identities during one-pass input
 
@@ -492,7 +492,7 @@ transactions.
 
 The stream engine has plugins the snapshot report lacks
 ([HTTP/1](HTTP.md), [TLS](TLS.md), [DNS](DNS.md),
-[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
+[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)), and `pcap-product` adds more, such as IEC 104. The snapshot decodes DNP3 and Modbus only. A stream selection of such a
 plugin has no snapshot counterpart, and neither has a protocol issue it raises. The
 HTTP/1 detector accepts a status line or a request line that ends in `HTTP/1.0` or
 `HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP. A

@@ -248,8 +248,8 @@ get only the rows of that time, also test `time_ns` in `where`, as the desktop d
 and `response_time_ns` only if one part has both messages. Otherwise a test of the other time is unknown, and
 a wider `selector` finds no more rows.
 
-- Decoding takes about one second for 100 to 170 polls of 10 registers. See the
-  [measurements](../STATUS.md#large-captures-in-the-investigator).
+- One helper decodes about 1,100 polls of one register a second, or 640 of 10 registers, and four about
+  three times as many. See the [measurements](../STATUS.md#several-replays-at-a-time).
 - Candidates that look like Modbus come first: port 502 or a [known other one](../product/INVESTIGATOR.md#devices-on-other-ports) at either end, or a first
   message that reads as Modbus. A long connection without either is most often a
   file transfer. It stays `unavailable` with the reason `no_modbus_sign` unless

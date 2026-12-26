@@ -81,7 +81,8 @@ file makes the catalog again.
   That takes about 2 ms for each file of the rotation. An import also reads the state of
   every connection so far, so it takes longer in a rotation with many of them.
 - One stored file takes about 21 files and directories. A workspace may have 65,536 of
-  them, which is enough for about 3,000 files in all of its rotations.
+  them, which is enough for about 3,000 files in all of its rotations. (Later the limit became
+  262,144, which is enough for about 10,000 files of a recorder.)
 - Discarding a snapshot frees nothing in a store that a later snapshot needs. If
   only earlier ones are left, the store gives up the files that came after them.
   Dropping the oldest files of a rotation is not supported. A retention period

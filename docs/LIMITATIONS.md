@@ -1,5 +1,10 @@
 # Capability and evidence limits
 
+This page is about the analyzer of single files, `pcap-evidence`, and the evidence that it
+gives. The Investigator, which keeps many files, has [limits of its own](product/INVESTIGATOR.md#workspace-lifetime-and-limits),
+and so has [following a recorder](product/RECORDER.md#limits).
+[Is it ready for production?](product/READINESS.md) says what was tried.
+
 ## Verification status
 
 The local gate (`python3 scripts/check.py full`) runs on Linux x86-64 only;
@@ -23,9 +28,9 @@ Packet support is Ethernet with up to eight VLAN tags, SLL/SLL2, raw IP and
 loopback, and unencrypted 802.11 data frames with or without radiotap, carrying
 IPv4/IPv6 with TCP/UDP. ARP headers are read. MPLS, GRE, VXLAN and Geneve tunnels
 are decoded up to four levels by default (`--tunnel-depth`). Encrypted, fragmented
-or aggregated 802.11 frames, non-data frames, SCTP, ICMP sessionization, TLS
-decryption and a general HTTP/DNS framework are not supported, and the protocol
-catalog is not complete. Unsupported packets remain observations with a reason;
+or aggregated 802.11 frames, non-data frames and TLS decryption are not supported. This
+analyzer makes no sessions of SCTP and ICMP (`pcap-index` does), and reads no HTTP and DNS
+([`pcap-stream`](streaming/CONTRACT.md) does). The protocol catalog is not complete. Unsupported packets remain observations with a reason;
 this does not decode them.
 
 DNP3 support is passive framing/reconstruction: link CRCs, transport and application
@@ -65,12 +70,13 @@ custody. Test receipts do not confer attack attribution.
 
 ## Resource and storage envelope
 
-The full analyzer operates on an in-memory immutable snapshot. Default input is
-256 MiB, not 200 GB. Raising that limit does not raise every flow/segment/application
+The analyzer operates on an in-memory immutable snapshot. Default input is
+256 MiB. Raising that limit does not raise every flow/segment/application
 budget or turn the engine into streaming out-of-core analysis. The synchronous
 container reader is separately streaming, but still bounded by configured input and
-record limits. There is no mmap/Tokio adapter, database, automatic spool, parallel
-flow executor or distributed index.
+record limits. It has no database, no automatic spool and no parallel flow executor.
+[`pcap-index`](index/CONTRACT.md) and [`pcap-stream`](streaming/CONTRACT.md) read a file in one pass
+with bounded memory instead, and the Investigator uses them.
 
 Limits bound logical work and selected payload sizes; object overhead, clones,
 interval/provenance metadata, report trees and process runtime add memory/CPU. Final
