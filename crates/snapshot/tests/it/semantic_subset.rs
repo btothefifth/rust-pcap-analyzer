@@ -177,7 +177,7 @@ fn dnp_time_and_interval_keeps_wire_units_and_complete_values_only() {
     let mut write = vec![50, 4, 7, 1];
     write.extend_from_slice(&raw[5..]);
     let write = ev(&write);
-    let denied = dnp3::decode(&write, dnp3::Context::TimeWriteValues, Limits::default()).unwrap();
+    let denied = dnp3::decode(&write, dnp3::Context::WriteValues, Limits::default()).unwrap();
     assert_eq!(denied.status(), Status::Unsupported);
     assert_eq!(dn(&ev(&[50, 5, 7, 1])).status(), Status::Unsupported);
 }
@@ -215,7 +215,7 @@ fn dnp_interval_without_unit_ends_before_the_next_deadband() {
     let read = ev(&[50, 2, 6]);
     let read = dnp3::decode(&read, dnp3::Context::ReadHeaders, Limits::default()).unwrap();
     assert_eq!(read.status(), Status::DecodedSubset);
-    let write = dnp3::decode(&b, dnp3::Context::TimeWriteValues, Limits::default()).unwrap();
+    let write = dnp3::decode(&b, dnp3::Context::WriteValues, Limits::default()).unwrap();
     assert_eq!(write.status(), Status::Unsupported);
 }
 #[test]

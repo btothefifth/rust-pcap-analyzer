@@ -277,7 +277,7 @@ fn workflow_kind(code: FunctionCode) -> Option<&'static str> {
     Some(match code {
         F::Confirm => "confirm",
         F::Read => "read_scan",
-        F::Write => "non_secure_time_write",
+        F::Write => "non_secure_write",
         F::Select | F::Operate | F::DirectOperate | F::DirectOperateNoResponse => {
             "control_request_observed"
         }
@@ -286,6 +286,11 @@ fn workflow_kind(code: FunctionCode) -> Option<&'static str> {
         }
         F::EnableUnsolicited => "enable_unsolicited_classes",
         F::DisableUnsolicited => "disable_unsolicited_classes",
+        F::ImmediateFreeze
+        | F::ImmediateFreezeNoResponse
+        | F::FreezeClear
+        | F::FreezeClearNoResponse => "freeze_request",
+        F::AssignClass => "assign_class",
         F::DelayMeasure => "delay_measure_request",
         F::RecordCurrentTime => "record_current_time_request",
         F::Response => "solicited_response",
