@@ -34,9 +34,33 @@ const UNKNOWN = {
 
 const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 
+// What was sent and is in no connection that a search can decode.
+function besideNotes({packets, packets_not_examined: unread, files_not_examined: files, udp_sessions: udp, not_recorded: gaps}, things) {
+  const notes = [];
+  for (const {from_ns: from, until_ns: until} of gaps) {
+    const when = [from && `from ${utcText(from)}`, until && `until ${utcText(until)}`].filter(Boolean);
+    notes.push(when.length ? `The imported files have no recording ${when.join(' ')}.` : 'No imported file belongs to this selection.');
+  }
+  if (packets) {
+    notes.push(`${quantity(packets, 'packet')} with data ${packets === 1 ? 'belongs' : 'belong'} to no known connection. ` +
+      `Some ${things} can be missing here. Often the recorder cut such packets short, or a connection went on after its end.`);
+  }
+  if (unread) {
+    notes.push(`${quantity(unread, 'packet')} of no known connection could not be looked at. Some ${things} can be missing here.`);
+  }
+  if (files) {
+    notes.push(`Of ${quantity(files, 'capture file')} the packets of no known connection could not be looked at. ` +
+      `Some ${things} can be missing here. Search again, or choose a shorter time.`);
+  }
+  if (udp) {
+    notes.push(`${quantity(udp, 'session')} ${udp === 1 ? 'uses' : 'use'} UDP. Only TCP is decoded, so any ${things} in ${udp === 1 ? 'it' : 'them'} are missing here.`);
+  }
+  return notes;
+}
+
 // Say what a search could not cover, and what to do about it. `coverage` comes from a
 // search result or from an answer, which both report it in the same shape.
-export function coverageNotes({counts, reasons, exhausted, missing_members: missing}, things = 'registers') {
+export function coverageNotes({counts, reasons, exhausted, missing_members: missing, left_out: beside}, things = 'registers') {
   const notes = [];
   // A long session is decoded and counted in parts.
   const unit = counts.parts ? 'session part' : 'session';
@@ -68,6 +92,7 @@ export function coverageNotes({counts, reasons, exhausted, missing_members: miss
     notes.push(`Capture file ${member} of input ${input.slice(0, 8)} is missing, so its traffic is not here. ` +
       'Import the chain again once you have the file.');
   }
+  if (beside) notes.push(...besideNotes(beside, things));
   if (counts.evaluated_with_undecoded_regions) {
     notes.push(`${quantity(counts.evaluated_with_undecoded_regions, unit)} ` + LOST[things]);
   }

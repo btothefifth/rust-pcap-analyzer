@@ -10,6 +10,7 @@ from . import (
     archive,
     case_writer,
     casefile,
+    left_out,
     parts,
     predicate,
     quality,
@@ -300,7 +301,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 if wanted is not None and session not in wanted:
                     continue
                 seen.add(session)
-                if not (semantic_search.untimed(s) or period.matches(s)):
+                if not (left_out.untimed(s) or period.matches(s)):
                     continue
                 token = None
                 if structured and (

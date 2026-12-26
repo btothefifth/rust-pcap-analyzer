@@ -202,8 +202,13 @@ test('long connections that were not read are named, and too much for a timeline
   const ui = setup({...sample, omitted: [{input, session, reason: 'no_modbus_sign'}]});
   await ui.press('Show timeline');
   assert.match(ui.root.textContent, /Long connections without a sign of Modbus, not read · 1/);
+  assert.doesNotMatch(ui.root.textContent, /DNP3/);
   await ui.press(session);
   assert.deepEqual(ui.sessions, [{snapshot, input, session}]);
+  const other = setup({...sample, omitted: [{input, session, reason: 'not_modbus'}]});
+  await other.press('Show timeline');
+  assert.match(other.root.textContent, /Connections of DNP3 or IEC 104, by their messages or their ports. A timeline has no values of them · 1/);
+  assert.doesNotMatch(other.root.textContent, /without a sign of Modbus/);
   const failed = setup(null, () => { throw Error('timeline_limit · replays'); });
   await failed.press('Show timeline');
   assert.match(failed.root.textContent, /too much for one timeline. Choose a device or a shorter time/);

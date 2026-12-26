@@ -20,7 +20,7 @@
     "inputs": {"type": "array", "items": {"$ref": "#/$defs/input"}},
     "jobs": {"type": "array", "items": {"$ref": "#/$defs/hash"}},
     "omitted": {
-      "description": "Connections too long for one replay that nothing marks as Modbus. They were not decoded.",
+      "description": "Connections without values in this report: those of another protocol, and those too long for one replay that nothing marks as Modbus.",
       "type": "array",
       "items": {
         "type": "object",
@@ -29,7 +29,7 @@
         "properties": {
           "input": {"$ref": "#/$defs/hash"},
           "session": {"$ref": "#/$defs/hash"},
-          "reason": {"const": "no_modbus_sign"}
+          "reason": {"enum": ["no_modbus_sign", "not_modbus"]}
         }
       }
     },

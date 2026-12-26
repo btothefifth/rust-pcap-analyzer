@@ -5,6 +5,7 @@ import test from 'node:test';
 import {mountPanel, walk} from './dom-harness.test.mjs';
 import {pointPanel} from './point-search.mjs';
 import {registerPanel} from './register-search.mjs';
+import {coverageNotes} from './search-panel.mjs';
 
 const {directory, searches} = JSON.parse(readFileSync(new URL(
   '../../tools/tests/fixtures/register_search_queries.json', import.meta.url)));
@@ -150,6 +151,28 @@ test('an incomplete search names what is missing and decodes the rest on request
   const modes = ui.sent.filter(([op]) => op === 'search-transactions').map(([, args]) => [args.mode, args.selector]);
   assert.deepEqual(modes, ['available', 'complete', 'available'].map(mode => [mode, {address: '192.0.2.2'}]));
   assert.match(ui.text(), /2 sessions left to decode.*Write 2500/);
+});
+
+test('a search says what was sent beside the sessions, and when nothing was recorded', async () => {
+  const none = {packets: 0, packets_not_examined: 0, files_not_examined: 0, udp_sessions: 0, not_recorded: []};
+  const notes = left => coverageNotes({counts: {}, reasons: [], exhausted: [], missing_members: [], left_out: {...none, ...left}});
+  assert.deepEqual(notes({}), []);
+  const day = '1700000000000000000', later = '1700000600000000000';
+  assert.deepEqual(notes({not_recorded: [{from_ns: day, until_ns: later}, {from_ns: null, until_ns: day}, {from_ns: later, until_ns: null}]}), [
+    'The imported files have no recording from 2023-11-14 22:13:20 UTC until 2023-11-14 22:23:20 UTC.',
+    'The imported files have no recording until 2023-11-14 22:13:20 UTC.',
+    'The imported files have no recording from 2023-11-14 22:23:20 UTC.']);
+  assert.match(notes({packets: 1})[0], /^1 packet with data belongs to no known connection\. Some registers can be missing/);
+  assert.match(notes({packets: 40})[0], /^40 packets with data belong to no/);
+  assert.match(notes({packets_not_examined: 3})[0], /^3 packets of no known connection could not be looked at/);
+  assert.match(notes({files_not_examined: 1})[0], /^Of 1 capture file the packets of no known connection could not/);
+  assert.deepEqual(notes({not_recorded: [{from_ns: null, until_ns: null}]}), ['No imported file belongs to this selection.']);
+  assert.match(notes({udp_sessions: 1})[0], /^1 session uses UDP\. Only TCP is decoded, so any registers in it are missing/);
+  assert.match(notes({udp_sessions: 2})[0], /^2 sessions use UDP\. Only TCP is decoded/);
+  const ui = form(() => result([], {coverage: 'incomplete', reasons: ['packets_without_session'], left_out: {...none, packets: 40}}));
+  await ui.press('Search');
+  assert.match(ui.text(), /40 packets with data belong to no known connection/);
+  assert.doesNotMatch(ui.text(), /searched in full/);
 });
 
 test('a long session is counted in parts, and a full index asks for a smaller search', async () => {
