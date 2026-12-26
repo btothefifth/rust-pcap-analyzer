@@ -19,6 +19,9 @@ _PACKETS = 16384  # drilldown.INPUT
 WHOLE = MAX_REPLAY // _BUNDLE  # payload bytes of the longest session replayed whole
 # About a quarter of what one replay may write, so that it stays quick to decode and open.
 PAYLOAD = 14000
+# A byte of these protocols can have several values. The planner counts them, but the index of
+# the connections has only the bytes. So this is how many bytes of Modbus one can be worth.
+_DENSE = dict(dnp3=17, iec104=5)
 SIZE = ("--part-packets", "4096", "--part-payload-bytes", str(PAYLOAD))
 _PLANS = 4096
 _BATCH = 128  # The longest command line of Windows holds about 400.
@@ -52,10 +55,16 @@ class Part:
 
 
 def fits(row):
-    """Whether one replay can hold this whole session."""
+    """Whether one replay can hold this whole session, whatever is in it."""
     packets, payload = (sum(map(int, row[k].values())) for k in ("packets", "payload_bytes"))
+    payload *= max((n for name, n in _DENSE.items() if suggests(row, (name,))), default=1)
     size = max(_BUNDLE * payload, _REPLAY * payload + _PACKET * packets)
     return packets <= _PACKETS and size <= MAX_REPLAY
+
+
+def is_whole(row, part):
+    """Whether a part is the whole session, because it did not have as much in it as it could."""
+    return part["first"] == "1" and int(part["last"]) == sum(map(int, row["packets"].values()))
 
 
 def suggests(row, protocols):

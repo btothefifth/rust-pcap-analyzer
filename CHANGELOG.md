@@ -48,6 +48,12 @@
   `"relation": "points"`: reported values with their quality and the time of the station, commands and what became of them. Their
   messages have evidence with a reference for each field, as those of Modbus. IEC 104 set point commands (types 48
   to 50 and 61 to 63) say in `select` whether they only reserve the output. Before, this was the highest bit of `qualifier`.
+- The parts of a long DNP3 or IEC 104 connection are [as certain](docs/search/POINTS.md#coverage) as the whole
+  one, as those of Modbus are. `pcap-session parts` gives them a `start` and `later`, whose text begins with the name
+  of the protocol. A part that would end inside a message, for example between the fragments of a DNP3 answer, goes
+  on to its end. Before, all replies after the first part were only candidates. A connection just below the
+  limit for one replay with many values could not be decoded at all. An earlier program does not read these
+  texts, and the kept divisions of long connections (`investigation/plans.v1`) are made again once.
 - [Commands to analog outputs](docs/DNP3_WORKFLOWS.md#application-workflows) of DNP3 (Group 41) are decoded with
   their value. Before, only those to binary outputs were, and the rest of such a request was left as undecoded bytes.
   A write of an internal indication, a deadband, an attribute, a binary output, a number or text is decoded too, and

@@ -204,7 +204,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["first", "last"],
-          "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}, "start": {"type": "string", "pattern": "^[0-9]{1,10},[0-9]{1,10}(,[0-9]{1,5}:[0-9]{1,3}:[0-9]{1,3}){0,256}$"}, "later": {"type": "string", "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"}}
+          "properties": {"first": {"$ref": "#/$defs/positive"}, "last": {"$ref": "#/$defs/positive"}, "start": {"type": "string", "pattern": "^((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdsu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}$"}, "later": {"type": "string", "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"}}
         },
         "bundle_sha256": {"$ref": "#/$defs/hash"},
         "scope": {"$ref": "#/$defs/scope"},

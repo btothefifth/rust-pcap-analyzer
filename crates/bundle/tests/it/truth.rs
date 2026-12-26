@@ -1,5 +1,7 @@
 //! Random connections with everything that disturbs a decoder, and the truth about them. A
 //! pair that is called certain must be a true one, however the connection is divided.
+mod points;
+
 use crate::parts::{answer, is_sure, messages, request, Link, Run};
 use pcap_evidence_testkit::json::Value;
 use pcap_evidence_testkit::talk::{Network, Random, Wire, START};

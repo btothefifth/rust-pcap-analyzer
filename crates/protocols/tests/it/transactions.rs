@@ -7,7 +7,7 @@ use pcap_evidence_protocols::dnp3::pairing::{Dnp3Pairing, MessageAt};
 use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 use pcap_evidence_protocols::iec104::{self, pairing::Iec104Pairing, pairing::Key};
 use pcap_evidence_protocols::modbus::pairing::ModbusPairing;
-use pcap_evidence_protocols::modbus::{ModbusMessage, Role};
+use pcap_evidence_protocols::modbus::{decode as decode_modbus, ModbusMessage, Role};
 use pcap_evidence_protocols::transaction::{
     correlate, Ambiguity, Budget, Competitor, Context, Input, Pairing, Side, Single, Transaction,
     Verdict,
@@ -526,7 +526,7 @@ fn modbus_issues(data: &[u8], anchored: bool) -> Vec<&'static str> {
         conflicts: vec![],
         duplicate_observed_bytes: 0,
     };
-    pcap_evidence_protocols::modbus::decode(&stream, Role::Request, &Limits::default())
+    decode_modbus(&stream, Role::Request, &Limits::default())
         .expect("Modbus decode")
         .issues
         .iter()
@@ -871,6 +871,91 @@ fn messages_that_cannot_be_paired_are_listed_in_pieces() {
     );
 }
 
+/// These bytes from offset 100 on.
+fn stream(wire: &[u8]) -> StreamResult {
+    StreamResult {
+        base_sequence: None,
+        anchored: true,
+        chunks: vec![StreamChunk {
+            offset: 100,
+            bytes: bytes(wire, 1),
+        }],
+        gaps: vec![],
+        conflicts: vec![],
+        duplicate_observed_bytes: 0,
+    }
+}
+
+/// What a caller cut in two is not lost, but damage beside it is.
+#[test]
+fn a_dnp3_message_that_the_caller_cut_is_not_damaged() {
+    let request = |number: u8| frames::link_frame(0xc4, OUTSTATION, MASTER, &[0xc0, number, 1]);
+    let mut damaged = request(0xc2);
+    damaged[11] ^= 1;
+    let whole = request(0xc1);
+    let wire = [&whole[4..], &damaged, &whole, &[1, 2, 3], &whole[..12]].concat();
+    let [rest, bad, good] = [whole.len() - 4, damaged.len(), whole.len()].map(|n| n as i64);
+    let (begin, last) = (100 + rest, 100 + rest + bad + good);
+    let stream = stream(&wire);
+    for (resumes, continues) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut result = dnp3::decode(&stream, &Limits::default()).unwrap();
+        result.cut_by_caller(&stream, resumes, continues);
+        let mut found = result.unread().to_vec();
+        found.sort_unstable();
+        let from = if resumes { begin } else { 100 };
+        let to = last + if continues { 3 } else { 15 };
+        assert_eq!(found, [(from, begin + bad), (last, to)]);
+    }
+    // The first fragment of two, once with another message after it and once at the end.
+    let first = frames::link_frame(0xc4, OUTSTATION, MASTER, &[0x41, 0xc3, 1]);
+    let stream = self::stream(&[&first[..], &whole, &first].concat());
+    for (continues, expected) in [(false, 2), (true, 1)] {
+        let mut result = dnp3::decode(&stream, &Limits::default()).unwrap();
+        result.cut_by_caller(&stream, false, continues);
+        assert_eq!(result.unfinished().len(), expected);
+        assert_eq!(result.unfinished()[0].start, 100);
+    }
+}
+
+/// A message that goes on after the bytes of the caller is not a lost one. But a side that
+/// sent something after it had got its first bytes shows that its length can be wrong.
+#[test]
+fn a_length_that_reaches_into_what_the_caller_left_out_can_be_wrong() {
+    let modbus = modbus::adu(7, 1, &[3, 0, 1, 0, 1]);
+    let iec = vec![0x68, 14, 0, 0, 0, 0, 100, 1, 6, 0, 1, 0, 0, 0, 0, 20];
+    for (whole, length) in [(modbus, 5), (iec, 1)] {
+        let mut wrong = whole.clone();
+        wrong[length] = 0xf0;
+        let stream = stream(&[&whole[..], &wrong, &whole, &whole].concat());
+        let begins = 100 + whole.len() as i64;
+        let kept = |continues: bool, answered: Option<i64>| {
+            if length == 5 {
+                let mut result = decode_modbus(&stream, Role::Request, &Limits::default()).unwrap();
+                result.cut_by_caller(&stream, false, continues, answered);
+                result.unfinished.len()
+            } else {
+                let mut result = iec104::decode(&stream, &Limits::default()).unwrap();
+                result.cut_by_caller(&stream, continues, answered);
+                result.unfinished.len()
+            }
+        };
+        assert_eq!(kept(false, None), 1);
+        for (answered, expected) in [
+            (None, 0),
+            (Some(begins), 0),
+            (Some(begins + 1), 1),
+            (Some(begins + 40), 1),
+        ] {
+            assert_eq!(kept(true, answered), expected, "{length} {answered:?}");
+        }
+    }
+    // Damage at the end does not come from the caller.
+    let damaged = stream(&[0x42; 8]);
+    let mut result = iec104::decode(&damaged, &Limits::default()).unwrap();
+    result.cut_by_caller(&damaged, true, None);
+    assert_eq!(result.unfinished.len(), 1);
+}
+
 /// Bytes that can belong to a message which the decode does not name. The start of a fragment
 /// is another matter: it names its number.
 #[test]
@@ -915,17 +1000,7 @@ fn a_dnp3_decode_says_which_bytes_nobody_could_read() {
         at = end;
     }
     let wire: Vec<u8> = pieces.iter().flat_map(|(piece, _)| piece.clone()).collect();
-    let stream = StreamResult {
-        base_sequence: None,
-        anchored: true,
-        chunks: vec![StreamChunk {
-            offset: 100,
-            bytes: bytes(&wire, 1),
-        }],
-        gaps: vec![],
-        conflicts: vec![],
-        duplicate_observed_bytes: 0,
-    };
+    let stream = stream(&wire);
     let result = dnp3::decode(&stream, &Limits::default()).unwrap();
     let mut found = result.unread().to_vec();
     found.sort_unstable();

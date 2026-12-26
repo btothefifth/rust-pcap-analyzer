@@ -15,6 +15,7 @@ import math
 import struct
 from collections import defaultdict
 from decimal import Decimal
+from functools import partial
 
 SCHEMA = "pcap-evidence.point-row.v1"
 PROTOCOLS = ("dnp3", "iec104")
@@ -122,11 +123,11 @@ _ASKED = {
 }
 _QUALITY = ("overflow", "blocked", "substituted", "not_topical", "invalid")
 _CLOCK = ("ms", "minute", "hour", "day", "month", "year_two_digits")
+# The causes with which a station answers a command (`c`) or a request to stop one (`s`).
+_ANSWERED = {7: "c", 9: "s", 44: "cs", 45: "cs", 46: "cs", 47: "cs"}
 # What becomes of a message that belongs to no pair, by the reason for that.
 _ALONE = {
     "captured_function_explicitly_suppresses_response": "no_response_expected",
-    "response_not_observed": "unanswered",
-    "request_not_observed": "no_request",
     "no_request_required": "reported",
     "interrogation_reply_not_correlated": "reported",
     "activation_termination_not_correlated": "reported",
@@ -146,8 +147,8 @@ OPERATIONS = (
     *("report", "answer", "confirm", "other"),
 )
 OUTCOMES = (
-    *("answered", "rejected", "unanswered", "no_response_expected"),
-    *("reported", "no_request", "ambiguous", "unresolved"),
+    *("answered", "rejected", "unanswered", "answered_later", "no_response_expected"),
+    *("reported", "no_request", "asked_earlier", "ambiguous", "unresolved"),
 )
 VALUE_TYPES = (
     *("boolean", "unsigned", "signed", "float32", "float64"),
@@ -503,12 +504,13 @@ _SIDES = dict(request="requests", response="responses", unknown="unclassified_me
 class Reader:
     """Makes the rows of the bundles of one result."""
 
-    def __init__(self, analysis, packets, origin, require, reported):
+    def __init__(self, analysis, packets, origin, require, reported, beside):
         self.analysis = analysis
         self.packets = packets
         self.origin = origin
         self.require = require
         self.reported = reported
+        self.beside = beside
 
     def _place(self, field, refs):
         """The first packet that has these bytes, and where they are in it."""
@@ -527,6 +529,7 @@ class Reader:
         self.require([m.role for m in messages] == [event[0] for event in events])
         read = _Dnp3 if bundle["protocol"] == "dnp3" else _Iec104
         seen = []
+        shown = []
         for message, (role, event, here) in zip(messages, events, strict=True):
             app = self.analysis["applications"][int(event["application"])]
             self.require(app["flow"] == str(bundle["flow"]))
@@ -536,16 +539,17 @@ class Reader:
                 (self.packets[self.origin(p)] for p in data.get("raw", data)["packets"]),
                 key=lambda p: p[0],
             )
-            seen.append((role, event, message, read(message), first, packet, data, here))
+            seen.append((role, event, message, read(message), first, packet, data))
+            if here:
+                shown.append((seen[-1], app))
         pair = bundle["pairing"]
         sides = {}
         if pair["status"] == "paired":
             sides = {one[0]: one for one in seen}
             self.require(len(seen) == 2 and sides.keys() == {"request", "response"})
-        for one in seen:
-            role, event, message, said, first, packet, data, here = one
-            if not here:
-                continue
+        for one, app in shown:
+            role, event, message, said, first, packet, data = one
+            alone = partial(self._alone, pair["reason"], app, data, said)
             begin = self._place(next(iter(message.records[0].fields.values())), refs)
             place = dict(
                 member=begin["member"], frame=begin["frame"], offset=begin["packet_offset"]
@@ -578,7 +582,7 @@ class Reader:
                     destination=packet["destination"],
                     **said.common,
                     **item,
-                    outcome=_outcome(pair, role, refused, item["command_status"], sure),
+                    outcome=_outcome(pair, role, refused, item["command_status"], sure, alone),
                     association=association(pair),
                     framing="verified" if data.get("boundary_verified", True) else "candidate",
                     pairing_status=pair["status"],
@@ -601,6 +605,46 @@ class Reader:
                     response_reference=told and told[3].head["reference"],
                     bundle_sha256=bundle["bundle_sha256"],
                 )
+
+    def _alone(self, reason, app, message, said):
+        """What became of a message that belongs to no pair."""
+        if reason == "response_not_observed":
+            return self.beside.reply_to(self._sequence(app, message))
+        if reason == "request_not_observed":
+            keys = _answers(message, said, 1 - int(app["direction"]))
+            return self.beside.request_of(keys)
+        return _ALONE.get(reason, "unresolved")
+
+    def _sequence(self, app, message):
+        """The sequence number of the first byte."""
+        stream = self.analysis["flows"][int(app["flow"])]["streams"][int(app["direction"])]
+        if "stream_offset" in message:
+            offset = int(message["stream_offset"])
+        else:
+            data = app["data"]
+            fragments = [data["application_fragments"][int(i)] for i in message["fragments"]]
+            frames = [int(i) for fragment in fragments for i in fragment["link_frames"]]
+            offset = min(int(data["link_frames"][i]["stream_offset"]) for i in frames)
+        return (int(stream["base_sequence"]) + offset) % 2**32
+
+
+def _answers(message, said, asker):
+    """What the planner calls the requests to which a response can belong."""
+    if "format" not in message:
+        if message["class"] != "response":
+            return
+        ends = message["destination"], message["source"], message["first_sequence"]
+        yield "d" + ":".join(map(str, ends))
+    elif message["format"] != "I":
+        pair = {0x0B: 0, 0x23: 1, 0x83: 2}.get(message["u_function"])
+        if pair is not None:
+            yield f"u{pair}:{asker}"
+    else:
+        point = said.items[0]["point"]
+        for kind in _ANSWERED.get(message["cause"], ""):
+            for station in (message["common_address"], 0xFFFF):
+                key = [asker, station, message["type_id"], message["originator"]]
+                yield kind + ":".join(map(str, key if point is None else [*key, point]))
 
 
 def _time(one):
@@ -628,7 +672,7 @@ def _echoes(asked, told):
     return found
 
 
-def _outcome(pair, role, refused, status, sure):
+def _outcome(pair, role, refused, status, sure, alone):
     if refused or status:
         return "rejected"
     if not sure:
@@ -639,4 +683,4 @@ def _outcome(pair, role, refused, status, sure):
         return "ambiguous"
     if role == "unknown":
         return "unresolved"
-    return _ALONE.get(pair["reason"], "unresolved")
+    return alone()

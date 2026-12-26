@@ -1,5 +1,5 @@
-//! Follows one Modbus/TCP connection from its first byte on, so that a later run of its
-//! packets can be decoded alone and still be as certain as in the whole connection.
+//! Follows one TCP connection of Modbus, DNP3 or IEC 104 from its first byte on, so that a later
+//! run of its packets can be decoded alone and still be as certain as in the whole connection.
 //!
 //! A pair of a request and a response is certain only if nothing that was sent before them is
 //! missing: another request with the same identifiers could be waiting for that response. A
@@ -15,27 +15,32 @@
 //!
 //! [`Continuity::events`] tells which requests came and which got a response. That goes on after a
 //! loss, from the next packet that begins with a message. It is not certain then, and says so.
-use super::{mbap, pairing::Key, transaction_prefix};
 use crate::wire::TcpHeader;
-use crate::Framing;
+use crate::{Framing, ProtocolId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 
 pub mod state;
+pub mod wire;
+pub use wire::{goes_on, Key, Said, Unit, Wire};
 
 /// What the packets before some place of a connection say about those after it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Start {
+    pub protocol: ProtocolId,
     /// The sequence number of the first message in each direction. All of it lies after the place.
     pub sequences: [u32; 2],
     /// Requests from before that have no response yet, as far as the caller needs them. A
     /// response with these identifiers can belong to one of them.
     pub open: BTreeSet<Key>,
 }
-/// `SEQUENCE,SEQUENCE[,TRANSACTION:UNIT:FUNCTION...]`
+/// `[PROTOCOL,]SEQUENCE,SEQUENCE[,KEY...]`, where Modbus has no name.
 impl fmt::Display for Start {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.protocol != ProtocolId::Modbus {
+            write!(f, "{},", self.protocol.as_str())?;
+        }
         write!(f, "{},{}", self.sequences[0], self.sequences[1])?;
         self.open.iter().try_for_each(|key| write!(f, ",{key}"))
     }
@@ -43,11 +48,25 @@ impl fmt::Display for Start {
 impl FromStr for Start {
     type Err = ();
     fn from_str(text: &str) -> Result<Self, ()> {
-        let mut fields = text.split(',');
+        let named = [ProtocolId::Dnp3, ProtocolId::Iec104]
+            .into_iter()
+            .find_map(|protocol| {
+                let rest = text.strip_prefix(protocol.as_str())?.strip_prefix(',')?;
+                Some((protocol, rest))
+            });
+        let (protocol, fields) = named.unwrap_or((ProtocolId::Modbus, text));
+        let mut fields = fields.split(',');
         let mut sequence = || fields.next().and_then(|n| n.parse().ok()).ok_or(());
         let sequences = [sequence()?, sequence()?];
         let open = fields.map(Key::from_str).collect::<Result<_, _>>()?;
-        let start = Self { sequences, open };
+        if !wire::all_of(&open, protocol) {
+            return Err(());
+        }
+        let start = Self {
+            protocol,
+            sequences,
+            open,
+        };
         // One start has one spelling, because it is part of what identifies a result.
         (start.to_string() == text).then_some(start).ok_or(())
     }
@@ -56,6 +75,9 @@ impl FromStr for Start {
 const LOST: &str = "missing_capture_bytes";
 const CUT: &str = "packet_not_complete";
 const RESTART: &str = "another_handshake";
+const NO_ROLES: &str = "role_unknown";
+/// Why there is no certain start inside a message.
+pub const INSIDE: &str = "inside_a_message";
 /// Whether a reason is a loss, which any decoder of these packets notices and can place.
 pub fn is_loss(reason: &str) -> bool {
     matches!(reason, LOST | CUT)
@@ -63,14 +85,19 @@ pub fn is_loss(reason: &str) -> bool {
 
 /// Bytes of each direction that are kept to compare a later copy with.
 const RECENT: usize = 1 << 16;
+/// Bytes that one message, or several which overlap, can have.
+const MESSAGE: usize = 1 << 20;
 /// Segments that may wait for an earlier one, and responses for their request.
 const WAITING: usize = 64;
 /// Requests without a response. A client can have no more transaction identifiers.
 const OPEN: usize = 1 << 16;
 
-/// One message of the server that came before all that it answers.
+/// One answer, from this direction, that came before all that it can belong to.
 struct Early {
-    key: Key,
+    from: usize,
+    keys: Vec<Key>,
+    /// Whether it says itself that it is an answer. Otherwise it only can be one.
+    sure: bool,
     acknowledged: u32,
 }
 
@@ -89,6 +116,9 @@ pub enum Event {
     Answered { key: Key, acknowledged: u32 },
     /// A response with these identifiers came although none of the requests waited.
     Unasked(Key),
+    /// Something came that can be the response to one of the requests with these identifiers.
+    /// It says no more than that.
+    Perhaps { key: Key, acknowledged: u32 },
     /// This packet can have a request that is not among these events.
     Unread { packet: u64 },
     /// Nobody can tell what became of the requests so far that no response belongs to.
@@ -106,19 +136,27 @@ struct Segment {
     doubted: bool,
 }
 
+/// A packet with some of the bytes in [`Side::message`].
+#[derive(Clone, Copy)]
+struct Carrier {
+    /// The place of the first one in there.
+    from: usize,
+    /// What the sender had got when it sent them.
+    acknowledged: Option<u32>,
+    packet: u64,
+}
+
 #[derive(Default)]
 struct Side {
     /// The sequence number of the first byte, by the SYN.
     first: Option<u32>,
     /// The sequence number after the last byte that has all others before it.
     next: Option<u32>,
-    /// The start of a message that is not complete.
+    /// Bytes with a message that is not complete. Others can lie between its fragments.
     message: Vec<u8>,
-    /// What the sender had got when it sent the first byte of that message.
-    acknowledged: Option<u32>,
-    /// The packet with that byte.
-    packet: u64,
-    /// [`Segment::doubted`] for any packet of that message.
+    /// The packets that these bytes came with, in the order of the bytes.
+    carriers: Vec<Carrier>,
+    /// [`Segment::doubted`] for any of these packets.
     doubted: bool,
     /// The bytes before `next`.
     recent: VecDeque<u8>,
@@ -127,6 +165,8 @@ struct Side {
     /// Up to where the other side has got this direction.
     got: Option<u32>,
     fin: bool,
+    /// See [`Wire::read`].
+    unknown: Option<u16>,
 }
 
 /// Whether `a` comes after `b`. Half of all sequence numbers do.
@@ -136,8 +176,8 @@ pub fn after(a: u32, b: u32) -> bool {
 
 pub struct Continuity {
     sides: [Side; 2],
-    /// The direction of the responses.
-    server: usize,
+    /// Without one the first bytes have to say it.
+    wire: Option<Wire>,
     /// The sequence numbers of the requests of each kind that have no response yet.
     open: BTreeMap<Key, VecDeque<u32>>,
     /// Those that got a response too many. One request of the kind counts as open from then on.
@@ -148,28 +188,40 @@ pub struct Continuity {
     events: Vec<Event>,
     /// How many packets came.
     packets: u64,
+    /// [`Unit::weight`] of what the last packet completed.
+    weight: u64,
     broken: Option<&'static str>,
 }
 
 impl Continuity {
-    /// `server` is the direction of the responses. Without one nothing can be said.
-    pub fn new(server: Option<usize>) -> Self {
+    pub fn new(wire: Option<Wire>) -> Self {
         Self {
             sides: Default::default(),
-            server: server.unwrap_or(0).min(1),
+            wire,
             open: BTreeMap::new(),
             doubted: BTreeSet::new(),
             early: VecDeque::new(),
             moved: Vec::new(),
             events: Vec::new(),
             packets: 0,
-            broken: server.is_none().then_some("role_unknown"),
+            weight: 0,
+            broken: None,
         }
     }
 
-    /// Whether it is known which direction asks. Without that there are no events.
+    /// Whether it is known who asks. Without that there are no events.
     pub fn has_roles(&self) -> bool {
-        self.broken != Some("role_unknown")
+        self.wire.is_some()
+    }
+
+    /// The protocol that this reads.
+    pub fn protocol(&self) -> Option<ProtocolId> {
+        self.wire.map(Wire::protocol)
+    }
+
+    /// How much there is to decode in what the last packet completed, beyond its bytes.
+    pub fn weight(&self) -> u64 {
+        self.weight
     }
 
     /// Why nothing is certain any more.
@@ -180,13 +232,14 @@ impl Continuity {
     fn next(&mut self) {
         self.moved.clear();
         self.events.clear();
+        self.weight = 0;
         self.packets += 1;
     }
 
     /// The next packet of the connection cannot be read, for this reason.
     pub fn skip(&mut self, reason: &'static str) {
         self.next();
-        if self.has_roles() {
+        if self.broken != Some(NO_ROLES) {
             self.stop(reason);
             // It can be from either side.
             [0, 1].map(|at| self.unread(at, self.packets));
@@ -197,11 +250,14 @@ impl Continuity {
     /// shorter than the header says if the capture has only a part.
     pub fn push(&mut self, direction: usize, header: &TcpHeader, payload: &[u8]) {
         self.next();
-        if !self.has_roles() {
+        if self.broken == Some(NO_ROLES) {
             return;
         }
         let at = direction.min(1);
-        if let Err(reason) = self.read(at, header, payload) {
+        let Err(reason) = self.read(at, header, payload) else {
+            return;
+        };
+        if reason != NO_ROLES {
             self.stop(reason);
             // The connection can go on with this packet.
             if reason == RESTART {
@@ -210,11 +266,21 @@ impl Continuity {
                 self.early.clear();
                 self.events.push(Event::Interrupted);
             }
-            if self.read(at, header, payload).is_err() {
-                self.stop(reason);
-                self.unread(at, self.packets);
+            match self.read(at, header, payload) {
+                Ok(()) => return,
+                Err(NO_ROLES) => {}
+                Err(_) => {
+                    self.stop(reason);
+                    self.unread(at, self.packets);
+                    return;
+                }
             }
         }
+        *self = Self {
+            broken: Some(NO_ROLES),
+            packets: self.packets,
+            ..Self::new(None)
+        };
     }
 
     /// No more packets come. What still waits for a missing one can be read now, and gives the
@@ -222,6 +288,7 @@ impl Continuity {
     pub fn finish(&mut self) {
         self.moved.clear();
         self.events.clear();
+        self.weight = 0;
         // Each turn reads at least one segment that waited.
         while self.has_roles() && self.sides.iter().any(|side| !side.ahead.is_empty()) {
             self.stop(LOST);
@@ -240,9 +307,7 @@ impl Continuity {
         self.events.push(Event::Interrupted);
         let (mut waiting, mut cut) = (Vec::new(), Vec::new());
         for (at, side) in std::mem::take(&mut self.sides).into_iter().enumerate() {
-            if !side.message.is_empty() {
-                cut.push((at, side.packet));
-            }
+            cut.extend(side.carriers.iter().map(|carrier| (at, carrier.packet)));
             waiting.extend(side.ahead.into_iter().map(|segment| (at, segment)));
         }
         waiting.sort_by_key(|(_, segment)| segment.packet);
@@ -260,8 +325,14 @@ impl Continuity {
 
     /// Nobody can tell which messages the bytes of this packet belong to.
     fn unread(&mut self, at: usize, packet: u64) {
-        if at != self.server {
+        let (asks, answers) = match self.wire {
+            Some(Wire::Modbus { server }) => (at != server, at == server),
+            _ => (true, true),
+        };
+        if asks {
             self.events.push(Event::Unread { packet });
+        }
+        if !answers {
             return;
         }
         // They can answer any request so far, also one that is not read yet.
@@ -317,9 +388,13 @@ impl Continuity {
     }
 
     fn take(&mut self, at: usize, segment: Segment) -> Result<(), &'static str> {
+        if self.wire.is_none() {
+            self.wire = Some(Wire::of(&segment.bytes).ok_or(NO_ROLES)?);
+        }
         let side = &mut self.sides[at];
-        if self.broken.is_some() && matches!(mbap::frame(&segment.bytes), Framing::Unit { .. }) {
-            side.next.get_or_insert(segment.sequence);
+        let whole = |wire: Wire| matches!(wire.frame(&segment.bytes), Framing::Unit { .. });
+        if self.broken.is_some() && side.next.is_none() && self.wire.is_some_and(whole) {
+            side.next = Some(segment.sequence);
         }
         match side.next {
             None if self.broken.is_some() => self.unread(at, segment.packet),
@@ -387,44 +462,59 @@ impl Continuity {
         side.recent.extend(new);
         let excess = side.recent.len().saturating_sub(RECENT);
         side.recent.drain(..excess);
-        if side.message.is_empty() {
-            side.acknowledged = acknowledged;
-            side.packet = packet;
-        }
+        side.carriers.push(Carrier {
+            from: side.message.len(),
+            acknowledged,
+            packet,
+        });
         side.doubted |= doubted;
         // The sequence number of the first byte of `message`.
         let first = next.wrapping_sub(side.message.len() as u32);
         side.message.extend_from_slice(new);
+        let wire = self.wire.ok_or(NO_ROLES)?;
         let mut start = 0;
         loop {
             let side = &mut self.sides[at];
-            match mbap::frame(&side.message[start..]) {
+            let rest = &side.message[start..];
+            if rest.is_empty() {
+                break;
+            }
+            match wire.frame(rest) {
                 Framing::Unit { length } => {
-                    let unit = &side.message[start..start + length];
-                    let key = transaction_prefix(unit)
-                        .parse()
-                        .map_err(|()| "not_modbus")?;
-                    let to = std::mem::replace(&mut side.acknowledged, acknowledged);
-                    let sequence = first.wrapping_add(start as u32);
-                    let packet = std::mem::replace(&mut side.packet, packet);
-                    start += length;
-                    if at == self.server {
-                        self.response(key, to)?;
-                    } else {
-                        self.events.push(Event::Asked {
-                            key,
-                            sequence,
-                            packet,
-                        });
-                        self.request(key, sequence)?;
+                    let unit = wire.read(&rest[..length], at, &mut side.unknown)?;
+                    self.weight = self.weight.saturating_add(unit.weight);
+                    for (place, said) in unit.said {
+                        let place = start + place;
+                        let carriers = &self.sides[at].carriers;
+                        let count = carriers.partition_point(|carrier| carrier.from <= place);
+                        let carrier = carriers[..count].last().ok_or(NO_ROLES)?;
+                        let sequence = first.wrapping_add(place as u32);
+                        self.hear(at, said, *carrier, sequence)?;
                     }
+                    start += length;
+                }
+                Framing::NeedMore { .. } if rest.len() > MESSAGE => {
+                    return Err("message_too_long");
                 }
                 Framing::NeedMore { .. } => break,
-                Framing::Invalid(_) => return Err("not_modbus"),
+                Framing::Invalid(reason) => return Err(reason),
             }
         }
         let side = &mut self.sides[at];
         side.message.drain(..start);
+        // Those of the bytes that are left. The first of them can have come with others.
+        let gone = side
+            .carriers
+            .partition_point(|carrier| carrier.from <= start);
+        let left = if side.message.is_empty() {
+            side.carriers.len()
+        } else {
+            gone.saturating_sub(1)
+        };
+        side.carriers.drain(..left);
+        for carrier in &mut side.carriers {
+            carrier.from = carrier.from.saturating_sub(start);
+        }
         if side.doubted {
             side.doubted = !side.message.is_empty();
             self.events.push(Event::Interrupted);
@@ -432,9 +522,35 @@ impl Continuity {
         Ok(())
     }
 
-    fn response(&mut self, key: Key, acknowledged: Option<u32>) -> Result<(), &'static str> {
-        let acknowledged = acknowledged.ok_or("response_without_acknowledgement")?;
-        self.early.push_back(Early { key, acknowledged });
+    /// What a message says that `at` sent. `carrier` has its first byte, which has this sequence
+    /// number.
+    fn hear(
+        &mut self,
+        at: usize,
+        said: Said,
+        carrier: Carrier,
+        sequence: u32,
+    ) -> Result<(), &'static str> {
+        let (keys, sure) = match said {
+            Said::Asks(key) => {
+                self.events.push(Event::Asked {
+                    key,
+                    sequence,
+                    packet: carrier.packet,
+                });
+                return self.request(key, sequence);
+            }
+            Said::Answers(keys) => (keys, true),
+            Said::Perhaps(key) => (vec![key], false),
+        };
+        self.early.push_back(Early {
+            from: at,
+            keys,
+            sure,
+            acknowledged: carrier
+                .acknowledged
+                .ok_or("response_without_acknowledgement")?,
+        });
         if self.early.len() > WAITING {
             return Err("response_without_request");
         }
@@ -455,31 +571,60 @@ impl Continuity {
     /// Give each response its request, once everything that its sender had got is here.
     fn answer(&mut self) {
         while let Some(early) = self.early.front() {
-            let requests = &self.sides[1 - self.server];
+            let requests = &self.sides[1 - early.from];
             let known = requests
                 .next
                 .map_or(self.broken.is_some(), |n| !after(early.acknowledged, n));
             if !known {
                 break;
             }
-            let Early { key, acknowledged } = *early;
-            self.early.pop_front();
-            let answered = Event::Answered { key, acknowledged };
-            if self.broken.is_some() {
-                self.events.push(answered);
-                continue;
-            }
-            let sent = |all: &&mut VecDeque<_>| after(acknowledged, all[0]);
-            let Some(waiting) = self.open.get_mut(&key).filter(sent) else {
-                // All requests before it are here. So it is one answer too many, and each other
-                // one with these identifiers could be that of an earlier request.
-                self.events.push(Event::Unasked(key));
-                if self.doubted.insert(key) {
-                    self.moved.push((key, true));
-                }
-                continue;
+            let Some(early) = self.early.pop_front() else {
+                break;
             };
-            self.events.push(answered);
+            let acknowledged = early.acknowledged;
+            let sent = |key: &&Key| {
+                let waiting = self.open.get(key);
+                waiting.is_some_and(|all| after(acknowledged, all[0]))
+            };
+            // After a loss nobody knows which ones wait.
+            let to: Vec<Key> = match self.broken {
+                Some(_) => early.keys.clone(),
+                None => early.keys.iter().filter(sent).copied().collect(),
+            };
+            // Each station answers a request to all of them.
+            let others = |key: Key| early.keys.iter().any(|own| own.to_all() == Some(key));
+            match to[..] {
+                [key] if early.sure && !others(key) => {
+                    self.events.push(Event::Answered { key, acknowledged });
+                    if self.broken.is_none() {
+                        self.answered(key);
+                    }
+                }
+                [] if early.sure => {
+                    for key in early.keys {
+                        // All requests before it are here. So it is one answer too many, and each
+                        // other one with these identifiers could be that of an earlier request.
+                        self.events.push(Event::Unasked(key));
+                        if self.doubted.insert(key) {
+                            self.moved.push((key, true));
+                        }
+                    }
+                }
+                // All of them go on waiting, so that what comes is not sure either.
+                _ => {
+                    for key in to {
+                        self.events.push(Event::Perhaps { key, acknowledged });
+                        if self.broken.is_none() {
+                            self.moved.extend([(key, true), (key, false)]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn answered(&mut self, key: Key) {
+        if let Some(waiting) = self.open.get_mut(&key) {
             waiting.pop_front();
             if waiting.is_empty() {
                 self.open.remove(&key);
@@ -506,7 +651,7 @@ impl Continuity {
             // Whoever has only the later packets could not read this message and would not know that
             // it is there, nor whether the capture has the rest of it.
             if !side.message.is_empty() {
-                return Err("inside_a_message");
+                return Err(INSIDE);
             }
             Ok(next)
         };
@@ -524,7 +669,8 @@ impl Continuity {
         open + usize::from(self.doubted.contains(key))
     }
 
-    /// The requests that the last packet completed (`true`) and those that it answered.
+    /// The requests that the last packet completed (`true`) and those that it answered. One that it
+    /// can answer and that goes on waiting has both.
     pub fn moved(&self) -> &[(Key, bool)] {
         &self.moved
     }
@@ -536,7 +682,7 @@ impl Continuity {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::wire::Endpoint;
 
@@ -544,15 +690,19 @@ mod tests {
     const ACK: u8 = 0x10;
 
     /// A connection whose client has direction 0. Both streams begin at sequence number 1.
-    struct Link {
-        reader: Continuity,
+    pub(super) struct Link {
+        pub(super) reader: Continuity,
         next: [u32; 2],
     }
 
     impl Link {
         fn new() -> Self {
+            Self::of(Some(Wire::Modbus { server: 1 }))
+        }
+
+        pub(super) fn of(wire: Option<Wire>) -> Self {
             let mut link = Self {
-                reader: Continuity::new(Some(1)),
+                reader: Continuity::new(wire),
                 next: [0; 2],
             };
             link.packet(0, SYN, 0, &[]);
@@ -579,7 +729,7 @@ mod tests {
             self.reader.push(side, &header, payload);
         }
 
-        fn send(&mut self, side: usize, payload: &[u8]) {
+        pub(super) fn send(&mut self, side: usize, payload: &[u8]) {
             self.packet(side, ACK, 0, payload);
             self.next[side] += payload.len() as u32;
         }
@@ -589,7 +739,7 @@ mod tests {
             self.send(1, &message(id));
         }
 
-        fn state(&self) -> Result<[u32; 2], &'static str> {
+        pub(super) fn state(&self) -> Result<[u32; 2], &'static str> {
             self.reader.sequences()
         }
     }
@@ -605,6 +755,7 @@ mod tests {
     #[test]
     fn a_start_has_one_spelling() {
         let start = Start {
+            protocol: ProtocolId::Modbus,
             sequences: [u32::MAX, 0],
             open: [key(3), key(65535)].into(),
         };
@@ -829,6 +980,7 @@ mod tests {
         let mut none = Link::new();
         none.reader = Continuity::new(None);
         none.poll(1);
+        assert_eq!(none.state(), Err(NO_ROLES));
         none.reader.skip("packet_not_readable");
         none.reader.finish();
         assert_eq!(none.reader.events(), []);
@@ -910,10 +1062,9 @@ mod tests {
             assert_eq!(link.state(), Err(reason));
             assert_eq!(link.reader.moved(), []);
         }
-        assert_eq!(Continuity::new(None).sequences(), Err("role_unknown"));
-        assert_eq!(
-            Continuity::new(Some(0)).sequences(),
-            Err("start_not_captured")
-        );
+        for wire in [None, Some(Wire::Modbus { server: 0 })] {
+            let state = Continuity::new(wire).sequences();
+            assert_eq!(state, Err("start_not_captured"));
+        }
     }
 }

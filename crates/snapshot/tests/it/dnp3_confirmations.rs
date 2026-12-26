@@ -1095,3 +1095,67 @@ fn binding_applications_to_their_flows_counts_against_the_correlation_checks() {
     let error = correlate::transactions(analysis.applications(), &limits, flows).unwrap_err();
     assert_eq!(error.field, "correlation_checks");
 }
+
+/// A replay whose caller knows the state of the connection before its first packet.
+fn resumed(input: &[u8], sequences: [u32; 2]) -> engine::Analysis {
+    let frame = engine::ReplayFrame {
+        section: 0,
+        interface: 0,
+        epoch: 0,
+        pairing_epoch: 0,
+        resumes: true,
+        continues: false,
+        protocol: Some(pcap_evidence_protocols::ProtocolId::Dnp3),
+    };
+    let start = engine::Start {
+        protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
+        sequences,
+        open: Default::default(),
+    };
+    let replay = engine::Replay {
+        frames: &[frame; 2],
+        start: Some(&start),
+    };
+    engine::analyze_observing(input, Config::default(), Some(replay), |_, _, _, _| Ok(())).unwrap()
+}
+
+/// The sequence number of the TCP segment in the packet record at `offset`.
+fn sequence(input: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes(input[offset + 54..offset + 58].try_into().unwrap())
+}
+
+#[test]
+fn a_confirmation_can_belong_to_a_response_before_the_replay() {
+    let input = capture();
+    let (target, confirm) = (sequence(&input, 234), sequence(&input, 321));
+    let size = u32::from_le_bytes(input[329..333].try_into().unwrap()) as usize;
+    let later = [&input[..24], &input[234..321 + 16 + size]].concat();
+    let analysis = resumed(&later, [confirm, target]);
+    assert!(analysis.flows()[0]
+        .streams
+        .iter()
+        .flatten()
+        .all(|s| s.anchored));
+    let row = &analysis.dnp3_confirmation_candidates[0];
+    assert_eq!(row.confirms[0].witness.packets()[0].frame, 2);
+    assert_ne!(row.verdict.status().as_str(), "candidate");
+    assert_eq!(row.verdict.reason(), "unverified_stream_boundary");
+}
+
+/// Where the caller knows that a message begins, bytes that are none are damage.
+#[test]
+fn damage_at_a_known_start_is_told() {
+    use pcap_evidence_testkit::tiny_capture as tiny;
+    let target = [&[7; 4][..], &wire("solicited_target")].concat();
+    let input = tiny::capture(&[
+        tiny::tcp(false, 100, 500, 0x18, &wire("solicited_confirm")),
+        tiny::tcp(true, 500, 115, 0x18, &target),
+    ]);
+    let analysis = resumed(&input, [100, 500]);
+    let unread: Vec<_> = analysis
+        .applications()
+        .iter()
+        .map(|a| data(a).unread().to_vec())
+        .collect();
+    assert_eq!(unread, [vec![], vec![(0, 4)]]);
+}
