@@ -65,7 +65,9 @@ limits and corresponding CLI requests.
 
 The capture library shows up to 200 filenames per page. The filename filter
 searches the listed page. For a subfolder, enter the relative path. Choose a
-protocol profile and **Analyze**, or select a previous run from **Saved runs**.
+protocol profile and **Analyze**, or select a previous run from **Saved runs**, where the newest one comes first.
+A run may use almost all of the free space of the workspace, so imports and searches in **Investigator** can fail with
+`workspace_disk_budget` until it ends.
 During processing use **Packets & events** to browse committed observations.
 A completed run opens the packet list, field tree and hex/ASCII panes.
 Check the engine label beside the file name. Container-only runs have no

@@ -254,6 +254,7 @@
           "reason": {
             "enum": [
               "mixed_file_and_non_file_objects",
+              "file_object_qualifier_unsupported",
               "file_authentication_credentials_not_reconciled"
             ]
           }

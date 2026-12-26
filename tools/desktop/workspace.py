@@ -52,6 +52,7 @@ from .investigation.question_provider import QuestionProvider
 from .storage import (
     DISK_BUDGET,
     StorageDenied,
+    TooManyEntries,
     WorkspaceBudget,
     WorkspaceBusy,
     census,
@@ -163,6 +164,27 @@ class Workspace:
         # The investigation may have only a share of the budget.
         return max(size, census(self.repo.path).bytes + peak - self.limit), entries
 
+    def _droppable(self, rows):
+        """What drops replay results, and the files with the `rows` of searches and with plans."""
+        reclaim = partial(
+            job_store.Store(self.repo.path).reclaim,
+            executables=snapshots.executable_hashes(self.native.paths),
+            keep=self.named,
+        )
+        # It is quicker to divide the long connections again than to decode everything.
+        names = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
+        paths = [self.repo.path / name for name in names]
+        return reclaim, [(p, p.stat().st_size) for p in paths if p.is_file() and not p.is_symlink()]
+
+    def _crowded(self, entries, rows=True):
+        """Whether there are too many files for so many more, whatever the disk space. What
+        others only reserved is free again when they have ended."""
+        _, entries = self.budget.short(0, entries, alone=True)
+        if entries <= 0 or not (self.repo.path / "results").is_dir():
+            return entries > 0
+        reclaim, stores = self._droppable(rows)
+        return not reclaim(0, entries - len(stores), dry=True)
+
     def _make_room(self, peak, entries, rows=True, spare=(0, 0)):
         """Drop old replay results rather than refuse the operation, and the `rows` of searches
         if even that is not enough. All of it can be made again, so what is left of it counts
@@ -175,15 +197,7 @@ class Workspace:
             return True
         if not (self.repo.path / "results").is_dir():
             return False
-        reclaim = partial(
-            job_store.Store(self.repo.path).reclaim,
-            executables=snapshots.executable_hashes(self.native.paths),
-            keep=self.named,
-        )
-        # It is quicker to divide the long connections again than to decode everything.
-        names = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
-        paths = [self.repo.path / name for name in names]
-        stores = [(p, p.stat().st_size) for p in paths if p.is_file() and not p.is_symlink()]
+        reclaim, stores = self._droppable(rows)
         if any(spare):
             most = sum(size for _, size in stores)
             if not reclaim(more - most, further - len(stores), dry=True):
@@ -222,10 +236,11 @@ class Workspace:
             peak, entries = self._with_helpers(peak, entries, spare)
         try:
             if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
-                raise denied()
+                raise StorageDenied("spare")
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
-            raise denied() from error
+            crowded = not frees and self._crowded(entries + spare[1], rows)
+            raise denied(TooManyEntries() if crowded else None) from error
 
         def check_space():
             check_cancel(self.native.flag)
@@ -288,7 +303,8 @@ class Workspace:
         try:
             return reserved(peak)
         except Problem as error:
-            if error.code != "workspace_disk_budget":
+            # More bytes do not help if there are too many files.
+            if error.code != "workspace_disk_budget" or error.details:
                 raise
         # A connection of one packet takes 100 times the space of the packet.
         return reserved(peak + min(100 * (work.added + work.again), SESSIONS_PEAK))

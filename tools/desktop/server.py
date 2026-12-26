@@ -10,7 +10,6 @@ import argparse
 import os
 import re
 import secrets
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -38,6 +37,7 @@ from .investigation.common import Problem
 from .investigation.common import canonical as workspace_json
 from .investigation.http import HTTP_BYTES, Endpoint
 from .investigation.http import PREFIX as WORKSPACE_PREFIX
+from .run_process import RunProcess
 from .storage import (
     DISK_BUDGET,
     MAX_EXPORTS,
@@ -119,6 +119,10 @@ class WorkspaceStateUnavailable(Exception):
     """A local state file could not be read after bounded transient retries."""
 
 
+LIVE = ("queued", "running", "cancelling")
+RUN_STATES = (*LIVE, "complete", "failed", "cancelled", "interrupted")
+
+
 def read_workspace_state(path, *, attempts=25, retry_delay=0.004):
     if type(attempts) is not int or not 1 <= attempts <= 100:
         raise ValueError("workspace state read attempts")
@@ -126,13 +130,34 @@ def read_workspace_state(path, *, attempts=25, retry_delay=0.004):
         raise ValueError("workspace state retry delay")
     for attempt in range(attempts):
         try:
-            return read_json(path, limit=65_536)
+            value = read_json(path, limit=65_536)
         except PermissionError as error:
             if attempt + 1 == attempts:
                 raise WorkspaceStateUnavailable(
                     "workspace state temporarily unavailable"
                 ) from error
             time.sleep(retry_delay * (attempt + 1))
+        else:
+            if not isinstance(value, dict) or value.get("state") not in RUN_STATES:
+                raise ValueError("the state of this run is damaged")
+            # No answer can hold everything that a file can.
+            workspace_json(value)
+            return value
+
+
+def _started(folder):
+    """When a run was started, in nanoseconds, as far as it can be told. An earlier version did
+    not note it, but nothing writes these files again."""
+    try:
+        return int(read_json(folder / "job.json", limit=65_536)["started_ns"])
+    except (ValueError, OSError, KeyError, TypeError):
+        pass
+    for path in (folder / "job.json", folder):
+        try:
+            return path.stat().st_mtime_ns
+        except OSError:
+            pass
+    return 0
 
 
 def _stopped(folder, value, result):
@@ -184,6 +209,7 @@ class Manager:
         self.register_map = transactions.configure_map(register_map, capture_point)
         self.disk_budget = disk_budget
         self.children = {}
+        self.watchers = []
         self.claims = {}
         self.closing = False
         self.interrupted = set()
@@ -203,8 +229,8 @@ class Manager:
         # inspectable but cannot inherit a successful source binding.
         for p in (self.workspace / "runs").glob("*/state.json"):
             try:
-                value = read_json(p)
-                if value.get("state") in {"running", "queued", "cancelling"}:
+                value = read_workspace_state(p)
+                if value["state"] in LIVE:
                     self.interrupted.add(p.parent.name)
                     _stopped(p.parent, value, "interrupted")
                     claim = self.budget.reserve(p.parent, 2 * 65536, entries=1)
@@ -212,21 +238,72 @@ class Manager:
                         state(p, value)
                     finally:
                         claim.release()
-            except (ValueError, OSError):
+            except (ValueError, OSError, WorkspaceStateUnavailable):
                 pass
 
     def _reap(self):
-        # A terminal state is not physical exit. Only the owned child handle
-        # permits release only after all manager terminal writes have finished.
-        # Failed cleanup/uncertain exit keeps ownership.
+        """Give back the space of the runs that have ended."""
         with self.lock:
-            for job, proc in self.children.items():
-                if (
-                    proc.poll() is not None
-                    and job in self.claims
-                    and job not in self.terminal_writers
-                ):
-                    self.claims.pop(job).release()
+            for job in list(self.claims):
+                self._settle(job)
+
+    def _settle(self, job):
+        """Once a run has ended and nothing of it is left, note how it ended, and give its space
+        back, in this order. Whoever comes first does it all.
+
+        A final state does not say that the process is gone. Without that, and as long as
+        `cancel` has something to write, the space stays reserved."""
+        with self.lock:
+            proc = self.children.get(job)
+            if (
+                proc is None
+                or proc.poll() is None
+                or job not in self.claims
+                or job in self.terminal_writers
+                # Nearly always it is. The others wait for this lock.
+                or not proc.cleared(0.05)
+            ):
+                return
+            try:
+                self._note_end(job, proc)
+            except (ValueError, OSError, WorkspaceStateUnavailable):
+                pass  # Whoever asks for its state learns what is wrong with it.
+            finally:
+                self.claims.pop(job).release()
+
+    def _note_end(self, job, proc):
+        """The state of a run whose process is gone. If that could not say how it ended, it
+        failed."""
+        p = self.path(job)
+        with self.lock:
+            v = read_workspace_state(p / "state.json")
+            if v["state"] not in {"queued", "running"} or job in self.terminal_writers:
+                return v
+            error = p / "worker.stderr.txt"
+            if error.is_file():
+                with error.open("rb") as file:
+                    detail = file.read(1280).decode("utf-8", errors="replace")[:320]
+            else:
+                detail = ""
+            v.update(
+                worker_exit_code=proc.returncode,
+                error=detail or "worker exited before completion",
+            )
+            claim = None if job in self.claims else self.budget.reserve(p, 2 * 65536, entries=1)
+            try:
+                _stopped(p, v, "failed")
+                state(p / "state.json", v)
+            finally:
+                if claim:
+                    claim.release()
+        return v
+
+    def _watch(self, job, proc):
+        """Settle a run as soon as it ends, also if nobody asks for its state."""
+        proc.wait()
+        while not proc.cleared() and not self.closing:
+            pass  # That waits for some time by itself.
+        self._settle(job)
 
     def _await_terminal_exit(self, job):
         # Preserve the terminal-result -> research UI handoff, while retaining
@@ -234,7 +311,7 @@ class Manager:
         proc = self.children.get(job)
         if proc is not None and proc.poll() is None:
             value = read_workspace_state(self.path(job) / "state.json")
-            if value.get("state") not in {"queued", "running", "cancelling"}:
+            if value["state"] not in LIVE:
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired as error:
@@ -259,50 +336,24 @@ class Manager:
         p = self.path(job)
         v = read_workspace_state(p / "state.json")
         proc = self.children.get(job)
-        if (
-            proc is None
-            and job in self.interrupted
-            and v.get("state") in {"queued", "running", "cancelling"}
-        ):
+        if proc is None and job in self.interrupted and v["state"] in LIVE:
             _stopped(p, v, "interrupted")
-        if proc is not None and proc.poll() is not None and v.get("state") in {"queued", "running"}:
-            error = p / "worker.stderr.txt"
-            if error.is_file():
-                with error.open("rb") as file:
-                    detail = file.read(1280).decode("utf-8", errors="replace")[:320]
-            else:
-                detail = ""
-            v.update(
-                worker_exit_code=proc.returncode,
-                error=detail or "worker exited before completion",
-            )
-            with self.lock:
-                # A concurrent cancellation may have committed while this
-                # caller waited. Never replace its terminal from a stale read.
-                latest = read_workspace_state(p / "state.json")
-                if latest.get("state") in {"queued", "running"}:
-                    claim = (
-                        None if job in self.claims else self.budget.reserve(p, 2 * 65536, entries=1)
-                    )
-                    try:
-                        _stopped(p, v, "failed")
-                        state(p / "state.json", v)
-                    finally:
-                        if claim:
-                            claim.release()
-                else:
-                    v = latest
+        if proc is not None and proc.poll() is not None and v["state"] in {"queued", "running"}:
+            self._settle(job)
+            v = self._note_end(job, proc)
         self._reap()
         return v
 
     def jobs(self):
+        """The latest runs, the newest first."""
         values = []
-        for p in sorted((self.workspace / "runs").iterdir(), reverse=True):
-            if re.fullmatch(r"[0-9a-f]{32}", p.name):
-                try:
-                    values.append(self.status(p.name))
-                except (ValueError, OSError):
-                    continue
+        runs = (self.workspace / "runs").iterdir()
+        runs = [p for p in runs if re.fullmatch(r"[0-9a-f]{32}", p.name)]
+        for p in sorted(runs, key=lambda p: (_started(p), p.name), reverse=True):
+            try:
+                values.append(self.status(p.name))
+            except (ValueError, OSError, WorkspaceStateUnavailable):
+                continue
             if len(values) >= 100:
                 break
         return values
@@ -391,6 +442,7 @@ class Manager:
                             "profile": profile,
                             "layout": layout,
                             "disk_budget": str(effective),
+                            "started_ns": str(time.time_ns()),
                         }
                     )
                     + b"\n"
@@ -439,7 +491,7 @@ class Manager:
                     if os.name == "posix"
                     else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                 )
-                self.children[job] = subprocess.Popen(
+                process = subprocess.Popen(
                     cmd,
                     cwd=ROOT,
                     env=env,
@@ -450,12 +502,26 @@ class Manager:
                     **inherited(source),
                     **flags,
                 )
+                proc = self.children[job] = RunProcess(process)
+                watcher = threading.Thread(
+                    target=self._watch, args=(job, proc), name="run", daemon=True
+                )
+                try:
+                    watcher.start()
+                except RuntimeError as error:
+                    raise OSError("the system has no room for another thread") from error
             except Exception:
-                # No transferred child on a failed constructor; partial metadata
-                # stays retained and is charged by the next census.
-                self.claims.pop(job).release()
-                self.interrupted.add(job)
+                if proc := self.children.get(job):
+                    # Nobody would notice its end.
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    self._settle(job)
+                else:
+                    # Partial metadata stays retained and is charged by the next census.
+                    self.claims.pop(job).release()
+                    self.interrupted.add(job)
                 raise
+            self.watchers = [one for one in self.watchers if one.is_alive()] + [watcher]
         return job
 
     def cancel(self, job):
@@ -490,26 +556,15 @@ class Manager:
                     raise
         if active:
             try:
-                if os.name == "posix":
-                    try:
-                        os.killpg(proc.pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
-                else:
-                    try:
-                        proc.send_signal(signal.CTRL_BREAK_EVENT)
-                    except OSError:
-                        proc.terminate()
+                proc.stop()
                 # Waiting never holds the manager lock. Other HTTP readers and
                 # admissions can proceed, while this exact peak stays owned.
                 try:
                     proc.wait(timeout=2)
                 except subprocess.TimeoutExpired:
-                    if os.name == "posix":
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    else:
-                        proc.kill()
+                    proc.kill()
                     proc.wait(timeout=2)
+                proc.cleared()
                 with self.lock:
                     value = read_workspace_state(p / "state.json")
                     _stopped(p, value, "cancelled")
@@ -533,11 +588,18 @@ class Manager:
                 raise StorageDenied("session replay still active; owner marker retained")
         self.investigation.close()
         self.archives.close()
-        for job in list(self.children):
-            self.cancel(job)
+        failed = None
+        for job, proc in list(self.children.items()):
+            if proc.poll() is None:
+                try:
+                    self.cancel(job)
+                except Exception as error:
+                    failed = error  # That only matters if the run goes on.
+        for watcher in self.watchers:
+            watcher.join(10)
         self._reap()
         if self.budget.reservations:
-            raise StorageDenied("workspace writers still active; owner marker retained")
+            raise failed or StorageDenied("workspace writers still active; owner marker retained")
         self.owner.release()
 
     def research_path(self, job, rid):

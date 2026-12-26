@@ -2,6 +2,17 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The desktop and the status of a recorder say when [no file has come for much longer than
+  usual](docs/product/RECORDER.md#when-no-file-comes-any-more) (`silent`), how old the newest file is
+  (`newest_file_seconds`) and which one is still being written. Before, a recorder that had stopped was only **Up to date**.
+- What stops a recorder is said more plainly. The desktop explains why files of a recorder that was started again
+  stay out. If a workspace has too many files, `workspace_disk_budget` has `"limit":"entries"`, and says to remove inputs and
+  snapshots. Before, it asked for more disk space, which does not help. With 64 inputs, `input_limit` no longer asks for a smaller input.
+- A run of **Analyze** gives its space back as soon as it ends. Before, imports and searches could be refused with
+  `workspace_disk_budget` until somebody looked at the run. **Saved runs** begins with the newest run. Before, the order
+  was random, and with more than 100 runs the newest could be missing.
+- A DNP3 message with a short list of other objects, such as a poll for one class of events, is no longer reported as an
+  incomplete file transfer (`depth_file_transfer`).
 - A search is no longer called complete if the files have packets it could not read. It now counts [what is in no
   session](docs/search/TRANSACTIONS.md#what-is-in-no-session): packets that went on after a reset or were cut by the
   recorder, and messages over UDP. It also names the times without a recording. A search has `left_out` for it, also

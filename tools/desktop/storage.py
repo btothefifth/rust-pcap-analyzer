@@ -48,6 +48,10 @@ class StorageDenied(ValueError):
     """Retained bytes/cardinality or unresolved writer ownership deny admission."""
 
 
+class TooManyEntries(StorageDenied):
+    """The number of files and directories is the limit. More disk space does not help."""
+
+
 class WorkspaceBusy(FileExistsError):
     """Another process owns the workspace, or one stopped without releasing it."""
 
@@ -286,7 +290,7 @@ def census(directory, max_entries=MAX_ENTRIES, note=None):
             for entry in iterator:
                 entries += 1
                 if entries > max_entries:
-                    raise StorageDenied(
+                    raise TooManyEntries(
                         "workspace entry budget; retain evidence and clean up explicitly"
                     )
                 try:
@@ -364,10 +368,13 @@ class WorkspaceBudget:
             _, charged, _ = self._usage()
             return max(0, self.limit - charged)
 
-    def short(self, peak, entries):
-        """How many bytes and entries a reservation lacks. Neither is above zero if it fits."""
+    def short(self, peak, entries, *, alone=False):
+        """How many bytes and entries a reservation lacks. Neither is above zero if it fits.
+        `alone` is without what others have reserved and may never use."""
         with self.lock:
-            _, charged, count = self._usage()
+            current, charged, count = self._usage()
+            if alone:
+                charged, count = current.bytes, current.entries
             return charged + peak - self.limit, count + entries - self.max_entries
 
     def reserve(self, path, peak, *, entries=1, kind=None, maximum=None, frees=False):
@@ -403,7 +410,14 @@ class WorkspaceBudget:
                     "workspace retained disk budget; retain evidence and clean up explicitly"
                 )
             if count + entries > self.max_entries and not frees:
-                raise StorageDenied("workspace entry budget")
+                if current.entries + entries <= self.max_entries:
+                    raise StorageDenied(
+                        "others have reserved the last files and directories; wait for them"
+                    )
+                raise TooManyEntries(
+                    "the workspace holds too many files and directories;"
+                    " remove old inputs and the snapshots that still have them"
+                )
             claim = Reservation(self, path, peak, entries, current.inside(path))
             self.reservations.append(claim)
             return claim
