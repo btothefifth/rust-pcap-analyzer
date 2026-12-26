@@ -7,7 +7,7 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_export::{
     export_session,
-    parts::{is_later, session_parts, Size},
+    parts::{is_later, resumed_parts, session_parts, Size},
     replay_session, retrieval_plan,
     selection::{verified_source, Member, Members, Options, Part, Selection, Sessions},
     source::{self, Local},
@@ -18,14 +18,21 @@ use pcap_evidence_index::{
     chain::{declaration::Declaration, Chain},
     cli_options, IndexConfig,
 };
-use std::{collections::BTreeSet, io::Write, path::Path, process::ExitCode};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 const HELP: &str = r#"pcap-session — verified offline extraction and replay
 
 pcap-session plan RUN SOURCE SESSION [OPTIONS]
 pcap-session export-session RUN SOURCE DIRECTORY SESSION [OPTIONS]
 pcap-session parts RUN SOURCE SESSION [--session SESSION] [--part-packets N]
-    [--part-payload-bytes N] [--chain ...] [LIMITS]
+    [--part-payload-bytes N] [--chain ... [--resume DIR] [--checkpoint DIR]]
+    [LIMITS]
 pcap-session replay-session DIRECTORY [--snapshot SHA256] [LIMITS]
 pcap-session audit-source RUN SOURCE [--source-bytes N]
 
@@ -51,7 +58,14 @@ Parts:   divides each session into runs of at most 4096 packets and 14000
          single larger packet is its own part. For Modbus on its usual ports
          `start` is what the packets before say, or `start_unverified` is why
          nothing certain follows from them. `later` or `later_unverified` say
-         the same of the packets after. Writes one line for each session
+         the same of the packets after. Writes one line for each session.
+         --checkpoint DIR also writes a file named SESSION for each one, with
+         what a later run needs of the files so far. With --resume DIR such a
+         run reads only the files after that, and --members can leave out the
+         others. The result is the same. Only the caller can know that the
+         files of the earlier run did not change. A file that is too large for
+         its use, or the first after 32 MiB of them, is not written, and
+         --resume needs one for each session. Divide the others without it
 Export:  --format pcapng|pcap-us|pcap-ns, --snapshot SHA256
 Limits:  --max-packets N, --max-ranges N, --max-bytes N, --coalesce-bytes N,
          --fragment-candidates N, --metadata-records N, --document-bytes N
@@ -195,6 +209,52 @@ fn store<'a>(
     Ok(store)
 }
 
+/// The most that one state may take, and all that one run writes.
+const STATE_BYTES: u64 = 16 << 20;
+const STATES_BYTES: usize = 32 << 20;
+
+/// The states of an earlier run, one file for each session.
+fn read_states(directory: &Path, sessions: &[String]) -> Result<Vec<Option<Vec<u8>>>> {
+    let read = |session: &String| {
+        let mut state = Vec::new();
+        let file = File::open(directory.join(session))?;
+        file.take(STATE_BYTES + 1).read_to_end(&mut state)?;
+        Ok(Some(state))
+    };
+    sessions.iter().map(read).collect()
+}
+
+/// Divide each session, from where `resume` stopped, and leave what a later run needs.
+fn divide(
+    sessions: Sessions,
+    store: &Local,
+    size: Size,
+    [resume, checkpoint]: [Option<PathBuf>; 2],
+    ids: &[String],
+    l: &Limits,
+) -> Result<Vec<Json>> {
+    let states = match resume {
+        Some(directory) => read_states(&directory, ids)?,
+        None => vec![None; ids.len()],
+    };
+    let mut left = STATES_BYTES;
+    let mut documents = Vec::new();
+    for (plan, id) in resumed_parts(sessions, store, size, l, &states)?
+        .into_iter()
+        .zip(ids)
+    {
+        if let (Some(directory), Some(state)) = (&checkpoint, &plan.state) {
+            // Without its state a session is divided from its start the next time.
+            if state.len() as u64 <= STATE_BYTES && state.len() <= left {
+                left -= state.len();
+                fs::write(directory.join(id), state)?;
+            }
+        }
+        documents.push(plan.document);
+    }
+    Ok(documents)
+}
+
 fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> {
     let dir = args.path("run directory")?.canonicalize()?;
     let source = args.path("source")?;
@@ -208,6 +268,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     let mut size = Size::default();
     let (mut revision, mut sequence, mut pin) = (None, None, None);
     let (mut start, mut later) = (None, None);
+    let (mut resume, mut checkpoint) = (None, None);
     let mut format = Format::default();
     let mut chain = None;
     let mut profile = Vec::new();
@@ -221,6 +282,8 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             "--part-payload-bytes" if task == Task::Parts => {
                 size.payload_bytes = args.parse(&flag)?
             }
+            "--resume" if task == Task::Parts => resume = Some(args.path("states")?),
+            "--checkpoint" if task == Task::Parts => checkpoint = Some(args.path("states")?),
             "--session" => options.sessions.push(args.text("session")?),
             "--with-predecessors" if task != Task::Parts => options.with_predecessors = true,
             "--include-ambiguous" if task != Task::Parts => options.include_ambiguous = true,
@@ -287,6 +350,8 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     } else if revision.is_some()
         || sequence.is_some()
         || options.members.is_some()
+        || resume.is_some()
+        || checkpoint.is_some()
         || !profile.is_empty()
     {
         return Err(usage("unknown option or chain options without --chain"));
@@ -302,7 +367,10 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             None => Sessions::single(&dir, ids, l)?,
         };
         let store = store(root, &source, sessions.members())?;
-        return session_parts(sessions, &store, size, l);
+        if resume.is_none() && checkpoint.is_none() {
+            return session_parts(sessions, &store, size, l);
+        }
+        return divide(sessions, &store, size, [resume, checkpoint], ids, l);
     }
     let selection = match &chain {
         Some((chain, revision)) => Selection::chain(chain, *revision, sequence, &options, l)?,

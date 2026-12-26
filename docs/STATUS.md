@@ -561,6 +561,29 @@ are polls a second, from the middle one of three runs:
   an earlier version, which wrote the evidence of every message in a search and kept it. So decoding took
   about three times as long there, and a workspace took more space.
 
+### Dividing a long connection that goes on
+
+A connection of more than about 2,000 polls is decoded [in parts](search/TRANSACTIONS.md#long-connections),
+and a program has to find them after each new file of a recording. These runs did that on the same host
+with release binaries (`python3 -B -m scripts.bench_plans --bin target/release --scratch PATH`). Every file
+had 20,000 packets of synthetic Modbus polls. The time is for all connections together and includes
+starting the program:
+
+| Files | 4 connections, from the first packet | Only the new file | 48 connections, from the first packet | Only the new file |
+|---:|---:|---:|---:|---:|
+| 1 | 0.05 s | 0.07 s | 0.05 s | 0.08 s |
+| 8 | 0.36 s | 0.06 s | 0.37 s | 0.10 s |
+| 20 | 0.90 s | 0.06 s | 0.95 s | 0.12 s |
+| 40 | 1.81 s | 0.07 s | 1.83 s | 0.14 s |
+| 80, 1.6 million packets | 3.82 s | 0.08 s | | |
+
+- Both ways gave the same parts.
+- What is kept for it took 0.3 MB for the 4 connections and 2.8 MB for the 48.
+- It grows by about 110 bytes for each part, and is written again after each file. So the time still
+  grows, but only a little.
+- **The first message of a long connection that somebody opens waits for all packets of it to be read**, once
+  for as long as the workspace is open. That is the time from the first packet.
+
 ### Searching decoded traffic again
 
 These runs searched rows that were decoded before, on the same host with release binaries

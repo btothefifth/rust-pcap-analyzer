@@ -17,7 +17,14 @@ from .storage import census, interruptible, ownership, private_files
 from .workspace import Workspace
 
 # Rebuilt from the evidence on first use, or left by an interrupted replay.
-SKIPPED = {"session-views", "replay-work", "search.v1", "recorders", recovery.RECEIPT}
+SKIPPED = {
+    "session-views",
+    "replay-work",
+    "search.v1",
+    "plans.v1",
+    "recorders",
+    recovery.RECEIPT,
+}
 
 
 def require(ok, code, artifact, action="check_request", **details):
@@ -39,7 +46,8 @@ def inventory(repo):
     rows = []
     for path in sorted(census(repo.path).files):
         name = path.relative_to(repo.path)
-        if name.parts[0] in SKIPPED:
+        # A stopped program can leave the journal of a database that is not copied.
+        if name.parts[0].removesuffix("-journal") in SKIPPED:
             continue
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
             continue

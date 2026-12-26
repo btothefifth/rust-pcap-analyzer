@@ -18,7 +18,11 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_protocols::{
     modbus::{
-        continuity::{self, Continuity},
+        continuity::{
+            self,
+            state::{self, malformed, Decoder, Encoder},
+            Continuity,
+        },
         pairing::Key,
     },
     ProtocolId,
@@ -50,6 +54,9 @@ impl Default for Size {
         }
     }
 }
+
+/// The first number of a state. Another one means that this program cannot read it.
+const STATE: u16 = 1;
 
 /// What one packet changed.
 struct Step {
@@ -84,6 +91,39 @@ fn segment(datagram: Option<&Datagram>) -> Option<(usize, Option<usize>, TcpSegm
         _ => None,
     };
     Some((direction, server, segment))
+}
+
+impl Step {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        state::save_reason(out, self.before.err())?;
+        for sequence in self.before.iter().flatten() {
+            out.u32(*sequence);
+        }
+        state::save_reason(out, self.broken)?;
+        state::save_count(out, self.moved.len())?;
+        for (key, asked) in &self.moved {
+            state::save_key(out, key);
+            out.u8(u8::from(*asked));
+        }
+        Ok(())
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        let before = match state::load_reason(from)? {
+            Some(reason) => Err(reason),
+            None => Ok([from.u32()?, from.u32()?]),
+        };
+        let broken = state::load_reason(from)?;
+        let mut moved = Vec::new();
+        for _ in 0..from.u32()? {
+            moved.push((state::load_key(from)?, from.boolean()?));
+        }
+        Ok(Self {
+            before,
+            moved,
+            broken,
+        })
+    }
 }
 
 impl Reader {
@@ -148,6 +188,84 @@ fn moves(steps: &[Step]) -> impl Iterator<Item = (Key, bool)> + '_ {
     steps.iter().flat_map(|step| step.moved.iter().copied())
 }
 
+/// A part whose edges are decided.
+struct Row {
+    first: u64,
+    last: u64,
+    payload_bytes: u64,
+    /// The first and the last time in what it shows.
+    times: [Option<i128>; 2],
+    untimed: u64,
+    /// Not for the part that shows the start of the session itself.
+    start: Option<std::result::Result<Start, &'static str>>,
+}
+
+impl Row {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        out.u64(self.first);
+        out.u64(self.last);
+        out.u64(self.payload_bytes);
+        self.times.iter().for_each(|time| out.option_i128(*time));
+        out.u64(self.untimed);
+        out.u8(u8::from(self.start.is_some()));
+        let Some(start) = &self.start else {
+            return Ok(());
+        };
+        state::save_reason(out, start.as_ref().err().copied())?;
+        if let Ok(start) = start {
+            start.sequences.iter().for_each(|n| out.u32(*n));
+            state::save_count(out, start.open.len())?;
+            start.open.iter().for_each(|key| state::save_key(out, key));
+        }
+        Ok(())
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            first: from.u64()?,
+            last: from.u64()?,
+            payload_bytes: from.u64()?,
+            times: [from.option_i128()?, from.option_i128()?],
+            untimed: from.u64()?,
+            start: match from.boolean()? {
+                false => None,
+                true => Some(match state::load_reason(from)? {
+                    Some(reason) => Err(reason),
+                    None => Ok(Start {
+                        sequences: [from.u32()?, from.u32()?],
+                        open: state::load_keys(from, |_| Ok(()))?.into_keys().collect(),
+                    }),
+                }),
+            },
+        })
+    }
+
+    fn document(self, later: Later) -> J {
+        let (start, start_unverified) = match self.start {
+            None => (J::Null, J::Null),
+            Some(Ok(start)) => (start.to_string().into(), J::Null),
+            Some(Err(reason)) => (J::Null, reason.into()),
+        };
+        let (later, later_unverified) = match later {
+            Later::Known(all) => (Later::text(&all).into(), J::Null),
+            Later::Unknown(reason) => (J::Null, reason.into()),
+        };
+        let [first, last] = self.times;
+        J::object([
+            ("first", J::int(self.first)),
+            ("last", J::int(self.last)),
+            ("payload_bytes", J::int(self.payload_bytes)),
+            ("first_timestamp_ns", J::opt_int(first)),
+            ("last_timestamp_ns", J::opt_int(last)),
+            ("packets_without_timestamp", J::int(self.untimed)),
+            ("start", start),
+            ("start_unverified", start_unverified),
+            ("later", later),
+            ("later_unverified", later_unverified),
+        ])
+    }
+}
+
 /// Divides packets as they come. It holds those of one part and its surroundings.
 struct Divider {
     size: Size,
@@ -161,7 +279,7 @@ struct Divider {
     shown: usize,
     full: usize,
     payload: u64,
-    parts: Vec<Vec<(&'static str, J)>>,
+    parts: Vec<Row>,
 }
 
 impl Divider {
@@ -210,31 +328,18 @@ impl Divider {
         let shown = &self.packets[shown];
         let times = || shown.iter().filter_map(|p| p.time);
         let owned = &self.packets[self.start..end];
-        let (start, unverified) = match start {
-            None => (J::Null, J::Null),
-            Some(Ok(start)) => (start.to_string().into(), J::Null),
-            Some(Err(reason)) => (J::Null, reason.into()),
-        };
         let last = (self.gone + end) as u64;
         self.reader
             .requests
             .close(last, last + (shown_to - end) as u64);
-        self.parts.push(vec![
-            ("first", J::int(self.gone + self.start + 1)),
-            ("last", J::int(self.gone + end)),
-            (
-                "payload_bytes",
-                J::int(owned.iter().map(|p| p.payload).sum::<u64>()),
-            ),
-            ("first_timestamp_ns", J::opt_int(times().min())),
-            ("last_timestamp_ns", J::opt_int(times().max())),
-            (
-                "packets_without_timestamp",
-                J::int(shown.iter().filter(|p| p.time.is_none()).count()),
-            ),
-            ("start", start),
-            ("start_unverified", unverified),
-        ]);
+        self.parts.push(Row {
+            first: (self.gone + self.start + 1) as u64,
+            last,
+            payload_bytes: owned.iter().map(|p| p.payload).sum(),
+            times: [times().min(), times().max()],
+            untimed: shown.iter().filter(|p| p.time.is_none()).count() as u64,
+            start,
+        });
     }
 
     /// Close the parts that are full, once the packets which decide their edges are here.
@@ -255,6 +360,108 @@ impl Divider {
         }
     }
 
+    /// Everything that the packets to come need. `through` is the last member that was read.
+    fn save(&self, session: &str, through: u32) -> Result<Vec<u8>> {
+        // Every field, so that a new one cannot be forgotten.
+        let Self {
+            size,
+            packets,
+            reader,
+            gone,
+            start,
+            shown,
+            full,
+            payload,
+            parts,
+        } = self;
+        let Reader {
+            continuity,
+            steps,
+            requests,
+        } = reader;
+        let mut out = Encoder::default();
+        out.u16(STATE);
+        out.u64(size.packets);
+        out.u64(size.payload_bytes);
+        out.text(session)?;
+        out.u32(through);
+        for place in [gone, start, shown, full] {
+            out.u64(*place as u64);
+        }
+        out.u64(*payload);
+        state::save_count(&mut out, packets.len())?;
+        for (packet, step) in packets.iter().zip(steps) {
+            packet.save(&mut out)?;
+            step.save(&mut out)?;
+        }
+        out.u8(u8::from(continuity.is_some()));
+        if let Some(continuity) = continuity {
+            continuity.save(&mut out)?;
+        }
+        requests.save(&mut out)?;
+        state::save_count(&mut out, parts.len())?;
+        parts.iter().try_for_each(|row| row.save(&mut out))?;
+        Ok(out.0)
+    }
+
+    /// Go on after an earlier plan of the same session. Returns the last member that it read.
+    fn load(bytes: &[u8], session: &str, size: Size) -> Result<(Self, u32)> {
+        let mut from = Decoder::new(bytes);
+        let divider = Self::read(&mut from, session, size)?;
+        from.finish()?;
+        Ok(divider)
+    }
+
+    fn read(from: &mut Decoder<'_>, session: &str, size: Size) -> Result<(Self, u32)> {
+        let known = from.u16()? == STATE
+            && from.u64()? == size.packets
+            && from.u64()? == size.payload_bytes
+            && from.text(64)? == session;
+        if !known {
+            return Err(malformed("another plan"));
+        }
+        let through = from.u32()?;
+        let mut places = [0; 4];
+        for place in &mut places {
+            *place = state::load_total(from)? as usize;
+        }
+        let [gone, start, shown, full] = places;
+        let mut divider = Self {
+            gone,
+            start,
+            shown,
+            full,
+            payload: from.u64()?,
+            ..Self::new(size)
+        };
+        // The open part and what lies around it. A longer one would have been closed.
+        let count = from.u32()?;
+        if u64::from(count) >= size.packets.saturating_add(2 * LOOK as u64) {
+            return Err(malformed("too many open packets"));
+        }
+        for _ in 0..count {
+            divider.packets.push(Seen::load(from)?);
+            divider.reader.steps.push(Step::load(from)?);
+        }
+        if from.boolean()? {
+            divider.reader.continuity = Some(Continuity::load(from)?);
+        }
+        divider.reader.requests = Requests::load(from)?;
+        for _ in 0..from.u32()? {
+            divider.parts.push(Row::load(from)?);
+        }
+        // Without this a wrong state could end the program instead of this plan.
+        let packets = divider.packets.len();
+        let passed = gone.checked_add(packets).map(|n| n as u64);
+        if !(shown <= start && start <= full && full <= packets)
+            || passed != Some(divider.reader.requests.packets())
+            || divider.packets.iter().any(|p| p.payload > u32::MAX.into())
+        {
+            return Err(malformed("places that do not fit"));
+        }
+        Ok((divider, through))
+    }
+
     fn document(mut self, session: &str) -> J {
         self.close(true);
         if self.start < self.packets.len() {
@@ -266,15 +473,9 @@ impl Divider {
             self.reader.requests.finish(continuity.events())
         });
         let mut later = later.into_iter().flatten();
-        let parts = self.parts.into_iter().map(|mut row| {
-            let next = later.next().unwrap_or(Later::Unknown("role_unknown"));
-            let (later, unverified) = match next {
-                Later::Known(all) => (Later::text(&all).into(), J::Null),
-                Later::Unknown(reason) => (J::Null, reason.into()),
-            };
-            row.push(("later", later));
-            row.push(("later_unverified", unverified));
-            J::object(row)
+        let parts = self.parts.into_iter().map(|row| {
+            let next = later.next();
+            row.document(next.unwrap_or(Later::Unknown("role_unknown")))
         });
         J::object([
             ("schema", SCHEMA.into()),
@@ -295,15 +496,65 @@ pub fn session_parts(
     size: Size,
     limits: &Limits,
 ) -> Result<Vec<J>> {
+    let states = vec![None; sessions.ids.len()];
+    let plans = plan(sessions, store, size, limits, &states, false)?;
+    Ok(plans.into_iter().map(|plan| plan.document).collect())
+}
+
+/// How a session divides, and what a plan of it with more members needs of this one.
+pub struct Plan {
+    pub document: J,
+    /// Without one, a later plan reads all members again.
+    pub state: Option<Vec<u8>>,
+}
+
+/// The same as [`session_parts`], but with a state of an earlier plan it reads only the members
+/// after that. The document and the state are the same as those of a plan that reads all of them.
+/// The caller has to know that the earlier plan had the same members before.
+pub fn resumed_parts(
+    sessions: Sessions,
+    store: &impl Store,
+    size: Size,
+    limits: &Limits,
+    states: &[Option<Vec<u8>>],
+) -> Result<Vec<Plan>> {
+    plan(sessions, store, size, limits, states, true)
+}
+
+fn plan(
+    sessions: Sessions,
+    store: &impl Store,
+    size: Size,
+    limits: &Limits,
+    states: &[Option<Vec<u8>>],
+    keep: bool,
+) -> Result<Vec<Plan>> {
     if size.packets == 0 || limits.max_packets == 0 {
         return Err(bad("part_packets"));
     }
-    let mut dividers: Vec<_> = sessions.ids.iter().map(|_| Divider::new(size)).collect();
+    let through = *sessions.range.end();
+    let mut dividers = Vec::new();
+    for (id, state) in sessions.ids.iter().zip(states) {
+        dividers.push(match state {
+            None => (Divider::new(size), None),
+            Some(state) => {
+                let (divider, read) = Divider::load(state, id, size)?;
+                // It ends within the members at hand, and none is missing after it.
+                if read > through || read.saturating_add(1) < *sessions.range.start() {
+                    return Err(malformed("other members"));
+                }
+                (divider, Some(read))
+            }
+        });
+    }
     // The files of one member are open at a time, however many a rotation has.
     for mut part in sessions.members {
         let member = part.member.number;
         let mut index = part.member.range_index(limits)?;
-        for (session, divider) in dividers.iter_mut().enumerate() {
+        for (session, (divider, read)) in dividers.iter_mut().enumerate() {
+            if read.is_some_and(|read| member <= read) {
+                continue;
+            }
             let frames = |position, count| part.frames(session, position, count);
             each_packet(store, member, &mut index, limits, frames, |p| {
                 divider.push(p)
@@ -311,11 +562,15 @@ pub fn session_parts(
         }
     }
     let mut left = limits.max_document_bytes;
-    let mut docs = Vec::new();
-    for (divider, id) in dividers.into_iter().zip(&sessions.ids) {
-        let doc = divider.document(id);
-        left -= 1 + doc.encoded_len_bounded(left.saturating_sub(1))?;
-        docs.push(doc);
+    let mut plans = Vec::new();
+    for ((divider, _), id) in dividers.into_iter().zip(&sessions.ids) {
+        let state = keep.then(|| divider.save(id, through).ok()).flatten();
+        let document = divider.document(id);
+        left -= 1 + document.encoded_len_bounded(left.saturating_sub(1))?;
+        plans.push(Plan { document, state });
     }
-    Ok(docs)
+    Ok(plans)
 }
+
+#[cfg(test)]
+mod tests;

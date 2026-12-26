@@ -3,7 +3,7 @@
 use pcap_evidence_core::Error;
 use pcap_evidence_export::{
     export_session,
-    parts::{session_parts, Size},
+    parts::{resumed_parts, session_parts, Plan, Size},
     selection::{Members, Options, Part, Selection, Sessions},
     source::Local,
     writer::Format,
@@ -87,6 +87,8 @@ struct Rotation {
     store: Local,
     /// Each session with the packets it has in all files.
     sessions: BTreeMap<String, u64>,
+    /// The files with packets of each session.
+    members: BTreeMap<String, BTreeSet<u32>>,
 }
 
 impl Rotation {
@@ -124,6 +126,7 @@ impl Rotation {
         let chain = Chain::open(&root, Declaration { header, members }, config).unwrap();
         let mut store = Local::new(&root);
         let mut sessions = BTreeMap::new();
+        let mut members = BTreeMap::<_, BTreeSet<u32>>::new();
         for (n, packets) in (1..).zip(files) {
             let object = chain.declaration().members[n as usize - 1].object.clone();
             // The clock jumps back once, in the tenth file.
@@ -142,9 +145,11 @@ impl Rotation {
             let directory = chain.resolve(1, n).unwrap().directory;
             for row in json::lines(fs::read(directory.join(SESSIONS)).unwrap()) {
                 if n != GAP {
-                    *sessions
-                        .entry(row.str_at("identity").to_owned())
-                        .or_default() += row.dec_at("frames.count");
+                    let (id, count) = (row.str_at("identity"), row.dec_at("frames.count"));
+                    *sessions.entry(id.to_owned()).or_default() += count;
+                    if count > 0 {
+                        members.entry(id.to_owned()).or_default().insert(n);
+                    }
                 }
             }
         }
@@ -153,6 +158,7 @@ impl Rotation {
             chain,
             store,
             sessions,
+            members,
         }
     }
 
@@ -348,4 +354,87 @@ fn members_that_are_missing_or_not_there_are_refused() {
     }
     let error = run.select(&options(1..=3), Some(2)).unwrap_err();
     assert_eq!(error.field, "export_members");
+}
+
+#[test]
+fn a_plan_goes_on_after_the_files_that_an_earlier_one_read() {
+    let run = Rotation::new(files());
+    let end = run.chain.declaration().members.len() as u32;
+    let limits = Limits::default();
+    let size = Size {
+        packets: 40,
+        payload_bytes: 300,
+    };
+    // The files before the first one are not even there.
+    let store = |first| {
+        let mut store = Local::new(&run.root);
+        for member in &run.chain.declaration().members[first as usize - 1..] {
+            let path = run.root.join(&member.object.key);
+            store.original(&member.object, &path).unwrap();
+        }
+        store
+    };
+    let plan = |ids: &[String], states: &[Option<Vec<u8>>], members: Members| {
+        let first = *members.start();
+        let sessions = Sessions::chain(&run.chain, 1, None, Some(members), ids, &limits)?;
+        resumed_parts(sessions, &store(first), size, &limits, states)
+    };
+    let one = |id: &String, state: Option<Vec<u8>>, members| {
+        let plans = plan(std::slice::from_ref(id), &[state], members);
+        plans.map(|mut plans| plans.remove(0))
+    };
+    let text = |plan: &Plan| (plan.document.encode(), plan.state.clone().unwrap());
+    let mut resumed = 0;
+    let mut ended: Vec<BTreeMap<String, Plan>> = Vec::new();
+    for read in (1..=end).filter(|n| *n != GAP) {
+        let known = run.members.iter().filter(|(_, m)| m.first() <= Some(&read));
+        let plans = known.map(|(id, _)| (id.clone(), one(id, None, 1..=read).unwrap()));
+        ended.push(plans.collect());
+    }
+    let ended: BTreeMap<_, _> = (1..=end).filter(|n| *n != GAP).zip(ended).collect();
+    for (&read, plans) in &ended {
+        for (id, plan) in plans {
+            for (&through, whole) in ended.range(read..) {
+                let packets =
+                    |members: Members| run.members[id].iter().any(|n| members.contains(n));
+                if !packets(read + 1..=through) {
+                    // Without packets a plan stays as it is.
+                    let whole = &whole[id].document;
+                    assert_eq!(whole.encode(), plan.document.encode());
+                    continue;
+                }
+                for first in [read + 1, read.max(1), 1] {
+                    let after = one(id, plan.state.clone(), first..=through).unwrap();
+                    assert_eq!(text(&after), text(&whole[id]), "{read} {first} {through}");
+                    resumed += 1;
+                }
+                // Neither may a file between the two be left out.
+                if packets(read + 2..=through) {
+                    let error = one(id, plan.state.clone(), read + 2..=through);
+                    assert_eq!(error.err().unwrap().field, "planner_state");
+                }
+                // Nor is there a way back.
+                if packets(1..=read) {
+                    let error = one(id, whole[id].state.clone(), 1..=read);
+                    assert_eq!(error.err().unwrap().field, "planner_state");
+                }
+            }
+        }
+    }
+    assert!(resumed > 100, "{resumed}");
+    // Several at once can have stopped after different files, or not have begun.
+    let ids: Vec<_> = (run.members.iter())
+        .filter(|(_, members)| members.len() > 2)
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert!(ids.len() > 1);
+    let states: Vec<_> = (ids.iter().enumerate())
+        .map(|(i, id)| {
+            let read = run.members[id].iter().nth(i % 3)?;
+            (i != 1).then(|| ended[read][id].state.clone().unwrap())
+        })
+        .collect();
+    for (id, plan) in ids.iter().zip(plan(&ids, &states, 1..=end).unwrap()) {
+        assert_eq!(text(&plan), text(&ended[&end][id]));
+    }
 }

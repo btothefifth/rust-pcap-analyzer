@@ -1,10 +1,12 @@
 //! Where the packets of some sessions lie, without holding them.
 use super::{scan::rows, *};
 use crate::retrieval::frame_numbers;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 pub struct Sessions {
     pub(crate) ids: Vec<String>,
+    /// The members that were looked at. Not all of them have packets of the sessions.
+    pub(crate) range: RangeInclusive<u32>,
     pub(crate) members: Vec<Frames>,
 }
 
@@ -73,6 +75,8 @@ impl Sessions {
         if wanted.len() != ids.len() || !ids.iter().all(|id| hex::is_digest(id)) {
             return Err(bad("export_sessions"));
         }
+        let numbers = || inputs.iter().map(|input| input.member.number);
+        let range = numbers().min().unwrap_or(0)..=numbers().max().unwrap_or(0);
         let mut missing: BTreeSet<_> = wanted.values().copied().collect();
         let mut members = Vec::new();
         for input in inputs {
@@ -108,6 +112,7 @@ impl Sessions {
         }
         Ok(Self {
             ids: ids.into(),
+            range,
             members,
         })
     }
