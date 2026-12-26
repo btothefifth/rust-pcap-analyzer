@@ -41,7 +41,7 @@ from tools.desktop.investigation import (
 from tools.desktop.investigation.common import Problem, canonical
 from tools.desktop.storage import StorageDenied
 from tools.desktop.workspace import Workspace
-from tools.tests import ROOT
+from tools.tests import ROOT, stations
 from tools.tests.captures import Plant, Site, register_map
 from tools.tests.native import binary
 from tools.tests.test_question import ask, endpoint, label
@@ -1118,10 +1118,10 @@ class History(Following):
 
 
 class Decoding(Following):
-    def ready(self, pin):
+    def ready(self, pin, **request):
         """Search everything in a snapshot without a replay."""
         with patch("tools.desktop.investigation.jobs.Jobs.run", side_effect=AssertionError):
-            found = self.site.search(snapshot=pin, page_size=1)
+            found = self.site.search(snapshot=pin, page_size=1, **request)
         # A gap in the files is no lack of decoding.
         missing = bool(found["missing_members"])
         self.assertEqual(found["coverage"], "incomplete" if missing else "complete")
@@ -1207,6 +1207,22 @@ class Decoding(Following):
         self.write(3)
         report, _ = self.drain()
         self.assertEqual((report["searchable_through"], report["decoded_through"]), (3, 3))
+
+    def test_the_points_of_stations_are_decoded_too(self):
+        plant = Plant().connect("a").read("a").close("a")
+        for port, name, message in (
+            (stations.DNP3, "b", stations.dnp3(129, stations.points(30, 2, 7, b"\1\2\0"))),
+            (stations.IEC104, "c", stations.iec104(0, 0, 11, 3, stations.at(9) + b"\5\0\0")),
+        ):
+            plant.connect(name, service=port).send(name, 1, message)
+            plant.close(name)
+        self.raw = [plant.pcap()]
+        self.describe(decode=[502, stations.DNP3, stations.IEC104])
+        self.write(1)
+        report, _ = self.drain()
+        self.assertEqual((report["decoded_through"], report["not_decoded"]["count"]), (1, 0))
+        self.assertEqual(self.ready(report["snapshot"]), 1)
+        self.assertEqual(self.ready(report["snapshot"], relation="points"), 2)
 
     def test_only_the_rows_stay_and_they_stay(self):
         """A connection that ended long ago is not decoded again in a later snapshot. The rows

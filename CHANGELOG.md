@@ -44,6 +44,10 @@
 - `pcap-stream` reads all of a connection as DNP3 or IEC 104 if a part of it shows that protocol, as it
   does for Modbus. So a damaged first answer is reported without `--allow-port-hints` too. With that option, it
   no longer reads the bytes after a gap as another protocol if the connection has shown the protocol of its port.
+- The points of DNP3 and IEC 104 stations [can be searched](docs/search/POINTS.md) in the desktop and with
+  `"relation": "points"`: reported values with their quality and the time of the station, commands and what became of them. Their
+  messages have evidence with a reference for each field, as those of Modbus. IEC 104 set point commands (types 48
+  to 50 and 61 to 63) say in `select` whether they only reserve the output. Before, this was the highest bit of `qualifier`.
 - [Commands to analog outputs](docs/DNP3_WORKFLOWS.md#application-workflows) of DNP3 (Group 41) are decoded with
   their value. Before, only those to binary outputs were, and the rest of such a request was left as undecoded bytes.
   A write of an internal indication, a deadband, an attribute, a binary output, a number or text is decoded too, and

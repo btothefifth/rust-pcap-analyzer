@@ -2,7 +2,7 @@
 
 A structured filter tests **one row** at a time. By default a row is one
 register or coil item. With `"relation": "exchanges"` it is one request and
-its response. Conditions in one object must all hold for that row. This filter matches writes above
+its response. The rows of [DNP3 and IEC 104](POINTS.md#conditions) have fields of their own. Conditions in one object must all hold for that row. This filter matches writes above
 2500 at address 100 for unit 1 on a particular server and VLAN.
 
 ```json

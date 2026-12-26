@@ -220,7 +220,7 @@ class Rows(unittest.TestCase):
                     ("projection", "findings", "outline"), made, expected, strict=True
                 ):
                     self.assertIsNone(differ(json.loads(canonical(other)), one, name))
-                found += len(expected[0]["rows"]) + len(expected[0]["exchanges"])
+                found += sum(len(expected[0][name]) for name in ("rows", "exchanges", "points"))
         return found
 
     def site(self, captures, **options):

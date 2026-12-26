@@ -3,6 +3,7 @@
 //! So a row names exactly one result, and whoever opens it gets that or a refusal.
 mod findings;
 mod outline;
+mod points;
 mod project;
 mod tree;
 
@@ -147,6 +148,8 @@ pub fn rows(
                 ("maps", J::Array(projection.maps)),
                 ("gaps", J::Array(projection.gaps)),
                 ("undecoded", J::Array(projection.undecoded)),
+                ("points", J::Array(projection.points)),
+                ("unread", J::Array(projection.unread)),
             ]),
         ),
         ("findings", findings.unwrap_or(J::Null)),

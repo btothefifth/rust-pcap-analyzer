@@ -1,5 +1,7 @@
 # Search register observations
 
+This guide is about Modbus. The points of DNP3 and IEC 104 stations have [one of their own](POINTS.md).
+
 Use a snapshot to ask which observed Modbus requests wrote a particular
 value. A match establishes the bytes sent. It cannot establish a device's
 state. For the single-file example below, use a fresh workspace and the
@@ -137,6 +139,7 @@ service. Provide a snapshot and optionally these inputs.
   request with its response, whatever the function, and one per response
   without a request or with one that is [far before it](#long-connections). Use it to find an
   unanswered or rejected request, a diagnostic function, or which client spoke to a server.
+  `points` has one row per [point of a DNP3 or IEC 104 message](POINTS.md).
 - `where` tests individual rows. Conditions are evaluated after
   candidate selection. Interpretations have their own relation keyed by
   wire item and map version. They do not overwrite addresses or values.

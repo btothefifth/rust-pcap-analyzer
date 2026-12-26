@@ -1,5 +1,6 @@
 import './decoded-fields.test.mjs';
 import './questions.test.mjs';
+import './point-search.test.mjs';
 import './register-search.test.mjs';
 import './topology.test.mjs';
 // Exercise the actual app controller with a small DOM/transport double. This

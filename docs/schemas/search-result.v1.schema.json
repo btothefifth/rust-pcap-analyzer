@@ -46,7 +46,7 @@
       ]
     },
     "relation": {
-      "enum": ["items", "exchanges"]
+      "enum": ["items", "exchanges", "points"]
     },
     "narrowed_by_port_rule": {
       "type": "boolean"
@@ -210,7 +210,7 @@
         ],
         "properties": {
           "schema": {
-            "enum": ["pcap-evidence.transaction-row.v1", "pcap-evidence.modbus-exchange.v1"]
+            "enum": ["pcap-evidence.transaction-row.v1", "pcap-evidence.modbus-exchange.v1", "pcap-evidence.point-row.v1"]
           }
         }
       },

@@ -98,9 +98,10 @@ blank to keep the current map, or enter a path under the capture directory.
   **Export this session**. Structured exports retain coverage and links. CSV
   contains a small set of session fields. Select the original format and provide
   the digest to read an export again.
-- **Find register activity**, **Device names** and **What was written before a
-  shutdown?** are covered by the [search](../search/TRANSACTIONS.md#search-in-the-desktop)
-  and [question](QUESTIONS.md) guides.
+- **Find register activity** and **Find points of DNP3 and IEC 104 stations** are covered by the search guides
+  for [Modbus](../search/TRANSACTIONS.md#search-in-the-desktop) and for
+  [the other two](../search/POINTS.md#search-in-the-desktop), and **What was written before a shutdown?** by
+  that for [questions](QUESTIONS.md). **Device names** can be used in all of them.
 - **Compare capture points** runs a [sensor comparison](SENSORS.md) of two
   points. The reference point is the first selection. Without clock models all
   timing stays unknown. **Fill in a clock template** writes a JSON array to

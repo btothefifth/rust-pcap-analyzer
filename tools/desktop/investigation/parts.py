@@ -10,7 +10,8 @@ from tempfile import TemporaryDirectory
 from . import basis, drilldown, job_store, plan_store
 from .common import MAX_REPLAY, MIB, Problem, digest
 
-PORT = 502
+# Where each protocol is spoken as a rule.
+PORTS = dict(modbus=502, dnp3=20000, iec104=2404)
 # The most JSON a replay writes for one packet and for one byte of TCP payload,
 # measured on Modbus polls of 1 to 125 registers, also with lost requests or responses.
 _PACKET, _REPLAY, _BUNDLE = 1300, 970, 1450
@@ -57,10 +58,15 @@ def fits(row):
     return packets <= _PACKETS and size <= MAX_REPLAY
 
 
-def modbus(row):
-    """Whether the port or the first bytes of a session suggest Modbus."""
+def suggests(row, protocols):
+    """Whether the port or the first bytes of a session suggest one of these protocols."""
     ends = (row["initiator"]["port"], row["responder"]["port"])
-    return PORT in ends or "modbus" in row["application_probe"]["candidates"]
+    likely = row["application_probe"]["candidates"]
+    return any(PORTS[name] in ends or name in likely for name in protocols)
+
+
+def modbus(row):
+    return suggests(row, ("modbus",))
 
 
 def _time(value):

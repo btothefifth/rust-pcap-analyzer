@@ -75,6 +75,7 @@ BY_ID = {
     "pcap-evidence.search-result.v1": "search-result.v1.schema.json",
     "pcap-evidence.transaction-row.v1": "transaction-row.v1.schema.json",
     "pcap-evidence.modbus-exchange.v1": "modbus-exchange.v1.schema.json",
+    "pcap-evidence.point-row.v1": "point-row.v1.schema.json",
     "pcap-evidence.search-coverage.v1": "search-coverage.v1.schema.json",
     "pcap-evidence.transaction-projection-manifest.v1": (
         "transaction-projection-manifest.v1.schema.json"
@@ -225,6 +226,7 @@ SAMPLE_ONLY = {
     "search-result.v1.schema.json": "tools/tests/test_semantic_search.py",
     "transaction-row.v1.schema.json": "tools/tests/test_transaction_rows.py",
     "modbus-exchange.v1.schema.json": "tools/tests/test_transaction_rows.py",
+    "point-row.v1.schema.json": "tools/tests/test_point_rows.py",
     "search-coverage.v1.schema.json": "tools/tests/test_transaction_predicate.py",
     "transaction-projection-manifest.v1.schema.json": "tools/tests/test_transaction_store.py",
     "analysis-manifest.v1.schema.json": "tools/tests/test_replay_jobs.py",

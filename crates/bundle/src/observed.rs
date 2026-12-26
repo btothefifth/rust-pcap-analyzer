@@ -210,6 +210,14 @@ impl Layer {
         result
     }
 
+    /// Where bytes of a message begin in the stream.
+    pub(super) fn offset(&self, bytes: &EvidenceBytes) -> Option<i64> {
+        let first = bytes.spans().first()?;
+        let place = (first.packet.frame, first.packet_start);
+        let (&(frame, start), &i) = self.by_packet.range(..=place).next_back()?;
+        (frame == place.0).then(|| self.ranges[i].offset + (place.1 - start) as i64)
+    }
+
     pub(super) fn field(&self, book: &mut Book<'_>, bytes: &EvidenceBytes) -> Result<Vec<Digest>> {
         let mut result = vec![];
         for SourceSpan {

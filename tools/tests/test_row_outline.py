@@ -6,7 +6,7 @@ from contextlib import closing
 from unittest.mock import patch
 
 from tools.desktop.investigation import (
-    predicate,
+    point_predicate,
     row_index,
     row_outline,
     semantic_search,
@@ -14,12 +14,14 @@ from tools.desktop.investigation import (
     transaction_store,
 )
 from tools.desktop.investigation.common import canonical
+from tools.tests import stations
 from tools.tests.captures import Plant, Site, register, register_map
 from tools.tests.test_parts import small
 
 STORE = transaction_store.Store
 BATCH = transaction_store._Batch
 SEEDS, FILTERS = (1,), 30
+NOTHING = dict(rows=[], exchanges=[], undecoded=[], points=[], unread=[])
 
 
 def plant(seed, exchanges=90):
@@ -106,10 +108,58 @@ def condition(rng, rows):
     return {name + "_" + rng.choice(["eq", "ne", "lt", "le", "gt", "ge"]): number}
 
 
+def point_condition(rng, rows):
+    """The same for the rows of DNP3 and IEC 104."""
+    row = rng.choice(rows)
+    end, scope = rng.choice(("source", "destination")), row["scope"]
+    exact = {name: row[name] for name in _POINT_EXACT} | scope
+    exact |= {end: row[end]["address"], "endpoint": row[end]["address"]}
+    exact["flagged"] = rng.random() < 0.5
+    exact["quality"] = rng.choice(row["quality"] or point_predicate.ENUM["quality"])
+    exact["indication"] = rng.choice(point_predicate.ENUM["indication"])
+    exact["device_time_basis"] = row["device_time"] and row["device_time"]["basis"]
+    exact["device_time_invalid"] = True
+    exact["covers"] = row["point"] and row["point"] + rng.choice([0, 0, 1, 5])
+    ordered = {name: row[name] for name in _POINT_ORDERED} | {end + "_port": row[end]["port"]}
+    decimal = {name: row[name] for name in _POINT_DECIMAL}
+    choice = rng.randrange(6)
+    if choice == 5 and row["value"] is not None:
+        # A whole number can also be one, and not only its text.
+        value = row["value"]
+        if "." not in value and len(value) < 19 and rng.random() < 0.5:
+            value = int(value) + rng.choice([-1, 0, 1])
+        return {"value_" + rng.choice(["eq", "ne", "lt", "le", "gt", "ge"]): value}
+    if choice < 3:
+        name = rng.choice([k for k, v in exact.items() if v is not None])
+        return {name + rng.choice(["", "_ne"]): exact[name]}
+    pool = ordered if choice == 3 else decimal
+    name = rng.choice([k for k, v in pool.items() if v is not None])
+    number = max(0, int(pool[name]) + rng.choice([-1, 0, 0, 1]))
+    if pool is decimal:
+        number = str(max(1, number))
+    elif name in ("function", "command_status"):
+        number = min(number, 255)
+    return {name + "_" + rng.choice(["eq", "ne", "lt", "le", "gt", "ge"]): number}
+
+
+_POINT_EXACT = (
+    *("protocol", "role", "item", "type", "kind", "operation", "value_type", "outcome"),
+    *("association", "framing", "pairing_status", "pairing_reason", "epoch", "session"),
+    *("analysis_key", "capture_point", "scope"),
+)
+_POINT_ORDERED = (
+    *("station", "partner", "function", "sequence", "command_status", "point", "last_point"),
+    *("offset", "ordinal", "flow", "transaction", "member"),
+)
+_POINT_DECIMAL = (
+    *("time_ns", "request_time_ns", "response_time_ns", "revision", "frame", "first_frame"),
+)
+
+
 def expression(rng, rows, depth=2):
     kind = rng.randrange(5) if depth else 0
     if kind < 2:
-        return condition(rng, rows)
+        return (point_condition if "station" in rows[0] else condition)(rng, rows)
     if kind == 2:
         return {"not": expression(rng, rows, depth - 1)}
     terms = [expression(rng, rows, depth - 1) for _ in range(rng.randint(2, 3))]
@@ -128,6 +178,13 @@ class Searches(unittest.TestCase):
         )
         site.search()
         return site
+
+    def points(self, seed):
+        """A site for the relation that is about other protocols."""
+        built = stations.wild(random.Random(seed), exchanges=20)
+        site = Site(self, {("x.pcap", "local"): built})
+        site.search(relation="points")
+        return dict(points=site)
 
     def rows(self, site, relation):
         rows, cursor = [], {}
@@ -148,8 +205,9 @@ class Searches(unittest.TestCase):
             return found
 
         for seed in SEEDS:
-            site, rng = self.site(seed), random.Random(seed)
-            for relation in ("items", "exchanges"):
+            rng = random.Random(seed)
+            sites = dict.fromkeys(("items", "exchanges"), self.site(seed)) | self.points(seed)
+            for relation, site in sites.items():
                 rows = self.rows(site, relation)
                 self.assertGreater(len(rows), 60)
                 for number in range(FILTERS):
@@ -161,28 +219,32 @@ class Searches(unittest.TestCase):
                         with patch.object(BATCH, "without_match", return_value=None):
                             full = site.search("available", **request)
                         self.assertEqual(canonical(short), canonical(full))
+                        match = semantic_search.Filter(where, relation).match
+                        if relation == "points":
+                            found = sum(match(row, None) is True for row in rows)
+                            self.assertEqual(found, full["counts"]["matched"])
         self.assertGreater(skipped, 20)
 
     def test_an_outline_allows_whatever_a_row_gives(self):
-        site, rng = self.site(), random.Random(5)
-        for relation in ("items", "exchanges"):
-            rows, kind = self.rows(site, relation), "rows" if relation == "items" else relation
-            for limit in (row_outline.MAX_GROUPS, 20):
+        rng = random.Random(5)
+        sites = dict.fromkeys(("items", "exchanges"), self.site()) | self.points(1)
+        for relation, site in sites.items():
+            rows, kind = self.rows(site, relation), row_outline.RELATIONS[relation].rows
+            for limit in (row_outline.MAX_GROUPS, 20, 6):
                 with patch.object(row_outline, "MAX_GROUPS", limit):
                     for _ in range(150):
                         some = rng.sample(rows, rng.randint(1, 6))
                         where = expression(rng, rows)
-                        outline = row_outline.build(
-                            {"rows": [], "exchanges": [], "undecoded": []} | {kind: some}
-                        )
-                        options = predicate.compile_options(where)
-                        match = predicate.compile_query(where, relation)
+                        outline = row_outline.build(NOTHING | {kind: some})
+                        wanted = semantic_search.Filter(where, relation)
+                        options, match = wanted.options, wanted.match
                         possible = set()
                         for group in outline[kind]:
                             known = {k: some[0][k] for k in ("capture_point", "epoch")}
                             possible |= options(known | group["exact"], group["spans"])
                         if "map_" not in str(where):
-                            self.assertLessEqual({match(row) for row in some}, possible, where)
+                            given = {match(row, None) for row in some}
+                            self.assertLessEqual(given, possible, where)
 
     def test_one_write_is_found_without_reading_the_other_parts(self):
         built = Plant().connect("a")
@@ -240,9 +302,7 @@ class Searches(unittest.TestCase):
                 self.assertEqual((page["counts"]["matched"], get.call_count), (matched, reads))
         rows = self.rows(site, "items")
         with patch.object(row_outline, "MAX_GROUPS", 0):
-            self.assertIsNone(
-                row_outline.build(dict(rows=rows, exchanges=[], undecoded=[]))["rows"]
-            )
+            self.assertIsNone(row_outline.build(NOTHING | dict(rows=rows))["rows"])
 
     def file(self, site):
         path = site.workspace.repo.path / transaction_store.NAME

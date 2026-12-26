@@ -11,8 +11,10 @@ from . import (
     helpers,
     job_key,
     parts,
+    point_predicate,
     predicate,
     replay,
+    row_outline,
     transaction_rows,
     transaction_store,
     views,
@@ -192,26 +194,30 @@ def replay_of(snapshot, data, candidate, part=None):
     return Unit(job, candidate.input, data, part.untimed, part)
 
 
-def units(workspace, snapshot, inputs, selected, selector, budget):
-    """The replays that cover the candidates, those which look like Modbus first.
+def units(workspace, snapshot, inputs, selected, selector, budget, protocols=("modbus",)):
+    """The replays that cover the candidates, those which look like one of the protocols first.
 
-    A long session without any sign of Modbus is most often a file transfer. It is
+    A long session without any sign of them is most often a file transfer. It is
     divided only if the request names it or its port."""
     window = views.Filters(selector).window
     named = "sessions" in selector or "port" in selector
-    selected = sorted(selected, key=lambda c: not parts.modbus(c.row))
+    points = protocols != ("modbus",)
+    unlike = "no_protocol_sign" if points else "no_modbus_sign"
+    selected = sorted(selected, key=lambda c: not parts.suggests(c.row, protocols))
     ahead = defaultdict(list)
     # Each candidate takes at least one of those that the budget allows.
     for c in selected[: budget.left["candidates"]]:
-        if not parts.fits(c.row) and (named or parts.modbus(c.row)):
+        if not parts.fits(c.row) and (named or parts.suggests(c.row, protocols)):
             ahead[c.input].append(c.session)
     for c in selected:
         data = inputs[c.input]
         whole = replay_of(snapshot, data, c)
         if parts.fits(c.row):
             yield whole
-        elif not (named or parts.modbus(c.row)):
-            yield whole._replace(reason="no_modbus_sign")
+        elif not (named or parts.suggests(c.row, protocols)):
+            # A Modbus connection has none of the points, however long it is.
+            if not (points and parts.modbus(c.row)):
+                yield whole._replace(reason=unlike)
         elif not budget.left["candidates"] or not budget.within_time():
             yield whole  # The caller reports what the budget left out.
         else:
@@ -295,9 +301,14 @@ class Filter:
     """The conditions of `where` on the rows of a result."""
 
     def __init__(self, where, relation):
-        self.match = predicate.compile_query(where, relation)
-        self.options = predicate.compile_options(where)
+        if relation == "points":
+            self.match = point_predicate.compile_query(where)
+            self.options = point_predicate.compile_options(where)
+        else:
+            self.match = predicate.compile_query(where, relation)
+            self.options = predicate.compile_options(where)
         self.relation = relation
+        self.rows, self.missing, self.protocols = row_outline.RELATIONS[relation]
 
     def nothing(self, service, tx, job, data):
         """A projection without its rows, if none can match and none has an unknown answer.
@@ -305,13 +316,13 @@ class Filter:
         found = tx.without_match(job, data, self.relation, self.options)
         if found is None or not service.jobs.agrees(job["key"], found[0]):
             return None
-        return dict(rows=[], exchanges=[], replied=[], maps=[], gaps=[], undecoded=found[1])
+        return {self.rows: [], "maps": [], self.missing: found[1]}
 
     def hits(self, projection):
         models = {item["row_id"]: item for item in projection["maps"]}
         hits = []
         unknown = 0
-        for row in projection["rows" if self.relation == "items" else "exchanges"]:
+        for row in projection[self.rows]:
             interpretation = models.get(row["id"])
             outcome = self.match(row, interpretation)
             if outcome is True:
@@ -441,7 +452,10 @@ def missing(service, tx, unit, budget):
 
 def _by_time(row, sign=1):
     """Rows without a time follow all others."""
-    time = row["request_time_ns"] or row["response_time_ns"]
+    if "time_ns" in row:
+        time = row["time_ns"]
+    else:
+        time = row["request_time_ns"] or row["response_time_ns"]
     return time is None, sign * int(time or 0), *transaction_rows.order(row)
 
 
@@ -523,7 +537,7 @@ def search(workspace, request, *, read_only=False, observe=None):
     selector = request.get("selector", {})
     where = request.get("where", {})
     relation = request.get("relation", "items")
-    _need(relation in ("items", "exchanges"), "relation")
+    _need(relation in row_outline.RELATIONS, "relation")
     order = request.get("order", "session")
     _need(order in ("session", "time", "latest"), "order")
     listed = request.get("include_sessions", True)
@@ -572,7 +586,7 @@ def search(workspace, request, *, read_only=False, observe=None):
             allowed=mode == "complete",
         ) as ahead,
     ):
-        replays = units(workspace, snapshot, inputs, selected, selector, budget)
+        replays = units(workspace, snapshot, inputs, selected, selector, budget, wanted.protocols)
         for unit, counted in ahead.over(replays):
             check_cancel(workspace.native.flag)
             job, data = unit.job, unit.data
@@ -606,7 +620,7 @@ def search(workspace, request, *, read_only=False, observe=None):
                 status,
                 entry=data["entry"],
                 reason=reason,
-                undecoded=projection["undecoded"] if projection else (),
+                undecoded=projection[wanted.missing] if projection else (),
                 time_unknown=unit.time_unknown,
                 matched=[row for row, _ in found],
                 unknown_predicate=unknown,

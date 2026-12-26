@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from . import job_key, predicate, quality_evidence, row_outline
 from .common import HEX, MAX_REPLAY, Problem, canonical, checked, digest, parse
+from .point_rows import SCHEMA as POINT
 from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
 
@@ -21,8 +22,8 @@ MAX_RESULTS = 16384
 MAX_VIEWS = 8
 # Stop a search before its next projection could overfill the file.
 ROOM = 8 << 20
-# The first three hold rows.
-_LISTS = ("rows", "exchanges", "replied", "maps", "gaps")
+_ROWS = ("rows", "exchanges", "replied", "points")
+_LISTS = (*_ROWS, "maps", "gaps")
 
 # The manifest and session data share one SQLite commit. A writer may stage
 # several sessions. Leaving the context with an exception discards them all.
@@ -163,6 +164,7 @@ def _document(projection, coverage):
         name: list(_shorten({k: v for k, v in item.items() if k != "revision"} for item in items))
         for name, items in ((name, projection[name]) for name in _LISTS)
     }
+    lists["unread"] = projection["unread"]
     raw = canonical(lists | dict(coverage={k: v for k, v in coverage.items() if k != "revision"}))
     _bound(len(raw))
     return raw
@@ -417,9 +419,10 @@ class _Batch:
             _require(HEX.fullmatch(row[3]))
             doc = self._unpack(row[5], row[4])
             projection = {name: list(_restore(doc[name])) for name in _LISTS}
-            for item in (row for name in _LISTS[:3] for row in projection[name]):
+            for item in (row for name in _ROWS for row in projection[name]):
                 item["revision"] = data["entry"]["revision"]
             projection["undecoded"] = doc["coverage"]["undecoded"]
+            projection["unread"] = doc["unread"]
         except Problem:
             raise
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
@@ -428,8 +431,9 @@ class _Batch:
         return projection, row[3]
 
     def without_match(self, job, data, relation, options):
-        """The digest of the replay result, and which of its regions were not decoded, if its
-        outline shows that no row can meet the filter. None if the rows have to be read."""
+        """The digest of the replay result, and which of its regions this kind of row leaves
+        out, if its outline shows that no row can meet the filter. None if the rows have to be
+        read."""
         source, rows = self._made(job)
         outline = self._outline(job, rows)
         entry, inputs = data["entry"], job["inputs"]
@@ -438,7 +442,7 @@ class _Batch:
         if not outline or not row_outline.rules_out(outline, relation, options, known):
             return None
         self._cover(job["key"], entry)
-        return source, outline["undecoded"]
+        return source, outline[row_outline.RELATIONS[relation].missing]
 
     def holds(self, job, data):
         """Whether the projection is there, without reading it. The view then has it."""
@@ -670,6 +674,7 @@ class _Batch:
         for items, schema in (
             (projection["rows"], ROW_SCHEMA),
             (projection["exchanges"], EXCHANGE),
+            (projection["points"], POINT),
         ):
             for row in items:
                 _require(
@@ -681,6 +686,7 @@ class _Batch:
         for row in projection["rows"]:
             for n in (row["value"], row["address"] if row["address"] is not None else 0):
                 _require(type(n) is int and 0 <= n <= 65535)
+        _require(all(isinstance(reason, str) and reason for reason in projection["unread"]))
         raw = _document(projection, neutral)
         sha = hashlib.sha256(raw).hexdigest()
         previous = self.db.execute(

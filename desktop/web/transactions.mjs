@@ -16,6 +16,9 @@ function pairState({status, reason}) {
   return status === 'paired' && reason.endsWith('unverified_boundary') ? 'candidate' : status;
 }
 
+// What a reply has in common with its request. An IEC 104 command has no number of its own.
+const NUMBER = {modbus: 'transaction ID', dnp3: 'sequence number', iec104: 'type and address'};
+
 function layer(number, title, ...body) {
   return el('section', {class: 'tx-layer'}, el('h3', {}, el('span', {}, number), title), ...body);
 }
@@ -227,7 +230,7 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
     layer('03', 'Transaction pairing', pairing,
       state === 'candidate' ? el('small', {}, 'Part of the connection was not captured',
-        pair.reason.startsWith('matched_by_order') ? ', or a request with this transaction ID got no reply or two' : '',
+        pair.reason.startsWith('matched_by_order') ? `, or a request with this ${NUMBER[bundle.protocol]} got no reply or two` : '',
         '. The reply could belong to another request.') : null,
       pair.boundaries.length ? el('small', {}, 'Limiting boundaries · ', pair.boundaries.join(', ')) : null),
     overlay);

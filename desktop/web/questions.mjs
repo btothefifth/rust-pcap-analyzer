@@ -2,7 +2,8 @@
 import {utcNs, utcText} from './model.mjs';
 import {button, el} from './ui.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
-import {canDecode, coverageNotes, decodeSessions, deviceInput, unitNumber} from './register-search.mjs';
+import {unitNumber} from './register-search.mjs';
+import {canDecode, coverageNotes, decodeSessions, deviceInput} from './search-panel.mjs';
 import {transactionPages} from './witnesses.mjs';
 
 const REASON_WORDS = {

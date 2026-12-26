@@ -1,0 +1,159 @@
+{
+  "searches": [
+    {
+      "form": {},
+      "sent": {"relation": "points", "selector": {}, "where": {}},
+      "frames": [7, 7, 7, 7, 18, 8, 8, 8, 8, 9, 19, 10, 11, 20, 12, 13, 21, 14, 15, 22, 16, 17, 23, 24]
+    },
+    {
+      "form": {"protocol": "iec104", "port": "2404", "station": "9"},
+      "sent": {
+        "relation": "points",
+        "selector": {"port": 2404},
+        "where": {"and": [{"protocol": "iec104"}, {"station": 9}]}
+      },
+      "frames": [20, 21, 22, 23, 24]
+    },
+    {
+      "form": {"device": "PUMP", "kind": "analog_input", "compare": "gt", "value": "1.05"},
+      "sent": {
+        "relation": "points",
+        "selector": {
+          "capture_point": "local",
+          "scope": {"section": 0, "interface": 0, "link_interface": null, "vlans": [], "tunnel_path": []},
+          "address": "192.0.2.2"
+        },
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {
+                    "section": 0,
+                    "interface": 0,
+                    "link_interface": null,
+                    "vlans": [],
+                    "tunnel_path": []
+                  },
+                  "endpoint": "192.0.2.2"
+                }
+              ]
+            },
+            {"kind": "analog_input"},
+            {"value_gt": "1.05"}
+          ]
+        }
+      },
+      "frames": [8]
+    },
+    {
+      "form": {"device": "192.0.2.9", "operation": "command", "point": "5", "outcome": "rejected"},
+      "sent": {
+        "relation": "points",
+        "selector": {"address": "192.0.2.9"},
+        "where": {
+          "and": [
+            {"endpoint": "192.0.2.9"},
+            {"operation": "command"},
+            {"covers": 5},
+            {"outcome": "rejected"}
+          ]
+        }
+      },
+      "frames": [23]
+    },
+    {
+      "form": {"quality": "flagged"},
+      "sent": {"relation": "points", "selector": {}, "where": {"and": [{"flagged": true}]}},
+      "frames": [8, 8, 20]
+    },
+    {
+      "form": {"quality": "good", "kind": "binary_input"},
+      "sent": {
+        "relation": "points",
+        "selector": {},
+        "where": {"and": [{"kind": "binary_input"}, {"flagged": false}]}
+      },
+      "frames": [8, 16]
+    },
+    {
+      "form": {"match": "verified", "operation": "select"},
+      "sent": {
+        "relation": "points",
+        "selector": {},
+        "where": {"and": [{"operation": "select"}, {"association": "verified"}]}
+      },
+      "frames": [9, 21]
+    },
+    {
+      "form": {"point": "0x9", "protocol": "dnp3"},
+      "sent": {
+        "relation": "points",
+        "selector": {},
+        "where": {"and": [{"protocol": "dnp3"}, {"covers": 9}]}
+      },
+      "frames": [13]
+    },
+    {
+      "form": {"device": "skid"},
+      "sent": {
+        "relation": "points",
+        "selector": {},
+        "where": {
+          "and": [
+            {
+              "or": [
+                {
+                  "capture_point": "local",
+                  "scope": {
+                    "section": 0,
+                    "interface": 0,
+                    "link_interface": null,
+                    "vlans": [],
+                    "tunnel_path": []
+                  },
+                  "endpoint": "192.0.2.2"
+                },
+                {
+                  "capture_point": "local",
+                  "scope": {
+                    "section": 0,
+                    "interface": 0,
+                    "link_interface": null,
+                    "vlans": [],
+                    "tunnel_path": []
+                  },
+                  "endpoint": "192.0.2.9"
+                }
+              ],
+              "time_ns_ge": "1700000003000000000",
+              "time_ns_lt": "1700000006000000000"
+            }
+          ]
+        }
+      },
+      "frames": [11, 20, 12, 13, 21, 14, 15, 22, 16]
+    },
+    {
+      "form": {
+        "from": "2023-11-14 22:13:22",
+        "until": "2023-11-14 22:13:23.5",
+        "compare": "eq",
+        "value": "-0.5"
+      },
+      "sent": {
+        "relation": "points",
+        "selector": {"time_ns": ["1700000002000000000", "1700000003500000000"]},
+        "where": {
+          "and": [
+            {"value_eq": "-0.5"},
+            {"time_ns_ge": "1700000002000000000"},
+            {"time_ns_lt": "1700000003500000000"}
+          ]
+        }
+      },
+      "frames": [20]
+    }
+  ]
+}

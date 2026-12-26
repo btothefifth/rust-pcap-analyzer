@@ -11,7 +11,7 @@ from ipaddress import ip_address
 from .common import HEX, Problem, canonical
 
 SCHEMA = "pcap-evidence.search-coverage.v1"
-_OPS = {
+OPS = {
     "eq": operator.eq,
     "ne": operator.ne,
     "lt": operator.lt,
@@ -19,7 +19,7 @@ _OPS = {
     "gt": operator.gt,
     "ge": operator.ge,
 }
-_ENUM = {
+ENUM = {
     "operation": ("read", "write", "read_write", "other"),
     "role": ("request", "response"),
     "space": ("holding_register", "input_register", "coil", "discrete_input"),
@@ -68,13 +68,14 @@ _DECIMAL = {"request_time_ns", "response_time_ns", "revision", "frame", "first_f
 _NUMERIC = _LIMIT.keys() | _DECIMAL | {"map_value"}
 _TEXT = {"pairing_reason", "map_id", "map_version", "map_name", "map_unit", "map_reason"}
 _DIGEST = {"epoch", "session", "analysis_key", "map_sha256"}
-_SCOPE = {"section", "interface", "link_interface", "vlans", "tunnel_path"}
+SCOPE = {"section", "interface", "link_interface", "vlans", "tunnel_path"}
 _UNAVAILABLE = {
     "source_quarantined",
     "member_missing",
     "replay_failed",
     "replay_limit",
     "no_modbus_sign",
+    "no_protocol_sign",
     "budget_exhausted",
 }
 _RANGE = "query_literal_out_of_range"
@@ -92,23 +93,23 @@ _ITEM |= {"map_conversion", "map_status"}
 _EXCHANGE = {"client", "client_port", "covers", "role"}
 
 
-def _need(ok, code="invalid_query"):
+def need(ok, code="invalid_query"):
     if not ok:
         raise Problem(code, "predicate", "check_request")
 
 
 def _text(value):
-    _need(isinstance(value, str) and 1 <= len(value.encode()) <= 4096)
+    need(isinstance(value, str) and 1 <= len(value.encode()) <= 4096)
 
 
-def _integer(value, maximum):
-    _need(type(value) is int)
-    _need(0 <= value <= maximum, _RANGE)
+def integer(value, maximum):
+    need(type(value) is int)
+    need(0 <= value <= maximum, _RANGE)
 
 
 def _capture(value):
     if isinstance(value, dict):
-        _need(value.keys() == {"store", "key", "version"})
+        need(value.keys() == {"store", "key", "version"})
         for item in value.values():
             _text(item)
     else:
@@ -116,91 +117,91 @@ def _capture(value):
 
 
 def _server(value):
-    _need(isinstance(value, dict) and value.keys() == {"address", "port"})
-    _integer(value["port"], 65535)
-    return dict(value, address=_literal("server", value["address"]))
+    need(isinstance(value, dict) and value.keys() == {"address", "port"})
+    integer(value["port"], 65535)
+    return dict(value, address=literal_of("server", value["address"]))
 
 
 def _scope(value):
-    _need(isinstance(value, dict) and value.keys() == _SCOPE)
+    need(isinstance(value, dict) and value.keys() == SCOPE)
     for field, item in value.items():
         if field != "link_interface" or item is not None:
-            _literal(field, item)
+            literal_of(field, item)
 
 
-def _amount(value):
+def amount(value):
     # A decimal string is exact. Only the floating-point branch rounds it to binary64.
     if type(value) is int:
-        _need(value.bit_length() <= 128, _RANGE)
+        need(value.bit_length() <= 128, _RANGE)
         return Fraction(value)
     if type(value) is float:
-        _need(math.isfinite(value), _RANGE)
+        need(math.isfinite(value), _RANGE)
         return Fraction(str(value))
-    _need(isinstance(value, str) and len(value) <= 384)
-    _need(re.fullmatch(r"-?(0|[1-9][0-9]*)(/[1-9][0-9]*|\.[0-9]+)?", value))
+    need(isinstance(value, str) and len(value) <= 384)
+    need(re.fullmatch(r"-?(0|[1-9][0-9]*)(/[1-9][0-9]*|\.[0-9]+)?", value))
     return Fraction(value)
 
 
-def _literal(field, value):
+def literal_of(field, value):
     if field in _LIMIT:
-        _integer(value, _LIMIT[field])
+        integer(value, _LIMIT[field])
     elif field in _DECIMAL:
-        _need(isinstance(value, str) and re.fullmatch("-?(0|[1-9][0-9]{0,38})", value))
+        need(isinstance(value, str) and re.fullmatch("-?(0|[1-9][0-9]{0,38})", value))
         n = int(value)
-        _need(str(n) == value)
+        need(str(n) == value)
         if field.endswith("_ns"):
-            _need(-(2**127) <= n < 2**127, _RANGE)
+            need(-(2**127) <= n < 2**127, _RANGE)
         else:
-            _need(0 < n < 2**64, _RANGE)
+            need(0 < n < 2**64, _RANGE)
         return n
-    elif field in _ENUM:
-        _need(value in _ENUM[field])
+    elif field in ENUM:
+        need(value in ENUM[field])
     elif field in _TEXT:
         _text(value)
     elif field in _DIGEST:
-        _need(isinstance(value, str) and HEX.fullmatch(value))
+        need(isinstance(value, str) and HEX.fullmatch(value))
     elif field == "map_value":
-        exact = _amount(value)
+        exact = amount(value)
         try:
             rounded = float(exact)
         except OverflowError:
             raise Problem(_RANGE, "predicate", "check_request") from None
         return exact, rounded
     elif field in ("server", "client"):
-        _need(isinstance(value, str) and "%" not in value)
+        need(isinstance(value, str) and "%" not in value)
         return str(ip_address(value))
     elif field == "capture_point":
         _capture(value)
     elif field == "vlan":
-        _integer(value, 4095)
+        integer(value, 4095)
         return [value]
     elif field in ("vlans", "tunnel_path"):
-        _need(isinstance(value, list) and len(value) <= (8 if field == "vlans" else 16))
+        need(isinstance(value, list) and len(value) <= (8 if field == "vlans" else 16))
         for item in value:
             if field == "vlans":
-                _integer(item, 4095)
+                integer(item, 4095)
             else:
                 _text(item)
     elif field == "scope":
         _scope(value)
     elif field == "device":
-        _need(
+        need(
             isinstance(value, dict)
             and value.keys() == {"capture_point", "scope", "server", "unit_id"}
         )
         _capture(value["capture_point"])
         _scope(value["scope"])
         value = dict(value, server=_server(value["server"]))
-        _integer(value["unit_id"], 255)
+        integer(value["unit_id"], 255)
     else:
-        _need(False)
+        need(False)
     return value
 
 
 def _compare(field, op, literal):
-    _need(op in ("eq", "ne") or field in _NUMERIC and field != "covers")
-    target = _literal(field, literal)
-    comparison = _OPS[op]
+    need(op in ("eq", "ne") or field in _NUMERIC and field != "covers")
+    target = literal_of(field, literal)
+    comparison = OPS[op]
 
     def evaluate(row, model):
         expected = target
@@ -237,7 +238,7 @@ def _compare(field, op, literal):
             if not spans and row["space"]:
                 return None  # A reply alone does not say which addresses were asked for.
             return comparison(any(0 <= target - s["start"] < s["quantity"] for s in spans), True)
-        elif field in _SCOPE or field == "vlan":
+        elif field in SCOPE or field == "vlan":
             value = row["scope"]["vlans" if field == "vlan" else field]
         elif field in ("server", "server_port", "client", "client_port"):
             endpoint, _, part = field.partition("_")
@@ -253,7 +254,7 @@ def _compare(field, op, literal):
     return evaluate
 
 
-def _combine(children, *, either):
+def combine(children, *, either):
     """A true disjunct or false conjunct decides even when another term is unknown."""
 
     def evaluate(row, model):
@@ -268,7 +269,7 @@ def _combine(children, *, either):
     return evaluate
 
 
-def _negate(child):
+def negate(child):
     def evaluate(row, model):
         result = child(row, model)
         return None if result is None else not result
@@ -282,14 +283,14 @@ def compile_expression(filters, compare, combine, negate):
 
     def parse(node, depth):
         nonlocal remaining
-        _need(depth <= 8 and isinstance(node, dict))
+        need(depth <= 8 and isinstance(node, dict))
         remaining -= max(len(node), 1)
-        _need(remaining >= 0)
+        need(remaining >= 0)
         children = []
         for name, value in node.items():
-            _need(isinstance(name, str))
+            need(isinstance(name, str))
             if name in ("and", "or"):
-                _need(isinstance(value, list) and 1 <= len(value) <= 64)
+                need(isinstance(value, list) and 1 <= len(value) <= 64)
                 children.append(
                     combine([parse(term, depth + 1) for term in value], either=name == "or")
                 )
@@ -297,13 +298,13 @@ def compile_expression(filters, compare, combine, negate):
                 children.append(negate(parse(value, depth + 1)))
             else:
                 field, _, op = name.rpartition("_")
-                if op not in _OPS or not field:
+                if op not in OPS or not field:
                     field, op = name, "eq"
                 children.append(compare(field, op, value))
         return combine(children, either=False)
 
     try:
-        _need(len(canonical(filters)) <= 16384)
+        need(len(canonical(filters)) <= 16384)
         return parse(copy.deepcopy(filters), 0)
     except Problem:
         raise
@@ -315,10 +316,10 @@ def compile_query(filters, relation="items"):
     absent = _ITEM if relation == "exchanges" else _EXCHANGE
 
     def compare(field, op, literal):
-        _need(field not in absent)
+        need(field not in absent)
         return _compare(field, op, literal)
 
-    expression = compile_expression(filters, compare, _combine, _negate)
+    expression = compile_expression(filters, compare, combine, negate)
 
     def match(row, maps=()):
         if isinstance(maps, dict):
@@ -332,13 +333,13 @@ def compile_query(filters, relation="items"):
 
 # What a filter can give for a group of rows of which only the outline is known.
 FAILS = frozenset((False,))
-_ANY = frozenset((True, False, None))
+ANY = frozenset((True, False, None))
 _MEMBERS = {
     "covers": ("read", "write", "space"),
     "device": ("capture_point", "scope", "server", "unit_id"),
     "server_port": ("server",),
     "client_port": ("client",),
-    **dict.fromkeys(("vlan", *_SCOPE), ("scope",)),
+    **dict.fromkeys(("vlan", *SCOPE), ("scope",)),
 }
 
 
@@ -350,11 +351,11 @@ def _compare_options(field, op, literal):
         if all(name in exact for name in members):
             return frozenset((evaluate(exact, None),))
         if field not in spans:
-            return _ANY
+            return ANY
         low, high, absent = spans[field]
         found = {None} if absent else set()
         if low is not None:
-            target, comparison = _literal(field, literal), _OPS[op]
+            target, comparison = literal_of(field, literal), OPS[op]
             found |= {comparison(low, target), comparison(high, target)}
             if low < target < high:
                 found |= {True, False}
@@ -363,7 +364,7 @@ def _compare_options(field, op, literal):
     return options
 
 
-def _combine_options(children, *, either):
+def combine_options(children, *, either):
     def options(exact, spans):
         found = {not either}
         for child in children:
@@ -378,7 +379,7 @@ def _combine_options(children, *, either):
     return options
 
 
-def _negate_options(child):
+def negate_options(child):
     def options(exact, spans):
         return frozenset(None if a is None else not a for a in child(exact, spans))
 
@@ -388,7 +389,7 @@ def _negate_options(child):
 def compile_options(filters):
     """Like `compile_query`, which has to accept the filter first. What it gives for a group is
     at least every result that a row of the group can have."""
-    return compile_expression(filters, _compare_options, _combine_options, _negate_options)
+    return compile_expression(filters, _compare_options, combine_options, negate_options)
 
 
 # How many of the matched rows have a reply, by how sure it is that it is theirs.

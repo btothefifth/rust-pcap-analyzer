@@ -15,21 +15,23 @@ use pcap_evidence::{
 use pcap_evidence_core::{provenance::EvidenceBytes, sealed, tcp::FlowResult};
 use pcap_evidence_export::replay_input;
 use pcap_evidence_index::config::IndexEncoder;
-use pcap_evidence_protocols::modbus::{transaction_prefix, ModbusMessage};
+use pcap_evidence_protocols::modbus::transaction_prefix;
 
-/// The bytes of one message, which DNP3 can divide into fragments.
+/// The bytes of one message, which DNP3 divides into link frames.
 fn raw<'a>(a: &'a Analysis, r: &MessageRef) -> Result<Vec<&'a EvidenceBytes>> {
     match &a.applications()[r.application].data {
         ApplicationData::Modbus(m) => Ok(vec![m.messages[r.message].raw()]),
         ApplicationData::Dnp3(d) => {
             let fragments = d.messages()[r.message].fragments().iter();
-            Ok(fragments.map(|&i| d.fragments()[i].raw()).collect())
+            let frames = fragments.flat_map(|&i| d.fragments()[i].frames());
+            Ok(frames.map(|&i| d.frames()[i].raw()).collect())
         }
+        ApplicationData::Iec104(m) => Ok(vec![m.messages[r.message].raw()]),
         _ => Err(bad("application")),
     }
 }
 
-fn messages<'a>(a: &'a Analysis, t: &Transaction) -> Result<Vec<&'a EvidenceBytes>> {
+pub(super) fn messages<'a>(a: &'a Analysis, t: &Transaction) -> Result<Vec<&'a EvidenceBytes>> {
     let mut out = vec![];
     for r in t.requests.iter().chain(&t.responses).chain(&t.unclassified) {
         out.extend(raw(a, r)?);
@@ -55,35 +57,29 @@ pub(super) type Reported = [Vec<usize>; 3];
 /// is the last one with the same identifier that it acknowledges, or without that
 /// number the last one captured before it. If no part shows both, the response belongs
 /// to the first part that shows the whole message, and so does one without a request.
-/// All this holds also where two parts disagree on how the messages pair.
+/// All this holds also where two parts disagree on how the messages pair. The responses of
+/// DNP3 and IEC 104 belong to the part that owns their first packet, as the requests do.
 pub(super) fn reported(
     a: &Analysis,
     flow: &FlowResult,
     group: &[&Transaction],
     part: &replay_input::Part,
 ) -> Result<Vec<Reported>> {
-    // Modbus messages with one identifier can form several candidates.
-    let key = |ordinal: usize, t: &Transaction, raw: &[&EvidenceBytes]| match raw {
-        [message] if t.protocol == "modbus" => transaction_prefix(message.data()),
-        _ => ordinal.to_string(),
-    };
     let modbus = |r: &MessageRef| match &a.applications()[r.application].data {
         ApplicationData::Modbus(m) => Some(&m.messages[r.message]),
         _ => None,
     };
+    // Modbus messages with one identifier can form several candidates.
     // The first frame of each request, and by the end of each in its stream.
     let mut requests = BTreeMap::<String, BTreeSet<u64>>::new();
     let mut ends = BTreeMap::<String, BTreeMap<i64, u64>>::new();
-    for (ordinal, t) in group.iter().enumerate() {
-        for r in &t.requests {
-            let raw = raw(a, r)?;
-            let key = key(ordinal, t, &raw);
-            let first = frames(&raw).0;
-            if let Some(end) = modbus(r).and_then(ModbusMessage::stream_end) {
-                ends.entry(key.clone()).or_default().insert(end, first);
-            }
-            requests.entry(key).or_default().insert(first);
+    for message in group.iter().flat_map(|t| &t.requests).filter_map(modbus) {
+        let key = transaction_prefix(message.raw().data());
+        let first = frames(&[message.raw()]).0;
+        if let Some(end) = message.stream_end() {
+            ends.entry(key.clone()).or_default().insert(end, first);
         }
+        requests.entry(key).or_default().insert(first);
     }
     // How far each direction got up to a frame. Only what both parts show counts, since
     // each has to find out what the other one knows. A direction without any bytes is still
@@ -101,21 +97,21 @@ pub(super) fn reported(
         })
     };
     let (here, previously) = (reached(u64::MAX), reached(part.previous));
-    let mine = |ordinal: usize, t: &Transaction, side: usize, r: &MessageRef| -> Result<bool> {
+    let mine = |side: usize, r: &MessageRef| -> Result<bool> {
         let raw = raw(a, r)?;
         let (first, last) = frames(&raw);
         let shown_before = last <= part.previous;
-        if side != 1 {
+        let Some(message) = modbus(r).filter(|_| side == 1) else {
             return Ok(part.owned.contains(&first) || first < *part.owned.start() && !shown_before);
-        }
-        let told = modbus(r).and_then(|m| m.acknowledged(&flow.acknowledgements));
+        };
+        let told = message.acknowledged(&flow.acknowledgements);
         // Whether the requests up to a place in their stream do not suffice, since the
         // response acknowledges more.
         let beyond = |reached: [i64; 2]| {
             let asking = 1 - a.applications()[r.application].direction;
             told.is_some_and(|to| to > reached[asking])
         };
-        let key = key(ordinal, t, &raw);
+        let key = transaction_prefix(message.raw().data());
         let request = match told {
             Some(to) => ends
                 .get(&key)
@@ -134,12 +130,12 @@ pub(super) fn reported(
         })
     };
     let mut out = Vec::new();
-    for (ordinal, t) in group.iter().enumerate() {
+    for t in group {
         let mut reported = Reported::default();
         let sides = [&t.requests, &t.responses, &t.unclassified];
         for (side, messages) in sides.into_iter().enumerate() {
             for (i, r) in messages.iter().enumerate() {
-                if mine(ordinal, t, side, r)? {
+                if mine(side, r)? {
                     reported[side].push(i);
                 }
             }

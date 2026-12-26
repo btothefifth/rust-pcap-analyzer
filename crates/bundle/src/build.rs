@@ -30,6 +30,11 @@ pub fn replay(
     replay_with(dir, ranges, snapshot, omit, None)
 }
 
+/// The reason for bytes that belong to no message.
+const NO_MESSAGE: &str = "no_framed_message";
+/// The protocols whose messages have evidence.
+const DECODED: [&str; 3] = ["modbus", "dnp3", "iec104"];
+
 type Model<'a> = (&'a model::Maps, &'a str);
 pub fn mapped_capture(
     bytes: &[u8],
@@ -78,7 +83,8 @@ fn replay_with(
 pub(super) struct Edges {
     reasons: Vec<String>,
     // Stream offsets the decoder left outside frames at either end of a
-    // direction, with the boundary that limits them.
+    // direction, with the boundary that limits them, and the bytes of messages
+    // that no field describes, with what stopped the decoder.
     unframed: [Vec<(std::ops::Range<i64>, &'static str)>; 2],
 }
 impl Edges {
@@ -97,6 +103,7 @@ struct Stream<'a> {
     flow: &'a FlowResult,
     protocol: &'a str,
     edges: &'a Edges,
+    unread: &'a fields::Unread,
     whole: Digest,
 }
 
@@ -159,7 +166,7 @@ fn build(
     };
     let mut groups = BTreeMap::<usize, Vec<&Transaction>>::new();
     for t in &a.transactions {
-        if matches!(t.protocol, "modbus" | "dnp3") {
+        if DECODED.contains(&t.protocol) {
             groups.entry(t.flow).or_default().push(t);
         }
     }
@@ -170,25 +177,41 @@ fn build(
         let Some(protocol) = group
             .map(|v| v[0].protocol)
             .or(match selection.matched.as_slice() {
-                [p @ ("modbus" | "dnp3")] => Some(*p),
+                [p] if DECODED.contains(p) => Some(*p),
                 _ => None,
             })
         else {
             continue;
         };
-        let mut book = Book::new(&packets, (MAX_FLOW_RANGES, "flow_ranges"));
-        let mut layer = Layer::new();
         let data = raw.remove(&flow.id).unwrap_or_default();
-        let cuts = unframed(&a, flow);
-        for (dir, cuts) in cuts.iter().enumerate() {
-            layer.sweep(&mut book, flow, &data, dir, cuts)?;
-        }
-        ctx.truncation(flow, &mut layer, &mut book)?;
+        let unframed = unframed(&a, flow);
+        let ends = |places: &Vec<std::ops::Range<i64>>| {
+            places.iter().flat_map(|at| [at.start, at.end]).collect()
+        };
+        let mut cuts: [BTreeSet<i64>; 2] = unframed.each_ref().map(ends);
+        let (mut book, mut layer) = ctx.sweep(flow, &data, &cuts)?;
         if layer.ranges.is_empty() {
             continue;
         }
-        let edges = ctx.boundaries(flow);
+        let mut edges = ctx.boundaries(flow);
         let group = group.map_or(&[][..], Vec::as_slice);
+        let unread = fields::unread(&a, group, &layer)?;
+        if unread.places.iter().any(|places| !places.is_empty()) {
+            // The bytes that no field describes get ranges of their own.
+            for (dir, places) in unread.places.iter().enumerate() {
+                let ends = places.iter().flat_map(|(at, _)| [at.start, at.end]);
+                cuts[dir].extend(ends);
+                edges.unframed[dir].extend(places.iter().cloned());
+            }
+            (book, layer) = ctx.sweep(flow, &data, &cuts)?;
+        }
+        if protocol != "modbus" {
+            // The messages around these bytes show them. Modbus has a bundle of its own for them.
+            for (dir, places) in unframed.into_iter().enumerate() {
+                let places = places.into_iter().filter(|at| !at.is_empty());
+                edges.unframed[dir].extend(places.map(|at| (at, NO_MESSAGE)));
+            }
+        }
         let part = replay.and_then(|r| r.part.as_ref());
         let owned = part.map(|part| &part.owned);
         let scopes = scope::assign(&a, &layer, group, &edges, owned)?;
@@ -202,7 +225,7 @@ fn build(
             if reported.is_some_and(|sides| sides.iter().all(Vec::is_empty)) {
                 continue;
             }
-            let mut own = Book::new(&packets, (4096, "references_per_request"));
+            let mut own = Book::new(&packets, (MAX_REFERENCES, "references_per_request"));
             for id in scope.iter().flat_map(|&i| &layer.ranges[i].witnesses) {
                 own.adopt(&book, id)?;
             }
@@ -213,6 +236,7 @@ fn build(
                     flow,
                     protocol,
                     edges: &edges,
+                    unread: &unread,
                     whole,
                 },
                 scope,
@@ -232,34 +256,75 @@ fn build(
     Ok(bundles)
 }
 
-/// Where the bytes of each direction that no Modbus message holds start and end. A
-/// packet can carry them next to a message.
-fn unframed(a: &Analysis, flow: &FlowResult) -> [BTreeSet<i64>; 2] {
-    let mut cuts = [BTreeSet::new(), BTreeSet::new()];
+/// The bytes of each direction that no message holds. A packet can carry them next to one.
+/// A DNP3 frame that only controls the link is none of them.
+fn unframed(a: &Analysis, flow: &FlowResult) -> [Vec<std::ops::Range<i64>>; 2] {
+    let mut out = [vec![], vec![]];
     for app in a.applications().iter().filter(|app| app.flow == flow.id) {
-        let (ApplicationData::Modbus(m), Some(stream)) = (&app.data, &flow.streams[app.direction])
-        else {
+        let Some(stream) = &flow.streams[app.direction] else {
             continue;
         };
-        let mut messages = m.messages.iter().peekable();
+        let out = &mut out[app.direction];
+        let messages: Vec<_> = match &app.data {
+            ApplicationData::Modbus(m) => {
+                let messages = m.messages.iter();
+                messages.map(|m| (m.stream_offset(), m.raw())).collect()
+            }
+            ApplicationData::Iec104(m) => {
+                let messages = m.messages.iter();
+                messages.map(|m| (m.stream_offset(), m.raw())).collect()
+            }
+            ApplicationData::Dnp3(d) => {
+                out.extend(d.unread().iter().map(|&(start, end)| start..end));
+                // Also the frames of a message whose end never came.
+                let fragments = d.messages().iter().flat_map(|m| m.fragments());
+                let held: BTreeSet<_> =
+                    fragments.flat_map(|&i| d.fragments()[i].frames()).collect();
+                let frames = d.frames().iter().enumerate();
+                let lone = frames.filter(|(i, f)| !f.user_data().is_empty() && !held.contains(i));
+                out.extend(lone.map(|(_, f)| {
+                    let start = f.stream_offset();
+                    start..start + f.raw().len() as i64
+                }));
+                continue;
+            }
+            _ => continue,
+        };
+        let mut messages = messages.into_iter().peekable();
         for chunk in &stream.chunks {
             let end = chunk.offset + chunk.bytes.len() as i64;
             let mut at = chunk.offset;
-            while let Some(message) = messages.next_if(|m| m.stream_offset() < end) {
-                if message.stream_offset() > at {
-                    cuts[app.direction].extend([at, message.stream_offset()]);
+            while let Some((start, raw)) = messages.next_if(|(start, _)| *start < end) {
+                if start > at {
+                    out.push(at..start);
                 }
-                at = message.stream_offset() + message.raw().len() as i64;
+                at = start + raw.len() as i64;
             }
             if at < end {
-                cuts[app.direction].extend([at, end]);
+                out.push(at..end);
             }
         }
     }
-    cuts
+    out
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    /// Divide the streams of a flow at the given offsets and where the packets differ.
+    fn sweep(
+        &self,
+        flow: &FlowResult,
+        data: &[Input],
+        cuts: &[BTreeSet<i64>; 2],
+    ) -> Result<(Book<'a>, Layer)> {
+        let mut book = Book::new(self.packets, (MAX_FLOW_RANGES, "flow_ranges"));
+        let mut layer = Layer::new();
+        for (dir, cuts) in cuts.iter().enumerate() {
+            layer.sweep(&mut book, flow, data, dir, cuts)?;
+        }
+        self.truncation(flow, &mut layer, &mut book)?;
+        Ok((book, layer))
+    }
+
     fn truncation(&self, flow: &FlowResult, layer: &mut Layer, book: &mut Book<'_>) -> Result<()> {
         let Some(id) = flow.uncertain_payload else {
             return Ok(());
@@ -398,6 +463,7 @@ impl Context<'_> {
             flow,
             protocol,
             edges,
+            unread,
             whole,
         } = stream;
         let ranges = scope
@@ -406,7 +472,7 @@ impl Context<'_> {
             .collect::<Vec<&Range>>();
         let mut groups = vec![];
         let mut fields = if let Some(t) = t {
-            fields::collect(self.analysis, t, book, layer, &mut groups)?
+            fields::collect(self.analysis, t, book, layer, unread, &mut groups)?
         } else {
             vec![]
         };
@@ -421,7 +487,7 @@ impl Context<'_> {
         } else {
             edges.reasons.as_slice()
         };
-        let reason = verdict.map_or("no_framed_message", Verdict::reason);
+        let reason = verdict.map_or(NO_MESSAGE, Verdict::reason);
         let mut undecoded = vec![];
         let mut inputs = vec![];
         for (i, r) in ranges.iter().enumerate() {
@@ -432,7 +498,7 @@ impl Context<'_> {
                 "truncated" => "truncated_capture_record",
                 _ => match edges.unframed(r) {
                     Some(cause) => cause,
-                    None if t.is_none() => "no_framed_message",
+                    None if t.is_none() && protocol == "modbus" => NO_MESSAGE,
                     None => continue,
                 },
             };
