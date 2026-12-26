@@ -139,14 +139,18 @@ class Workspace:
         self.pending = None
         self.named = frozenset()
 
+    def short(self, peak, entries):
+        """How many bytes and entries are missing for an operation. None if neither is above 0."""
+        size, entries = self.budget.short(peak, entries)
+        # The investigation may have only a share of the budget.
+        return max(size, census(self.repo.path).bytes + peak - self.limit), entries
+
     def _make_room(self, peak, entries, rows=True):
         """Drop old replay results rather than refuse the operation, and the `rows` of searches
         if even that is not enough. All of it can be made again."""
         if not (self.repo.path / "results").is_dir():
             return
-        size, entries = self.budget.short(peak, entries)
-        # The investigation may have only a share of the budget.
-        size = max(size, census(self.repo.path).bytes + peak - self.limit)
+        size, entries = self.short(peak, entries)
         if max(size, entries) <= 0:
             return
         reclaim = job_store.Store(self.repo.path).reclaim
@@ -192,8 +196,7 @@ class Workspace:
         if self.helpers is not None and self.repo.path.is_dir():
             most = self.helpers.ahead
             self._make_room(peak + most * RESULT_PEAK, entries + most * 16, rows=False)
-            short, crowded = self.budget.short(peak, entries + most * 16)
-            short = max(short, census(self.repo.path).bytes + peak - self.limit)
+            short, crowded = self.short(peak, entries + most * 16)
             ahead = max(0, min(most, -short // RESULT_PEAK)) if crowded <= 0 else 0
         with self.reserve(peak + ahead * RESULT_PEAK, entries + ahead * 16, rows=rows):
             self.ahead = ahead
@@ -546,8 +549,8 @@ class Workspace:
             peak = case_operations.PEAK
             if op == "baseline-run":
                 jobs = semantic_search.MAXIMUM["replay_jobs"]
-                peak, entries = semantic_search.peak(dict(limits=dict(replay_jobs=jobs)))
-                peak += MAX_DOC
+                search, entries = semantic_search.peak(dict(limits=dict(replay_jobs=jobs)))
+                peak = max(search, peak) + MAX_DOC
             with self.searching(peak, entries) if op == "baseline-run" else self.reserve(peak):
                 repo.prepare()
                 return baseline.operate(self, op, request)

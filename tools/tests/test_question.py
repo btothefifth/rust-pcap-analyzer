@@ -14,7 +14,7 @@ from tools.desktop.investigation import casefile, question, replay
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import SECOND, SERVER, START, Plant, Site, register_map
+from tools.tests.captures import SECOND, SERVER, START, Plant, Site, open_all, register_map
 from tools.tests.native import binary
 from tools.tests.test_parts import late, small
 
@@ -243,7 +243,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(pending["claims"][0]["text"], "The search matched 0 write requests.")
         self.assertEqual(valid(pending), [])
         with patch.object(
-            replay.drilldown, "replay", side_effect=Problem("limit_exceeded", "", "")
+            replay.drilldown, "export", side_effect=Problem("limit_exceeded", "", "")
         ):
             found.search()
         self.assertEqual(ask(found)["coverage"]["reasons"], ["replay_limit"])
@@ -318,6 +318,7 @@ class Questions(unittest.TestCase):
         mixed = plant(1, 2).connect("web", service=80)
         mixed.send("web", 0, b"GET / HTTP/1.1\r\nX-Instruction: write-secret\r\n\r\n")
         found = site(self, mixed)
+        open_all(found.call, found.search())
 
         def files():
             return {p: p.read_bytes() for p in found.workspace.repo.path.rglob("*") if p.is_file()}

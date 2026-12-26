@@ -33,6 +33,11 @@ def recorded():
     return files, records
 
 
+def decoded():
+    """Count the connections, or parts of them, whose packets a block decodes."""
+    return patch.object(drilldown, "export", wraps=drilldown.export)
+
+
 class Growing(Rotation):
     def setUp(self):
         super().setUp()
@@ -45,13 +50,6 @@ class Growing(Rotation):
         for row in rows:
             found.setdefault("abc"[row["value"] // 1000], []).append(row)
         return found
-
-    @contextmanager
-    def decoded(self):
-        """Count the replays that a block runs."""
-        replay = drilldown.replay
-        with patch.object(drilldown, "replay", wraps=replay) as calls:
-            yield calls
 
     def reopen(self, row, pin, **changed):
         request = dict(snapshot=pin, key=row["analysis_key"], session=row["session"])
@@ -76,7 +74,7 @@ class Keys(Growing):
         for n in range(1, 6):
             self.supply(n)
             pin = self.add(n)
-            with self.decoded() as replay:
+            with decoded() as replay:
                 found[n] = self.named(pin)
             calls[n] = replay.call_count
         # Only the connections with packets in the new file are decoded again.
@@ -101,7 +99,7 @@ class Keys(Growing):
         first = self.add(1)
         last = self.add(3)
         expected = self.named(last)
-        with self.decoded() as replay:
+        with decoded() as replay:
             found = self.named(first)
         self.assertEqual(replay.call_count, 1)  # `b` had fewer packets.
         self.assertEqual([r["id"] for r in found["a"]], [r["id"] for r in expected["a"]])
@@ -254,22 +252,19 @@ class Parts(Rotation):
         return self.repo.dataset(version)
 
     def test_a_longer_rotation_decodes_only_its_new_parts(self):
-        decoded = {}
+        counts = {}
         for n in (3, 4, 5):
             self.supply(*range(1, n + 1))
             pin = self.add(n)
-            with (
-                small(packets=100),
-                patch.object(drilldown, "replay", wraps=drilldown.replay) as replay,
-            ):
+            with small(packets=100), decoded() as replay:
                 request = dict(snapshot=pin, mode="complete", page_size=1)
                 found = self.site.call("search-transactions", request)
-            decoded[n] = replay.call_count
+            counts[n] = replay.call_count
             self.assertEqual((found["coverage"], found["counts"]["matched"]), ("complete", 200 * n))
         # 400 packets in each file make 4 parts. A part near the end of the last file before
         # could not see what follows it.
-        self.assertGreaterEqual(decoded[3], 12)
-        self.assertLessEqual(max(decoded[4], decoded[5]), 7)
+        self.assertGreaterEqual(counts[3], 12)
+        self.assertLessEqual(max(counts[4], counts[5]), 7)
 
 
 class Evidence(Growing):
@@ -304,9 +299,13 @@ class Evidence(Growing):
                     with self.assertRaises(Problem) as caught:
                         self.reopen(rows[0], first, **change)
                     self.assertEqual(caught.exception.action, "reopen_under_snapshot")
-        # Without the session there is nothing left to find it by.
+        # The rows know which session the key stands for. Without them nobody does.
+        request = dict(snapshot=first, key=rows[0]["analysis_key"])
+        self.assertIn(opened["bundles"][0], self.site.call("open-job", request)["bundles"])
+        self.forget()
+        (self.repo.path / "search.v1").unlink()
         with self.assertRaisesRegex(Problem, "job_missing"):
-            self.site.call("open-job", dict(snapshot=first, key=rows[0]["analysis_key"]))
+            self.site.call("open-job", request)
 
     def test_the_reason_why_evidence_does_not_open(self):
         self.supply(1, 2)
@@ -342,12 +341,15 @@ class Evidence(Growing):
         rows = {n: self.named(pin) for n, pin in pins.items()}
         kept = {row["analysis_key"] for name in "abc" for row in rows[3][name]}
         gone = {row["analysis_key"] for row in rows[1]["b"]}
+        for n, pin in pins.items():
+            for first, *_ in rows[n].values():
+                self.reopen(first, pin)
         results = self.repo.path / "results"
         self.assertEqual({path.name for path in results.iterdir()}, kept | gone)
         done = self.site.call("discard-snapshots", dict(snapshots=[pins[1], pins[2]]))
         self.assertEqual(done["replay_results"], len(gone))
         self.assertEqual({path.name for path in results.iterdir()}, kept)
-        with self.decoded() as replay:
+        with decoded() as replay:
             self.assertEqual(self.named(pins[3]), rows[3])
         self.assertEqual(replay.call_count, 0)
 

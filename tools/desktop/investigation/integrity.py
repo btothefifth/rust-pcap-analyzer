@@ -4,6 +4,8 @@ Each capture, index, map, label set, saved finding and pinned result is read onc
 report lists every damaged or missing item, so one run is enough to know what to restore.
 """
 
+import time
+
 from . import (
     case_operations,
     case_reader,
@@ -14,14 +16,27 @@ from . import (
     retention,
     rotation,
     topology,
+    transaction_store,
     views,
 )
 from .archive import MAX_PACKAGE
-from .common import HEX, Problem, check_cancel, confined, digest, read
+from .common import HEX, RESULT_PEAK, Problem, check_cancel, confined, digest, read
 from .repository import file_hash, versions
 
 MANIFEST = "analysis-manifest.json"
 NAMED = 50
+# How many results of searches are compared with their evidence, and for how long at most.
+ROWS, ROW_SECONDS = 8, 30
+# Why evidence cannot be made now, whatever the rows say: other programs, no space or no time.
+_UNABLE = (
+    "pinned_executable_missing",
+    "pinned_executable_mismatch",
+    "workspace_disk_budget",
+    "workspace_io",
+    "transient_io",
+    "native_timeout",
+    "job_time_budget",
+)
 # Kept or rebuilt for convenience. Nothing cites them.
 UNCITED = {"session-views", "replay-work", "quarantine", "recorders"}
 
@@ -179,6 +194,38 @@ class _Audit:
                 self.report(f"{kind}/{key}", "missing", pin=pin_id)
 
 
+def _rows(workspace, audit, state):
+    """Decode some of what the searches keep again, with evidence, and compare both. Return how
+    many connections, or parts of long ones, that were, and how many of the chosen ones could not
+    be decoded now. They are others each time."""
+    pin = state["current_snapshot"]
+    if not pin or max(workspace.short(RESULT_PEAK, 64)) > 0:
+        return 0, 0
+    service = replay.Replay(workspace, read_only=True)
+    end, compared, skipped = time.monotonic() + ROW_SECONDS, 0, 0
+    with workspace.reserve(RESULT_PEAK, 64):
+        for job in audit.run(transaction_store.NAME, service.some, pin, ROWS) or ():
+            if time.monotonic() > end:
+                break
+            try:
+                service.reopen(job)
+            except Problem as error:
+                check_cancel(workspace.native.flag)
+                if error.code == "reproduction_mismatch":
+                    audit.report(f"{transaction_store.NAME}/{job['key']}", error.code)
+                elif error.code == "invalid_projection":
+                    audit.report(transaction_store.NAME, error.code)
+                elif error.code in _UNABLE:
+                    # That says nothing about the rows.
+                    skipped += 1
+                    continue
+                else:
+                    # The packets do not bear out the evidence, or it cannot be made at all.
+                    audit.report(f"{transaction_store.NAME}/{job['key']}", error.code)
+            compared += 1
+    return compared, skipped
+
+
 def damage(repo, state=None):
     """List each stored item that is missing, changed or unreadable. Empty means intact."""
     return _run(_Audit(repo), repo.load() if state is None else state)
@@ -196,8 +243,11 @@ def operate(workspace, request):
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
         found = _items(audit)
+    compared = skipped = 0
     if not found:
         # Only what can be made again, so a backup does without this.
+        compared, skipped = _rows(workspace, audit, state)
+        found = _items(audit)
         for data in repo.stores(state):
             if not views.staged(workspace.native, data):
                 name = audit.name(rotation.chain_file(data).parent)
@@ -210,6 +260,8 @@ def operate(workspace, request):
         damaged=len(found),
         items=found[:NAMED],
         older_cases=audit.older,
+        rows_compared=compared,
+        rows_skipped=skipped,
     )
 
 

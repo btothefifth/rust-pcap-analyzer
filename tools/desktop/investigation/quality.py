@@ -98,20 +98,16 @@ class Passes:
 
 @contextmanager
 def searched(workspace, snapshot):
-    """What searches kept of the results, for a caller that is not a search. The results are
-    read instead if the file is damaged or was made by other code."""
+    """What searches kept, for a caller that is not a search. Nothing if other code made it. If
+    the file is damaged, nobody can tell what was decoded, so it is refused by its name."""
     from . import semantic_search, transaction_store
 
     with ExitStack() as opened:
         kept = None
         if "transaction" in snapshot["projections"]["derived"]:
             root, options = workspace.repo.path, semantic_search.OPTIONS
-            try:
-                store = transaction_store.Store(root, snapshot, options)
-                kept = opened.enter_context(store.reader())
-            except Problem as error:
-                if error.code != "invalid_projection":
-                    raise
+            store = transaction_store.Store(root, snapshot, options)
+            kept = opened.enter_context(store.reader())
         yield kept
 
 

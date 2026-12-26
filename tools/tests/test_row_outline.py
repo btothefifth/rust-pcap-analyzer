@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import (
     predicate,
+    row_index,
     row_outline,
     semantic_search,
     transaction_rows,
@@ -284,19 +285,19 @@ class Searches(unittest.TestCase):
         where, first = dict(operation="write"), site.pin
         expected = site.search("available", where=where)
         self.assertGreater(expected["counts"]["matched"], 0)
-        build = transaction_rows.build
+        make = row_index.make
 
-        def without_writes(result, data):
-            made = build(result, data)
+        def without_writes(*args):
+            source, (made, findings, _) = make(*args)
             made["rows"] = [row for row in made["rows"] if row["operation"] != "write"]
             left = {row["id"] for row in made["rows"]}
             made["maps"] = [item for item in made["maps"] if item["row_id"] in left]
-            return made
+            return source, (made, findings, row_outline.build(made))
 
         other = dict(schema_version=1, builder_sha256="a" * 64)
         with (
             patch.object(transaction_rows, "identity", return_value=other),
-            patch.object(transaction_rows, "build", without_writes),
+            patch.object(row_index, "make", without_writes),
         ):
             site.pin = site.call("refresh", dict(register_map="map.json"))["snapshot"]
             self.assertNotEqual(site.pin, first)

@@ -541,7 +541,7 @@ def _build(result, entry, services_only):
 
 
 def build(result, data):
-    """Read only a verified Replay.read_result and its pinned workspace dataset."""
+    """Read only a verified result of Replay and its pinned workspace dataset."""
     return _validated(result, data, services_only=False)
 
 

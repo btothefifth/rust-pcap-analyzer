@@ -209,3 +209,11 @@ class Site:
 
     def search(self, mode="complete", **request):
         return self.call("search-transactions", dict(dict(snapshot=self.pin, mode=mode), **request))
+
+
+def open_all(call, found):
+    """Open every result of a search. A search keeps only the rows, and this makes the evidence."""
+    for row in found["sessions"]:
+        if row["analysis_key"]:
+            call("open-job", dict(snapshot=found["snapshot"], key=row["analysis_key"]))
+    return found

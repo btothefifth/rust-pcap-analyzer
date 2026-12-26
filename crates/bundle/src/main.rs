@@ -2,7 +2,9 @@
 use pcap_evidence_bundle::{
     capture, mapped_capture, mapped_replay,
     model::{Maps, MAX_MODEL_BYTES},
-    render, replay, verify, Digest, MAX_BYTES, MAX_OUTPUT, MAX_REQUEST,
+    render, replay,
+    rows::{rows, Base},
+    verify, Digest, MAX_BYTES, MAX_OUTPUT, MAX_REQUEST,
 };
 use pcap_evidence_core::{
     cli::{self, usage, ArgCursor},
@@ -77,17 +79,16 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    let check = match args.text("operation")?.as_str() {
-        "build" => false,
-        "check" => true,
-        _ => {
-            return Err(usage(
-                "pcap-bundle build|check CAPTURE [--omit-payload] [--request FILE]",
-            ))
-        }
+    let (check, listing) = match args.text("operation")?.as_str() {
+        "build" => (false, false),
+        "check" => (true, false),
+        "rows" => (false, true),
+        _ => return Err(usage(
+            "pcap-bundle build|check|rows CAPTURE [--omit-payload] [--request FILE] [--base FILE]",
+        )),
     };
     let path = args.path("capture or export directory")?;
-    let (mut snapshot, mut expected, mut request) = (None, None, None);
+    let (mut snapshot, mut expected, mut request, mut base) = (None, None, None, None);
     let (mut map, mut pin, mut point) = (None, None, None);
     let (mut omit, mut exported) = (false, false);
     let mut files = Files::default();
@@ -96,6 +97,7 @@ fn run() -> Result<()> {
             "--snapshot" if snapshot.is_none() => snapshot = Some(digest(&mut args)?),
             "--source-sha256" if expected.is_none() => expected = Some(digest(&mut args)?),
             "--request" if check && request.is_none() => request = Some(args.path("request")?),
+            "--base" if listing && base.is_none() => base = Some(args.path("base")?),
             "--register-map" if map.is_none() => map = Some(args.path("register map")?),
             "--register-map-sha256" if pin.is_none() => pin = Some(digest(&mut args)?),
             "--capture-point" if point.is_none() => point = Some(args.text("capture point")?),
@@ -133,11 +135,23 @@ fn run() -> Result<()> {
     if exported == indexes.is_empty()
         || exported && expected.is_some()
         || check != request.is_some()
+        || listing != (base.is_some() && exported && snapshot.is_some())
         || !check && !sources.is_empty()
     {
         return Err(usage(
-            "check needs --request FILE. --export needs --index MEMBER PATH for every source, or --files LIST.",
+            "check needs --request FILE. rows needs --base FILE, --export and --snapshot. --export needs --index MEMBER PATH for every source, or --files LIST.",
         ));
+    }
+    if let (Some(file), Some(key)) = (base, snapshot) {
+        let raw = publish::read_bounded(&file, MAX_REQUEST)?;
+        let text = std::str::from_utf8(&raw).map_err(|_| usage("base encoding"))?;
+        let base = Base::parse(text, &key)?;
+        let model = maps.as_ref().map(|maps| (maps, point));
+        let out = rows(&path, &indexes, key, omit, model, &base)?
+            .encode_bounded_line(MAX_OUTPUT)
+            .map_err(|_| Error::limit("rendered_output_bytes"))?;
+        std::io::stdout().lock().write_all(out.as_bytes())?;
+        return Ok(());
     }
     let bytes = if exported {
         None

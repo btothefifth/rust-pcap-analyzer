@@ -43,7 +43,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         return not unit.reason and not (service.jobs.results / unit.job["key"]).exists()
 
     units = semantic_search.units(workspace, snapshot, inputs, selected, source, budget)
-    with helpers.ahead(workspace, absent, budget, allowed=True) as ahead:
+    with helpers.ahead(workspace, absent, budget, allowed=True, whole=True) as ahead:
         for unit, counted in ahead.over(units):
             check_cancel(workspace.native.flag)
             job = unit.job
@@ -64,14 +64,12 @@ def _jobs(workspace, snapshot, inputs, selector):
                 timeline._limit("replay_bytes", MAX_RESULT)
             limits["timeout_ms"] = min(millis, limits["timeout_ms"])
             limits["max_bytes"] = min(remaining, limits["max_bytes"])
-            state = service.jobs.run(job, limits=limits)
+            state = service.run(job, limits)
             if state["state"] != "complete":
                 raise Problem(
                     "replay_unavailable", session, "inspect_job", reason=state.get("error")
                 )
-            manifest = service.jobs.load(job)
-            ahead.rows(job, manifest)
-            remaining -= job_store.manifest_size(manifest)
+            remaining -= job_store.manifest_size(service.jobs.load(job))
             if remaining < 0:
                 timeline._limit("replay_bytes", MAX_RESULT)
             jobs.append((unit.input, job))
@@ -163,7 +161,7 @@ def operate(workspace, op, request):
         )
         for name, data in inputs.items()
     }
-    results = ((name, service.read_result(job)) for name, job in jobs)
+    results = ((name, service.opened(job)[1]) for name, job in jobs)
     report = timeline.build(snapshot, inputs, results, views, omitted=omitted, **params)
     if op == "timeline-case":
         from . import timeline_cases

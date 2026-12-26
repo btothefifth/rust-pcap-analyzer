@@ -8,11 +8,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tools.desktop.investigation import drilldown
 from tools.desktop.investigation import semantic_search as search
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT
-from tools.tests.captures import Plant, Site
+from tools.tests.captures import Plant, Site, open_all
 from tools.tests.native import binary
 
 FIXTURES = ROOT / "fixtures/semantics"
@@ -41,6 +42,10 @@ class SemanticSearch(unittest.TestCase):
         return self.call(
             "search-transactions", dict({"snapshot": self.pin, "mode": mode}, **request)
         )
+
+    def decoded(self, **request):
+        """A search whose results were all opened, so that they are there and not only the rows."""
+        return open_all(self.call, self.query("complete", **request))
 
     def forget(self, key):
         """A result can be evicted and the projection file deleted at any time."""
@@ -77,24 +82,24 @@ class SemanticSearch(unittest.TestCase):
 
     def test_cursor_tracks_forgotten_sessions_even_with_identical_counts(self):
         options = dict(selector=self.selector)
-        full = self.query("complete", **options)
+        full = self.decoded(**options)
         a, b = [r["analysis_key"] for r in full["sessions"] if r["matched"] == 2]
         for include in (True, False):
             self.forget(a)
             first = self.query(page_size=4, include_quality=include, **options)
-            self.query("complete", **options)
+            self.decoded(**options)
             self.forget(b)
             other = self.query(include_quality=include, **options)
             self.assertEqual(first["counts"], other["counts"])
             with self.assertRaisesRegex(Problem, "cursor_projection_changed"):
                 self.query(cursor=first["next_cursor"], include_quality=include, **options)
-            self.query("complete", **options)
+            self.decoded(**options)
 
     def test_query_budget_is_not_a_permanent_job_limit(self):
-        result = self.query(
-            "complete", selector=self.selector, limits=dict(replay_bytes=4000000, time_ms=15000)
-        )
-        self.assertEqual(result["coverage"], "complete")
+        failing = Problem("limit_exceeded", "session", "reduce_input")
+        with patch.object(drilldown, "export", side_effect=failing):
+            result = self.query("complete", selector=self.selector, limits=dict(time_ms=15000))
+        self.assertEqual(result["counts"]["unavailable"], 5)
         for session in result["sessions"]:
             job = self.ws.replays.jobs.envelope(session["analysis_key"], self.pin)
             self.assertEqual(job["limits"], dict(max_bytes=128 << 20, timeout_ms=30000))
@@ -110,7 +115,7 @@ class SemanticSearch(unittest.TestCase):
         with self.assertRaises(Problem) as error:
             self.query(selector=selector, cursor=partial["next_cursor"])
         self.assertEqual(error.exception.code, "cursor_projection_changed")
-        self.assertEqual(self.query("complete", selector=selector)["coverage"], "complete")
+        self.assertEqual(self.decoded(selector=selector)["coverage"], "complete")
         whole = self.query(selector=selector)
         page = self.query(selector=selector, page_size=2)
         self.store.unlink()
@@ -164,7 +169,7 @@ class SemanticSearch(unittest.TestCase):
     def test_a_newer_snapshot_reuses_results_without_new_files(self):
         found = self.query("complete", selector=self.selector)
         chosen = dict(selector=dict(sessions=[s["session"] for s in found["sessions"]]))
-        full = self.query("complete", **chosen)
+        full = self.decoded(**chosen)
         jobs = self.ws.repo.path / "replay-jobs"
         files = sorted(jobs.rglob("*"))
         newer = self.add("modbus_fc23_split.pcap")
@@ -187,7 +192,7 @@ class SemanticSearch(unittest.TestCase):
             self.call("open-job", dict(snapshot=self.pin, key=added.pop()))
 
     def test_a_full_index_takes_no_result_that_is_there_already(self):
-        full = self.query("complete", selector=self.selector)
+        full = self.decoded(selector=self.selector)
         self.store.unlink()
         for mode in ("available", "complete"):
             with patch.object(search.transaction_store._Batch, "full", return_value=True):
@@ -220,18 +225,13 @@ class SemanticSearch(unittest.TestCase):
         self.assertEqual(result["counts"]["time_unknown"], 14)
         self.assertEqual(digest(snapshot), result["snapshot"])
 
-    def test_exact_replay_bytes_and_case_survive_discarded_projection(self):
+    def test_a_case_survives_a_discarded_projection(self):
         full = self.query("complete", where=self.where)
         hit = next(r for r in full["rows"] if r["source_function"] == 6)
         key = hit["analysis_key"]
-        path = self.ws.repo.path / "results" / key
-        limit = sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
-        self.forget(key)
-        selector = dict(sessions=[hit["session"]])
-        below = self.query("complete", selector=selector, limits=dict(replay_bytes=limit - 1))
-        self.assertEqual(below["exhausted"], ["replay_bytes"])
-        exact = self.query("complete", selector=selector, limits=dict(replay_bytes=limit))
-        self.assertEqual(exact["rows"], [hit])
+        self.store.unlink()
+        again = self.query("complete", selector=dict(sessions=[hit["session"]]))
+        self.assertEqual(again["rows"], [hit])
         link = next(
             r["link"]
             for r in self.call("query", dict(snapshot=self.pin))["sessions"]

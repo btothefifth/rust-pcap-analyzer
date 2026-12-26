@@ -2,7 +2,7 @@
 
 import math
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from ipaddress import ip_address
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -10,7 +10,6 @@ from typing import NamedTuple
 from . import (
     helpers,
     job_key,
-    job_store,
     parts,
     predicate,
     replay,
@@ -20,7 +19,6 @@ from . import (
 )
 from .common import (
     MAX_DOC,
-    MAX_RESULT,
     RESULT_PEAK,
     Problem,
     canonical,
@@ -30,10 +28,8 @@ from .common import (
 )
 from .common import need as _need
 
-DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, replay_bytes=MAX_RESULT, time_ms=60000)
-MAXIMUM = dict(
-    candidates=4096, rows=16384, replay_jobs=512, replay_bytes=2 * MAX_RESULT, time_ms=120000
-)
+DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, time_ms=60000)
+MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, time_ms=120000)
 # The session is intact but larger than one replay may be.
 _LIMITED = (
     "document_bytes",
@@ -235,15 +231,13 @@ def units(workspace, snapshot, inputs, selected, selector, budget):
 
 
 def peak(request):
-    """The bytes and files a search may add: the results it keeps, the one it is building and
-    a record of each replay. Results that are already there add none."""
+    """The bytes and files a search may add: the replay that it is making, and a record of each
+    one that fails. It keeps no result."""
     limits = request.get("limits")
-    limits = limits if isinstance(limits, dict) else {}
-    size, jobs = (
-        n if type(n := limits.get(name)) is int and 0 <= n <= MAXIMUM[name] else DEFAULTS[name]
-        for name in ("replay_bytes", "replay_jobs")
-    )
-    return RESULT_PEAK + size, 2048 + 12 * jobs
+    jobs = limits.get("replay_jobs") if isinstance(limits, dict) else None
+    if type(jobs) is not int or not 0 <= jobs <= MAXIMUM["replay_jobs"]:
+        jobs = DEFAULTS["replay_jobs"]
+    return RESULT_PEAK, 2048 + 12 * jobs
 
 
 class Budget:
@@ -297,34 +291,6 @@ def given_up(service, key):
     return why(error)
 
 
-class Retained:
-    """Results of one search stay for opening, up to a size. Older ones can be made again.
-    Quality views read the results of whole sessions, so the parts go first. Decoding in
-    advance is for the rows. A result takes 40 times their space, so none of them stays."""
-
-    def __init__(self, service, limit, passing=False):
-        self.service = service
-        self.left = limit
-        self.parts, self.whole = deque(), deque()
-        self.passing = [] if passing else None
-
-    def committed(self):
-        """The rows are safe now."""
-        for key in self.passing or ():
-            self.service.jobs.forget(key)
-
-    def add(self, job, size):
-        self.left -= size
-        if self.passing is not None:
-            self.passing.append(job["key"])
-            return
-        while self.left < 0 and (self.parts or self.whole):
-            key, freed = (self.parts or self.whole).popleft()
-            self.service.jobs.evict(key)
-            self.left += freed
-        (self.parts if "part" in job["inputs"] else self.whole).append((job["key"], size))
-
-
 class Filter:
     """The conditions of `where` on the rows of a result."""
 
@@ -363,16 +329,28 @@ def _cached(service, tx, job, data):
     return found[0]
 
 
-def project(service, tx, job, data, budget, complete, retained, where=None):
+def _tell_again(service, tx, job, budget):
+    """The quality view needs more than the rows. An update can have dropped that, and only the
+    packets tell it. Without the time for it the rows are still good."""
+    if budget.left["replay_jobs"] < 1 or tx.full():
+        return
+    budget.charge("replay_jobs")
+    made = service.ahead.rows(job, math.inf if budget.patient else budget.deadline / 1e9)
+    if made and made[0] == tx.source(job):
+        tx.keep(job, made[0], made[1][1])
+
+
+def project(service, tx, job, data, budget, complete, where=None):
     """With `where` the projection can lack its rows, if that filter leaves out all of them."""
     key = job["key"]
     made = None
+    whole = not complete or tx.told(job)
     if budget.patient:
-        if tx.holds(job, data):
+        if whole and tx.holds(job, data):
             return "projected", None, None
         if refused := given_up(service, key):
             return "unavailable", None, refused
-    if where and (nothing := where.nothing(service, tx, job, data)):
+    if whole and where and (nothing := where.nothing(service, tx, job, data)):
         return "projected", nothing, None
     cached = _cached(service, tx, job, data)
     current = (service.jobs.results / key).is_dir()
@@ -386,6 +364,8 @@ def project(service, tx, job, data, budget, complete, retained, where=None):
             current = False
     if cached is not None:
         tx.sum_up_again(job, cached)
+        if not whole:
+            _tell_again(service, tx, job, budget)
         return "projected", cached, None
     if not current and not complete:
         refused = given_up(service, key)
@@ -398,37 +378,27 @@ def project(service, tx, job, data, budget, complete, retained, where=None):
     if not current:
         if not budget.charge("replay_jobs"):
             return "pending", None, None
-        if not budget.left["replay_bytes"]:
-            budget.exhausted.add("replay_bytes")
+        made = service.ahead.rows(job, math.inf if budget.patient else budget.deadline / 1e9)
+        if made and not service.jobs.agrees(key, made[0]):
+            made = None
+        if made is None and not budget.patient and not budget.within_time():
             return "pending", None, None
-        if budget.patient and not service.jobs.store.directory(key).exists():
-            made = service.ahead.passing(job)
     if not current and made is None:
-        end = math.inf if budget.patient else budget.deadline / 1e9
-        helped = service.ahead.ready(job, end)
+        # The job records what is wrong.
         limits = job["limits"].copy()
-        limits["max_bytes"] = min(budget.left["replay_bytes"], limits["max_bytes"])
-        if not budget.patient and not helped:
+        if not budget.patient:
             remaining_ms = max(1, (budget.deadline - time.monotonic_ns() + 999999) // 1000000)
             limits["timeout_ms"] = min(limits["timeout_ms"], remaining_ms)
         result = service.jobs.run(job, limits=limits)
         if result["state"] != "complete":
             # A search that was stopped says nothing about the session.
             check_cancel(service.workspace.native.flag)
-            service.ahead.forget(job)
             reason = result.get("error")
             if reason == "job_time_budget" and not budget.patient and not budget.within_time():
-                return "pending", None, None
-            if reason == "job_byte_budget" and limits["max_bytes"] < job["limits"]["max_bytes"]:
-                budget.exhausted.add("replay_bytes")
                 return "pending", None, None
             if budget.patient and reason in PASSING:
                 raise Problem(reason, "replay", "retry")
             return "unavailable", None, why(reason)
-        manifest = result["manifest"]
-        retained.add(job, job_store.manifest_size(manifest))
-        if rows := service.ahead.rows(job, manifest):
-            made = digest(manifest), rows
     if made is None:
         manifest, result = service.read_verified(job)
         try:
@@ -436,6 +406,12 @@ def project(service, tx, job, data, budget, complete, retained, where=None):
         except Problem as exc:
             return "unavailable", None, _refused(exc)
         made = digest(manifest), rows
+        if not current:
+            # Nothing was wrong. Whoever opens a row makes the result again.
+            service.jobs.forget(key)
+    if tx.source(job) not in (None, made[0]):
+        # Two readings of the same packets, and one of them is wrong. The others are fine.
+        return "unavailable", None, "replay_failed"
     return "projected", keep(tx, job, data, *made), None
 
 
@@ -447,8 +423,7 @@ def keep(tx, job, data, source, rows):
     )
     tx.put(job, data, projection, coverage, source)
     tx.sum_up(job, outline)
-    if findings is not None:
-        tx.keep(job, source, findings)
+    tx.keep(job, source, findings)
     return projection
 
 
@@ -457,7 +432,7 @@ def missing(service, tx, unit, budget):
     key = unit.job["key"]
     return (
         not unit.reason
-        and not tx.knows(unit.job)
+        and not (tx.knows(unit.job) and tx.told(unit.job))
         and not (service.jobs.results / key).exists()
         and "projection_bytes" not in budget.exhausted
         and given_up(service, key) is None
@@ -584,7 +559,6 @@ def search(workspace, request, *, read_only=False, observe=None):
         workspace.replays = replay.Replay(workspace)
     manifests = []
     store = transaction_store.Store(repo.path, snapshot, OPTIONS)
-    retained = Retained(workspace.replays, budget.left["replay_bytes"])
     details, outcomes = [], []
     detail_bytes = 0
     summary = predicate.Summary()
@@ -618,7 +592,6 @@ def search(workspace, request, *, read_only=False, observe=None):
                         data,
                         budget,
                         mode == "complete",
-                        retained,
                         seen,
                     )
             if observe:

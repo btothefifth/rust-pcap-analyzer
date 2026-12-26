@@ -79,8 +79,10 @@ components. The frame reader reconciles receipts and indexed record headers.
 The replay reader supplies observations for sessions with verified results.
 
 [Register search](docs/search/TRANSACTIONS.md) selects TCP sessions from
-immutable index records. The workspace verifies their replay manifests and
-publishes register observations with coverage in a disposable SQLite file.
+immutable index records. One native program makes the rows (`pcap-bundle rows`, called by
+`investigation/row_index.py`) and the digest of the evidence that they stand for. The workspace
+publishes them with coverage in a disposable SQLite file. Whoever opens a row gets the evidence
+from the replay path, which is checked against the packets in Python and compared with the row.
 The predicate evaluator keeps map interpretations separate from wire words. It also says what a
 condition can give for an outline of many rows (`investigation/row_outline.py`), so that a search
 leaves out results without reading them.
@@ -89,8 +91,8 @@ leaves out results without reading them.
 snapshot. The cache key covers the session, input history and producers.
 Publication verifies the complete result directory. The comparison reader
 joins fields by the evidence behind the original observation. A search has
-[helper programs](docs/search/TRANSACTIONS.md#several-at-a-time) make and check the next
-results. It alone publishes them, in its own order.
+[helper programs](docs/search/TRANSACTIONS.md#several-at-a-time) make the next rows. It alone
+keeps them, in its own order.
 
 [Portable cases](docs/cases/PACKAGES.md) use a separate stored ZIP format.
 The reader checks inventory, original records, evidence references and

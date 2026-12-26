@@ -67,12 +67,14 @@ def _boundaries(file, export, active):
 
 
 def run_stream(workspace, snapshot, job, active_flows):
-    """Opt-in, bounded physical-interface diagnostics over one verified #20 export."""
+    """Opt-in, bounded physical-interface diagnostics over the packets of one replay."""
     _active(active_flows)
-    service = workspace.replays or replay.Replay(workspace)
     require(digest(snapshot) == job["snapshot"])
-    service.jobs.load(job)
-    source = service.jobs.results / job["key"] / "export"
+    with (workspace.replays or replay.Replay(workspace)).packets(job) as source:
+        return _stream(workspace, snapshot, source, active_flows)
+
+
+def _stream(workspace, snapshot, source, active_flows):
     export = read(source / "manifest.json")
     native = workspace.native
     check_cancel(native.flag)
@@ -311,7 +313,7 @@ class Readings:
         path = self.workspace.repo.path / "results" / job["key"]
         present = path.exists() or path.is_symlink()
         found = self.kept.findings(job) if self.kept else None
-        if found and self.jobs.agrees(job["key"], found[0]):
+        if found and found[1] and self.jobs.agrees(job["key"], found[0]):
             return Reading(job, *found, None)
         if not present:
             return None
@@ -344,8 +346,6 @@ def build(
     rows = _Rows(frames)
     manifests, supplements = [], []
     scopes = frames["sessions"]
-    if active_flows is not None or streams:
-        kept = None  # These need every result itself.
     readings = Readings(workspace, snapshot, data, kept=kept, divided=divided, divide=divide)
     known = semantic_search.sessions(data)
     complete = partly = 0
@@ -362,11 +362,12 @@ def build(
         for observation in reading.findings["observed"]:
             rows.place(observation)
         events = streams.get(session)
-        if active_flows is not None:
-            events = run_stream(workspace, snapshot, job, active_flows)
-        if events is not None:
+        if active_flows is not None or events is not None:
+            with (workspace.replays or replay.Replay(workspace)).packets(job) as source:
+                events = events or _stream(workspace, snapshot, source, active_flows)
+                export = read(source / "manifest.json")
             require(events["producer_sha256"] == snapshot["analysis"]["executables"]["pcap-stream"])
-            rows.supplement(events, reading.result["export"])
+            rows.supplement(events, export)
             supplements.append(
                 dict(
                     session=session,

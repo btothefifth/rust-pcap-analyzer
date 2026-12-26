@@ -4,6 +4,9 @@ use std::fmt::Write;
 mod writer;
 pub use writer::JsonWriter;
 
+/// About so much of a document is written at a time.
+const CHUNK: usize = 1 << 16;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Json {
     Null,
@@ -81,6 +84,53 @@ impl Json {
         self.render(&mut out);
         out.push('\n');
         Ok(out)
+    }
+    /// The same document with the keys of each object in order. So every program that reads and
+    /// writes it again gets the same bytes, and the same digest.
+    #[must_use]
+    pub fn canonical(&self) -> String {
+        let mut out = String::new();
+        self.canonical_chunks(&mut |chunk| out.push_str(chunk));
+        out
+    }
+    /// [`Self::canonical`] piece by piece, for a document that nobody needs as a whole.
+    pub fn canonical_chunks(&self, each: &mut dyn FnMut(&str)) {
+        let mut chunk = String::new();
+        self.sorted(&mut chunk, each);
+        each(&chunk);
+    }
+    fn sorted(&self, out: &mut String, each: &mut dyn FnMut(&str)) {
+        match self {
+            Self::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i != 0 {
+                        out.push(',');
+                    }
+                    item.sorted(out, each);
+                }
+                out.push(']');
+            }
+            Self::Object(items) => {
+                let mut order: Vec<_> = items.iter().collect();
+                order.sort_by_key(|(key, _)| *key);
+                out.push('{');
+                for (i, (key, item)) in order.into_iter().enumerate() {
+                    if i != 0 {
+                        out.push(',');
+                    }
+                    escape(key, out);
+                    out.push(':');
+                    item.sorted(out, each);
+                }
+                out.push('}');
+                if out.len() >= CHUNK {
+                    each(out);
+                    out.clear();
+                }
+            }
+            _ => self.render(out),
+        }
     }
     fn encoded_len(&self) -> Option<usize> {
         match self {

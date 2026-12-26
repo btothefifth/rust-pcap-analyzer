@@ -338,7 +338,6 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         maximum = semantic_search.MAXIMUM
         limits = dict(
             maximum,
-            replay_bytes=semantic_search.DEFAULTS["replay_bytes"],
             time_ms=min(maximum["time_ms"], budget.remaining_ms() // 2),
         )
         semantic_search.search(

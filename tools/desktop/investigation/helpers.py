@@ -1,10 +1,10 @@
 """Programs that make the next replays of a search, so that it uses several processor cores.
 
 A helper only makes what the search would make itself, in a directory that nobody else looks
-at: the replay result, checked like any other, and the rows. The search takes the results in
-its own order, and it alone publishes them. If a helper fails for whatever reason, or runs
-other code than the search, the search does that replay itself and reports what goes wrong
-then. So a helper decides nothing, and an answer does not depend on how many there are.
+at: the rows of a replay, or for a timeline the replay result, checked like any other. The
+search takes them in its own order, and it alone publishes them. If a helper fails for whatever
+reason, or runs other code than the search, the search does that replay itself and reports what
+goes wrong then. So a helper decides nothing, and an answer does not depend on how many there are.
 """
 
 import hashlib
@@ -28,6 +28,7 @@ from . import (
     opening,
     quality_evidence,
     replay,
+    row_index,
     row_outline,
     semantic_search,
     transaction_rows,
@@ -81,9 +82,11 @@ def _tell(stream, value):
 class Work:
     """One replay that a helper makes. `answer` stays None if it did not work out."""
 
-    def __init__(self, job, stage):
+    def __init__(self, job, stage, whole):
         self.job = job
         self.stage = stage
+        # Whether the result is wanted, and not only its rows.
+        self.whole = whole
         self.done = threading.Event()
         self.answer = None
         self.helper = None
@@ -130,13 +133,13 @@ class _Helper(threading.Thread):
 
     def _ask(self, work):
         try:
-            _tell(self.process.stdin, [work.job, str(work.stage)])
+            _tell(self.process.stdin, [work.job, str(work.stage), work.whole])
             answer = json.loads(self.process.stdout.readline())
         except (OSError, ValueError):
             # It was stopped, here or by the system.
             self._end()
             return None
-        return _checked(answer)
+        return _checked(answer, work.whole)
 
     def kill(self):
         """Stop the helper together with the program that it runs."""
@@ -183,17 +186,16 @@ def _kill(process):
         pass
 
 
-def _checked(answer):
+def _checked(answer, whole):
     """What a helper made, or None if it is not what this program would have made."""
     try:
-        code, manifest, details, (projection, findings, outline) = (
-            answer[name] for name in ("code", "manifest", "details", "rows")
-        )
+        if answer["code"] != _CODE or not HEX.fullmatch(answer["manifest"]):
+            return None
+        if whole:
+            return answer if isinstance(answer["details"], dict) else None
+        projection, findings, outline = answer["rows"]
         right = (
-            code == _CODE
-            and HEX.fullmatch(manifest)
-            and isinstance(details, dict)
-            and all(isinstance(projection[name], list) for name in _PROJECTION)
+            all(isinstance(projection[name], list) for name in _PROJECTION)
             and (
                 findings is None
                 or all(isinstance(findings[name], kind) for name, kind in _FINDINGS.items())
@@ -237,8 +239,8 @@ class Helpers:
     def running(self):
         return any(thread.process is not None for thread in self.threads)
 
-    def submit(self, job, stage):
-        work = Work(job, stage)
+    def submit(self, job, stage, whole):
+        work = Work(job, stage, whole)
         if len(self.threads) < self.size:
             helper = _Helper(self)
             helper.start()
@@ -277,7 +279,7 @@ def _remove(directory):
 class Ahead:
     """Reads the replays of a search in their order, and has helpers make the next ones."""
 
-    def __init__(self, workspace, limit, wanted, budget):
+    def __init__(self, workspace, limit, wanted, budget, whole):
         self.helpers = workspace.helpers if limit else None
         self.limit = limit
         self.native = workspace.native
@@ -285,6 +287,7 @@ class Ahead:
         self.stage = self.service.jobs.store.stage
         self.wanted = wanted
         self.budget = budget
+        self.whole = whole
         self.works = {}
         self.begun = self.helpers is not None and self.helpers.running()
 
@@ -321,7 +324,7 @@ class Ahead:
             # The search makes the first one itself, before a helper could have started.
             self.begun = True
             return
-        self.works[key] = self.helpers.submit(unit.job, self.stage(key))
+        self.works[key] = self.helpers.submit(unit.job, self.stage(key), self.whole)
 
     def __contains__(self, unit):
         return unit.job["key"] in self.works
@@ -343,7 +346,7 @@ class Ahead:
         return work.answer is not None
 
     def ready(self, job, end=math.inf):
-        """Wait for a helper that makes this replay, and return whether it did. The time for a
+        """Wait for a helper that makes this result, and return whether it did. The time for a
         try of one's own begins after that."""
         work = self.works.get(job["key"])
         if work is None:
@@ -366,31 +369,25 @@ class Ahead:
                 self.helpers.drop([self.works.pop(key)])
 
     def fetch(self, job, stage):
-        """Move what a helper made into a directory. Return None if there is nothing."""
+        """Move the result that a helper made into a directory. None if there is nothing."""
         work = self.works.get(job["key"])
-        if work is None or not work.done.is_set() or work.answer is None:
+        if not self.whole or work is None or not work.done.is_set() or work.answer is None:
             return None
+        del self.works[job["key"]]
         for path in work.stage.iterdir():
             path.rename(stage / path.name)
         work.stage.rmdir()
         return work.answer["details"]
 
-    def rows(self, job, manifest):
-        """What a helper read from exactly the result that this manifest describes."""
-        work = self.works.pop(job["key"], None)
-        if work is None or work.answer["manifest"] != digest(manifest):
-            return None
-        return work.answer["rows"]
-
-    def passing(self, job):
-        """Replay only for the rows: return the digest of the result and what `rows` takes from
-        it, and leave nothing else. None if that did not work out. The replay then has to run
-        as a job, which records what is wrong."""
+    def rows(self, job, end=math.inf):
+        """Replay only for the rows: return the digest of the result and what `row_index` takes
+        from it, and leave nothing else. None if that did not work out by some time. The replay
+        then has to run as a job, which records what is wrong."""
         work = self.works.pop(job["key"], None)
         if work is None:
             stage = self.stage(job["key"])
             try:
-                answer = _make(self.service, job, stage)
+                answer = _make(self.service, job, stage, end=end)
             except Exception:
                 check_cancel(self.native.flag)
                 self.native.check_space()
@@ -399,7 +396,7 @@ class Ahead:
                 _remove(stage)
         else:
             try:
-                if not self._wait(work):
+                if not self._wait(work, end):
                     return None
             finally:
                 self.helpers.drop([work])
@@ -413,11 +410,12 @@ class Ahead:
 
 
 @contextmanager
-def ahead(workspace, wanted, budget, *, allowed):
+def ahead(workspace, wanted, budget, *, allowed, whole=False):
     """Read ahead for one search, if it may replay and there is space for more than one result.
-    `wanted` tells which of its units it will have to replay."""
+    `wanted` tells which of its units it will have to replay, and `whole` whether it needs the
+    results themselves."""
     service = workspace.replays
-    service.ahead = Ahead(workspace, workspace.ahead if allowed else 0, wanted, budget)
+    service.ahead = Ahead(workspace, workspace.ahead if allowed else 0, wanted, budget, whole)
     try:
         yield service.ahead
     finally:
@@ -426,13 +424,13 @@ def ahead(workspace, wanted, budget, *, allowed):
 
 
 def rows(service, job, result, folder):
-    """What a search keeps of a result: its rows, for the quality view and the topology what it
-    says about lost bytes, services and who opened the connection, and the outline of the rows."""
+    """What a search keeps of a result that is there. It is the same that `row_index` makes
+    without one."""
     snapshot, data = service.selection(job)
     projection = transaction_rows.build(result, data)
     outline = row_outline.build(projection)
     row = semantic_search.sessions(data)[job["inputs"]["session"]]
-    opened = opening.examine(service, snapshot, folder, result, row)
+    opened = opening.examine(service, snapshot, folder, result["export"], row)
     try:
         return projection, quality_evidence.findings(result, data, opened), outline
     except Problem as error:
@@ -442,23 +440,24 @@ def rows(service, job, result, folder):
         return projection, None, outline
 
 
-def _make(service, job, stage):
-    """Replay and check in a directory of its own, without a record of it."""
+def _make(service, job, stage, *, whole=False, end=math.inf):
+    """Replay in a directory of its own, without a record of it."""
     stage.mkdir()
-    end = time.monotonic_ns() + job["limits"]["timeout_ms"] * 1_000_000
+    end = min(end, time.monotonic() + job["limits"]["timeout_ms"] / 1000)
 
     def checkpoint(_=None):
         check_cancel(service.workspace.native.flag)
-        if time.monotonic_ns() > end:
+        if time.monotonic() > end:
             raise Problem("job_time_budget", job["key"], "raise_budget")
         job_store.budget(census(stage, max_entries=64).bytes, job)
 
+    if not whole:
+        manifest, taken = row_index.make(service, job, stage, checkpoint)
+        return dict(code=_CODE, manifest=manifest, rows=taken)
     details = service.make(job, stage, checkpoint)
     manifest = job_store.finish(stage, job, details)
     checkpoint()
-    result = service.contents(job, stage)
-    taken = rows(service, job, result, stage)
-    return dict(code=_CODE, details=details, manifest=digest(manifest), rows=taken)
+    return dict(code=_CODE, details=details, manifest=digest(manifest))
 
 
 def _receive(stream, works):
@@ -484,14 +483,15 @@ def main():
     workspace = SimpleNamespace(repo=Repository(root), native=Native(bin_dir, threading.Event()))
     service = replay.Replay(workspace, read_only=True)
     while True:
-        job, stage = works.get()
+        job, stage, whole = works.get()
         try:
             with service.repo.held():
-                answer = _make(service, job, Path(stage))
+                answer = _make(service, job, Path(stage), whole=whole)
         except Exception:
             # The search does it again and says what is wrong.
-            shutil.rmtree(stage, ignore_errors=True)
             answer = None
+        if not (answer and whole):
+            shutil.rmtree(stage, ignore_errors=True)
         _tell(out, answer)
 
 

@@ -22,7 +22,7 @@ GIB = 1 << 30
 STUCK = """
 import json, subprocess, sys
 from pathlib import Path
-job, stage = json.loads(sys.stdin.readline())
+job, stage, whole = json.loads(sys.stdin.readline())
 Path(stage).mkdir()
 child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL)
 (Path(stage) / "child").write_text(str(child.pid))
@@ -110,9 +110,9 @@ class Answers(unittest.TestCase):
     def test_the_parts_of_long_connections_come_in_their_order(self):
         check, taken = helpers._checked, []
 
-        def checked(answer):
-            taken.append(check(answer) is not None)
-            return check(answer)
+        def checked(answer, whole):
+            taken.append(check(answer, whole) is not None)
+            return check(answer, whole)
 
         with small(20), patch.object(helpers, "_checked", checked):
             sites = self.sites({("x.pcap", "local"): plant(3, 60)})
@@ -167,10 +167,10 @@ class Failures(unittest.TestCase):
         """The files of the program can change while it runs."""
         with (
             patch.object(helpers, "_CODE", "0" * 64),
-            patch.object(drilldown, "replay", wraps=drilldown.replay) as replay,
+            patch.object(drilldown, "export", wraps=drilldown.export) as export,
         ):
             self.works()
-        self.assertEqual(replay.call_count, 6)
+        self.assertEqual(export.call_count, 6)
 
     def test_a_replay_that_a_helper_never_finished_has_all_its_time(self):
         envelope = job_key.envelope
@@ -282,11 +282,7 @@ class Space(unittest.TestCase):
     def test_a_search_with_little_space_still_answers(self):
         captures = {("x.pcap", "local"): plant()}
         site = Site(self, captures, max_bytes=2 * RESULT_PEAK, decoders=2)
-        limits = dict(replay_bytes=1 << 24)
-        self.assertEqual(
-            canonical(site.search(limits=limits)),
-            canonical(Site(self, captures).search(limits=limits)),
-        )
+        self.assertEqual(canonical(site.search()), canonical(Site(self, captures).search()))
         self.assertFalse(site.workspace.helpers.running())
 
 

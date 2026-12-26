@@ -46,6 +46,18 @@ The export manifest pins their identities. Replay uses logical interfaces,
 cuts and pairing epochs before decoding. A snapshot-bound export requires the
 same snapshot digest.
 
+## Rows for a search
+
+`pcap-bundle rows EXPORT --export --snapshot HEX --files LIST --base FILE` prints what the
+[search](../search/TRANSACTIONS.md#rows-and-their-evidence) keeps of an export: its rows, what is lost or
+unseen, and an outline. It makes the bundles in memory and does not print them. `files` gives the size and
+the SHA-256 that `bundles.json` and `replay.json` of the same export would have, and
+`manifest_sha256` names the export. `--base` is a JSON file with `capture_point`, `epoch`,
+`revision`, `session` and, for a part of a long connection, `part`, which are copied into each row.
+
+The output is for the workspace of the same version and can change with it. A row is no evidence:
+nobody has compared it with the packets yet.
+
 ## Reading a bundle
 
 The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and

@@ -8,7 +8,7 @@ from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.storage import census
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import Plant, Site, register, register_map
+from tools.tests.captures import Plant, Site, open_all, register, register_map
 
 
 def polled(value, start=1_700_000_000):
@@ -63,7 +63,8 @@ class Discard(unittest.TestCase):
         self.refused("snapshot_missing", "discard-snapshots", dict(snapshots=[self.first]))
 
     def test_results_only_old_snapshots_could_open_are_evicted(self):
-        self.call("search-transactions", dict(snapshot=self.second, mode="complete"))
+        for snapshot in (self.first, self.second):
+            open_all(self.call, self.site.search(snapshot=snapshot))
         (self.site.sources / "map.json").write_bytes(canonical(register_map(register("p", 100))))
         self.call("refresh", dict(register_map="map.json"))
         results = self.repo.path / "results"

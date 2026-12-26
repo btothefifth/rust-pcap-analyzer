@@ -6,6 +6,7 @@ pub mod model;
 mod observed;
 mod overlay;
 pub mod reference;
+pub mod rows;
 mod scope;
 mod source;
 pub mod verify;

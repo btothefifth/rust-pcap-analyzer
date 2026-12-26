@@ -29,9 +29,9 @@ KILLED = """
 import os, signal, sys
 from pathlib import Path
 from tools.desktop import workspace
-from tools.desktop.investigation import common, jobs, repository
+from tools.desktop.investigation import common, jobs, repository, row_index
 module, name, nth, when = sys.argv.pop(1).split(":")
-module = {m.__name__.rpartition(".")[2]: m for m in (common, jobs, repository)}[module]
+module = {m.__name__.rpartition(".")[2]: m for m in (common, jobs, repository, row_index)}[module]
 left = int(nth)
 for part in name.split(".")[:-1]:
     module = getattr(module, part)
@@ -185,13 +185,21 @@ class KilledOwner(unittest.TestCase):
     def test_a_killed_search_is_finished_by_the_next_one(self):
         self.cli("import", dict(path="one.pcap", capture_point="tap"))
         request = dict(snapshot=self.cli("refresh")["snapshot"], mode="complete")
-        self.killed("jobs:census:2:before", "search-transactions", request)
-        left = [p for p in (self.repo.path / "replay-work").iterdir()]
-        self.assertEqual(len(left), 1)
+        self.killed("row_index:case_writer.rows:1:before", "search-transactions", request)
+        work = self.repo.path / "replay-work"
+        self.assertEqual(len(list(work.iterdir())), 1)
         result = self.cli("search-transactions", request)
         self.assertEqual((result["coverage"], len(result["rows"])), ("complete", 5))
+        # The search had no record of what it was doing.
+        self.assertEqual(self.cli("status")["recovery"]["interrupted_replays"], 0)
+        self.assertEqual(list(work.iterdir()), [])
+        # Whoever opens a row has one.
+        request = dict(snapshot=request["snapshot"], key=result["rows"][0]["analysis_key"])
+        self.killed("jobs:census:2:before", "open-job", request)
+        self.assertEqual(len(list(work.iterdir())), 1)
+        self.assertEqual(self.cli("open-job", request)["state"], "complete")
         self.assertEqual(self.cli("status")["recovery"]["interrupted_replays"], 1)
-        self.assertEqual(list((self.repo.path / "replay-work").iterdir()), [])
+        self.assertEqual(list(work.iterdir()), [])
 
     def test_recovery_removes_scratch_and_keeps_everything_published(self):
         self.cli("import", dict(path="one.pcap", capture_point="tap"))
@@ -252,7 +260,7 @@ class KilledOwner(unittest.TestCase):
         self.grown()
         kept = {p for p in census(self.repo.path).files if p != self.repo.pointer}
         pointer = self.repo.pointer.read_bytes()
-        self.killed("jobs:census:1:before", "search-transactions", self.search())
+        self.killed("row_index:case_writer.rows:1:before", "search-transactions", self.search())
         self.repo.pointer.unlink()
         for operation, request in (
             ("status", {}),
