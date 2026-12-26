@@ -1,5 +1,6 @@
 """Resolve an investigation link only under the export and producer pins that own it."""
 
+import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -87,6 +88,16 @@ def parts(call, data, sessions, *options, members=None):
     )
 
 
+def packets(call, data, session, *options, part=None):
+    """List packets of a session. `part` has the first and the last of them, if that is known."""
+    run, source, flags = _locate(data)
+    if data["projection"] is not None:
+        flags = *flags, "--members", "{}-{}".format(*basis.members(data, session, part=part))
+    # Finding a time can read every packet of the session.
+    names = (run, source, session, *options, *RANGES, *LIMITS, *flags)
+    return call("pcap-session", "packets", *names, seconds=300)
+
+
 def owned(manifest):
     """The part of the session which an export holds, or None for a whole session. Exports of an
     earlier version, which saved cases have, do not say what the packets before the part show."""
@@ -160,6 +171,24 @@ def _transactions(bundles, offset):
 
 def _frames(bundle):
     return [dict(member=p["member"], frame=p["frame"]) for p in bundle["packets"]]
+
+
+def place(request, artifact, *names):
+    """Where the page of a session begins that a request asks for: the name of that and its value.
+    Finding it can take minutes, so this looks at all of the request before that."""
+    given = request.keys() - {"snapshot", "link"}
+    link = request["link"]
+    if len(given) > 1 or given - set(names) or isinstance(link, dict) and "part" in link:
+        raise Problem("invalid_request", artifact, "check_request")
+    name = given.pop() if given else "offset"
+    begin = request.get(name, 0)
+    if name == "from_ns":
+        if not isinstance(begin, str) or not re.fullmatch("-?[0-9]{1,38}", begin):
+            raise Problem("invalid_request", name, "check_request")
+        begin = int(begin)
+    elif type(begin) is not int or begin < 0:
+        raise Problem("invalid_request", name, "restart_query")
+    return name, begin
 
 
 def linked(call, snapshot, inputs, link):

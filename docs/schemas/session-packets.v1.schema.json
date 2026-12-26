@@ -1,0 +1,236 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.session-packets.v1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.session-packets.v1"
+    },
+    "verification": {
+      "const": "record_verified"
+    },
+    "session": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "packets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "packet": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "description": "The place of the packet in its session, counted from 1."
+          },
+          "member": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "The file of the rotation, or 0 for a capture of its own."
+          },
+          "frame": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "description": "The place of the packet in that file, counted from 1."
+          },
+          "record_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Of the whole record in the file. The bytes that were read have this digest."
+          },
+          "timestamp_ns": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^(0|-?[1-9][0-9]*)$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null if the capture has no time for the packet, or one that is not a whole number of nanoseconds."
+          },
+          "captured_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "original_bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "data_hex": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{2})*$",
+            "description": "The first captured bytes, as many as --data-bytes says."
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "The port is null unless this is a whole packet of TCP, UDP or SCTP.",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "address",
+                  "port"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "destination": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "The port is null unless this is a whole packet of TCP, UDP or SCTP.",
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "address",
+                  "port"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ip_protocol": {
+            "description": "The number of what the IP packet carries.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 255
+          },
+          "fragment": {
+            "description": "Whether this is only a part of an IP packet that was sent in several.",
+            "type": "boolean"
+          },
+          "transport": {
+            "enum": [
+              "tcp",
+              "udp",
+              "sctp",
+              null
+            ]
+          },
+          "payload_bytes": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What TCP or UDP carries. Null for anything else."
+          },
+          "tcp": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sequence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "acknowledgement": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 4294967295
+                  },
+                  "flags": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  }
+                },
+                "required": [
+                  "sequence",
+                  "acknowledgement",
+                  "flags"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "packet",
+          "member",
+          "frame",
+          "record_sha256",
+          "timestamp_ns",
+          "captured_bytes",
+          "original_bytes",
+          "data_hex",
+          "source",
+          "destination",
+          "ip_protocol",
+          "fragment",
+          "transport",
+          "payload_bytes",
+          "tcp"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "next": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Where the next page begins. Null if the files at hand have no more packets of the session."
+    }
+  },
+  "required": [
+    "schema",
+    "verification",
+    "session",
+    "packets",
+    "next"
+  ],
+  "additionalProperties": false
+}

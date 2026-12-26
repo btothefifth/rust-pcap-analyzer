@@ -99,6 +99,7 @@ BY_ID = {
     "pcap-evidence.locator-mapping.v1": "locator-mapping.v1.schema.json",
     "pcap-evidence.packet-retrieval-plan.v1": "packet-retrieval-plan.v1.schema.json",
     "pcap-evidence.session-export-manifest.v1": "session-export-manifest.v1.schema.json",
+    "pcap-evidence.session-packets.v1": "session-packets.v1.schema.json",
     "pcap-evidence.session-parts.v1": "session-parts.v1.schema.json",
     "pcap-evidence.session-replay.v1": "session-replay.v1.schema.json",
     "pcap-evidence.capture-chain.v1": "capture-chain.v1.schema.json",

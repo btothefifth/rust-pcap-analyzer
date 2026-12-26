@@ -205,6 +205,7 @@ class Shared(unittest.TestCase):
             reader.call("import", {})
         state.authorize.side_effect = None
         reader.call("session-parts", {})
+        reader.call("session-packets", {})
         state.authorize.assert_called_with("reader")
 
 

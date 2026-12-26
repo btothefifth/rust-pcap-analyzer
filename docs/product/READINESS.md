@@ -27,7 +27,7 @@ stop, end the program. Do not let it be the only copy of a capture.
 |---|---|---|
 | 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now, and its fix still needs an independent review. |
 | 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. A long connection is decoded again after each file, the stored results are up to 49 times as large as the captures, and nothing is removed by a rule. |
-| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets [opens in parts](INVESTIGATOR.md#open-a-long-session), but only if it looks like Modbus, DNP3 or IEC 104. Requests are [not fast enough](#measured-with-synthetic-traffic) while dense traffic is decoded. |
+| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets [opens in parts](INVESTIGATOR.md#open-a-long-session), if it looks like Modbus, DNP3 or IEC 104. The packets of any other one [can be listed](INVESTIGATOR.md#look-at-the-packets-of-a-session). Requests are [not fast enough](#measured-with-synthetic-traffic) while dense traffic is decoded. |
 | 3. A real network | The owner's recorder, traffic, targets, comparison and users. | **Blocked.** Needs the owner. |
 | 4. A supported installation | Packages, updates, other systems, security review. | **Blocked** in part. Only Linux from a checkout or a staged folder. |
 | 5. Live capture, alerts, models | A separate decision. | Not started. |
@@ -225,7 +225,7 @@ What this means:
   people, and up to 4.4 seconds with one.
 - **A connection with more than 16,384 packets did not open** from the list of sessions. The answer
   was `limit_exceeded`. With `large-frames` that was every connection, and with `people` it was 4 of 196
-  requests. Those of Modbus, DNP3 and IEC 104 now open in parts. The others still do not open.
+  requests. Those of Modbus, DNP3 and IEC 104 now open in parts. The packets of the others can be listed.
 - **The workspace is much larger than captures of small packets**: 3.5 GB for 71 MB with
   `dense-ot`, and 2.8 GB for 807 MB with `mixed`. The 30 minutes took 12.1 GB for 2.4 GB. Most of
   it can be made again, and the oldest is removed when room is needed.
@@ -272,9 +272,8 @@ or an independent product.
 Without the owner of a network, in this order:
 
 1. Keep the state of a connection from one file to the next, so that nothing is decoded twice. Store decoded values in less space, and remove old ones by a rule.
-2. Show the packets of long sessions of other protocols.
-3. Repeat the measurements above with the new check, also on a smaller computer and for longer.
-4. Run Arkime, Zeek and TShark on the same captures.
+2. Repeat the measurements above with the new check, also on a smaller computer and for longer.
+3. Run Arkime, Zeek and TShark on the same captures.
 
 With the owner: answer the questions above, run the check next to the recorder, and let two people
 do the [pilot](PILOT.md) with approved captures. Only then decide about live capture and alerts.

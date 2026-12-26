@@ -7,6 +7,7 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_export::{
     export_session,
+    packets::{session_packets, From, Page},
     parts::{is_later, resumed_parts, session_parts, Size},
     replay_session, retrieval_plan,
     selection::{verified_source, Member, Members, Options, Part, Selection, Sessions},
@@ -33,6 +34,8 @@ pcap-session export-session RUN SOURCE DIRECTORY SESSION [OPTIONS]
 pcap-session parts RUN SOURCE SESSION [--session SESSION] [--part-packets N]
     [--part-payload-bytes N] [--chain ... [--resume DIR] [--checkpoint DIR]]
     [LIMITS]
+pcap-session packets RUN SOURCE SESSION [--from N | --from-ns TIME] [--count N]
+    [--data-bytes N] [--chain ...] [LIMITS]
 pcap-session replay-session DIRECTORY [--snapshot SHA256] [LIMITS]
 pcap-session audit-source RUN SOURCE [--source-bytes N]
 
@@ -66,6 +69,12 @@ Parts:   divides each session into runs of at most 4096 packets and 14000
          files of the earlier run did not change. A file that is too large for
          its use, or the first after 32 MiB of them, is not written, and
          --resume needs one for each session. Divide the others without it
+Packets: lists 100 packets of one session, or --count N, from the first one, from
+         place N within it, or from the first one at or after TIME, in
+         nanoseconds since 1970. Each with its file, time, ends, lengths, TCP
+         header and its first --data-bytes N bytes (none without it). `next` is
+         where the next page begins. It reads only the packets of the page, and
+         on the way to a time also those before it. --members can leave out other files
 Ports:   --modbus-port N[,N...], --dnp3-port, --iec104-port: where the devices of
          this network listen, instead of the usual port. The manifest names them
          for the replay. Give the same ones to `parts` and `export-session`
@@ -152,6 +161,7 @@ enum Task {
     Plan,
     Export,
     Parts,
+    Packets,
 }
 
 fn part(text: &str) -> Result<Part> {
@@ -264,11 +274,13 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     let dest = (task == Task::Export)
         .then(|| args.path("export directory"))
         .transpose()?;
+    let selects = matches!(task, Task::Plan | Task::Export);
     let mut options = Options {
         sessions: vec![args.text("session")?],
         ..Default::default()
     };
     let mut size = Size::default();
+    let mut page = Page::default();
     let (mut revision, mut sequence, mut pin) = (None, None, None);
     let (mut start, mut later) = (None, None);
     let (mut resume, mut checkpoint) = (None, None);
@@ -295,18 +307,25 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
             }
             "--resume" if task == Task::Parts => resume = Some(args.path("states")?),
             "--checkpoint" if task == Task::Parts => checkpoint = Some(args.path("states")?),
-            "--session" => options.sessions.push(args.text("session")?),
-            "--with-predecessors" if task != Task::Parts => options.with_predecessors = true,
-            "--include-ambiguous" if task != Task::Parts => options.include_ambiguous = true,
-            "--part" if task != Task::Parts => options.part = Some(part(&args.text("part")?)?),
-            "--start" if task != Task::Parts => {
+            "--from" | "--from-ns" if seen.contains("--from") && seen.contains("--from-ns") => {
+                return Err(usage("--from and --from-ns exclude each other"))
+            }
+            "--from" if task == Task::Packets => page.from = From::Packet(args.parse(&flag)?),
+            "--from-ns" if task == Task::Packets => page.from = From::Time(args.parse(&flag)?),
+            "--count" if task == Task::Packets => page.count = args.parse(&flag)?,
+            "--data-bytes" if task == Task::Packets => page.data_bytes = args.parse(&flag)?,
+            "--session" if task != Task::Packets => options.sessions.push(args.text("session")?),
+            "--with-predecessors" if selects => options.with_predecessors = true,
+            "--include-ambiguous" if selects => options.include_ambiguous = true,
+            "--part" if selects => options.part = Some(part(&args.text("part")?)?),
+            "--start" if selects => {
                 let text = args.text("start")?;
                 let known = text
                     .parse()
                     .map_err(|()| usage("--start takes a start from parts"))?;
                 start = Some(known);
             }
-            "--later" if task != Task::Parts => {
+            "--later" if selects => {
                 let text = args.text("later")?;
                 if !is_later(&text) {
                     return Err(usage("--later takes what parts says in `later`"));
@@ -370,7 +389,7 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
     } else {
         None
     };
-    if task == Task::Parts {
+    if !selects {
         let ids = &options.sessions;
         let sessions = match &chain {
             Some((chain, revision)) => {
@@ -380,6 +399,9 @@ fn select(mut args: ArgCursor, task: Task, l: &mut Limits) -> Result<Vec<Json>> 
         };
         let sessions = sessions.on(options.ports);
         let store = store(root, &source, sessions.members())?;
+        if task == Task::Packets {
+            return Ok(vec![session_packets(sessions, &store, page, l)?]);
+        }
         if resume.is_none() && checkpoint.is_none() {
             return session_parts(sessions, &store, size, l);
         }
@@ -408,6 +430,7 @@ fn run() -> Result<()> {
         "plan" => select(args, Task::Plan, &mut limits)?,
         "export-session" => select(args, Task::Export, &mut limits)?,
         "parts" => select(args, Task::Parts, &mut limits)?,
+        "packets" => select(args, Task::Packets, &mut limits)?,
         "replay-session" => vec![replay(args, &mut limits)?],
         "audit-source" => vec![audit(args, &limits)?],
         _ => return Err(usage("unknown command; use --help")),

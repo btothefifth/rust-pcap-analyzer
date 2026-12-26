@@ -58,6 +58,7 @@ OPERATIONS = frozenset(
         "open-job",
         "open",
         "session-parts",
+        "session-packets",
         "evidence",
         "replay",
         "unassigned",

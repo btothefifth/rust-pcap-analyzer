@@ -2,6 +2,7 @@ import {observationPanel, sensorPanel, baselinePanel} from './investigation-tool
 import {questionPanel} from './questions.mjs';
 import {caseForm, casePanel} from './cases.mjs';
 import {explorerRows, sessionFilters} from './session-explorer.mjs';
+import {packetPage} from './session-packets.mjs';
 import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
 // Only Refresh adopts a new snapshot while this view is open.
@@ -234,6 +235,40 @@ export async function investigator(main, binding) {
     clearSelection();
   }
 
+  // The packets of a session, whatever is in it and however many it has. `place` says where the page begins.
+  async function showPackets(row, pageGuard, query, place = {}) {
+    pageGuard();
+    clearSelection();
+    const request = subject;
+    const guard = () => {
+      pageGuard();
+      if (request !== subject) throw new StaleResponse();
+    };
+    const {part, ...link} = row.link;
+    const ask = async where => {
+      const data = await workspaceRequest(binding, 'session-packets', {snapshot, link, ...where}, guard);
+      guard();
+      verifyWorkspaceLink(data.link, snapshot, row.input, row.identity);
+      if (data.verification !== 'record_verified') throw Error('Unexpected verification scope');
+      return data;
+    };
+    const back = button(part ? 'Transactions of this part' : 'Transactions of the session',
+      () => openSession(row, pageGuard, query));
+    selected.textContent = 'Reading packets…';
+    try {
+      selected.replaceChildren(...packetPage(await ask(place), {
+        go: at => showPackets(row, pageGuard, query, at),
+        load: async packet => (await ask({packet})).packets[0],
+        back: [back]
+      }));
+    } catch (error) {
+      guard();
+      clearSelection();
+      selected.append(workspaceFailure(error), el('div', {class: 'ws-actions'},
+        button('Try again', () => showPackets(row, pageGuard, query, place)), back));
+    }
+  }
+
   // The parts of a session that is too long to open whole. `place` says where the page begins, and
   // `failure` why it did not open.
   async function showParts(row, pageGuard, query, place = {}, failure = null) {
@@ -245,6 +280,7 @@ export async function investigator(main, binding) {
       if (request !== subject) throw new StaleResponse();
     };
     const {part, ...link} = row.link;
+    const packets = button('Packets of the session', () => showPackets({...row, link}, pageGuard, query));
     selected.textContent = 'Dividing the session…';
     try {
       const data = await workspaceRequest(binding, 'session-parts', {snapshot, link, ...place}, guard);
@@ -252,7 +288,7 @@ export async function investigator(main, binding) {
       for (const {link: one} of [data, ...data.parts]) verifyWorkspaceLink(one, snapshot, row.input, row.identity);
       if (data.total < 2) {
         selected.replaceChildren(...failure ? [workspaceFailure(failure)] : [], el('p', {class: 'empty'}, NOT_DIVIDED[data.reason] ??
-          'This session is too long to show at once, and it cannot be divided.'));
+          'This session is too long to show at once, and it cannot be divided.'), el('div', {class: 'ws-actions'}, packets));
         return;
       }
       const go = at => showParts(row, pageGuard, query, at);
@@ -266,7 +302,7 @@ export async function investigator(main, binding) {
           return go(start ? {from_ns: start} : {});
         }),
         data.offset ? button('Earlier parts', () => go({offset: Math.max(0, data.offset - PARTS)})) : null,
-        data.next_offset ? button('Later parts', () => go({offset: data.next_offset})) : null),
+        data.next_offset ? button('Later parts', () => go({offset: data.next_offset})) : null, packets),
         el('p', {class: 'tx-note'}, data.parts.length
           ? `${data.offset + 1} to ${data.offset + data.parts.length} of ${data.total}` : 'The session has nothing at that time or later.'),
         ...data.parts.map(one => el('div', {class: 'ws-result'},
@@ -277,7 +313,7 @@ export async function investigator(main, binding) {
       guard();
       clearSelection();
       selected.append(...failure ? [workspaceFailure(failure)] : [], workspaceFailure(error), el('div', {class: 'ws-actions'},
-        button('Try again', () => showParts(row, pageGuard, query, place, failure))));
+        button('Try again', () => showParts(row, pageGuard, query, place, failure)), packets));
     }
   }
 
@@ -292,8 +328,10 @@ export async function investigator(main, binding) {
       if (request !== subject) throw new StaleResponse();
     };
     const link = row.link;
-    const partsButton = () => el('div', {class: 'ws-actions'},
-      button('Parts of the session', () => showParts(row, pageGuard, query, row.place)));
+    // Of a part, the page begins with its first packet.
+    const other = () => el('div', {class: 'ws-actions'},
+      link.part ? button('Parts of the session', () => showParts(row, pageGuard, query, row.place)) : null,
+      button('Packets of the session', () => showPackets(row, pageGuard, query, link.part ? {offset: Number(link.part.first) - 1} : {})));
     selected.textContent = 'Opening session…';
     try {
       const page = starts.length ? {offset: starts.at(-1)} : {};
@@ -306,7 +344,7 @@ export async function investigator(main, binding) {
         el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity,
           ...link.part && {'Packets of this session': `${link.part.first} to ${link.part.last}`}}),
           el('small', {}, 'Selected source records checked. No whole-object audit asserted.')));
-      if (link.part) selected.append(partsButton());
+      selected.append(other());
       if (data.boundaries?.length) selected.append(el('details', {class: 'ws-section', open: true},
         el('summary', {}, 'Reconstruction boundaries'), jsonPreview(data.boundaries)));
       if (!data.bundles.length) {
@@ -326,8 +364,7 @@ export async function investigator(main, binding) {
       guard();
       if (TOO_LONG.test(error.message) && !link.part) return showParts(row, pageGuard, query, {}, error);
       clearSelection();
-      selected.append(workspaceFailure(error));
-      if (link.part) selected.append(partsButton());
+      selected.append(workspaceFailure(error), other());
     }
   }
 

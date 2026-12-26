@@ -530,7 +530,7 @@ impl Scan<'_> {
 }
 
 /// The packets of a session up to the end of this member.
-fn packets(row: &Receipt<'_>) -> Result<u64> {
+pub(super) fn packets(row: &Receipt<'_>) -> Result<u64> {
     let [a, b] = ["initiator", "responder"].map(|side| decimal(row, &format!("packets.{side}")));
     a?.checked_add(b?)
         .ok_or_else(|| bad("export_session_packets"))

@@ -250,6 +250,30 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     and a [point search](../search/POINTS.md#coverage) says `application_fragments_missing`.
 - A part takes one session, without predecessors or ambiguous packets.
 
+## Packets of a session
+
+`packets` lists some packets of one session. It needs no export, and a session can have any number of them.
+
+```sh
+target/debug/pcap-session packets "$run" "$src" "$id" --from 2 --count 3 --data-bytes 16
+```
+
+- The page begins with the packet at place `--from N` in the session, counted from 1, or with the first one at
+  `--from-ns TIME` or later, in nanoseconds since 1970. Without either it begins with the first. Packets are in the
+  order of the capture. If the clock was set back, later ones can have an earlier time. One without
+  a time, or with one that is not a whole number of nanoseconds, is never the first of a page that begins with a time.
+- `--count N` is the most packets that it lists, 100 without it. `next` in the
+  [report](../schemas/session-packets.v1.schema.json) is the place where the next page begins, and null at the end.
+- Each packet has its member and frame, its time, its length in the capture and on the wire, both ends, and what TCP or
+  UDP says about it. A `fragment` of a larger IP packet has no ports. The lengths of TCP and UDP are those of the data that they carry. SCTP has only its ports. If tunnels are around it,
+  the ends are those of the innermost packet, unless the outer packet was sent in fragments. `data_hex` has its first `--data-bytes N` bytes, and is empty without it.
+- Every record of the page is compared with its digest. No other packet is read, except on the way to a time: those before it, in
+  blocks of up to 4,096, so that some after the page can be among them. A damaged record among those that are read ends
+  the command. The
+  files of a rotation before the page can be left out with `--members`. If the page begins in one of them, the
+  command fails with `export_members`. Without a file after the page, `next` can be null too early.
+- The report cannot be larger than `--document-bytes`. A page that would be fails with `report_bytes`.
+
 ## How replay treats missing observations
 
 Replay assigns logical interfaces before IP reassembly and TCP tracking.

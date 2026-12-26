@@ -71,6 +71,7 @@ PAGE_FILES = (
     "investigator.css",
     "investigator.mjs",
     "session-explorer.mjs",
+    "session-packets.mjs",
     "quality.mjs",
     "questions.mjs",
     "cases.mjs",

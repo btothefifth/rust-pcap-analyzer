@@ -1016,6 +1016,140 @@ test('a session too long to show opens in parts', async () => {
   assert.match(main(), /workspace_busy/);
 });
 
+test('the packets of a session are listed in pages, and each shows its bytes', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot, link} = data;
+  const one = (n, rest = {}) => ({packet: n, member: 3, frame: String(n + 10), record_sha256: String(n).padStart(64, '0'),
+    timestamp_ns: `${1700000000 + n}500000000`, captured_bytes: 60, original_bytes: 60, data_hex: '',
+    source: {address: '192.0.2.1', port: 41000}, destination: {address: '2001:db8::2', port: 443},
+    ip_protocol: 6, fragment: false, transport: 'tcp', payload_bytes: 1448, tcp: {sequence: 7, acknowledgement: 9, flags: 0x12}, ...rest});
+  const page = (offset, rows, rest = {}) => ({snapshot, link, verification: 'record_verified', total: 20202, offset,
+    next_offset: offset + rows.length < 20202 ? offset + rows.length : null, packets: rows, ...rest});
+  const many = (offset, shown) => page(offset, Array.from({length: shown}, (_, n) => one(offset + n)));
+  let packets = ({offset = 0}) => many(offset, Math.min(100, 20202 - offset));
+  const ui = await workspaceUI(data, (op, args) => op === 'session-packets' ? packets(args)
+    : op === 'open' ? {...data, link: args.link, bundles: [], transactions: []} : undefined);
+  const main = () => ui.roots.get('main').textContent;
+  const has = name => walk(ui.roots.get('main')).some(n => n.tag === 'button' && n.textContent === name);
+  // Also of one without anything that is decoded.
+  await ui.action('Open session');
+  assert.match(main(), /No supported transaction evidence/);
+  await ui.action('Packets of the session');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link}]);
+  assert.match(main(), /20,202 packets.*1 to 100 of 20202/);
+  assert.match(main(), new RegExp('2023-11-14 22:13:20.5 UTC192.0.2.1:41000 → \\[2001:db8::2\\]:443' +
+    'TCP · SYN, ACK · 1,448 bytes of data · sequence 7Packet 1 · Member 3 · Frame 10Show bytes'));
+  assert.equal(has('Earlier packets'), false);
+  await ui.action('Later packets');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link, offset: 100}]);
+  assert.match(main(), /101 to 200 of 20202/);
+  await ui.action('Earlier packets');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link, offset: 0}]);
+  packets = () => many(20150, 52);
+  ui.fill('packets-time', '2023-11-15');
+  await ui.action('Show packets');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link, from_ns: '1700006400000000000'}]);
+  assert.match(main(), /20151 to 20202 of 20202/);
+  assert.equal(has('Later packets'), false);
+
+  // The bytes of one packet, and not those of another.
+  const hex = Array.from({length: 18}, (_, n) => (n + 0x30).toString(16)).join('');
+  packets = ({packet}) => packet === undefined ? page(0, [one(4)]) : page(packet, [one(packet, {data_hex: hex})]);
+  await ui.action('Earlier packets');
+  await ui.action('Show bytes');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link, packet: 4}]);
+  assert.ok(main().includes('00000000  30 31 32 33 34 35 36 37 38 39 3a 3b 3c 3d 3e 3f  0123456789:;<=>?\n' +
+    '00000010  40 41' + ' '.repeat(44) + '@A'), main());
+  assert.match(main(), /42 more bytes are not shown/);
+  const asked = ui.calls.length;
+  await ui.action('Hide bytes');
+  assert.doesNotMatch(main(), /00000010/);
+  assert.equal(ui.calls.length, asked);
+  // Two clicks ask once, and the bytes stay hidden afterwards.
+  const [answer, slow] = [packets, barrier()];
+  packets = args => args.packet === undefined ? answer(args) : slow.wait();
+  const clicks = [ui.action('Show bytes'), ui.action('Show bytes')];
+  await slow.entered;
+  slow.resolve(answer({packet: 4}));
+  await Promise.all(clicks);
+  assert.equal(ui.calls.length, asked + 1);
+  await ui.action('Hide bytes');
+  assert.doesNotMatch(main(), /00000010/);
+  packets = ({packet}) => page(packet, [one(packet, {record_sha256: 'f'.repeat(64), data_hex: hex})]);
+  await ui.action('Show bytes');
+  assert.doesNotMatch(main(), /00000010/);
+  assert.match(ui.roots.get('notice').textContent, /identity_mismatch/);
+
+  // What a packet does not say is left out.
+  packets = () => page(0, [
+    one(0, {transport: 'udp', tcp: null, member: 0, original_bytes: 1500, payload_bytes: 8}),
+    one(1, {ip_protocol: null, transport: null, tcp: null, payload_bytes: null, source: null, destination: null, timestamp_ns: null}),
+    ...[[1, false], [99, false], [17, true]].map(([ip_protocol, fragment]) =>
+      one(1, {ip_protocol, fragment, transport: null, tcp: null, payload_bytes: null})),
+    one(2, {tcp: {sequence: 1, acknowledgement: 0, flags: 0}, payload_bytes: 0})
+  ], {total: 3, next_offset: null});
+  await ui.action('Transactions of the session');
+  assert.deepEqual(ui.calls.at(-1), ['open', {snapshot, link}]);
+  await ui.action('Packets of the session');
+  assert.match(main(), /UDP · 8 bytes of data · captured 60 of 1,500 bytesPacket 1 · Frame 10/);
+  assert.match(main(), /Time unknownNot an IP packet that can be readPacket 2/);
+  assert.match(main(), /:443ICMPPacket.*:443IP protocol 99Packet.*:443part of a larger IP packetPacket/);
+  assert.match(main(), /TCP · no flags · 0 bytes of data · sequence 1Packet 3/);
+  packets = () => page(3, [], {total: 3, next_offset: null});
+  await ui.action('Show packets');
+  assert.deepEqual(ui.calls.at(-1), ['session-packets', {snapshot, link}]);
+  assert.match(main(), /no packet at that time or later/);
+
+  // An error, or an answer about something else, leaves a way on.
+  for (const [answer, expected] of [
+    [() => { throw Error('workspace_busy'); }, /workspace_busy/],
+    [() => ({...many(0, 1), link: {...link, session: snapshot}}), /snapshot_mismatch/],
+    [() => ({...many(0, 1), verification: 'none'}), /Unexpected verification/]
+  ]) {
+    packets = answer;
+    await ui.action(has('Try again') ? 'Try again' : 'Show packets');
+    assert.match(main(), expected);
+    assert.equal(has('Transactions of the session'), true);
+  }
+});
+
+test('the packets of a part begin with its first one, and a session that has no parts shows them too', async () => {
+  const data = workspaceSample('modbus');
+  const {snapshot, link} = data;
+  const part = {first: '101', last: '200'};
+  const none = {snapshot, link, verification: 'record_verified', total: 202, offset: 0, next_offset: null, packets: []};
+  let parts = [{link: {...link, part}, first_timestamp_ns: '1', last_timestamp_ns: '2'}];
+  let fails = false;
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'session-packets') return none;
+    if (op === 'session-parts') {
+      if (fails) throw Error('native_timeout');
+      return {snapshot, link, packets: '202', reason: 'not_tcp', total: 2 * parts.length, offset: 0, next_offset: null, parts};
+    }
+    if (op === 'open' && !args.link.part) throw Error('limit_exceeded');
+    if (op === 'open') return {...data, link: args.link};
+  });
+  const last = () => ui.calls.at(-1);
+  await ui.action('Open session');
+  await ui.action('Open part');
+  await ui.action('Packets of the session');
+  assert.deepEqual(last(), ['session-packets', {snapshot, link, offset: 100}]);
+  await ui.action('Transactions of this part');
+  assert.deepEqual(last(), ['open', {snapshot, link: {...link, part}}]);
+  await ui.action('Parts of the session');
+  await ui.action('Packets of the session');
+  assert.deepEqual(last(), ['session-packets', {snapshot, link}]);
+  await ui.action('Transactions of the session');
+  assert.equal(last()[0], 'session-parts');
+  parts = [];
+  for (fails of [false, true]) {
+    await ui.action('Open session');
+    assert.equal(last()[0], 'session-parts');
+    await ui.action('Packets of the session');
+    assert.deepEqual(last(), ['session-packets', {snapshot, link}]);
+  }
+});
+
 test('a busy session is shown in pages of transactions', async () => {
   const data = workspaceSample('modbus');
   const {snapshot, link, bundles: [bundle]} = data;

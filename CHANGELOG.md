@@ -61,6 +61,9 @@
 - A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
   parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
   command `session-parts` lists them.
+- The desktop lists [the packets of any session](docs/product/INVESTIGATOR.md#look-at-the-packets-of-a-session), a page at a time,
+  and shows the bytes of each. Before, a session without Modbus, DNP3 or IEC 104 showed nothing. The new commands are
+  `session-packets` of the workspace and `pcap-session packets`.
 - **From** and **Until** in the [register search](docs/search/TRANSACTIONS.md#search-in-the-desktop) test the message that a row
   shows: the reply with a value that was read, and the request of a value that was written. Before, they always tested the request. So
   a reply without a captured request was never found with a period, and neither was one whose request came before

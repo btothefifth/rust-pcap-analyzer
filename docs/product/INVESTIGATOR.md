@@ -163,6 +163,32 @@ if `reason` is there:
 | `no_protocol_sign` | It looks like none of Modbus, DNP3 and IEC 104, by its ports or its first bytes. Most often it is a file transfer. If it is one of them, name [its port](#devices-on-other-ports). |
 | `not_tcp` | Only TCP sessions are divided. |
 
+The [packets](#look-at-the-packets-of-a-session) of such a session can be listed.
+
+## Look at the packets of a session
+
+**Packets of the session** lists the packets of any session, whatever is in it and however many it has, 100 at a time.
+Each has its time, its two ends, how much data it carries, its TCP flags and sequence number, and its frame
+in the capture. **Begin at** goes to a time, and **Show bytes** shows the captured bytes of one packet, up to
+65,536 of them.
+
+```bash
+"${ws[@]}" session-packets '{"snapshot":"SNAPSHOT","link":LINK,"offset":100}'
+```
+
+- `link` is that of a session in a list, without a `part`. The page begins with the first packet, with the one after
+  `offset` others, or with the first one at the time `from_ns` or later, in the order of the capture. `next_offset` is the
+  next page. With `packet` instead of these, the answer is that one packet, with its bytes in `data_hex`. `packet` counts from 0,
+  as `offset` does. The page counts from 1.
+- The other members of a packet are those of [`pcap-session packets`](../export/CONTRACT.md#packets-of-a-session). Every
+  record that the page shows was compared with its digest in the index.
+- Only the packets of the page are read. For a time, those before it are read too, and up to 4,095 after it.
+- These packets belong to the session as the [index](../index/CONTRACT.md) divides the capture. Frames that it could give to no session,
+  for example a packet that was not captured whole, are not in the list. The
+  command `unassigned` lists those.
+- For a tunnel, the ends are those of the packet inside. If the outer packet was sent in fragments, they are those of the tunnel.
+- A time that is not a whole number of nanoseconds counts as unknown, as everywhere in the workspace.
+
 ## Check the loopback workflow in Chrome
 
 The optional browser test needs the built debug binaries, Node.js and a
