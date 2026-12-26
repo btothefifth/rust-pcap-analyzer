@@ -1,6 +1,6 @@
 {
   "schema": "pcap-evidence.qualification-profile.v1",
-  "version": 1,
+  "version": 2,
   "headroom": 2,
   "owner": {
     "recorder": {
@@ -13,6 +13,7 @@
       "capture_points": null,
       "interfaces_vlans_and_tunnels": null,
       "protocols_and_ports": null,
+      "modbus_ports": null,
       "simultaneous_feeds": null,
       "average_megabits_per_second": null,
       "average_packets_per_second": null,
@@ -40,6 +41,8 @@
     "service": {
       "seconds_until_searchable": null,
       "people_at_the_same_time": null,
+      "dropped_packets_per_million": null,
+      "cut_packets_per_million": null,
       "data_loss_after_a_failure": null,
       "seconds_to_recover": null,
       "who_may_see_what": null,
