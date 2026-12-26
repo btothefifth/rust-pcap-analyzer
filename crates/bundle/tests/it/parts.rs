@@ -30,14 +30,20 @@ pub(crate) struct Link {
     pub(crate) source: PcapNg,
     at: u64,
     pub(crate) sequence: [u32; 2],
+    port: u16,
 }
 
 impl Link {
     pub(crate) fn new() -> Self {
+        Self::to(502)
+    }
+
+    pub(crate) fn to(port: u16) -> Self {
         let mut link = Self {
             source: PcapNg::new().interface_with_resolution(1, 65535, 9),
             at: 0,
             sequence: [100, 0],
+            port,
         };
         link.packet(0, 2, &[]);
         link.sequence = [101, 500];
@@ -83,7 +89,7 @@ impl Link {
     }
 
     pub(crate) fn segment(&self, side: usize, flags: u8, payload: &[u8]) -> (Ipv4, Vec<u8>) {
-        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], 502)];
+        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], self.port)];
         let ((from, from_port), (to, to_port)) = (ends[side], ends[1 - side]);
         let segment = Tcp {
             sequence: self.sequence[side],

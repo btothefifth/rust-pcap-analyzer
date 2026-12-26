@@ -112,7 +112,8 @@ The checks covered every one of the 13,152 frames.
 - Across the 48 DNP3 exports, 1,008 Zeek rows agreed with native counts
   of 1,008 READ requests and 1,008 RESPONSE messages by endpoint and
   function, including the response indication bits. Native correlation
-  retained 240 ambiguous groups due to sequence reuse. Field agreement
+  retained 240 ambiguous groups due to sequence reuse, because it did not yet use the
+  [order](../streaming/CONTRACT.md#transactions) of DNP3 messages. Field agreement
   does not establish a unique pairing.
 
 To reproduce with a private test installation, use the mixed source

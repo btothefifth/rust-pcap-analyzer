@@ -20,6 +20,7 @@ use crate::{
 };
 use pcap_evidence_core::{
     provenance::{EvidenceBytes, PacketId},
+    tcp::{Acknowledgement, Missing},
     Limits,
 };
 use pcap_evidence_protocols::dnp3::{
@@ -35,6 +36,7 @@ use pcap_evidence_protocols::{
     ProbeTransport,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// One TCP decode of a window, retained for the confirmation correlator. The
 /// correlator verifies every fragment of the decode again, so a fragment that
@@ -52,7 +54,11 @@ struct Decoded {
     /// analyzer was selected. Clock anomalies are not confirmation inputs.
     confirmation_ambiguous: bool,
     boundary_verified: bool,
+    anchored: bool,
     transport_loss: bool,
+    goes_on: [bool; 2],
+    acknowledgements: Arc<[Acknowledgement]>,
+    missing: Option<Arc<Missing>>,
     result: dnp3::Dnp3Result,
     /// Per fragment, the index in [`Retained::events`] of its fragment event.
     events: Vec<Option<usize>>,
@@ -191,15 +197,54 @@ fn transactions(
     spent: &mut Spent,
 ) -> Result<Vec<Event>> {
     let mut inputs = Vec::new();
+    // What each flow lost, with the bytes that nobody could read.
+    let mut missing = BTreeMap::new();
+    for (d, _) in decoded
+        .iter()
+        .filter(|(d, _)| !d.result.unread().is_empty())
+    {
+        let key = (d.session, d.window, d.generation);
+        let entry = missing
+            .entry(key)
+            .or_insert((d.missing.as_deref(), [vec![], vec![]]));
+        if let Some(unread) = entry.1.get_mut(usize::from(d.direction)) {
+            unread.extend_from_slice(d.result.unread());
+        }
+    }
+    let missing: BTreeMap<_, _> = missing
+        .into_iter()
+        .map(|(key, (missing, [a, b]))| {
+            let missing = missing.cloned();
+            (
+                key,
+                missing.map(|m| m.with_unread(0, &a).with_unread(1, &b)),
+            )
+        })
+        .collect();
     for (d, ids) in decoded {
+        let unread = missing.get(&(d.session, d.window, d.generation));
+        let transport_loss = d.transport_loss || unread.is_some();
+        let missing = unread.map_or(d.missing.as_deref(), Option::as_ref);
         for (index, event) in d.messages.iter().enumerate() {
             let reference = *ids
                 .get(*event)
                 .ok_or_else(|| retained_state("DNP3 message without a message event"))?;
+            let direction = usize::from(d.direction);
+            let message = MessageAt {
+                result: &d.result,
+                index,
+            };
+            let packets = d.result.messages()[index].packets().iter().copied();
+            let acknowledged = transaction::acknowledged(packets, &d.acknowledgements);
+            let next_unseen =
+                transaction::next_unseen(message.place(), &d.acknowledgements, d.goes_on[0]);
+            let missing = missing.zip(message.place()).and_then(|(missing, place)| {
+                transaction::missing(missing, direction, place.end, acknowledged)
+            });
             inputs.push(Input::<Dnp3Pairing, u64> {
                 context: transaction::Context {
                     flow: flows[&(d.session, d.window, d.generation)],
-                    direction: usize::from(d.direction),
+                    direction,
                     // Transport loss does not keep DNP3 out of pairing: a pair
                     // on such a flow has an unverified boundary, and a missing
                     // side may lie in the lost bytes.
@@ -210,15 +255,15 @@ fn transactions(
                             .get(&(d.session, d.window, d.generation))
                             .is_some_and(|captures| captures.contains(&None)),
                     order_uncertain: d.ambiguous_beyond_loss,
-                    acknowledged: None,
-                    missing: None,
-                    transport_loss: d.transport_loss,
-                    boundary_verified: d.boundary_verified,
+                    acknowledged,
+                    missing,
+                    transport_loss,
+                    // A loss with a known place says nothing about what came before it.
+                    boundary_verified: d.boundary_verified || d.anchored && missing == Some([0; 2]),
+                    next_unseen,
+                    goes_on: d.goes_on,
                 },
-                message: MessageAt {
-                    result: &d.result,
-                    index,
-                },
+                message,
                 reference,
             });
         }
@@ -235,6 +280,7 @@ fn transactions(
                 flow: flows[&(d.session, d.window, d.generation)],
                 capture: fragment.capture,
                 prefix: fragment.prefix.clone(),
+                at: Some((usize::from(d.direction), fragment.start)),
                 witness: Some(event),
             });
         }
@@ -248,6 +294,7 @@ fn transactions(
                 flow: *flow,
                 capture: *capture,
                 prefix: String::new(),
+                at: None,
                 witness: None,
             });
         }
@@ -703,7 +750,11 @@ pub(super) fn decode(
             ambiguous_beyond_loss: out.context.ambiguous_beyond_loss,
             confirmation_ambiguous: out.context.transport_loss || out.context.competing_analyzers,
             boundary_verified: out.context.boundary_verified,
+            anchored: out.context.anchored,
             transport_loss: out.context.transport_loss,
+            goes_on: out.context.goes_on,
+            acknowledgements: out.context.acknowledgements.clone(),
+            missing: out.context.missing.clone(),
             result: d,
             events: fragment_events,
             messages: message_events,
@@ -737,6 +788,10 @@ mod tests {
         }
     }
     fn raw(names: &[&str]) -> EvidenceBytes {
+        raw_after(0, names)
+    }
+    /// Each message in a packet of its own, after packet `last`.
+    fn raw_after(last: u64, names: &[&str]) -> EvidenceBytes {
         let mut bytes = EvidenceBytes::default();
         for (i, name) in names.iter().enumerate() {
             let hex = VECTORS
@@ -757,8 +812,8 @@ mod tests {
                         &data,
                         PacketId {
                             capture: [3; 32],
-                            frame: i as u64 + 1,
-                            record_offset: 100 * (i as u64 + 1),
+                            frame: last + i as u64 + 1,
+                            record_offset: 100 * (last + i as u64 + 1),
                         },
                         54,
                     ),
@@ -809,7 +864,9 @@ mod tests {
             acknowledgements: Default::default(),
             missing: None,
             transport_loss: false,
+            goes_on: [false; 2],
             boundary_verified: true,
+            anchored: true,
         };
         let mut remaining = 1000;
         let native = pcap_evidence_core::Limits::default();
@@ -953,12 +1010,13 @@ mod tests {
         let mut records = Vec::new();
         let mut retained = Vec::new();
         observe_with_projection(requests, 0, &mut sink, &mut records, &mut retained);
-        observe_with_projection(
-            responses,
+        let responses = raw_after(requests.len() as u64, responses);
+        with_output(
             response_direction,
             &mut sink,
             &mut records,
             &mut retained,
+            |out, limits| decode(&responses, 0, true, out, limits).unwrap(),
         );
         assert!(records.is_empty());
         let before = sink.0.len();
@@ -971,28 +1029,41 @@ mod tests {
     }
 
     #[test]
-    fn candidate_pairs_require_opposite_direction_and_reuse_stays_ambiguous() {
-        for reused in [false, true] {
-            let requests: &[&str] = if reused {
-                &["class_scan_15", "class_scan_15"]
-            } else {
-                &["class_scan_15"]
-            };
-            let events = transactions_of(requests, &["event_response_15"], 1);
-            assert_eq!(events.len(), 1);
-            assert_eq!(
-                events[0].status,
-                if reused {
-                    EvidenceStatus::Ambiguous
-                } else {
-                    EvidenceStatus::Candidate
-                }
-            );
-            assert_eq!(events[0].related_events.len(), requests.len() + 1);
-        }
+    fn candidate_pairs_require_opposite_direction() {
+        let events = transactions_of(&["class_scan_15"], &["event_response_15"], 1);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].status, EvidenceStatus::Candidate);
+        assert_eq!(events[0].related_events.len(), 2);
         let events = transactions_of(&["class_scan_15"], &["event_response_15"], 0);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].status, EvidenceStatus::Ambiguous);
+    }
+
+    /// The response belongs to the request before it, but nothing shows that it does not answer
+    /// the one before that.
+    #[test]
+    fn a_response_after_two_requests_with_its_number_is_a_candidate_of_the_last() {
+        let requests = ["class_scan_15", "class_scan_15"];
+        let events = transactions_of(&requests, &["event_response_15"], 1);
+        let told: Vec<_> = events
+            .iter()
+            .map(|e| {
+                let data = e.data_json().encode();
+                let reason = data.split('"').nth(3).unwrap().to_owned();
+                (e.status, reason, e.related_events.len())
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (EvidenceStatus::Ambiguous, "identifier_reuse".into(), 1),
+                (
+                    EvidenceStatus::Candidate,
+                    "matched_by_order_unverified_boundary".into(),
+                    2
+                ),
+            ]
+        );
     }
 
     #[test]

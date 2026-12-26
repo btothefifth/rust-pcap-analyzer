@@ -11,4 +11,5 @@ mod parity;
 mod semantic_pipeline;
 mod smb2_fields;
 mod tls_fields;
+mod truth;
 mod wire_scopes;

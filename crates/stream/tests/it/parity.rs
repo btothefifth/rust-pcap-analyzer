@@ -152,7 +152,7 @@ fn captures(repository: &Path) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-fn stream_config(base: &Config) -> StreamConfig {
+pub(crate) fn stream_config(base: &Config) -> StreamConfig {
     let limits = &base.limits;
     let defaults = StreamConfig::default();
     let tunnels = base.tunnels.expect("the parity snapshot decodes tunnels");
@@ -313,13 +313,24 @@ const DNP3_UNCERTAIN_PAYLOAD: &[&str] = &[
     "00004a0000004a00000002000000000202000000000108004500003c000100004006f6b7c0000201",
     "c0000202a0284e20000003e9000013895018800051df000005640dc4020001005a4fc0c001010100",
     "000920d800f15365a00f00004e0000004e0000000200000000020200000000010800450000400001",
-    "00004006f6b3c0000202c00002014e20a02800001389000003f5501880005ca00000056411440100",
+    "00004006f6b3c0000202c00002014e20a02800001389000003fd501880005c980000056411440100",
     "0200b73bc0c081000001010000094d03e89600f15365881300003600000036000000020000000002",
     "020000000001080045000028000100004006f6cbc0000201c0000202a0284e20000003f400000000",
     "50028000b9a1000000f15365701700004a0000004a00000002000000000202000000000108004500",
     "003c000100004006f6b7c0000201c0000202a0284e20000003f5000013945018800051c800000564",
     "0dc4020001005a4fc0c001010100000920d8",
 ];
+
+/// [`DNP3_UNCERTAIN_PAYLOAD`] with a response that acknowledges only a part of the request. It
+/// was sent before the request had arrived, so it answers another one.
+fn dnp3_too_early_response() -> Vec<u8> {
+    let mut bytes = hex_bytes(DNP3_UNCERTAIN_PAYLOAD);
+    let numbers = hex_bytes(&["00001389000003fd501880005c98"]);
+    let at = bytes.windows(numbers.len()).position(|w| w == numbers);
+    let at = at.expect("the response's sequence number");
+    bytes[at..at + numbers.len()].copy_from_slice(&hex_bytes(&["00001389000003f5501880005ca0"]));
+    bytes
+}
 
 /// A DNP3 response and its confirmation without the connection's SYN.
 const DNP3_MIDSTREAM_CONFIRMATION: &[&str] = &[
@@ -467,6 +478,7 @@ fn review_reproductions_differ_only_where_the_allowlist_says() {
             hex_bytes(DNP3_MIDSTREAM_CONFIRMATION),
         ),
         ("dnp3_clock_reversal", dnp3_clock_reversal(&repository)),
+        ("dnp3_too_early_response", dnp3_too_early_response()),
     ];
     for (name, bytes) in &cases {
         let snapshot = snapshot::reduce(bytes, &base);
@@ -505,6 +517,13 @@ fn review_reproductions_differ_only_where_the_allowlist_says() {
             "ambiguous_stream_context",
             "ambiguous_stream_context",
             "no_request_required"
+        ]
+    );
+    assert_eq!(
+        verdicts(&cases[3].1).0,
+        [
+            "request_may_lie_in_transport_loss",
+            "response_may_lie_in_transport_loss"
         ]
     );
 }

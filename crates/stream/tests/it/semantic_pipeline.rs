@@ -1864,6 +1864,51 @@ fn both_engines_read_modbus_chunks_that_do_not_start_at_a_message() {
     );
 }
 
+/// A web server on the port of IEC 104. After a lost packet a piece of a page looks like
+/// messages of that. It says nothing about the rest of the connection.
+#[test]
+fn a_connection_keeps_the_protocol_that_it_names_itself() {
+    use pcap_evidence_testkit::talk::{Network, Random, Wire};
+    let test = [0x68, 4, 0x43, 0, 0, 0];
+    let page = [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 72\r\n\r\n",
+        &[b'a'; 60][..],
+        &test,
+        &test,
+    ]
+    .concat();
+    let mut wire = Wire::default();
+    for lost in [false, true, false] {
+        wire.send(0, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n");
+        let (start, end) = page.split_at(page.len() - 12);
+        wire.send(1, start);
+        if lost {
+            wire.lose();
+        }
+        wire.send(1, end);
+    }
+    let captured = wire.capture(2404, 0, Network::default(), &mut Random(1));
+    let config = StreamConfig {
+        allow_port_hints: true,
+        ..StreamConfig::default()
+    };
+    let events = run(&captured.bytes, config).events;
+    let http = events
+        .iter()
+        .filter(|e| e.protocol.as_deref() == Some("http1"));
+    let http: Vec<_> = http.map(|e| (e.kind().as_str(), e.direction)).collect();
+    let message = |direction| ("protocol.message", Some(direction));
+    // The requests, the first page, and that the second one is cut.
+    let expected = [
+        message(0),
+        message(1),
+        ("protocol.issue", Some(1)),
+        message(0),
+        message(0),
+    ];
+    assert_eq!(http, expected);
+}
+
 #[test]
 fn data_on_a_syn_ack_must_match_the_observed_server_isn() {
     use tiny_capture::{capture, tcp};

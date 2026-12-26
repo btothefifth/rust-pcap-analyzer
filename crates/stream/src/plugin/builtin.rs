@@ -16,7 +16,9 @@ use pcap_evidence_core::{
 };
 use pcap_evidence_protocols::{
     dns, http,
-    iec104::{self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Iec104Message},
+    iec104::{
+        self, pairing::Iec104Pairing, ApduFramer, Control as Iec104Control, Doubt, Iec104Message,
+    },
     modbus::{
         self,
         framing::{self, Piece},
@@ -88,7 +90,10 @@ impl ProtocolDetector for Builtin {
 }
 impl AnalyzerPlugin for Builtin {
     fn resumes(&self) -> bool {
-        matches!(self.0, Kind::Modbus)
+        matches!(self.0, Kind::Dnp3 | Kind::Modbus | Kind::Iec104)
+    }
+    fn names_itself(&self) -> bool {
+        matches!(self.0, Kind::Http | Kind::Tls | Kind::Smb)
     }
     fn stream(&self, limits: AnalyzerLimits) -> Option<Box<dyn StreamAnalyzer>> {
         match self.0 {
@@ -109,6 +114,7 @@ impl AnalyzerPlugin for Builtin {
                 http_done: false,
                 http_response: None,
                 hellos: CleartextHellos::default(),
+                doubt: Doubt::default(),
             })),
             _ => None,
         }
@@ -134,6 +140,7 @@ impl AnalyzerPlugin for Builtin {
                     | "invalid_iec104_apci"
                     | "invalid_iec104_control"
                     | "truncated_iec104_asdu"
+                    | "iec104_apdu_holds_others"
                     | super::ANALYZER_REJECTED
             )
             .then(String::new),
@@ -272,6 +279,12 @@ fn modbus_close_window(
                         .and_then(|missing| message.missing(missing, direction, acknowledged)),
                     transport_loss: context.transport_loss || unread,
                     boundary_verified: context.boundary_verified,
+                    next_unseen: transaction::next_unseen(
+                        message.place(),
+                        &context.acknowledgements,
+                        context.goes_on[0],
+                    ),
+                    goes_on: context.goes_on,
                 },
                 message,
                 reference: *event,
@@ -287,6 +300,7 @@ fn modbus_close_window(
                 flow: flows[&flow_key(&issue.context)],
                 capture: issue.capture?,
                 prefix: issue.key.clone(),
+                at: None,
                 witness: Some(*event),
             })
         })
@@ -555,6 +569,8 @@ struct Framer {
     http_done: bool,
     http_response: Option<bool>,
     hellos: CleartextHellos,
+    /// IEC 104 messages of the run that did not decode.
+    doubt: Doubt,
 }
 impl Framer {
     fn charge(&mut self, n: usize) -> Result<()> {
@@ -666,7 +682,8 @@ impl Framer {
                     Framing::NeedMore { .. } => break,
                     Framing::Invalid(_) => {
                         let tail = self.buffer.slice(p..self.buffer.len())?;
-                        out.issue("iec104", "invalid_iec104_apci", &tail)?;
+                        let since = self.doubt.since(self.offset.saturating_add(p as i64));
+                        out.issue_at("iec104", "invalid_iec104_apci", &tail, since, Vec::new())?;
                         p = self.buffer.len();
                         break;
                     }
@@ -718,11 +735,13 @@ impl Framer {
             match (self.kind, tls_header) {
                 (Kind::Dns, _) => emit_dns(&raw, range, out)?,
                 (Kind::Iec104, _) => {
-                    if raw.len() > out.native().max_application_bytes {
-                        out.issue("iec104", "iec104_application_bytes", &raw)?;
+                    let complete = if raw.len() > out.native().max_application_bytes {
+                        out.issue_at("iec104", "iec104_application_bytes", &raw, at, Vec::new())?;
+                        false
                     } else {
-                        emit_iec104(&raw, at, self.boundary, out, &self.limits)?;
-                    }
+                        emit_iec104(&raw, at, self.boundary, self.doubt, out, &self.limits)?
+                    };
+                    self.doubt.note(at, complete);
                 }
                 (Kind::Smb, _) => match protocols::smb2(raw.data()) {
                     Ok(message) => {
@@ -780,9 +799,12 @@ impl StreamAnalyzer for Framer {
         }
         if self.buffer.is_empty() {
             self.offset = input.offset;
-            if !matches!(self.kind, Kind::Modbus) {
-                self.boundary = input.boundary_verified;
-            }
+            self.boundary = match self.kind {
+                Kind::Modbus => self.boundary,
+                // A later gap leaves the messages before it as they are.
+                Kind::Iec104 => input.start_anchored,
+                _ => input.boundary_verified,
+            };
         } else if self.offset.checked_add(self.buffer.len() as i64) != Some(input.offset) {
             self.gap("noncontiguous_plugin_input", out)?;
             self.offset = input.offset;
@@ -807,6 +829,7 @@ impl StreamAnalyzer for Framer {
         self.http_done = false;
         self.http_response = None;
         self.hellos = CleartextHellos::default();
+        self.doubt = Doubt::default();
         self.boundary = false;
         self.next = None;
         out.issue(Builtin(self.kind).name(), reason, &EvidenceBytes::default())
@@ -822,10 +845,11 @@ impl StreamAnalyzer for Framer {
             let run = std::mem::take(&mut self.buffer);
             frame_modbus(&run, self.offset, self.boundary, out, &self.limits)?;
         } else if matches!(self.kind, Kind::Iec104) && !self.buffer.is_empty() {
-            out.issue_with(
+            out.issue_at(
                 "iec104",
                 "truncated_iec104_apdu",
                 &self.buffer,
+                self.doubt.since(self.offset),
                 vec![("cut_at", "gap_or_window_end".into())],
             )?;
             self.buffer = EvidenceBytes::default();
@@ -1020,21 +1044,23 @@ struct Iec104Unit {
     message: Iec104Message,
 }
 
+/// Whether the message decoded completely.
 fn emit_iec104(
     raw: &EvidenceBytes,
     at: i64,
     boundary: bool,
+    doubt: Doubt,
     out: &mut Output<'_>,
     l: &AnalyzerLimits,
-) -> Result<()> {
+) -> Result<bool> {
     let mut native = out.native().clone();
     native.max_application_bytes = native.max_application_bytes.min(l.max_buffer_bytes);
     native.max_protocol_messages = native.max_protocol_messages.min(l.max_messages);
     let message = match iec104::decode_apdu(raw.clone(), at, boundary) {
         Ok(m) => m,
         Err(err) => {
-            out.issue("iec104", err.field, raw)?;
-            return Ok(());
+            out.issue_at("iec104", err.field, raw, doubt.since(at), Vec::new())?;
+            return Ok(false);
         }
     };
     let (send_sequence, receive_sequence, u_function, u_function_name) = match message.control() {
@@ -1078,12 +1104,13 @@ fn emit_iec104(
         None,
         EvidenceStatus::Observed,
     )?;
+    let complete = message.complete();
     let unit = Iec104Unit {
         context: out.context.clone(),
         message,
     };
     out.retain(vec![id], Box::new(unit));
-    Ok(())
+    Ok(complete)
 }
 
 fn iec104_close_window(
@@ -1119,19 +1146,34 @@ fn iec104_close_window(
     }
     let inputs: Vec<Input<'_, Iec104Pairing, u64>> = units
         .iter()
-        .map(|(unit, event)| Input {
-            context: transaction::Context {
-                flow: flows[&flow_key(&unit.context)],
-                direction: usize::from(unit.context.direction),
-                ambiguous: unit.context.ambiguous,
-                order_uncertain: unit.context.ambiguous_beyond_loss,
-                acknowledged: None,
-                missing: None,
-                transport_loss: unit.context.transport_loss,
-                boundary_verified: unit.context.boundary_verified,
-            },
-            message: &unit.message,
-            reference: *event,
+        .map(|(unit, event)| {
+            let (context, message) = (&unit.context, &unit.message);
+            let direction = usize::from(context.direction);
+            let packets = message.raw().spans().iter().map(|span| span.packet);
+            let acknowledged = transaction::acknowledged(packets, &context.acknowledgements);
+            let missing = context.missing.as_ref().zip(message.place());
+            Input {
+                context: transaction::Context {
+                    flow: flows[&flow_key(context)],
+                    direction,
+                    ambiguous: context.ambiguous_beyond_loss,
+                    order_uncertain: context.ambiguous_beyond_loss,
+                    acknowledged,
+                    missing: missing.and_then(|(missing, place)| {
+                        transaction::missing(missing, direction, place.end, acknowledged)
+                    }),
+                    transport_loss: context.transport_loss,
+                    boundary_verified: context.boundary_verified,
+                    next_unseen: transaction::next_unseen(
+                        message.place(),
+                        &context.acknowledgements,
+                        context.goes_on[0],
+                    ),
+                    goes_on: context.goes_on,
+                },
+                message,
+                reference: *event,
+            }
         })
         .collect();
     let competitors: Vec<_> = issues
@@ -1141,13 +1183,14 @@ fn iec104_close_window(
                 flow: flows[&flow_key(&issue.context)],
                 capture: issue.capture?,
                 prefix: issue.key.clone(),
+                at: issue.at.map(|at| (issue.context.direction.into(), at)),
                 witness: Some(*event),
             })
         })
         .collect();
     let mut budget = Budget::competitors_as_work(&config.base.limits).with_spent(*spent);
     let transactions = transaction::correlate(
-        &Iec104Pairing,
+        &Iec104Pairing::over(&inputs),
         &inputs,
         &competitors,
         |event| *event,

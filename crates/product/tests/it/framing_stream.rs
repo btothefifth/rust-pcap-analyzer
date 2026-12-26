@@ -150,7 +150,9 @@ fn try_run(
         acknowledgements: Default::default(),
         missing: None,
         transport_loss: false,
+        goes_on: [false; 2],
         boundary_verified: true,
+        anchored: true,
     };
     let registry = if profile {
         registry::registry(&config, "it-full").unwrap()
