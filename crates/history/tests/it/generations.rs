@@ -1,6 +1,15 @@
 //! Which packets share a connection generation: link interface and tunnel identity separate
 //! them, the two directions of one tunnel do not.
-use pcap_evidence_history::{analyze_file, query::History, verify_file, Cancellation, Config};
+use pcap_evidence_history::{
+    analyze_file,
+    journal::{Reader, TCP},
+    pipeline::decode_tcp_record,
+    query::History,
+    state::Reason,
+    verify_file,
+    workspace::JOURNAL,
+    Cancellation, Config,
+};
 use pcap_evidence_testkit::scratch;
 use pcap_evidence_testkit::tiny_capture::{capture, sll2, tcp, tunneled};
 
@@ -92,4 +101,107 @@ fn reverse_tunnel_directions_share_generation_and_distinct_tunnels_do_not() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn the_last_acknowledgement_belongs_to_the_connection_that_it_ends() {
+    let closed = [
+        tcp(false, 100, 0, 2, &[]),
+        tcp(true, 200, 101, 0x12, &[]),
+        tcp(false, 101, 201, 0x18, b"abc"),
+        tcp(true, 201, 104, 0x18, b"xyz"),
+        tcp(false, 104, 204, 0x11, &[]),
+        tcp(true, 204, 105, 0x11, &[]),
+    ];
+    // What follows, and whether all of it is one connection.
+    for (then, single) in [
+        (vec![], true),
+        (vec![tcp(false, 105, 205, 0x10, &[])], true),
+        // The FIN came twice, so its acknowledgement did too.
+        (
+            vec![
+                tcp(false, 105, 205, 0x10, &[]),
+                tcp(true, 204, 105, 0x11, &[]),
+                tcp(false, 105, 205, 0x10, &[]),
+            ],
+            true,
+        ),
+        // Each of these says something else than that it received the end.
+        (vec![tcp(false, 105, 206, 0x10, &[])], false),
+        (vec![tcp(false, 105, 204, 0x10, &[])], false),
+        (vec![tcp(false, 106, 205, 0x10, &[])], false),
+        (vec![tcp(false, 105, 205, 0x18, b"more")], false),
+        (vec![tcp(false, 105, 205, 0x11, &[])], false),
+        (vec![tcp(false, 105, 205, 0x14, &[])], false),
+        (vec![tcp(false, 105, 205, 0, &[])], false),
+        // The peer broke the connection off before.
+        (
+            vec![
+                tcp(true, 204, 105, 0x14, &[]),
+                tcp(false, 105, 205, 0x10, &[]),
+            ],
+            false,
+        ),
+        // It makes no room for what comes after it.
+        (
+            vec![
+                tcp(false, 105, 205, 0x10, &[]),
+                tcp(false, 105, 206, 0x10, &[]),
+            ],
+            false,
+        ),
+    ] {
+        assert_eq!(together(&[&closed[..], &then[..]].concat()), single);
+    }
+}
+
+/// Whether all these packets are one connection.
+fn together(packets: &[Vec<u8>]) -> bool {
+    let temp = scratch!("history");
+    let source = temp.write("source.pcap", capture(packets));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pcap-history"))
+        .args([&"opening".into(), &source, &temp.join("history")])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let found = |single| text.contains(&format!("\"one_selected_generation\":{single}"));
+    assert!(found(true) != found(false), "{text}");
+    found(true)
+}
+
+#[test]
+fn the_last_acknowledgement_is_not_late_and_its_number_may_begin_again_at_zero() {
+    let first = u32::MAX - 3;
+    let closed = [
+        tcp(false, first, 0, 2, &[]),
+        tcp(true, 200, first + 1, 0x12, &[]),
+        tcp(false, first + 1, 201, 0x18, b"abcd"),
+        tcp(true, 201, 2, 0x11, &[]),
+        tcp(false, 2, 202, 0x11, &[]),
+        tcp(true, 202, 3, 0x10, &[]),
+        // This one says the end again.
+        tcp(false, 2, 202, 0x11, &[]),
+    ];
+    assert!(together(&closed));
+    let temp = scratch!("history");
+    let source = temp.write("source.pcap", capture(&closed));
+    let (workspace, config) = (temp.join("history"), Config::default());
+    analyze_file(
+        &source,
+        &workspace,
+        config.clone(),
+        &Cancellation::default(),
+    )
+    .unwrap();
+    let mut journal = Reader::open(&workspace.join(JOURNAL)).unwrap();
+    let mut late = Vec::new();
+    while let Some(record) = journal.next_record().unwrap() {
+        if record.kind == TCP {
+            let (input, decision) = decode_tcp_record(&record.body, &config).unwrap();
+            if decision.reasons.contains(&Reason::LateAfterClose) {
+                late.push(input.frame());
+            }
+        }
+    }
+    assert_eq!(late, [7]);
 }
