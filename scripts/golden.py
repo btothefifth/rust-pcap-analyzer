@@ -334,6 +334,11 @@ def session_cases(
     cases["export/parts"] = run(
         "pcap-session", ["parts", *sources, session, "--part-packets", "4"], scrub
     )
+    cases["export/packets"] = run(
+        "pcap-session",
+        ["packets", *sources, session, "--from", "2", "--count", "3", "--data-bytes", "16"],
+        scrub,
+    )
     dest = scratch / "part"
     dest.mkdir()
     cases["export/manifest/part"] = run(

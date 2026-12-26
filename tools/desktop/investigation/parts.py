@@ -1,7 +1,6 @@
 """Divide connections that are too long for one replay."""
 
 import hashlib
-import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import partial
@@ -319,15 +318,8 @@ def listing(workspace, snapshot, inputs, request):
     first one with a packet of its own at or after the time `from_ns`."""
     from . import semantic_search
 
-    link, place = request["link"], request.keys() - {"snapshot", "link"}
-    if len(place) > 1 or place - {"offset", "from_ns"} or "part" in link:
-        raise Problem("invalid_request", "session-parts", "check_request")
-    # Dividing can take minutes, so look at all of the request before that.
-    offset, begin = request.get("offset", 0), request.get("from_ns", "0")
-    if type(offset) is not int or offset < 0:
-        raise Problem("invalid_request", "offset", "restart_query")
-    if not isinstance(begin, str) or not re.fullmatch("-?[0-9]{1,39}", begin):
-        raise Problem("invalid_request", "from_ns", "check_request")
+    link = request["link"]
+    name, offset = drilldown.place(request, "session-parts", "offset", "from_ns")
     session, data = drilldown.linked(workspace.native, snapshot, inputs, link)
     row = semantic_search.sessions(data).get(session)
     if row is None:
@@ -340,10 +332,10 @@ def listing(workspace, snapshot, inputs, request):
     else:
         # Most often a file transfer. It would have very many parts, with nothing to decode in them.
         reason = "no_protocol_sign"
-    if "from_ns" in request:
+    if name == "from_ns":
         # Whether one without any time has that, nobody can say.
         ends = ((n, part.own_ns[1]) for n, part in enumerate(found))
-        reached = (n for n, last in ends if last is None or last >= int(begin))
+        reached = (n for n, last in ends if last is None or last >= offset)
         offset = next(reached, len(found))
     if offset > len(found):
         raise Problem("invalid_request", "offset", "restart_query")

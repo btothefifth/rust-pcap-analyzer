@@ -23,7 +23,7 @@ use std::{
     collections::BTreeMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
-    ops::Range,
+    ops::{ControlFlow, Range},
 };
 
 struct Block {
@@ -86,8 +86,23 @@ pub fn each_packet(
     member: u32,
     index: &mut RangeIndex,
     limits: &Limits,
-    mut frames: impl FnMut(u64, usize) -> Result<Vec<u64>>,
+    frames: impl FnMut(u64, usize) -> Result<Vec<u64>>,
     mut visit: impl FnMut(&Packet),
+) -> Result<()> {
+    while_packet(store, member, index, limits, frames, |packet| {
+        visit(packet);
+        ControlFlow::Continue(())
+    })
+}
+
+/// The same, up to where `visit` breaks. The rest of that batch was read, but nothing after it.
+pub fn while_packet(
+    store: &impl Store,
+    member: u32,
+    index: &mut RangeIndex,
+    limits: &Limits,
+    mut frames: impl FnMut(u64, usize) -> Result<Vec<u64>>,
+    mut visit: impl FnMut(&Packet) -> ControlFlow<()>,
 ) -> Result<()> {
     // Reading a gap of up to about 64 KiB costs no more than another read. The packets
     // of a session often have gaps, because those of other sessions lie between them.
@@ -107,7 +122,14 @@ pub fn each_packet(
         match Plan::build(store, member, index, list, limits, &mut Usage::default()) {
             Err(e) if e.code == ErrorCode::LimitExceeded && count > 1 => batch = count / 2,
             plan => {
-                plan?.fetch(store)?.iter().for_each(&mut visit);
+                if plan?
+                    .fetch(store)?
+                    .iter()
+                    .try_for_each(&mut visit)
+                    .is_break()
+                {
+                    return Ok(());
+                }
                 position += count as u64;
             }
         }
