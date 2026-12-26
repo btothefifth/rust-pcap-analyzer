@@ -7,6 +7,7 @@ import struct
 import threading
 import unittest
 from copy import deepcopy
+from ipaddress import ip_address
 from unittest.mock import patch
 
 from scripts import baseline_fixture as guide
@@ -18,12 +19,23 @@ from tools.desktop.investigation import (
     casefile,
     retention,
     semantic_search,
+    unassigned,
 )
 from tools.desktop.investigation import baseline_rules as rules
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import SECOND, START, Plant, Site, build, register, register_map
+from tools.tests.captures import (
+    ACK,
+    RST,
+    SECOND,
+    START,
+    Plant,
+    Site,
+    build,
+    register,
+    register_map,
+)
 from tools.tests.test_parts import late, small
 
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
@@ -525,6 +537,140 @@ class Coverage(Case):
         self.assertEqual(self.uncovered(row), [(1, 2, *reasons)])
         self.assertIn("ambiguous_tcp_generation", run["captures"][0]["unassigned"])
 
+    def test_what_goes_on_after_a_reset_uncovers_its_server_and_no_other(self):
+        plant = polling()
+        plant.at(0.2).connect("other", client=OTHER, server="192.0.2.8").read("other")
+        plant.at(1.2).send("other", 0, flags=RST)
+        plant.at(2.5).write("other", 7, 1)
+        # Other services do not matter.
+        plant.at(3.1).connect("web", service=443).send("web", 0, flags=RST)
+        plant.send("web", 0, b"later")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        run = self.compare(site)
+        for feature in ("new_peer", "write_rate"):
+            for row in self.rows(run, feature):
+                missing = [(2, 3, "unassigned_frame")]
+                known = row["feature_key"]["server"]["address"] == "192.0.2.2"
+                self.assertEqual(self.uncovered(row), [] if known else missing)
+        # A search looks at a part of them. Nothing here depends on that.
+        with patch.multiple(unassigned, PACKETS=0, FOREIGN=0, BYTES=0):
+            again = self.compare(site)
+        self.assertEqual(*(list(rules.comparisons(one)) for one in (again, run)))
+        with patch.object(unassigned, "_checksum", return_value=None):
+            for row in self.rows(self.compare(site), "write_rate"):
+                self.assertEqual(self.uncovered(row), [(0, 4, "unassigned_frame")])
+
+    def test_what_goes_on_after_a_reset_is_on_its_own_port_and_vlan(self):
+        """The same two devices speak on another VLAN too, and a third one has an unusual port."""
+        plant, tagged = Plant(), polling(Plant(vlans=[20]))
+        plant.at(0).connect("poll").connect("odd", server="192.0.2.8", service=15020)
+        for name, second in (("poll", 1.5), ("odd", 2.5)):
+            plant.at(0.5).read(name).send(name, 0, flags=RST)
+            plant.at(second).write(name, 7, 1)
+        plant.records += tagged.records
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+        for row in self.rows(run, "new_peer"):
+            missing = [] if row["feature_key"]["scope"]["vlans"] else [(1, 2, "unassigned_frame")]
+            self.assertEqual(self.uncovered(row), missing)
+        # The rule for values names no server, so it is about each of them.
+        found = self.uncovered(self.row(run, "process_range"))
+        self.assertIn((1, 3, "register_not_mapped", "unassigned_frame"), found)
+
+    def test_a_port_of_modbus_in_one_file_is_one_in_the_others(self):
+        before, after = Plant(), polling()
+        before.at(-1).connect("odd", server="192.0.2.8", service=15020).read("odd")
+        after.at(0.1).connect("odd", server="192.0.2.8", service=15020).send("odd", 0, flags=RST)
+        after.at(2.5).write("odd", 7, 1)
+        files = {("a.pcap", "local"): before, ("b.pcap", "local"): in_order(after)}
+        run = self.compare(Site(self, files))
+        found = self.uncovered(self.row(run, "process_range"))
+        self.assertIn((2, 3, "register_not_mapped", "unassigned_frame"), found)
+
+    def test_a_packet_of_one_of_two_connections_counts_if_it_can_have_a_message(self):
+        """Neither connection has data, and an earlier one shows that the server speaks Modbus."""
+        for data in (False, True):
+            plant = Plant().at(-1).connect("known", client=OTHER, service=15020)
+            plant.read("known").close("known")
+            for name, second in (("first", 1.2), ("second", 1.4)):
+                plant.at(second).connect(name, port=43000, service=15020).close(name)
+            if data:
+                plant.at(4.5).exchange("second", "0600640001", None)
+            else:
+                plant.at(4.5).send("second", 0, flags=ACK)
+            plant.at(6).frame(build.ethernet(bytes(40), 0x8892))
+            run = self.compare(Site(self, {("a.pcap", "local"): plant}))
+            for feature in ("new_peer", "write_rate"):
+                found = self.uncovered(self.row(run, feature), "held_out")
+                with self.subTest(data=data, feature=feature):
+                    self.assertEqual(found, [(4, 5, "unassigned_frame")] if data else [])
+
+    def test_a_tunnel_that_nobody_can_read_uncovers_every_vlan(self):
+        """The first part of a divided packet ends before the frame in the tunnel begins."""
+        plant = polling(Plant(vlans=[20]))
+        ends = (ip_address(f"198.51.100.{n}").packed for n in (1, 2))
+        source, target = ends
+        raw = build.udp(bytes(8) + plant.records[-1][1], source, target, 41000, 4789)
+        packet = build.ipv4(raw[:16], build.PROTOCOL_UDP, source, target, fragment=0x2000)
+        plant.at(2.5).frame(build.ethernet(packet))
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+        for row in self.rows(run, "new_peer"):
+            self.assertEqual(self.uncovered(row), [(2, 3, "unassigned_frame")])
+
+    def test_a_fragment_speaks_for_itself(self):
+        """The first fragment before it has the same number, and is of another packet."""
+        plant = Plant().at(0).connect("poll").read("poll").close("poll")
+        ends = [ip_address(f"192.0.2.{n}").packed for n in (1, 2)]
+        first = build.ipv4(build.tcp(bytes(12), *ends, 41000, 443, 1, 1, 24, window=1), 6, *ends)
+        for second, field in ((1.5, 0x2000), (2.5, 9)):
+            plant.at(second).frame(build.ethernet(first[:6] + field.to_bytes(2, "big") + first[8:]))
+        plant.at(5).frame(build.ethernet(bytes(40), 0x8892))
+        run = self.compare(Site(self, {("a.pcap", "local"): plant}))
+        for row in self.rows(run, "new_peer"):
+            self.assertEqual(self.uncovered(row), [(2, 3, "unassigned_frame")])
+
+    def test_a_packet_that_nobody_can_read_uncovers_its_second(self):
+        plant = polling()
+        plant.at(1.5)
+        for _ in range(3):
+            plant.frame(build.ethernet(bytes(40), 0x8892))  # PROFINET has no such message.
+        plant.at(2.5).frame(build.ethernet(bytes(40), 0x8864))
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+        for feature in ("new_peer", "write_rate"):
+            for row in self.rows(run, feature):
+                self.assertEqual(self.uncovered(row), [(2, 3, "unassigned_frame")])
+
+    def test_a_lost_packet_is_from_one_end_to_the_other(self):
+        def lost(key, ends, vlans=(), times=(5,)):
+            point = baseline_inputs.Point()
+            point.ports = {502}
+            point.outside[unassigned.Outside(ends, vlans)].update(times)
+            budget = rules.Budget({}, threading.Event())
+            windows = dict(baseline=("2", "6"), held_out=("8", "10"))
+            return rules.Outside(dict(bin_ns=2, **windows), point, budget).of(key)
+
+        known = ("192.0.2.9", 40000), ("192.0.2.2", 502)
+        cut = tuple((address, None) for address, _ in known)
+        for client, address, wanted in (
+            ("192.0.2.9", "192.0.2.2", True),
+            ("192.0.2.2", "192.0.2.2", False),
+            ("192.0.2.1", "192.0.2.2", False),
+            (None, "192.0.2.2", True),
+            (None, "192.0.2.1", False),
+        ):
+            key = dict(server=dict(address=address, port=502), scope=dict(vlans=[7]))
+            key |= dict(client=client) if client else {}
+            for ends in (known, known[::-1], cut, cut[::-1]):
+                with self.subTest(client=client, address=address, ends=ends):
+                    self.assertEqual(lost(key, ends, (7,)), {4} if wanted else set())
+                    self.assertEqual(lost(key, ends, None), {4} if wanted else set())
+                    self.assertEqual(lost(key, ends), set())
+            # Nobody knows whose it is, or when it was.
+            self.assertEqual(lost(key, ((None, None),) * 2, None, (3, None)), {2, None})
+        self.assertEqual(lost(dict(capture_point="tap"), known), {4})
+        # Other times do not matter to the rule.
+        self.assertEqual(lost(dict(capture_point="tap"), known, times=(1, 7, 8, 10)), {8})
+        self.assertEqual(lost(key, (known[0], ("192.0.2.1", 443)), (7,)), set())
+
     def test_a_file_without_times_is_named_and_covers_nothing(self):
         raw = polling().pcap()
         site = Site(self, {("a.pcap", "local"): raw, ("empty.pcap", "local"): raw[:24]})
@@ -601,7 +747,11 @@ class Coverage(Case):
             live = dict(statistics=dict(isb_ifdrop=drops, isb_osdrop=None))
             point = baseline_inputs.Point()
             baseline_inputs._captures(
-                dict(data, live=live), name, semantic_search.sessions(data), point
+                dict(data, live=live),
+                name,
+                semantic_search.sessions(data),
+                point,
+                lambda: None,
             )
             self.assertEqual({loss.reason for loss in point.losses}, reasons)
 
@@ -973,7 +1123,7 @@ class Rules(unittest.TestCase):
             point.requests.append(
                 dict(
                     at=START + round(seconds * SECOND) if seconds < 9 else START + int(seconds),
-                    scope=dict(interface=0),
+                    scope=dict(interface=0, vlans=[]),
                     server=dict(address="192.0.2.2", port=502),
                     unit_id=1,
                     client="192.0.2.1",
@@ -1025,9 +1175,9 @@ class Rules(unittest.TestCase):
             point.captures.append(
                 dict(input="a", files=["a"], interfaces=[0], first=START, last=START + last)
             )
-            counts, _, _ = rules.coverage(
-                rule("new_peer"), {}, point, (), rules.Budget({}, threading.Event())
-            )
+            chosen, budget = rule("new_peer"), rules.Budget({}, threading.Event())
+            outside = rules.Outside(chosen, point, budget)
+            counts, _, _ = rules.coverage(chosen, {}, point, (), outside, budget)
             self.assertEqual(counts["baseline"]["covered"], covered)
 
     def test_a_rules_document_is_checked_before_anything_runs(self):

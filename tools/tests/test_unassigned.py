@@ -40,7 +40,7 @@ def version_6(protocol, data):
 
 
 def read(raw, link=101, size=None, firsts=None):
-    firsts = {} if firsts is None else firsts
+    firsts = unassigned.Firsts() if firsts is None else firsts
     return unassigned.conversation(link, raw, size or len(raw), firsts)
 
 
@@ -60,8 +60,54 @@ class Conversations(unittest.TestCase):
         for link, raw in frames.items():
             with self.subTest(link=link):
                 self.assertEqual(read(raw, link), WANTED)
+        # The length of the frame is where the type is.
+        for head in ("aaaa030000000800", "aaaa030000f80800", "060603"):
+            raw = build.ethernet(bytes.fromhex(head) + packet(), 60)
+            with self.subTest(head=head):
+                self.assertEqual(read(raw, 1), WANTED)
         with self.assertRaises(ValueError):
-            read(frames[1], 105)
+            read(frames[1], 147)
+
+    def test_wifi(self):
+        message = b"\xaa\xaa\x03\0\0\0\x08\0" + packet()
+
+        def frame(control, more=b"", data=message):
+            return struct.pack("<H", control) + bytes(22) + more + data
+
+        wired = {
+            "usual": frame(0x0108),
+            "with_priority": frame(0x0188, bytes(2)),
+            "with_priority_and_filled": frame(0x0188, bytes(4)),
+            "with_all_fields": frame(0x8388, bytes(12)),
+            "over_a_bridge": frame(0x0108, data=message[:5] + b"\xf8" + message[6:]),
+            "old_and_filled": frame(0x0188, bytes(4), b"\x06\x06\x03" + packet()),
+        }
+        for name, raw in wired.items():
+            with self.subTest(name):
+                self.assertEqual(read(raw, 105), WANTED)
+                self.assertEqual(read(b"\0\0\x09\0" + bytes(5) + raw, 127), WANTED)
+        nothing = {
+            "confirms": b"\xd4\0" + bytes(8),
+            "beacon": frame(0x0080),
+            "no_data": frame(0x0148, data=b""),
+            "encrypted": frame(0x4108),
+            "of_a_bridge": frame(0x0108, data=b"\x42\x42\x03" + bytes(20)),
+            "with_a_wish": frame(0x0188, b"\0\1", b"\x42\x42\x03" + bytes(20)),
+            "says_who_it_is": frame(0x0108, data=bytes.fromhex("0001af810100")),
+            "key": frame(0x0108, data=b"\xaa\xaa\x03\0\0\0\x88\x8e" + bytes(20)),
+        }
+        for name, raw in nothing.items():
+            with self.subTest(name):
+                self.assertIsNone(read(raw, 105))
+        unread = {
+            "several": frame(0x0188, b"\x80\0"),
+            "divided": frame(0x0508),
+            "in_a_mesh": frame(0x0388, bytes(6) + b"\0\1" + bytes.fromhex("001001000000")),
+            "cut": frame(0x0108)[:30],
+        }
+        for name, raw in unread.items():
+            with self.subTest(name), self.assertRaises(UNREADABLE):
+                read(raw, 105)
 
     def test_only_packets_with_data_count(self):
         # Bytes after the packet only fill the frame.
@@ -95,6 +141,7 @@ class Conversations(unittest.TestCase):
         self.assertEqual(read(tagged, 1), WANTED)
         long = bytes(12) + struct.pack("!H", len(inside) + 8) + b"\xaa\xaa\x03\0\0\0\x08\0" + inside
         self.assertEqual(read(long, 1), WANTED)
+        self.assertEqual(read(long[:12] + b"\x81\0\0\x14" + long[12:], 1), WANTED)
         self.assertEqual(read(build.ipv4(tcp(), 6, *ENDS)), WANTED)
         header = b"\x06\x04" + bytes(22)
         self.assertEqual(read(build.ipv4(header + tcp(), 51, *ENDS)), WANTED)
@@ -117,6 +164,7 @@ class Conversations(unittest.TestCase):
             deep=build.ethernet(deep),
             no_header=build.ethernet(bytes(loop)),
             frames_in_frames=(bytes(12) + b"\x65\x58") * 1200,
+            tags_in_tags=bytes(12) + b"\x81\0\0\1" * 1200 + b"\x08\0" + packet(),
             headers_in_headers=build.ethernet(
                 outer(51, b"\x33\0" + bytes(6) + (b"\x33\0" + bytes(6)) * 1200)
             ),
@@ -155,7 +203,7 @@ class Conversations(unittest.TestCase):
             raw = datagram(port, bytes(8) + build.ethernet(packet()))
             return raw[:4] + bytes([0, number]) + field + raw[8:]
 
-        firsts = {}
+        firsts = unassigned.Firsts()
         for number, (port, wanted) in enumerate(((4789, WANTED), (53, None))):
             first = read(fragment(port, number, b"\x20\x00"), firsts=firsts)
             self.assertEqual(first[1::2], wanted[1::2] if wanted else (41000, 53))
@@ -165,6 +213,44 @@ class Conversations(unittest.TestCase):
         with mock.patch.object(unassigned, "_FIRSTS", 2):
             read(fragment(53, 3, b"\x20\x00"), firsts=firsts)
         self.assertEqual(len(firsts), 1)
+
+    def test_fragments_on_two_vlans_are_of_two_packets(self):
+        def fragment(vlan, port, field):
+            raw = datagram(port, bytes(24))
+            raw = raw[:6] + field + raw[8:]
+            return build.ethernet(struct.pack("!HH", 0x6000 | vlan, 0x0800) + raw, 0x8100)
+
+        firsts = unassigned.Firsts()
+        for vlan, port in ((10, 502), (20, 443)):
+            read(fragment(vlan, port, b"\x20\x00"), link=1, firsts=firsts)
+        for vlan, port in ((10, 502), (20, 443)):
+            found = read(fragment(vlan, port, b"\x00\x10"), link=1, firsts=firsts)
+            self.assertEqual((found[3], firsts.vlans, firsts.around), (port, (vlan,), 0))
+        read(outer(4, fragment(10, 502, b"\0\0")[18:]), firsts=firsts)
+        self.assertEqual((firsts.vlans, firsts.around), ((), 1))
+
+    def test_the_other_fragments_are_from_the_same_place_and_time(self):
+        inside = bytes(12) + b"\x81\0\0\x14\x08\0" + packet()
+        whole = datagram(4789, bytes(8) + inside)
+        first, last = (whole[:6] + field + whole[8:] for field in (b"\x20\x00", b"\x00\x10"))
+        firsts = unassigned.Firsts()
+        firsts.interface, firsts.time = 1, 5
+        read(first, firsts=firsts)
+        self.assertEqual((firsts.vlans, firsts.around), ((20,), 1))
+        self.assertEqual(read(last, firsts=firsts), WANTED)
+        firsts.time += unassigned._TOGETHER
+        self.assertEqual(read(last, firsts=firsts), WANTED)
+        for interface, time in ((2, 5), (1, None), (1, 6 + unassigned._TOGETHER)):
+            firsts.interface, firsts.time = interface, time
+            with self.subTest(interface=interface, time=time), self.assertRaises(ValueError):
+                read(last, firsts=firsts)
+
+    def test_what_fills_a_frame_is_no_part_of_the_message(self):
+        raw = outer(47, bytes.fromhex("00000800") + packet())
+        first = raw[:2] + struct.pack("!H", 36) + raw[4:6] + b"\x20\x00" + raw[8:36]
+        frame = build.ethernet(first).ljust(60, b"\0")
+        with self.assertRaises(UNREADABLE):
+            read(frame, 1)
 
     def test_a_time_between_two_nanoseconds_is_unknown(self):
         def time(ticks, exponent, kind=2):
@@ -270,7 +356,9 @@ class Files(unittest.TestCase):
 
     def test_a_failure_and_a_signal_are_not_kept(self):
         data = self.data()
-        for problem in (Problem("import_cancelled", "import", "retry"), TimeoutError("late")):
+        cancelled = Problem("import_cancelled", "import", "retry")
+        limit = Problem("baseline_limit", "time_ms", "reduce_input")
+        for problem in (cancelled, limit, TimeoutError("late")):
             check = mock.Mock(side_effect=[None, problem])
             if isinstance(problem, Problem):
                 with self.assertRaises(Problem):
