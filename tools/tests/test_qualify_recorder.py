@@ -734,12 +734,19 @@ class Run(unittest.TestCase):
             recorder=None,
             capture_root=None,
             factor=1,
-            seconds=6,
             disk_budget=1 << 30,
             decoders=2,
         )
-        with tempfile.TemporaryDirectory() as root:
-            receipt = qualify_recorder.run(args, contract, Path(root))
+        # On a busy computer nobody may get as far as a second search in the first of these times.
+        for seconds in (6, 30, 90):
+            args.seconds = seconds
+            with tempfile.TemporaryDirectory() as root:
+                receipt = qualify_recorder.run(args, contract, Path(root))
+            if receipt["correctness"]["every_search_is_complete"] != "not_measured":
+                break
+            # Only that may need a longer time. Anything else that is wrong is wrong now.
+            open_ones = self.not_passed(receipt)
+            self.assertEqual(open_ones, {"every_search_is_complete": "not_measured"})
         text = json.dumps(receipt)
         self.assertEqual(self.not_passed(receipt), {}, text)
         self.assertEqual(receipt["performance"].keys(), self.TIMING)
