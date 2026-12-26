@@ -58,6 +58,16 @@
   view of the whole capture, which there is only up to 4,096 connections and 1 GiB. Without one it has the
   coverage of its own connections, and names the `limit` in `inputs`. The map of devices counts only the
   sessions that its filters leave against its limit of 65,536. Before, a larger workspace had no map for any period.
+- [Decoding in advance](docs/product/RECORDER.md#decode-in-advance) gets on while people work. Before, each request
+  of a person stopped the helper programs, and what they had begun was lost. If somebody asked every second,
+  dense traffic was hardly decoded at all until they stopped.
+- In a rotation, such as the files of a recorder, a Modbus connection is decoded in [parts](docs/search/TRANSACTIONS.md#long-connections)
+  once it has more in it than one part, which is about 600 polls of one register. Before, this began at about 2,000. So
+  less is decoded again after each new file, and a row opens faster. For connections between these sizes, a
+  search takes more replays of its limit, a few late replies get [other rows](docs/search/TRANSACTIONS.md#long-connections),
+  the topology names the packet that opened them only if they were opened whole, and a group of Modbus messages with
+  sensors can no longer be cited from a part. A search in the mode `available` does not see a whole replay of one. A follower
+  decodes what it has once more after the update. Without one, run a complete search.
 - A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
   parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
   command `session-parts` lists them.

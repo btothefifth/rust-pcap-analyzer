@@ -122,7 +122,7 @@ A connection that stays open for hours has more packets in every new file, so wh
 changes with every file. The follower therefore takes one snapshot, decodes everything new in it, and
 then takes the latest one. Files that come meanwhile are imported at once and decoded in the
 next round. An open connection is decoded again from its beginning, or from the beginning of its last
-part or two once it has more than about 2,000 requests.
+part or two once it has more than about 600 requests of one register.
 `decoded_snapshot` in the status names the last snapshot that is finished: a search of the
 capture point of this recorder finds everything decoded in it. The snapshot also has what other
 recorders and people imported, which can still need decoding. **Show the newest decoded files**
@@ -133,6 +133,10 @@ This uses up to four processor cores for as long as there is something to decode
 desktop or the command with `--decoders N` for [more or fewer](../search/TRANSACTIONS.md#several-at-a-time).
 If the traffic has more requests than they can decode, `decoded_through` falls behind and
 the files are still searchable by session. If several recorders are followed, they take turns.
+
+People come first: when somebody asks for something, the follower stops at once and goes on later. Its
+helper programs [mostly finish](../search/TRANSACTIONS.md#several-at-a-time) what they have begun, so decoding
+gets on also while people look and search all the time.
 
 Some connections cannot be decoded, for example because one is too large for a replay. The status
 counts them in `not_decoded`. A search in the mode `complete` tries them again.

@@ -39,6 +39,7 @@ def peak():
 def results(root, ports, analysis):
     """What the results in the workspace were made with and for, and which file has them."""
     made = {name: analysis[name] for name in ("executables", "profile_sha256", "maps")}
+    made["division"] = parts.RULE
     made |= service_ports.member(analysis.get("ports"))
     made = digest([made, transaction_rows.identity()])
     return dict(ports=list(ports), programs=made, store=transaction_store.identity(root))
@@ -185,7 +186,7 @@ class _Round:
         ]
 
 
-def advance(workspace, now, finished, ports, milliseconds):
+def advance(workspace, now, finished, ports, milliseconds, recorder):
     """Decode connections of the first input that is left in a round, for about so long, but at
     least one. The last replay may finish, or a short time would never get to the end of a long
     one. `finished` is the last round that did."""
@@ -211,6 +212,9 @@ def advance(workspace, now, finished, ports, milliseconds):
             lambda unit: semantic_search.missing(service, tx, unit, budget),
             budget,
             allowed=True,
+            # A person's request stops this step, but not the helpers. The end of the program does.
+            goes_on=lambda: workspace.interrupted or not workspace.native.flag.is_set(),
+            owner=recorder,
         ) as ahead,
     ):
         tx.begin(now["id"], finished, known, now["inputs"])

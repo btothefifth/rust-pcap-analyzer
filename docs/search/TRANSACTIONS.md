@@ -192,7 +192,9 @@ Pass the cursor through unchanged.
 
 One replay holds about 2,000 polls of one register. A longer connection is divided
 into [parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls of one
-register, or 50 polls of 125 registers. Each part is one candidate with its own coverage
+register, or 50 polls of 125 registers. In a rotation, such as the files of a recorder, a Modbus connection is divided
+as soon as it has more in it than one part, because it is decoded again when it goes on in the next
+file. Each part is one candidate with its own coverage
 record, which names its first and last packet in `part`. A search with `time_ns`
 decodes only the parts that can overlap that time. It returns every row of those parts. To
 get only the rows of that time, also test `time_ns` in `where`, as the desktop does. A row tells `request_time_ns`
@@ -252,6 +254,10 @@ everything runs in the program itself.
 - Each helper takes 100 to 300 MB of memory for usual traffic, and up to a few GiB for the largest
   replays. It ends one minute after the last work, and at once when the search is cancelled
   or the program that started it ends.
+- If a person asks for something while a recorder is decoded in advance, the helpers finish what they
+  have begun, and the decoding takes it later. They stop if there is no space for both, or if a search
+  has waited for them for a second. They also stop for everything but looking, searching and opening
+  evidence, such as a refresh, a baseline or the removal of old data.
 - Each result made ahead needs 144 MiB of the disk budget while the search runs. If there
   is less, fewer are made ahead or none. Old results make room for them, but rows do not.
 - See the [measurements](../STATUS.md#several-replays-at-a-time).

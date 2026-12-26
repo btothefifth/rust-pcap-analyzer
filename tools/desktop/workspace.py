@@ -77,6 +77,17 @@ SPARING = 1 << 30
 REQUEST_LIMIT = 8 * MIB
 # These read published files only, so they can run beside a step that follows a recorder.
 BESIDE = ("status", "storage", "search-sessions", "follow-status")
+# Helpers go on with what they make for the decoding while one of these runs. These remove or move
+# nothing that a helper could be reading. Before anything else the helpers stop.
+WITH_HELPERS = frozenset(
+    (
+        *BESIDE,
+        *("follow", "query", "unassigned", "open", "session-parts", "session-packets"),
+        *("evidence", "run-job", "open-job", "verify-job", "job-status", "search-transactions"),
+        *("timeline", "timeline-page", "timeline-point", "quality", "topology", "graph-query"),
+        *("case-list", "case-preview"),
+    )
+)
 # Everything else waits for the step to end: at worst for the import of one large file.
 PATIENCE = 120
 # How long a person waits behind other people, and how many can wait. The server takes 12 requests
@@ -190,10 +201,25 @@ class Workspace:
             path.unlink()
         return True
 
+    def _with_helpers(self, peak, entries, spare=(0, 0)):
+        """Add the space for what helpers still make of the decoding that stopped for this. They
+        stop too if there is no room for both, with what is to `spare`."""
+        going = self.helpers.unfinished() if self.helpers is not None else 0
+        if not going:
+            return peak, entries
+        both = peak + going * RESULT_PEAK, entries + going * 16
+        if max(self.short(both[0] + spare[0], both[1] + spare[1])) <= 0:
+            return both
+        self.helpers.forget()
+        return peak, entries
+
     @contextmanager
-    def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0)):
+    def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0), resumes=False):
         """Admit a writer. One that frees space is admitted even where there is none left. One
-        with bytes and entries to `spare` is admitted only if they stay free, or can be freed."""
+        with bytes and entries to `spare` is admitted only if they stay free, or can be freed.
+        One that `resumes` has the space for what the helpers make already."""
+        if not resumes:
+            peak, entries = self._with_helpers(peak, entries, spare)
         try:
             if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
                 raise denied()
@@ -219,16 +245,22 @@ class Workspace:
             claim.release()
 
     @contextmanager
-    def searching(self, peak, entries, *, rows=True):
+    def searching(self, peak, entries, *, rows=True, resumes=False):
         """Admit an operation that may replay. Without the space for several results at a time
-        it makes one after the other."""
+        it makes one after the other. One that `resumes` goes on with what helpers make already."""
         ahead = 0
         if self.helpers is not None and self.repo.path.is_dir():
             most = self.helpers.ahead
-            self._make_room(peak + most * RESULT_PEAK, entries + most * 16, rows=False)
-            short, crowded = self.short(peak, entries + most * 16)
+            space = peak + most * RESULT_PEAK, entries + most * 16
+            self._make_room(*space, rows=False)
+            # What goes on for the decoding does not count here. If there is no room for it beside
+            # all of this, `reserve` stops it.
+            short, crowded = self.short(peak, space[1])
             ahead = max(0, min(most, -short // RESULT_PEAK)) if crowded <= 0 else 0
-        with self.reserve(peak + ahead * RESULT_PEAK, entries + ahead * 16, rows=rows):
+            if resumes and self.helpers.unfinished() > ahead:
+                self.helpers.forget()
+        space = peak + ahead * RESULT_PEAK, entries + ahead * 16
+        with self.reserve(*space, rows=rows, resumes=resumes):
             self.ahead = ahead
             try:
                 yield
@@ -264,7 +296,7 @@ class Workspace:
     def decoding(self, peak, entries):
         """Admit decoding in advance. It never takes the space of the rows that it makes, or of
         the next import, which would drop them all again."""
-        return self.searching(peak + IMPORT_PEAK, entries + 2048, rows=False)
+        return self.searching(peak + IMPORT_PEAK, entries + 2048, rows=False, resumes=True)
 
     @staticmethod
     def analysis(snapshot, executables):
@@ -507,6 +539,8 @@ class Workspace:
 
     def _execute(self, operation, request):
         try:
+            if self.helpers is not None and operation not in WITH_HELPERS:
+                self.helpers.forget()
             with self.repo.held():
                 return self._run(operation, request)
         except Problem:

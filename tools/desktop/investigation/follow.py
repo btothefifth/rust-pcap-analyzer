@@ -769,6 +769,7 @@ class Follower:
                     before and before["id"],
                     self.recorder.ports,
                     GLANCE_MS,
+                    self.path.name,
                 )
             if found.made or found.finished:
                 self.workspace.fruitless = 0

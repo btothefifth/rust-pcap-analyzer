@@ -8,9 +8,10 @@ import sys
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
-from tools.desktop.investigation import drilldown, helpers, job_key
+from tools.desktop.investigation import drilldown, helpers, job_key, replay, semantic_search
 from tools.desktop.investigation.common import RESULT_PEAK, Problem, canonical
 from tools.desktop.storage import WorkspaceBusy, ownership
 from tools.tests import ROOT
@@ -263,6 +264,143 @@ class Failures(unittest.TestCase):
         self.assertTrue(soon(lambda: not alive(pid)))
         with ownership(root):
             pass
+
+
+class Kept(unittest.TestCase):
+    """What helpers make for a recorder while its decoding has to wait."""
+
+    def setUp(self):
+        captures = {("x.pcap", "local"): plant(2, 2)}
+        self.site = Site(self, captures, max_bytes=4 * GIB, decoders=2)
+        self.pool = self.site.workspace.helpers
+        self.killed = []
+
+    def work(self, key, *, owner="one", began=0.0, done=False):
+        """One that began so many seconds ago, or has not begun."""
+        work = helpers.Work(dict(key=key), self.site.root / "none", False, owner)
+        if began is not None:
+            work.began = time.monotonic() - began
+        if done:
+            work.done.set()
+        elif began is not None:
+            work.helper = self
+            self.going = work
+        self.pool.keep({key: work})
+        return work
+
+    def kill(self):
+        for work in [self.going]:
+            self.killed.append(work.job["key"])
+            work.done.set()
+
+    def test_only_exactly_the_same_is_taken_over(self):
+        work = self.work("a")
+        self.assertIsNone(self.pool.resume(dict(key="a", snapshot="other"), False))
+        self.assertIsNone(self.pool.resume(work.job, True))
+        self.assertIs(self.pool.resume(dict(work.job), False), work)
+        self.assertEqual((self.pool.kept, self.killed), ({}, []))
+
+    def test_a_person_waits_for_none_that_takes_long(self):
+        self.work("late", began=helpers._LENIENT + 1)
+        self.work("done", began=100, done=True)
+        self.work("next", began=None)
+        self.pool.make_way()
+        self.assertEqual((list(self.pool.kept), self.killed), (["done"], ["late"]))
+
+    def test_a_recorder_forgets_only_its_own(self):
+        self.work("a")
+        self.work("b", owner="two", done=True)
+        self.pool.forget("one")
+        self.assertEqual((list(self.pool.kept), self.killed), (["b"], ["a"]))
+        self.pool.forget()
+        self.assertEqual(self.pool.kept, {})
+
+    def test_what_nobody_asks_for_does_not_stay(self):
+        # The helper of this one died and left its folder.
+        self.work("a", done=True).stage.mkdir()
+        self.work("b").stage = self.site.root / "other"
+        with patch.object(helpers, "IDLE", 0.1):
+            helper = helpers._Helper(self.pool)
+            self.pool.threads.append(helper)
+            helper.start()
+            self.assertTrue(soon(lambda: not (self.site.root / "none").exists()))
+        self.assertEqual((list(self.pool.kept), self.killed), (["b"], []))
+
+    def test_a_person_gets_as_much_space_as_without_them(self):
+        workspace = self.site.workspace
+        size = workspace.short(0, 0)[0] + workspace.limit
+        for room, stays in ((4, False), (5, True)):
+            with self.subTest(room=room):
+                self.work("a")
+                # Four results in advance, the one of the search and a little.
+                limit = size + (1 + room) * RESULT_PEAK + (1 << 20)
+                with (
+                    patch.object(workspace, "limit", limit),
+                    workspace.searching(RESULT_PEAK, 2048),
+                ):
+                    self.assertEqual(workspace.ahead, 4)
+                self.assertEqual("a" in self.pool.kept, stays)
+
+    def test_an_import_goes_before_them(self):
+        workspace = self.site.workspace
+        size = workspace.short(0, 0)[0] + workspace.limit
+        for spare, stays in ((RESULT_PEAK, False), (0, True)):
+            with self.subTest(spare=spare):
+                self.work("a")
+                limit = size + 2 * RESULT_PEAK + (1 << 20)
+                with (
+                    patch.object(workspace, "limit", limit),
+                    workspace.reserve(RESULT_PEAK, spare=(spare, 0)),
+                ):
+                    self.assertEqual("a" in self.pool.kept, stays)
+
+    def test_decoding_keeps_them_if_there_is_space_for_as_many(self):
+        workspace = self.site.workspace
+        size = workspace.short(0, 0)[0] + workspace.limit
+        for room, stays in ((2, True), (1, False)):
+            with self.subTest(room=room):
+                self.work("a")
+                self.work("b")
+                # Their own space is all that there is.
+                limit = size + (1 + room) * RESULT_PEAK + (1 << 20)
+                with (
+                    patch.object(workspace, "limit", limit),
+                    patch.object(self.pool, "drop") as drop,
+                    workspace.searching(RESULT_PEAK, 2048, resumes=True),
+                ):
+                    self.assertEqual(workspace.ahead, room)
+                self.assertEqual((drop.called, len(self.pool.kept)), (not stays, 2 * stays))
+                self.pool.kept = {}
+
+    def test_a_new_work_of_a_recorder_replaces_what_it_no_longer_asks_for(self):
+        self.work("a", done=True)
+        self.work("b", owner="two", done=True)
+        self.begin(lambda: True, "one")
+        self.assertEqual(list(self.pool.kept), ["b"])
+
+    def begin(self, goes_on, owner=None):
+        """Read one unit ahead that nobody has made. Return whether a helper gets it."""
+        workspace = self.site.workspace
+        workspace.replays = replay.Replay(workspace)
+        budget = semantic_search.Budget({})
+        unit = SimpleNamespace(job=dict(key="a" * 64))
+        options = dict(allowed=True, goes_on=goes_on, owner=owner)
+        with (
+            patch.object(self.pool, "submit") as submit,
+            patch.object(self.pool, "running", return_value=True),
+            workspace.searching(RESULT_PEAK, 2048, resumes=bool(goes_on)),
+            helpers.ahead(workspace, lambda unit: True, budget, **options) as ahead,
+        ):
+            list(ahead.over(iter([unit])))
+            ahead.works.clear()
+        return submit.called
+
+    def test_decoding_begins_no_more_than_there_is_space_for(self):
+        for n in range(4):
+            self.work(n, owner="two")
+        self.assertFalse(self.begin(lambda: True, "one"))
+        # A person's search has its own space.
+        self.assertTrue(self.begin(None))
 
 
 class Space(unittest.TestCase):

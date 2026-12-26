@@ -5,6 +5,10 @@ at: the rows of a replay, or for a timeline the replay result, checked like any 
 search takes them in its own order, and it alone publishes them. If a helper fails for whatever
 reason, or runs other code than the search, the search does that replay itself and reports what
 goes wrong then. So a helper decides nothing, and an answer does not depend on how many there are.
+
+Decoding in advance stops whenever a person asks for something, often several times a second. What
+the helpers make for it then goes on beside the person's request, and the next step takes it. If
+they had to stop as well, nothing that takes longer than such a pause would ever be finished.
 """
 
 import hashlib
@@ -49,6 +53,8 @@ _CODE = digest(
 MOST = 16
 # A helper that nobody needs for so many seconds ends and gives its memory back.
 IDLE = 60.0
+# A person's search waits no longer than this for a helper that still works for the decoding.
+_LENIENT = 1.0
 # How long the last writes of a stopped helper may take.
 _STOPPING = 5.0
 _PROJECTION = ("rows", "exchanges", "replied", "maps", "gaps", "undecoded", "points", "unread")
@@ -82,14 +88,17 @@ def _tell(stream, value):
 class Work:
     """One replay that a helper makes. `answer` stays None if it did not work out."""
 
-    def __init__(self, job, stage, whole):
+    def __init__(self, job, stage, whole, owner=None):
         self.job = job
+        # The recorder that it is for, or None if a person asked.
+        self.owner = owner
         self.stage = stage
         # Whether the result is wanted, and not only its rows.
         self.whole = whole
         self.done = threading.Event()
         self.answer = None
         self.helper = None
+        self.began = None
         self.dropped = False
 
 
@@ -107,6 +116,7 @@ class _Helper(threading.Thread):
                 work = self.pool.works.get(timeout=IDLE)
             except queue.Empty:
                 self._end()
+                self.pool.expire()
                 continue
             if work is None:
                 return self._end()
@@ -129,6 +139,7 @@ class _Helper(threading.Thread):
             except OSError:
                 return False
             work.helper = self
+            work.began = time.monotonic()
         return True
 
     def _ask(self, work):
@@ -220,6 +231,9 @@ class Helpers:
         self.works = queue.SimpleQueue()
         self.lock = threading.Lock()
         self.threads = []
+        # What they make for decoding that had to stop. The next step asks for the same. Change it
+        # only under the lock.
+        self.kept = {}
 
     def start(self):
         process = subprocess.Popen(
@@ -239,8 +253,8 @@ class Helpers:
     def running(self):
         return any(thread.process is not None for thread in self.threads)
 
-    def submit(self, job, stage, whole):
-        work = Work(job, stage, whole)
+    def submit(self, job, stage, whole, owner=None):
+        work = Work(job, stage, whole, owner)
         if len(self.threads) < self.size:
             helper = _Helper(self)
             helper.start()
@@ -250,16 +264,61 @@ class Helpers:
 
     def drop(self, works):
         """Stop the work on these, and leave nothing of them behind."""
+        begun = []
         with self.lock:
             for work in works:
                 work.dropped = True
                 if work.helper is not None:
                     work.helper.kill()
-        for work in works:
+                if work.began is not None:
+                    begun.append(work)
+        # Nobody begins the others now, and a helper can be busy with something else.
+        for work in begun:
             work.done.wait(_STOPPING)
             _remove(work.stage)
 
+    def keep(self, works):
+        """Let these go on until somebody asks for them."""
+        with self.lock:
+            self.kept |= works
+
+    def _take(self, choose):
+        """Remove those that `choose` names from what is kept, and return them."""
+        with self.lock:
+            taken = [key for key, work in self.kept.items() if choose(work)]
+            return [self.kept.pop(key) for key in taken]
+
+    def resume(self, job, whole):
+        """What already makes, or has made, exactly this. None if nothing does."""
+        found = self._take(lambda work: work.job == job and work.whole == whole)
+        return found[0] if found else None
+
+    def unfinished(self):
+        """How many of the kept ones may still write something."""
+        with self.lock:
+            return sum(not work.done.is_set() for work in self.kept.values())
+
+    def forget(self, owner=None):
+        """Drop what was kept, for one recorder or for all, because nobody will ask for it or
+        something else needs the room."""
+        self.drop(self._take(lambda work: owner in (None, work.owner)))
+
+    def expire(self):
+        """Nobody had work for some time, so nobody will ask for what was made before that."""
+        # One whose helper died can have left its folder.
+        self.drop(self._take(lambda work: work.done.is_set()))
+
+    def make_way(self):
+        """A person waits for helpers now. What has not begun, or takes long, has to go."""
+        since = time.monotonic() - _LENIENT
+        self.drop(
+            self._take(
+                lambda work: not work.done.is_set() and (work.began is None or work.began < since)
+            )
+        )
+
     def close(self):
+        self.forget()
         for _ in self.threads:
             self.works.put(None)
         for thread in self.threads:
@@ -279,7 +338,7 @@ def _remove(directory):
 class Ahead:
     """Reads the replays of a search in their order, and has helpers make the next ones."""
 
-    def __init__(self, workspace, limit, wanted, budget, whole):
+    def __init__(self, workspace, limit, wanted, budget, whole, goes_on, owner):
         self.helpers = workspace.helpers if limit else None
         self.limit = limit
         self.native = workspace.native
@@ -288,8 +347,13 @@ class Ahead:
         self.wanted = wanted
         self.budget = budget
         self.whole = whole
+        # Tells at the end whether what is not finished is for the next step. None for a search
+        # of a person, which has no next step.
+        self.goes_on = goes_on
+        self.owner = owner
         self.works = {}
-        self.begun = self.helpers is not None and self.helpers.running()
+        # What this process makes itself is lost when a person stops it, unlike the work of helpers.
+        self.begun = self.helpers is not None and (bool(goes_on) or self.helpers.running())
 
     def over(self, units):
         """Yield each unit, and whether the search may still look at it. The units are counted
@@ -309,22 +373,38 @@ class Ahead:
 
     def _hungry(self, read):
         """Whether to look further ahead. Units that are decoded already cost little."""
+        if self.helpers is None:
+            return False
+        # Those for another recorder take of the same space. A person's search has its own.
+        others = self.helpers.unfinished() if self.goes_on else 0
         return (
-            self.helpers is not None
-            and read < 8 * self.limit
-            and len(self.works) < min(self.limit, self.budget.left["replay_jobs"])
+            read < 8 * self.limit
+            and len(self.works) + others < min(self.limit, self.budget.left["replay_jobs"])
             and time.monotonic_ns() < self.budget.deadline
         )
 
     def _consider(self, unit):
         key = unit.job["key"]
-        if not self._hungry(0) or key in self.works or not self.wanted(unit):
+        if self.helpers is None or key in self.works:
+            return
+        if not self.wanted(unit):
+            return
+        if work := self.helpers.resume(unit.job, self.whole):
+            self.works[key] = work
+            return
+        if not self._hungry(0):
             return
         if not self.begun:
             # The search makes the first one itself, before a helper could have started.
             self.begun = True
             return
-        self.works[key] = self.helpers.submit(unit.job, self.stage(key), self.whole)
+        if self.goes_on:
+            # The units come in the same order each time, so nobody asks for these any more.
+            self.helpers.forget(self.owner)
+        else:
+            self.helpers.make_way()
+        stage = self.stage(key)
+        self.works[key] = self.helpers.submit(unit.job, stage, self.whole, self.owner)
 
     def __contains__(self, unit):
         return unit.job["key"] in self.works
@@ -336,6 +416,8 @@ class Ahead:
         pause = 0.0
         while not work.done.wait(0.05):
             check_cancel(self.native.flag)
+            if not self.goes_on:
+                self.helpers.make_way()
             if time.monotonic() > end:
                 return False
             if time.monotonic() > looked + pause:
@@ -383,7 +465,7 @@ class Ahead:
         """Replay only for the rows: return the digest of the result and what `row_index` takes
         from it, and leave nothing else. None if that did not work out by some time. The replay
         then has to run as a job, which records what is wrong."""
-        work = self.works.pop(job["key"], None)
+        work = self.works.get(job["key"])
         if work is None:
             stage = self.stage(job["key"])
             try:
@@ -395,27 +477,31 @@ class Ahead:
             finally:
                 _remove(stage)
         else:
-            try:
-                if not self._wait(work, end):
-                    return None
-            finally:
-                self.helpers.drop([work])
+            # If somebody stops this, `close` decides what becomes of it.
+            made = self._wait(work, end)
+            self.forget(job)
+            if not made:
+                return None
             answer = work.answer
         return answer["manifest"], answer["rows"]
 
     def close(self):
-        if self.works:
-            self.helpers.drop(list(self.works.values()))
-            self.works = {}
+        works, self.works = self.works, {}
+        if works and self.goes_on and self.goes_on():
+            self.helpers.keep(works)
+        elif works:
+            self.helpers.drop(list(works.values()))
 
 
 @contextmanager
-def ahead(workspace, wanted, budget, *, allowed, whole=False):
+def ahead(workspace, wanted, budget, *, allowed, whole=False, goes_on=None, owner=None):
     """Read ahead for one search, if it may replay and there is space for more than one result.
     `wanted` tells which of its units it will have to replay, and `whole` whether it needs the
-    results themselves."""
+    results themselves. `goes_on` tells at the end whether to keep what is not finished, which is
+    then for the recorder `owner`."""
     service = workspace.replays
-    service.ahead = Ahead(workspace, workspace.ahead if allowed else 0, wanted, budget, whole)
+    limit = workspace.ahead if allowed else 0
+    service.ahead = Ahead(workspace, limit, wanted, budget, whole, goes_on, owner)
     try:
         yield service.ahead
     finally:

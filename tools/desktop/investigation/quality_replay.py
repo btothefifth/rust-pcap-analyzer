@@ -328,7 +328,11 @@ class Readings:
                 found.append(reading)
                 if int(part["first"]) <= through + 1:
                     through = max(through, int(part["last"]))
-        return found, through >= sum(map(int, row["packets"].values()))
+        covered = through >= sum(map(int, row["packets"].values()))
+        if not covered and (whole := self.one(session)):
+            # Somebody opened all of it at once, and it was not too long for that.
+            return [whole], True
+        return found, covered
 
     def projection(self, reading):
         """The transactions of a reading."""

@@ -27,6 +27,8 @@ _BATCH = 128  # The longest command line of Windows holds about 400.
 # What one run may read and write, so that it ends in time and its answer is not too long.
 _READ = 4_000_000  # packets
 _STATES, _ROWS = 32 * MIB, 32_000
+# What decides how the sessions are divided.
+RULE = digest([1, *SIZE, MAX_REPLAY, _PACKETS, _PACKET, _REPLAY, _BUNDLE, _DENSE])
 _STOPS = ("import_cancelled", "native_timeout", "workspace_disk_budget")
 
 
@@ -56,11 +58,21 @@ class Part:
 
 
 def fits(row):
-    """Whether one replay can hold this whole session, whatever is in it."""
+    """Whether one replay holds this whole session. In the files of a rotation it can go on, and
+    is then decoded again after each file. So if it can have rows, it is divided there as soon as
+    it has more in it than a part. After that only its last part is decoded again."""
     packets, payload = (sum(map(int, row[k].values())) for k in ("packets", "payload_bytes"))
-    payload *= max((n for name, n in _DENSE.items() if suggests(row, (name,))), default=1)
-    size = max(_BUNDLE * payload, _REPLAY * payload + _PACKET * packets)
-    return packets <= _PACKETS and size <= MAX_REPLAY
+
+    def size(payload):
+        return max(_BUNDLE * payload, _REPLAY * payload + _PACKET * packets)
+
+    if packets > _PACKETS or size(payload) > MAX_REPLAY:
+        return False
+    rotated = row["schema"] == "pcap-evidence.session-segment.v1"
+    if rotated and size(payload) > _BUNDLE * PAYLOAD and suggests(row, service_ports.USUAL):
+        return False
+    dense = max((n for name, n in _DENSE.items() if suggests(row, (name,))), default=1)
+    return size(dense * payload) <= MAX_REPLAY
 
 
 def is_whole(row, part):
