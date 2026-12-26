@@ -6,6 +6,7 @@ import {timelinePanel} from './timeline.mjs';
 // A workspace query and all of its continuations use one explicit snapshot.
 // Only Refresh adopts a new snapshot while this view is open.
 import {boundApi} from './api.mjs';
+import {utcPeriod, utcText} from './model.mjs';
 import {StaleResponse, beginInspection, requireBinding} from './state.mjs';
 import {$, button, el, facts, jsonPreview, panel} from './ui.mjs';
 import {transactionList} from './transactions.mjs';
@@ -96,6 +97,13 @@ function verifyWorkspaceLink(link, snapshot, input, session) {
 
 // The errors of a whole session with more packets or evidence than one view holds.
 const TOO_LONG = /^(limit_exceeded|document_bytes|document_structure|native_timeout)\b/;
+// The parts of such a session in one answer, and why there can be none.
+const PARTS = 100;
+const NOT_DIVIDED = {
+  no_protocol_sign: 'This session is too long to show at once. It shows no sign of Modbus, DNP3 or IEC 104. ' +
+    'If you expect one of them, enter its port and choose Refresh snapshot.',
+  not_tcp: 'This session is too long to show at once. Only TCP sessions can be divided.'
+};
 
 // During a request, the job, render, snapshot or selected session can change.
 // Refuse stale errors as well as stale successes, including reference checks.
@@ -226,6 +234,53 @@ export async function investigator(main, binding) {
     clearSelection();
   }
 
+  // The parts of a session that is too long to open whole. `place` says where the page begins, and
+  // `failure` why it did not open.
+  async function showParts(row, pageGuard, query, place = {}, failure = null) {
+    pageGuard();
+    clearSelection();
+    const request = subject;
+    const guard = () => {
+      pageGuard();
+      if (request !== subject) throw new StaleResponse();
+    };
+    const {part, ...link} = row.link;
+    selected.textContent = 'Dividing the session…';
+    try {
+      const data = await workspaceRequest(binding, 'session-parts', {snapshot, link, ...place}, guard);
+      guard();
+      for (const {link: one} of [data, ...data.parts]) verifyWorkspaceLink(one, snapshot, row.input, row.identity);
+      if (data.total < 2) {
+        selected.replaceChildren(...failure ? [workspaceFailure(failure)] : [], el('p', {class: 'empty'}, NOT_DIVIDED[data.reason] ??
+          'This session is too long to show at once, and it cannot be divided.'));
+        return;
+      }
+      const go = at => showParts(row, pageGuard, query, at);
+      const time = investigationInput('parts-time', 'Begin at · UTC', '2024-01-31 08:00:00');
+      const known = at => at == null ? 'unknown' : utcText(at);
+      selected.replaceChildren(panel('Parts of the session', `${data.total} parts`),
+        el('p', {class: 'tx-note'}, `This session has ${data.packets} packets and is too long to show at once. ` +
+          'Each part shows the transactions of some of them.'),
+        el('div', {class: 'ws-actions'}, time.control, button('Show parts', () => {
+          const {start} = utcPeriod(time.input.value);
+          return go(start ? {from_ns: start} : {});
+        }),
+        data.offset ? button('Earlier parts', () => go({offset: Math.max(0, data.offset - PARTS)})) : null,
+        data.next_offset ? button('Later parts', () => go({offset: data.next_offset})) : null),
+        el('p', {class: 'tx-note'}, data.parts.length
+          ? `${data.offset + 1} to ${data.offset + data.parts.length} of ${data.total}` : 'The session has nothing at that time or later.'),
+        ...data.parts.map(one => el('div', {class: 'ws-result'},
+          el('div', {}, el('strong', {}, known(one.first_timestamp_ns), ' – ', known(one.last_timestamp_ns)),
+            el('small', {}, `Packets ${one.link.part.first} to ${one.link.part.last}`)),
+          button('Open part', () => openSession({...row, link: one.link, place: {offset: data.offset}}, pageGuard, query)))));
+    } catch (error) {
+      guard();
+      clearSelection();
+      selected.append(...failure ? [workspaceFailure(failure)] : [], workspaceFailure(error), el('div', {class: 'ws-actions'},
+        button('Try again', () => showParts(row, pageGuard, query, place, failure))));
+    }
+  }
+
   // A session can hold more transactions than one response. `starts` has the first of each page so far,
   // and `query` the search that showed the session, if one did.
   async function openSession(row, pageGuard, query, starts = []) {
@@ -237,6 +292,8 @@ export async function investigator(main, binding) {
       if (request !== subject) throw new StaleResponse();
     };
     const link = row.link;
+    const partsButton = () => el('div', {class: 'ws-actions'},
+      button('Parts of the session', () => showParts(row, pageGuard, query, row.place)));
     selected.textContent = 'Opening session…';
     try {
       const page = starts.length ? {offset: starts.at(-1)} : {};
@@ -249,6 +306,7 @@ export async function investigator(main, binding) {
         el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity,
           ...link.part && {'Packets of this session': `${link.part.first} to ${link.part.last}`}}),
           el('small', {}, 'Selected source records checked. No whole-object audit asserted.')));
+      if (link.part) selected.append(partsButton());
       if (data.boundaries?.length) selected.append(el('details', {class: 'ws-section', open: true},
         el('summary', {}, 'Reconstruction boundaries'), jsonPreview(data.boundaries)));
       if (!data.bundles.length) {
@@ -266,11 +324,10 @@ export async function investigator(main, binding) {
       showTransactions(data, link, guard, query);
     } catch (error) {
       guard();
+      if (TOO_LONG.test(error.message) && !link.part) return showParts(row, pageGuard, query, {}, error);
       clearSelection();
       selected.append(workspaceFailure(error));
-      if (TOO_LONG.test(error.message)) selected.append(el('p', {class: 'empty'},
-        'This session is too long to show at once. Look for its registers under Find register activity, ' +
-        'then open a result to see that part of the session.'));
+      if (link.part) selected.append(partsButton());
     }
   }
 

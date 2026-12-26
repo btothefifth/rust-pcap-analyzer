@@ -334,6 +334,9 @@ class WorkspaceHttpTests(unittest.TestCase):
             self.assertEqual((found, seen), (whole["bundles"], lengths))
         for bad in (-1, 10, "0", True, None):
             self.refused("open", dict(request, offset=bad), error="invalid_request")
+            if bad != 10:
+                self.refused("session-parts", dict(request, offset=bad), error="invalid_request")
+        self.assertEqual(self.ok("session-parts", request)["parts"][0]["link"], row["link"])
         self.refused("replay", dict(request, offset=0), error="invalid_request")
 
     def test_request_and_response_byte_limits_are_inclusive(self):

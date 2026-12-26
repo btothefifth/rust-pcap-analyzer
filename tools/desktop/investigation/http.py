@@ -57,6 +57,7 @@ OPERATIONS = frozenset(
         "publish-sessions",
         "open-job",
         "open",
+        "session-parts",
         "evidence",
         "replay",
         "unassigned",

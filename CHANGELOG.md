@@ -58,6 +58,9 @@
   view of the whole capture, which there is only up to 4,096 connections and 1 GiB. Without one it has the
   coverage of its own connections, and names the `limit` in `inputs`. The map of devices counts only the
   sessions that its filters leave against its limit of 65,536. Before, a larger workspace had no map for any period.
+- A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
+  parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
+  command `session-parts` lists them.
 - **From** and **Until** in the [register search](docs/search/TRANSACTIONS.md#search-in-the-desktop) test the message that a row
   shows: the reply with a value that was read, and the request of a value that was written. Before, they always tested the request. So
   a reply without a captured request was never found with a period, and neither was one whose request came before

@@ -60,7 +60,7 @@ impl Default for Size {
 const STRETCH: u64 = 3;
 
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 3;
+const STATE: u16 = 4;
 
 /// What one packet changed.
 struct Step {
@@ -203,6 +203,8 @@ struct Row {
     payload_bytes: u64,
     /// The first and the last time in what it shows.
     times: [Option<i128>; 2],
+    /// The same of only the packets that it owns.
+    own_times: [Option<i128>; 2],
     untimed: u64,
     /// Not for the part that shows the start of the session itself.
     start: Option<std::result::Result<Start, &'static str>>,
@@ -213,7 +215,9 @@ impl Row {
         out.u64(self.first);
         out.u64(self.last);
         out.u64(self.payload_bytes);
-        self.times.iter().for_each(|time| out.option_i128(*time));
+        for time in self.times.iter().chain(&self.own_times) {
+            out.option_i128(*time);
+        }
         out.u64(self.untimed);
         out.u8(u8::from(self.start.is_some()));
         let Some(start) = &self.start else {
@@ -235,6 +239,7 @@ impl Row {
             last: from.u64()?,
             payload_bytes: from.u64()?,
             times: [from.option_i128()?, from.option_i128()?],
+            own_times: [from.option_i128()?, from.option_i128()?],
             untimed: from.u64()?,
             start: match from.boolean()? {
                 false => None,
@@ -262,12 +267,15 @@ impl Row {
             Later::Unknown(reason) => (J::Null, reason.into()),
         };
         let [first, last] = self.times;
+        let [own_first, own_last] = self.own_times;
         J::object([
             ("first", J::int(self.first)),
             ("last", J::int(self.last)),
             ("payload_bytes", J::int(self.payload_bytes)),
             ("first_timestamp_ns", J::opt_int(first)),
             ("last_timestamp_ns", J::opt_int(last)),
+            ("own_first_timestamp_ns", J::opt_int(own_first)),
+            ("own_last_timestamp_ns", J::opt_int(own_last)),
             ("packets_without_timestamp", J::int(self.untimed)),
             ("start", start),
             ("start_unverified", start_unverified),
@@ -348,7 +356,10 @@ impl Divider {
         let start =
             (self.gone + shown.start > 0).then(|| self.reader.start(shown.start, shown.end));
         let shown = &self.packets[shown];
-        let times = || shown.iter().filter_map(|p| p.time);
+        let times = |packets: &[Seen]| {
+            let times = || packets.iter().filter_map(|p| p.time);
+            [times().min(), times().max()]
+        };
         let owned = &self.packets[self.start..end];
         let last = (self.gone + end) as u64;
         self.reader
@@ -358,7 +369,8 @@ impl Divider {
             first: (self.gone + self.start + 1) as u64,
             last,
             payload_bytes: owned.iter().map(|p| p.payload).sum(),
-            times: [times().min(), times().max()],
+            times: times(shown),
+            own_times: times(owned),
             untimed: shown.iter().filter(|p| p.time.is_none()).count() as u64,
             start,
         });

@@ -203,6 +203,9 @@ class Shared(unittest.TestCase):
         state.authorize.assert_called_with("editor")
         with self.assertRaisesRegex(Problem, "invalid_operation"):
             reader.call("import", {})
+        state.authorize.side_effect = None
+        reader.call("session-parts", {})
+        state.authorize.assert_called_with("reader")
 
 
 class RetentionLineage(unittest.TestCase):

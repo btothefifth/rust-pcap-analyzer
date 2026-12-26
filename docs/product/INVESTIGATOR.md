@@ -136,8 +136,32 @@ A snapshot refresh clears the tools. **Cancel task** applies to the active
 request and may arrive after publication. The loopback server limits bodies
 to 8 MiB. **Open session** shows a busy session in pages: `open` returns the
 transactions from `offset` on that fit about 4 MiB, names every transaction of
-the session and gives the `next_offset`. The server sets an output limit of 8 MiB for baseline runs and evidence
+the session and gives the `next_offset`. A session with more than 16,384 packets, or with too many
+transactions, [opens in parts](#open-a-long-session). The server sets an output limit of 8 MiB for baseline runs and evidence
 exports. The baseline limit is part of the run identity. Use the same limits when comparing a CLI run.
+
+## Open a long session
+
+**Open session** shows a list of the parts of such a session, with their times and packets. **Begin at**
+goes to a time, and **Open part** shows the transactions of one part. They are the same
+[parts](../search/TRANSACTIONS.md#long-connections) as those that a search decodes, so they are as certain.
+
+`session-parts` gives this list, 100 at a time:
+
+```bash
+"${ws[@]}" session-parts '{"snapshot":"SNAPSHOT","link":LINK,"from_ns":"1700000000000000000"}'
+```
+
+`link` is that of a session in a list. Without `from_ns` the list begins with the first part, or with the one
+after `offset`. `next_offset` is the next page, and the `link` of each part works with `open`. The times are those of
+the packets of the part itself. If the clock was set back, `from_ns` gives the first part with a packet at that time
+or later. Packets without a time do not count, and a part that has no others is taken as well. A session has no parts
+if `reason` is there:
+
+| `reason` | Meaning |
+|---|---|
+| `no_protocol_sign` | It looks like none of Modbus, DNP3 and IEC 104, by its ports or its first bytes. Most often it is a file transfer. If it is one of them, name [its port](#devices-on-other-ports). |
+| `not_tcp` | Only TCP sessions are divided. |
 
 ## Check the loopback workflow in Chrome
 

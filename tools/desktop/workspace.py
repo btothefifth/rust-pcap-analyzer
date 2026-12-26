@@ -428,6 +428,7 @@ class Workspace:
                 "search-sessions",
                 "query",
                 "open",
+                "session-parts",
                 "unassigned",
                 "quality",
                 "topology",
@@ -684,6 +685,7 @@ class Workspace:
             "query",
             "unassigned",
             "open",
+            "session-parts",
             "evidence",
             "replay",
             "case-export",
@@ -734,6 +736,8 @@ class Workspace:
         if op in ("query", "unassigned"):
             return views.query(self.native, snapshot, inputs, request, op == "unassigned")
         with self.reserve(EXPORT_PEAK):
+            if op == "session-parts":
+                return parts.listing(self, snapshot, inputs, request)
             return drilldown.resolve(
                 self.native,
                 snapshot,
