@@ -510,6 +510,9 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
 - An import, a refresh and a query each take 1 to 3 ms longer for every file that
   is already there. The number of connections counts too. With new connections in
   every file, an import went from 0.5 to 1.3 s over 24 files.
+- Opening a snapshot of 1,000 files looks at the names and sizes of all 12,000 files of the index and the captures, to
+  [find damage](product/DEPLOYMENT.md#when-a-stored-file-is-damaged). That takes 0.18 s if the process has read the
+  index before, on a computer that was busy with other work. `status` looks at them too: 0.27 s, or 0.6 s in a new process.
 - **A rotation is full at 65,536 pairs of a connection and a file.** 48 connections that
   stay open reach that after 1,365 files, but 1,000 new ones in each file after 33. The
   next import then fails with `import_sessions`, and the capture needs a new rotation.

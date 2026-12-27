@@ -260,8 +260,8 @@ a look, and so does `silent` with any of them.
 | `failing`, `workspace_disk_budget` with `"limit":"entries"` | The workspace holds too many [files and directories](#limits). More disk space does not help. | [Remove old inputs](#make-room) and discard the snapshots that still have them. |
 | `failing`, `input_limit` | The workspace has 64 inputs, and the next file needs a new one. | Remove [old inputs](#give-up-old-files-by-hand). Old files still go by a [rule](#give-up-old-files-by-a-rule), if there is one. If `files_per_input` is small, a larger one lasts longer. |
 | `workspace_denied` when the command starts | The workspace belongs to another user, holds a link or a special file, or has more files than allowed. | `detail` has the reason. |
-| `failing`, only `error` in `expired` | Old files could not be removed. New ones are imported as before. | Look at the reason. A damaged workspace removes nothing, so check it with `verify-workspace`. It is tried again each minute. |
-| `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
+| `failing`, only `error` in `expired` | Old files could not be removed. New ones are imported as before. | Look at the reason. Nothing is removed while [an input is damaged](DEPLOYMENT.md#when-a-stored-file-is-damaged), so repair it. It is tried again each minute. |
+| `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. Damaged results are made again by themselves. If `invalid_projection` stays, they are damaged [again and again](DEPLOYMENT.md#what-needs-no-repair), so check the disk. |
 | `failing`, `port_of_two_protocols` as `decode_error` | A port of this recorder has another protocol in the workspace. New files are imported as before, but not decoded as this description says. With `too_many_ports` there would be more than 128. | Correct the description, or the [ports of the workspace](INVESTIGATOR.md#devices-on-other-ports). |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
 
@@ -281,10 +281,13 @@ time, which costs less for each file. If it does not catch up when the traffic i
 the recorder make fewer and larger files, leave out `decode`, or use a faster disk. The recorder
 must have room for the files that wait. The follower cannot slow it down.
 
-**A stored file is damaged.** `verify-workspace` reads everything again and names it.
-Restore the workspace from a [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation).
-Files that are still in the recorder's folder are then imported again from where the
-backup ended.
+**A stored file is damaged.** The follower goes on, and `damaged_inputs` in its status names the input.
+If it is the one that grows, the next files begin a new input, and connections are cut there. Late files of a damaged
+input wait, its files are not decoded, and nothing is removed until it is [repaired](DEPLOYMENT.md#repair-it).
+Only if the record of an input that may be of this recorder is damaged does its follower stop
+with `input_damaged`, because nobody can tell which files are imported. Restore the workspace from a
+[backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation) then. Files that are still in the recorder's
+folder are imported again from where the backup ended.
 
 **Going back to an earlier version.** Stop the follower and make a backup before an
 update. After it, the follower makes a new snapshot with the new programs and tries refused files

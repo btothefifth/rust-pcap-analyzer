@@ -233,7 +233,7 @@ python3 -B -m tools.desktop.workspace --workspace /data/workspace \
 in the workspace and compares it with its recorded SHA-256. `intact` is true when
 nothing is wrong. Otherwise `items` names up to 50 records, `damaged` counts all and
 the exit status is 1. A `projection_pending` item is a search catalog, which is made from
-the rest. Import the rotation again to repair it. `older_cases` counts the saved cases of an
+the rest. The next look at the sessions makes it again. `older_cases` counts the saved cases of an
 earlier version. Their digests are right, so they are not damage and a backup has them, but this
 version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). It also decodes up to 8
 connections again that a search has the rows of, other ones each time, and compares all that the search
@@ -247,9 +247,76 @@ the time for it). If either is another one
 on a schedule that suits the storage, and before a backup replaces an older one. The
 other commands compare only what they open.
 
-After damage, restore the workspace from a backup, or import the capture into a new
-workspace if you still have it. In a rotation, one damaged index file stops every
-snapshot that includes it.
+## When a stored file is damaged
+
+A damaged file affects only the capture or rotation that it belongs to. The others can be searched, new
+captures can be imported and recorders go on. In `status` each input has:
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `intact`, or the worst of its files: `missing`, `unreadable`, `corrupt` or `incompatible` (made by a program that this one does not know). |
+| `files`, `file_count` | Up to 20 of these files, each with its `state`, `reason` and the `member` of the rotation. |
+| `first_timestamp_ns`, `last_timestamp_ns` | The time that these files cover, or `null` if the index cannot tell. |
+| `action` | `repair_input`, `restore_backup`, `check_disk` or `update_program`. |
+| `checked` | When all captures of the input were last read in full, in seconds since 1970. `null` if some were not since the workspace was copied or restored. |
+
+Every answer that should have looked at a damaged input has the same report in `damaged_inputs`. A
+search is then `incomplete` with the reason `input_damaged`. A request that names the input, or evidence
+from it, is refused with `input_damaged`. The period of a request does not matter, because nobody can tell
+when the lost connections were. A pin keeps its identity and says what is damaged.
+
+Opening a snapshot compares names and sizes, and the digests of the index. It reads a capture again only if
+the system says that the file changed since. If the system does not, for example because the disk returns
+other bytes, the damage is found when somebody opens evidence with these bytes, by `verify-workspace` or
+by a repair.
+
+**Nothing can be removed while an input is damaged**: not by `discard-snapshots`, by the rule of a recorder
+or by the cleanup after a crash. Only a snapshot can go that alone needs the damaged part.
+
+### Repair it
+
+Use **Repair** under *Damaged captures* in the desktop, or:
+
+```sh
+python3 -B -m tools.desktop.workspace --workspace /data/workspace --capture-root /data/captures \
+  --bin-dir target/release repair-input '{"input":"INPUT_DIGEST"}'
+```
+
+- **A capture** is copied again from its original in the capture root. If the original was moved, name it
+  with `path`. For a rotation or a recording this is the path that you would import. Nothing is written there.
+- **The index** is made again from the copies in the workspace. This takes about as long as the import did.
+  It needs the programs that made it, or later ones that make the same bytes.
+
+A file takes its place only if it has exactly the digest from the import, so snapshots, pins and cases stay as
+they are. The damaged one goes to `investigation/quarantine`. `restored` names what is back and `left` what is
+not, with the reason in `why`:
+
+| `why` | What to do |
+| --- | --- |
+| `original_missing`, `original_unreadable` | Put the original into the capture root, or name it with `path`. |
+| `original_changed` | The original has other bytes now. Look for a copy, or restore a backup. |
+| `needs_capture` | Its capture is damaged too. Repair that first. |
+| `other_bytes` | The installed programs make another index. Use the version that imported it. |
+| `restore_backup`, `earlier_layout` | A record is damaged that says what belongs to the input, or the rotation was imported by a version before the common store. Only a backup has it. |
+| `check_permissions` | The file may not be read. |
+
+A repair that was interrupted can be started again. Until it ends, other requests wait or are refused
+with `workspace_busy`. If nothing helps, [remove
+the input](INVESTIGATOR.md#free-space-from-old-snapshots), refresh, and discard the snapshots that have it.
+Then the capture can be imported again.
+
+### What needs no repair
+
+The decoded rows, the division of long connections, the search catalog and the record of object names are made
+from the rest. Who finds one damaged makes it again and goes on. `made_again` in `status` says which, how
+often and why. If one is damaged more than six times within an hour, its `state` is `rebuildable` and it is no longer
+made again by itself. Then check the disk.
+
+### What still stops the workspace
+
+If the current state (`investigation/current` and its file in `manifests/`) is damaged, every command is refused and
+nothing is changed. A damaged record of a snapshot stops that snapshot, and everything that removes. Restore the
+workspace from a backup, or import the captures into a new one.
 
 ## Back up or restore an offline investigation
 

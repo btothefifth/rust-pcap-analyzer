@@ -239,7 +239,8 @@ again leaves the pointer alone. The first command that opens a snapshot reads th
 index files behind it and compares their SHA-256. A running desktop does not repeat
 that while a file's size, times and inode stay the same. `verify-workspace` reads
 every stored file again and lists what is missing or changed. Run it from time to
-time, because no other command notices damage in captures that it does not open. A refresh pins
+time, because no other command notices damage in captures that it does not open. One
+[damaged file](DEPLOYMENT.md#when-a-stored-file-is-damaged) affects only its own capture. A refresh pins
 one set of receipts, executable digests and search settings. A plain refresh
 keeps the selected map and annotation revision. Supply a new `register_map`
 path to replace the map or `{"register_map":null}` to clear it. Use
@@ -321,7 +322,7 @@ uses for them. The sums are those of the whole workspace.
 | `plans` | How [long connections](../search/TRANSACTIONS.md#storage-and-rebuilding) were divided, at most 64 MiB | The captures | When the room is needed |
 | `evidence` | Messages that somebody opened | The captures | When the room is needed, before all others. What a pin holds stays |
 | `earlier_evidence` | The same, made by another version of the programs | Nothing. Only that version can make it | With the last snapshot that needs it |
-| `damaged` | Evidence that did not match its digest | The captures | When you delete `investigation/quarantine` |
+| `damaged` | Evidence and other files that did not match their digest | The captures. A repaired capture or index is in its place again | When you delete `investigation/quarantine` |
 | `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | It stays, except for what only discarded snapshots needed |
 | `cases` | Cases, pins, baselines and other saved findings, and the imported and exported files of the packet inspector | Nothing | When you remove them |
 | `scratch` | Files of the step that runs now, and the mark of the program that uses the workspace | Nothing, and nothing needs them | At the end of the step |
@@ -388,8 +389,8 @@ delete the `file` that `held_by` names.
 > [backup](DEPLOYMENT.md#back-up-or-restore-an-offline-investigation), or import the original recording into
 > a new workspace. No other kind of import shares its captures between two versions.
 
-A damaged workspace refuses to discard anything, because it cannot tell which
-captures the damaged part needs. It says so before it changes anything. `snapshots`
+A workspace with a [damaged input](DEPLOYMENT.md#when-a-stored-file-is-damaged) refuses to discard anything,
+because it cannot tell which captures the damaged part needs. It says so before it changes anything. `snapshots`
 still lists everything, with the
 `damage` beside each snapshot that it affects and `interrupted` as `null`. You can
 discard a damaged snapshot if no other one needs the same part. Discarding cannot be undone. It removes captures, indexes, replay results,
