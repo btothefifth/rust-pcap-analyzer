@@ -31,7 +31,8 @@ def _files(data):
     return found
 
 
-def _read(data, member):
+def read(data, member):
+    """The records of the sessions in one file."""
     chain = data["entry"]["header_sha256"] is not None
     schema = "pcap-evidence.session-segment.v1" if chain else "pcap-evidence.session-record.v1"
     return views._read_rows(data, member, "sessions", schema)
@@ -54,7 +55,7 @@ class _Sessions:
     def advance(self, data, files):
         for file in files[len(self.files) :]:
             replaced = {}
-            for row in _read(data, file[0]):
+            for row in read(data, file[0]):
                 name = row["identity"]
                 replaced.setdefault(name, self.rows.get(name))
                 self.rows[name] = row
@@ -115,7 +116,7 @@ def session(data, name):
     """One session, or None. It is most often in one of the newest files."""
     for member, *_ in reversed(_files(data)):
         found = None
-        for row in _read(data, member):
+        for row in read(data, member):
             if row["identity"] == name:
                 found = row
         if found:

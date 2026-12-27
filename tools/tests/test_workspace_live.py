@@ -343,8 +343,9 @@ class WorkspaceLive(unittest.TestCase):
         raw = bytearray(stored.read_bytes())
         raw[int(self.receipt["statistics"]["statistics_record_offset"]) + 24] ^= 1
         stored.write_bytes(raw)
-        error = self.cli("quality", request, error="source_mismatch")
-        self.assertEqual(error["artifact"], "stored_source")
+        error = self.cli("quality", request, error="input_damaged")
+        (damaged,) = error["damaged_inputs"][0]["files"]
+        self.assertEqual(damaged["file"], "sources/0.pcap")
 
     def test_retry_checks_all_three_files_and_stored_source(self):
         self.cli("import", self.request)
@@ -364,8 +365,8 @@ class WorkspaceLive(unittest.TestCase):
                 file.write_bytes(original)
         (stored,) = self.ws.glob("investigation/work/*/sources/0.pcap")
         stored.write_bytes(b"changed")
-        issue = self.cli("import", self.request, error="source_mismatch")
-        self.assertEqual(issue["artifact"], "stored_source")
+        issue = self.cli("import", self.request, error="input_damaged")
+        self.assertEqual(issue["damaged_inputs"][0]["files"][0]["file"], "sources/0.pcap")
         self.assertEqual(self.pointer.read_bytes(), before)
 
     def test_new_valid_recording_cannot_reuse_an_object_version(self):

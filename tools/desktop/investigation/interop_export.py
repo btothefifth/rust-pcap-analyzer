@@ -10,6 +10,7 @@ from . import (
     archive,
     case_writer,
     casefile,
+    health,
     left_out,
     parts,
     predicate,
@@ -126,7 +127,8 @@ def _query(request, inputs, fmt):
         "kinds",
     )
     key = checked(request["input"]) if "input" in request else None
-    need(key is None or key in inputs, "input")
+    if key is not None:
+        health.chosen(inputs, key)
     sessions = request.get("sessions")
     if "sessions" in request:
         need(isinstance(sessions, list) and 1 <= len(sessions) <= 4096, "sessions")
@@ -334,7 +336,9 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 add("session", key, service_ports.without(s), link=token)
                 if s["transport"] == "tcp" and replayed:
                     connection(key, data, s, token, readings, units[session])
-    need(wanted is None or seen == wanted, "sessions")
+    if wanted not in (None, seen):
+        problem = Problem("invalid_request", "sessions", "check_request")
+        raise health.otherwise(inputs, problem)
     return rows, decoding
 
 
@@ -389,7 +393,7 @@ def decode(raw, fmt, limits):
         if isinstance(rows, list):
             limits.check("rows", len(rows))
         need(
-            header.keys() == HEADER
+            header.keys() - {"damaged_inputs"} == HEADER
             and header["schema"] in _READABLE
             and header["case_dependency_closure"] is False
             and header["third_party_equivalence"] is False
@@ -465,10 +469,12 @@ def write_export(workspace, snapshot, inputs, request, limits):
         row_count=len(rows),
         rows_sha256=digest(rows),
     )
+    header = health.told(header, inputs, {k: v for k, v in query.items() if k == "input" and v})
     raw = encode(header, rows, fmt)
     limits.check("output_bytes", len(raw))
     need(canonical(decode(raw, fmt, limits)) == canonical(dict(header, rows=rows)), "round_trip")
     return dict(
+        {k: v for k, v in header.items() if k == "damaged_inputs"},
         format=fmt,
         row_count=len(rows),
         decoding=decoding,

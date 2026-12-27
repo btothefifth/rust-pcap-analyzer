@@ -14,6 +14,7 @@ from . import (
     case_writer,
     casefile,
     closure,
+    health,
     retention,
     snapshots,
 )
@@ -38,7 +39,8 @@ def _points(workspace, pin, snapshot, inputs, rules, budget):
     points = {}
     for name in sorted({r["scope"]["capture_point"] for r in rules}):
         chosen = {k: d for k, d in inputs.items() if d["entry"]["capture_point"] == name}
-        need(chosen, "capture_point")
+        damaged = health.missed(inputs, dict(capture_point=name))
+        need(chosen or damaged, "capture_point")
         windows = [
             int(n)
             for r in rules
@@ -47,6 +49,7 @@ def _points(workspace, pin, snapshot, inputs, rules, budget):
         ]
         window = min(windows), max(windows)
         points[name] = baseline_inputs.collect(workspace, pin, snapshot, chosen, window, budget)
+        points[name].damaged(damaged)
     return points
 
 
@@ -61,7 +64,7 @@ def _run(workspace, request, budget):
     validate(rules)
     pin = checked(request["snapshot"])
     repo = workspace.repo
-    snapshot, inputs = repo.open_snapshot(repo.load(), pin)
+    snapshot, inputs = repo.open_snapshot(repo.load(), pin, partial=True)
     if snapshots.executable_hashes(workspace.native.paths) != snapshot["analysis"]["executables"]:
         raise Problem("snapshot_dependency_missing", "analysis", "restore_dependency")
     points = _points(workspace, pin, snapshot, inputs, rules["rules"], budget)

@@ -10,7 +10,7 @@ import stat
 from collections import defaultdict
 from pathlib import Path
 
-from ..storage import OWNER, StorageDenied, census
+from ..storage import OWNER, StorageDenied, survey
 from . import job_store, recovery, snapshots
 from .common import Problem
 
@@ -59,7 +59,9 @@ _TOP = {
     "recorders": "records",
     "current": "records",
     "last-recovery": "records",
+    "health": "records",
     "replay-work": "scratch",
+    "repair": "scratch",
 }
 _STORES = {"search.v1": "rows", "plans.v1": "plans"}
 _INPUT = {"sources": "captures", "catalog": "catalog"}
@@ -137,7 +139,7 @@ def report(root, budget, limit, paths):
         # Not every system counts blocks.
         one.allocated += getattr(info, "st_blocks", -(-info.st_size // 512)) * 512
 
-    total = census(root, budget.max_entries, note)
+    total = survey(root, max_entries=budget.max_entries, note=note)
     budget.highest = max(budget.highest, total.bytes)
     # Only now it is sure that no link leads out of the workspace.
     earlier = _earlier(root, results, paths)

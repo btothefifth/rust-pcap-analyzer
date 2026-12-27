@@ -29,9 +29,10 @@ KILLED = """
 import os, signal, sys
 from pathlib import Path
 from tools.desktop import workspace
-from tools.desktop.investigation import common, jobs, repository, row_index
+from tools.desktop.investigation import common, health, jobs, repair, repository, row_index
 module, name, nth, when = sys.argv.pop(1).split(":")
-module = {m.__name__.rpartition(".")[2]: m for m in (common, jobs, repository, row_index)}[module]
+modules = (common, health, jobs, repair, repository, row_index)
+module = {m.__name__.rpartition(".")[2]: m for m in modules}[module]
 left = int(nth)
 for part in name.split(".")[:-1]:
     module = getattr(module, part)
@@ -257,7 +258,8 @@ class KilledOwner(unittest.TestCase):
                     recovery.after(owner, self.repo)
                     self.assertEqual(owner.ended, 1)
                     refused = recovery.last(self.repo)["refused"]
-                    self.assertEqual(refused["error"], "identity_mismatch")
+                    expected = "input_damaged" if path == descriptor else "identity_mismatch"
+                    self.assertEqual(refused["error"], expected)
                     after = census(self.repo.path).files
                     after.pop(self.repo.path / recovery.RECEIPT)
                     self.assertEqual(after, before)

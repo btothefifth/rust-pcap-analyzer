@@ -17,7 +17,7 @@ from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
-from ..storage import StorageDenied, TooManyEntries, inherited
+from ..storage import StorageDenied, TooManyEntries, Unsafe, inherited
 
 try:
     import resource
@@ -89,6 +89,8 @@ def denied(error=None):
 
 def trouble(error):
     """What a report says about an error that is no Problem yet."""
+    if isinstance(error, Unsafe):
+        return Problem("workspace_denied", "workspace", "inspect_workspace", detail=str(error))
     full = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
     if full or isinstance(error, StorageDenied):
         return denied(error)

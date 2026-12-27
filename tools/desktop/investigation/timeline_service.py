@@ -4,6 +4,7 @@ import time
 from collections import defaultdict
 
 from . import (
+    health,
     helpers,
     job_store,
     parts,
@@ -135,7 +136,7 @@ def _page(op, request, report, link):
 def operate(workspace, op, request):
     pin = checked(request["snapshot"])
     repo = workspace.repo
-    snapshot, inputs = repo.open_snapshot(repo.load(), pin)
+    snapshot, inputs = repo.open_snapshot(repo.load(), pin, partial=True)
     specs = snapshot["projections"]["derived"]
     if specs.get("timeline") != timeline.identity():
         raise Problem("projection_mismatch", "timeline", "refresh")
@@ -160,7 +161,12 @@ def operate(workspace, op, request):
         limits=request.get("limits", {}),
         candidates=request.get("candidates", False),
     )
+    if isinstance(selector, dict) and "input" in selector:
+        health.chosen(inputs, selector["input"])
     timeline._validate(selector, params["filters"], params["bin_ns"], params["limits"], inputs)
+    if op == "timeline-case" and (damaged := health.missed(inputs, selector)):
+        # A case states that it has the whole timeline.
+        raise health.refusal(damaged)
     if workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
     service = workspace.replays
@@ -192,7 +198,7 @@ def operate(workspace, op, request):
 
         return timeline_cases.export(workspace, snapshot, inputs, report, views)
     if graph is None:
-        return _page(op, request, report, link)
+        return health.told(_page(op, request, report, link), inputs, selector)
     graph.quality = views
     for name, data in inputs.items():
         # An edge names all that is known of the sessions between two addresses, of any time.
@@ -214,4 +220,4 @@ def operate(workspace, op, request):
             report["edges"][row["session"]] = graph.session_edges[row["session"]]
     if len(canonical(report)) > MAX_DOC:
         timeline._limit("document_bytes", MAX_DOC)
-    return report
+    return health.told(report, inputs, selector)

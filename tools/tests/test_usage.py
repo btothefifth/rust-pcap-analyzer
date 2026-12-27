@@ -234,7 +234,7 @@ class Report(Following):
             self.report()
         problem = caught.exception.as_dict()
         self.assertEqual(problem["error"], "workspace_denied")
-        self.assertIn("symlink", problem["detail"])
+        self.assertIn("link in the workspace: investigation/link", problem["detail"])
 
     def command(self, operation):
         site = self.site
@@ -295,7 +295,7 @@ class Everything(unittest.TestCase):
             for name in backup.SKIPPED
             if name not in ("recorders", "last-recovery")
         }
-        self.assertEqual(left_out, {"catalog", "scratch", "rows", "plans"})
+        self.assertEqual(left_out, {"catalog", "scratch", "rows", "plans", "records"})
         copied = {
             usage.kind(("investigation", *Path(row["path"]).parts))
             for row in backup.inventory(ws.repo)

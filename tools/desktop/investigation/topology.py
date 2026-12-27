@@ -5,7 +5,7 @@ import re
 from ipaddress import ip_address
 from time import perf_counter_ns
 
-from . import quality, replay, topology_graph, topology_index, transaction_rows
+from . import health, quality, replay, topology_graph, topology_index, transaction_rows
 from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
@@ -297,6 +297,16 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
     return result
 
 
+def _known(doc, inputs):
+    """Check that the devices of these names are in the captures."""
+    try:
+        validate(doc, topology_graph.endpoints(inputs))
+    except Problem as problem:
+        if problem.artifact != "endpoint":
+            raise
+        raise health.otherwise(inputs, problem) from None
+
+
 def operate(workspace, op, request):
     traversal = (
         topology_index.Traversal(request, workspace.native.flag) if op == "graph-query" else None
@@ -304,11 +314,12 @@ def operate(workspace, op, request):
     repo = workspace.repo
     manifest = repo.load()
     pin = checked(request["snapshot"])
-    snapshot, inputs = repo.open_snapshot(manifest, pin)
+    snapshot, inputs = repo.open_snapshot(manifest, pin, partial=True)
     if traversal:
         traversal.check()
     if op in ("topology", "graph-query"):
-        return graph(workspace, snapshot, inputs, request, traversal=traversal)
+        report = graph(workspace, snapshot, inputs, request, traversal=traversal)
+        return health.told(report, inputs)
     if op == "annotations":
         return dict(snapshot=pin, annotations=load(repo, snapshot))
     if op == "endpoints":
@@ -333,7 +344,8 @@ def operate(workspace, op, request):
 
         rows = sorted(rows, key=order)
         shown = rows[: max(LISTED, len(named))]
-        return dict(snapshot=pin, total=len(rows), endpoints=shown, annotations=doc)
+        found = dict(snapshot=pin, total=len(rows), endpoints=shown, annotations=doc)
+        return health.told(found, inputs)
     if pin != manifest["current_snapshot"]:
         raise Problem("snapshot_mismatch", "annotation_revision", "refresh")
     if op == "annotate":
@@ -343,12 +355,10 @@ def operate(workspace, op, request):
         revision = str(
             1 + max((int(_revision(p.stem)) for p in folder.glob("*.sha256")), default=0)
         )
-        doc = validate(
-            dict(
-                schema=SCHEMA, revision=revision, labels=request["labels"], assets=request["assets"]
-            ),
-            topology_graph.endpoints(inputs),
+        doc = dict(
+            schema=SCHEMA, revision=revision, labels=request["labels"], assets=request["assets"]
         )
+        _known(doc, inputs)
         path = revision_path(repo, revision)
         seal(path.with_suffix(".sha256"), dict(sha256=digest(doc)))
         seal(path, doc)
@@ -357,5 +367,5 @@ def operate(workspace, op, request):
         revision = _revision(request["revision"])
         doc = _load(repo, revision)
         if doc:
-            validate(doc, topology_graph.endpoints(inputs))
+            _known(doc, inputs)
     return _publish(repo, manifest, pin, snapshot, doc)

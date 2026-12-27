@@ -1,11 +1,11 @@
 """Observation graph over pinned ledgers and available verified session replays."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 
-from . import opening, semantic_search, snapshots, topology_index, transaction_rows, views
+from . import health, opening, semantic_search, snapshots, topology_index, transaction_rows, views
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest
 from .repository import file_hash
 
@@ -261,9 +261,9 @@ class Graph:
         self.snapshot = snapshot
         self.pin = digest(snapshot)
         self.inputs = inputs
-        if sorted(digest(d["entry"]) for d in inputs.values()) != sorted(
-            digest(e) for e in snapshot["inputs"]
-        ):
+        left = Counter(digest(entry) for entry in snapshot["inputs"])
+        left.subtract(digest(data["entry"]) for data in inputs.values())
+        if min(left.values()) < 0 or left.total() != len(health.missed(inputs)):
             raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
         self.service = service
         self.quality = quality or {}

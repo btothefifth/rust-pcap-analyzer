@@ -178,10 +178,10 @@ class Names(unittest.TestCase):
     def test_an_import_does_not_read_what_is_kept(self):
         self.give_up()
         workspace = self.reopened()
-        described = workspace.repo._described
+        described = workspace.repo.described
         with (
             patch.object(identities, "gather", side_effect=AssertionError("read everything")),
-            patch.object(workspace.repo, "_described", side_effect=described) as looked,
+            patch.object(workspace.repo, "described", side_effect=described) as looked,
         ):
             self.refused(self.changed(), site=workspace)
             self.assertEqual(looked.call_count, 0)
@@ -287,12 +287,29 @@ class Names(unittest.TestCase):
                 (item,) = integrity.damage(self.repo)
                 self.assertEqual(item["item"], f"identities/{key}")
                 (self.sources / "three.pcap").write_bytes(polled(3))
-                code = "snapshot_dependency_missing" if damaged is None else "identity_mismatch"
-                self.refused(dict(path="three.pcap"), code, site=self.reopened())
-                done = self.call("discard-snapshots", dict(snapshots=[]))
-                self.assertEqual((done["freed_names"], done["names_kept"]), (0, None))
+                # An import that needs it makes exactly the same one again.
+                site = self.reopened()
+                self.refused(self.changed(), site=site)
                 self.assertEqual(path.read_bytes(), raw)
+                (row,) = self.call("status", {}, site)["made_again"]
+                self.assertEqual((row["what"], row["state"]), ("names", "intact"))
                 self.intact()
+
+    def test_a_damaged_record_of_other_names_refuses_an_import(self):
+        """What is kept does not give the same record again, so somebody has to decide."""
+        self.give_up()
+        state = self.repo.load()
+        names = self.repo.identities(state).copy()
+        other = dict(ONE, key="other.pcap")
+        names[identities.name(other)] = dict(names[identities.name(ONE)], object=other)
+        self.repo.commit(state, names)
+        path = self.repo.path / "identities" / self.repo.load()["identities"]
+        path.write_bytes(path.read_bytes()[:-9])
+        (self.sources / "three.pcap").write_bytes(polled(3))
+        self.refused(dict(path="three.pcap"), "identity_mismatch", site=self.reopened())
+        done = self.call("discard-snapshots", dict(snapshots=[]))
+        self.assertEqual((done["freed_names"], done["names_kept"]), (0, None))
+        self.intact()
 
     def test_a_record_that_lacks_a_name_is_damage(self):
         self.give_up()

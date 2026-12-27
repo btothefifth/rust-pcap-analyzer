@@ -428,8 +428,8 @@ class Quality(unittest.TestCase):
             raw[24 + 8] ^= 1  # The captured length of the first packet.
             source.chmod(0o600)
             source.write_bytes(raw)
-            code(self, found.call, "quality", request)
-            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(code(self, found.call, "quality", request)["error"], "input_damaged")
+            self.assertEqual(reads.call_count, 1)
 
     def test_the_last_passes_are_kept_up_to_a_size(self):
         captures = {(f"{n}.pcap", "local"): plant(n) for n in (1, 2, 3)}
