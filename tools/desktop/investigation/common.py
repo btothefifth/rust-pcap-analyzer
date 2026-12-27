@@ -17,6 +17,7 @@ from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
+from ..resources import publish_state
 from ..storage import StorageDenied, TooManyEntries, Unsafe, inherited
 
 try:
@@ -188,12 +189,24 @@ def read(path, limit=None):
     return parse(data, limit)
 
 
-def read_notes(path):
-    """Read what `publish_state` wrote for a program alone. It can name more files than a
-    document may have names, so only its size is limited."""
-    if path.is_symlink() or path.stat().st_size > MAX_DOC:
-        raise Problem("document_bytes", path.name, "reduce_input")
-    return json.loads(path.read_bytes())
+def keep_notes(path, notes):
+    """Write notes that the program can do without, and their digest with them. A damaged note
+    would be worse than none, because nothing else contradicts it."""
+    publish_state(path, dict(notes, sha256=digest(notes)), maximum=MAX_DOC)
+
+
+def kept_notes(path, schema=None, earlier=None):
+    """Read what `keep_notes` wrote, or None if this is not exactly that. An earlier version wrote
+    no digest. `earlier` has the names that its notes can have, if they are still taken."""
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_DOC:
+            return None
+        found = json.loads(path.read_bytes())
+        sha = found.pop("sha256", None)
+        sound = digest(found) == sha if sha else earlier is not None and found.keys() <= earlier
+        return found if sound and found.get("schema") == schema else None
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return None
 
 
 def read_sealed(path):

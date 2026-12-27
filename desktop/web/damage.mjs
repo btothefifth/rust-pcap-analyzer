@@ -1,4 +1,5 @@
-// Damaged captures: which ones an answer lacks, what is wrong with them, and their repair.
+// Damaged captures: which ones an answer lacks, what is wrong with them, and their repair. And those
+// that changed and were not read since, which an answer rests on.
 import {count, utcText} from './model.mjs';
 import {button, el, facts, panel} from './ui.mjs';
 
@@ -27,6 +28,9 @@ const DAMAGE_ACTIONS = {
 const DAMAGE_LEFT = {
   restore_backup: 'only a backup has it',
   check_permissions: 'check its permissions',
+  check_disk: 'the disk cannot read it. Check the disk',
+  update_program: 'only the version of the program that made it can read it',
+  folder_moved: 'its folder is a link. Put the folder back in its place',
   original_missing: 'its original is not in the capture directory. If it was moved, enter where it is now',
   original_changed: 'the original has other bytes now',
   original_unreadable: 'the original cannot be read',
@@ -38,7 +42,9 @@ const MADE_AGAIN = {
   rows: 'Rows of searches',
   plans: 'Division of long connections',
   search_documents: 'Search index of a recording',
-  names: 'Record of object names'
+  names: 'Record of object names',
+  snapshots: 'Record of a snapshot',
+  replay_records: 'Records of decoded results'
 };
 
 /** A capture as people know it. Without its record the name can be unknown. */
@@ -56,9 +62,18 @@ export function damageRefusal(rows) {
     `${DAMAGE_REASONS[row.reason] ?? row.reason}. ${DAMAGE_ACTIONS[row.action] ?? row.action}`).join(' ');
 }
 
-/** What an answer lacks. Nothing if it had everything. */
-export function damageNotes({damaged_inputs: rows = []}) {
-  return rows.map(row => `${damagedName(row)} is damaged, so its traffic is not here. See Damaged captures.`);
+/** What an answer lacks or rests on unread. Nothing if it had everything. */
+export function damageNotes({damaged_inputs: rows = [], unchecked_inputs: unread = []}) {
+  return [...rows.map(row => `${damagedName(row)} is damaged, so its traffic is not here. See Damaged captures.`),
+    ...unread.map(row => `${damagedName(row)}: ${uncheckedFiles(row)}, so this may rest on damaged data.`)];
+}
+
+function uncheckedFiles({unchecked}) {
+  return `${count(unchecked)} ${unchecked === 1 ? 'file' : 'files'} not checked since ${unchecked === 1 ? 'it' : 'they'} changed`;
+}
+
+function leftReason(row) {
+  return (DAMAGE_LEFT[row.why] ?? row.why) + (row.led_to ? `. It leads to ${row.led_to}` : '');
 }
 
 export function damageNote(data) {
@@ -80,11 +95,11 @@ export function damagePanel({request, current, repaired}) {
   function outcome({restored_count: restored, left, left_count: more}) {
     return el('div', {role: 'status'},
       el('p', {}, `${count(restored)} ${restored === 1 ? 'file' : 'files'} restored.` + (more ? ' Not restored:' : '')),
-      more ? damagedFiles(left, more, row => DAMAGE_LEFT[row.why] ?? row.why) : null);
+      more ? damagedFiles(left, more, leftReason) : null);
   }
 
-  function capture(row) {
-    const original = el('input', {placeholder: 'folder/capture.pcap', autocomplete: 'off', list: 'captures',
+  function capture(row, isEarlier) {
+    const original = el('input', {placeholder: 'folder, capture.pcap or recorder.json', autocomplete: 'off', list: 'captures',
       'aria-label': 'Original capture, if it was moved'});
     const status = el('div', {}, outcomes.get(row.input) ?? null);
     const repair = button('Repair', async () => {
@@ -106,6 +121,7 @@ export function damagePanel({request, current, repaired}) {
     return el('div', {class: 'ws-detail', 'data-input': row.input},
       el('strong', {}, damagedName(row)),
       el('p', {class: 'ws-error'}, DAMAGE_STATES[row.state] ?? row.state),
+      isEarlier ? el('p', {}, 'Only earlier snapshots have it.') : null,
       facts({'Affected time': damagePeriod(row)}),
       damagedFiles(row.files, row.file_count, file => DAMAGE_REASONS[file.reason] ?? file.reason),
       el('p', {}, DAMAGE_ACTIONS[row.action] ?? row.action),
@@ -113,18 +129,26 @@ export function damagePanel({request, current, repaired}) {
   }
 
   /** Show what `status` says of the captures and of what was made again. */
-  function show({inputs, made_again: again = []}) {
-    const damaged = inputs.filter(row => row.state && row.state !== 'intact');
+  function show({inputs, damaged_earlier: earlier = [], made_again: again = []}) {
+    const damaged = [...inputs.filter(row => row.state && row.state !== 'intact'), ...earlier];
+    const unread = inputs.filter(row => row.unchecked);
     const failed = again.filter(row => row.state !== 'intact');
     const whole = [...outcomes.keys()].filter(input => !damaged.some(row => row.input === input));
     root.replaceChildren();
     if (damaged.length || whole.length) root.append(panel('Damaged captures', count(damaged.length)));
     if (damaged.length) {
       root.append(el('p', {class: 'tx-note'}, 'All other captures can be used. Nothing can be removed until this is repaired.'),
-        ...damaged.map(capture));
+        ...damaged.map(row => capture(row, earlier.includes(row))));
+    }
+    if (unread.length) {
+      root.append(el('details', {class: 'ws-section tx-caution', open: true, 'data-unchecked': unread.length},
+        el('summary', {}, 'Captures not checked since they changed'),
+        el('p', {class: 'tx-note'}, 'The system says that these files changed, for example after a copy of the workspace. ' +
+          'Each operation reads some of them, and verify-workspace reads all of them.'),
+        el('ul', {}, unread.map(row => el('li', {}, `${damagedName(row)} · ${uncheckedFiles(row)}`)))));
     }
     for (const input of whole) {
-      const name = inputs.find(row => row.input === input);
+      const name = [...inputs, ...earlier].find(row => row.input === input);
       root.append(el('p', {}, `${name ? damagedName(name) : input.slice(0, 8)} is intact again.`), outcomes.get(input));
       outcomes.delete(input);
     }

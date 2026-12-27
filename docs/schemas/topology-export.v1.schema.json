@@ -24,43 +24,6 @@
     "next_offset"
   ],
   "properties": {
-    "damaged_inputs": {
-      "description": "Inputs of the snapshot that this should have looked at, but whose stored files are damaged. It says nothing about them. Without this field there are none.",
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["input", "capture_point", "state", "reason", "action", "files", "file_count", "first_timestamp_ns", "last_timestamp_ns", "checked"],
-        "properties": {
-          "input": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-          "capture_point": {"description": "As the snapshot says it. null if its record is damaged and nothing else tells.", "type": ["string", "object", "null"]},
-          "state": {"enum": ["missing", "unreadable", "corrupt", "incompatible"]},
-          "reason": {"type": "string", "minLength": 1},
-          "action": {"enum": ["repair_input", "restore_backup", "check_disk", "update_program"]},
-          "files": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 20,
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["file", "state", "reason"],
-              "properties": {
-                "file": {"type": "string", "minLength": 1},
-                "state": {"enum": ["missing", "unreadable", "corrupt", "incompatible"]},
-                "reason": {"type": "string", "minLength": 1},
-                "member": {"description": "The number of the capture file.", "type": "integer", "minimum": 0}
-              }
-            }
-          },
-          "file_count": {"type": "integer", "minimum": 1},
-          "first_timestamp_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]},
-          "last_timestamp_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]},
-          "checked": {"description": "When its captures were last read in full, in seconds since 1970. null if they are damaged or nobody knows.", "type": ["number", "null"]}
-        }
-      }
-    },
     "schema": {
       "const": "pcap-evidence.topology-export.v1"
     },

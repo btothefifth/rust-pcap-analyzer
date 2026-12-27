@@ -138,6 +138,7 @@ class SemanticSearch(unittest.TestCase):
         ):
             with self.assertRaises(Problem):
                 self.query("complete", selector=self.selector)
+        self.ws.native.flag.clear()
         snapshot, _ = self.ws.repo.open_snapshot(self.ws.repo.load(), self.pin)
         with search.transaction_store.Store(
             self.ws.repo.path, snapshot, search.OPTIONS

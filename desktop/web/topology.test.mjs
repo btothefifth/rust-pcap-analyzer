@@ -200,3 +200,11 @@ test('a device can be named, renamed and cleared without touching other names', 
   await ui.press('Save name', 0);
   assert.deepEqual(held.labels, [{...other, name: 'Operator station'}]);
 });
+
+test('a topology that lacks a damaged capture says so above what it has', async t => {
+  const damaged_inputs = [{input, capture_point: 'tap', state: 'corrupt', files: [], file_count: 1}];
+  const x = setup(t, () => ({...example(2, 1), schema: 'pcap-evidence.topology-export.v2', damaged_inputs}));
+  await x.click('Show topology');
+  assert.match(x.ui.root.textContent, /tap is damaged, so its traffic is not here\./);
+  assert.equal(x.all().filter(e => e.attrs['data-endpoint']).length, 2);
+});

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from tools.research.contract import decode_json
 
-from . import quality, question_claims, replay, semantic_search, topology, topology_graph
+from . import health, quality, question_claims, replay, semantic_search, topology, topology_graph
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, parse
 from .common import need as _need
 from .question_provider import ProviderUnavailable
@@ -271,8 +271,8 @@ class Session:
         )
         if self.provider is Builtin:
             self.answer["schema"] = SCHEMA
+        self.answer = health.told(self.answer, self.inputs)
         if self.inputs.damaged:
-            self.answer["damaged_inputs"] = self.inputs.missed()
             self.answer["reasons"].append("input_damaged")
         self.context = None
         self.rows = self.waited = None

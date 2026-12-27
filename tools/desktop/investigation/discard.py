@@ -11,7 +11,7 @@ from collections import defaultdict
 
 from ..storage import loose
 from . import identities, job_key, job_store, retention
-from .common import HEX, Problem, checked, read, sync
+from .common import Problem, checked, sync
 from .repository import versions
 
 OPERATIONS = {"snapshots", "discard-snapshots", "remove-inputs"}
@@ -30,7 +30,8 @@ def _captures(paths):
 def holders(repo, state):
     """Why each snapshot must stay."""
     held = {pin: [] for pin in state["snapshots"]}
-    if state["current_snapshot"]:
+    # Without inputs nothing goes on from it. That is the way out if all of them are damaged.
+    if state["current_snapshot"] and state["inputs"]:
         held[state["current_snapshot"]].append(dict(kind="current"))
     for pin_id, event in retention.active(repo.path):
         held.setdefault(event["snapshot_sha256"], []).append(dict(kind="pin", pin=pin_id))
@@ -103,11 +104,9 @@ def _evict(repo, state):
             kept[data["entry"]["header_sha256"]].append((snapshot, data))
     evicted = 0
     for directory in sorted(store.jobs.iterdir()):
-        # The envelopes of one key differ only in their snapshot and limits.
-        path = next((p for p in directory.glob("*.json") if HEX.fullmatch(p.stem)), None)
-        if path is None:
+        inputs = job_store.envelope_inputs(directory)
+        if inputs is None:
             continue
-        inputs = read(path)["inputs"]
         if not any(_opens(*source, inputs) for source in kept[inputs["header_sha256"]]):
             evicted += store.evict(directory.name)["outcome"] == "evicted"
     return evicted
@@ -131,6 +130,8 @@ def discard(repo, state, chosen):
     before = loose(repo.path).bytes
     for pin in chosen:
         del state["snapshots"][pin]
+    if state["current_snapshot"] in chosen:
+        state["current_snapshot"] = None
     if chosen:
         gone = state.get("discarded", {}) | dict.fromkeys(chosen, state["revision"] + 1)
         # The sort keeps the order of those with the same revision, the last of which are newest.

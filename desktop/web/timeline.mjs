@@ -425,7 +425,7 @@ export function timelinePanel({request, current, openSession}) {
         const data = await request('timeline', body, guard);
         guard();
         if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
-        if (data.schema !== 'pcap-evidence.process-timeline.v1') throw Error('Unexpected timeline schema.');
+        if (!/^pcap-evidence\.process-timeline\.v[12]$/.test(data.schema)) throw Error('Unexpected timeline schema.');
         output.replaceChildren(...[damageNote(data), processReport(data, {guard, request, openSession})].filter(Boolean));
         progress.textContent = data.rows.length + ' observations · ' + data.series.length + ' series';
       } catch (error) {

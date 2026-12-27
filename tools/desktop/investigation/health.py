@@ -5,20 +5,21 @@ Opening a snapshot looks at the name and size of every file, and hashes those of
 if the system reports a change since. A capture can be large, so it is read in full only at its
 import, by `verify-workspace`, by a repair, when evidence that is opened contradicts it, and when
 the system reports a change since the last of these. The notes in `health/` say when that was.
-They belong to this copy of the workspace, so a backup does without them.
+They belong to this copy of the workspace, so a backup does without them. Damaged notes count as
+none, and then all captures of that input as changed.
 
 What is wrong stays with its input. The others can be used, and whoever would need the damaged one
-is told so. Nothing here changes a stored file."""
+is told so. A capture that changed and was not read since is `unchecked`, and whoever uses its
+input is told that too. Nothing here changes a stored file."""
 
-import json
 import os
 import threading
 import time
+from collections import namedtuple
 from contextlib import suppress
 
-from ..resources import publish_state
-from ..storage import census
-from .common import MAX_DOC, MIB, Problem, checked, digest, named
+from ..storage import UNREADABLE_ENTRY, census
+from .common import MIB, Problem, checked, digest, keep_notes, kept_notes, named
 from .rotation import numbers
 
 FOLDER = "health"
@@ -28,35 +29,49 @@ SCHEMA = "pcap-evidence.input-health.v1"
 INTACT = "intact"
 MISSING, UNREADABLE, CORRUPT, INCOMPATIBLE = "missing", "unreadable", "corrupt", "incompatible"
 REBUILDABLE = "rebuildable"
+# What an answer can say beside its content. See `notices`.
+NOTICES = frozenset(("damaged_inputs", "unchecked_inputs"))
 # An input is called after the worst of its files.
 _WORST = (INCOMPATIBLE, CORRUPT, MISSING, UNREADABLE)
 # How many files a report names. The rest are only counted.
 SHOWN = 20
-# So much is read at most to look at captures that changed, each time a snapshot is opened. After a
-# restore or a move all of them look changed.
+# So much of the captures that changed is read at most in one operation, but always one of them, or
+# nobody would ever read a large one. After a restore or a move all of them look changed.
 READ = 256 * MIB
-# How many seconds an input that was found sound is not suspected again.
+# How many seconds a complaint about an input that was found sound is not looked into again.
 TRUSTED = 600
-# What the programs say if the files of an input do not fit together.
-SUSPICIOUS = (
-    "source_mismatch",
-    "source_quarantined",
+# What the programs say if bytes are not those that a record names. That is always looked into.
+_OTHER_BYTES = ("source_mismatch", "source_quarantined")
+# What they say if the files of an input do not fit together.
+_CONFUSED = (
     "member_missing",
     "invalid_index",
     "identity_mismatch",
     "snapshot_dependency_missing",
     "invalid_export",
 )
+# These say the same of something that is no file of an input.
+_ELSEWHERE = frozenset(
+    (
+        *("analysis", "executable", "register_map", "snapshot", "annotation_revision", "current"),
+        *("member", "baseline", "case", "correlation", "sensor_record", "observations"),
+        *("evidence_export", "evidence_link", "publication", "rows", "session.pcapng"),
+    )
+)
+# Here the programs note captures that contradicted their records, and read none of these again.
+_MARKS = "ledger/quarantine"
 _lock = threading.Lock()
 
 
 class Inputs(dict):
     """The inputs of a snapshot that can be used, by name. `damaged` has a report on each other
-    one, and whoever asks for one of these gets a refusal that says what is wrong with it."""
+    one, and whoever asks for one of these gets a refusal that says what is wrong with it.
+    `unchecked` says of which of the first some captures changed and were not read since."""
 
-    def __init__(self, sound=(), damaged=()):
+    def __init__(self, sound=(), damaged=(), unchecked=()):
         super().__init__(sound)
         self.damaged = dict(damaged)
+        self.unchecked = dict(unchecked)
 
     def __missing__(self, key):
         if key in self.damaged:
@@ -64,20 +79,23 @@ class Inputs(dict):
         raise KeyError(key)
 
     def copy(self):
-        return Inputs(self, self.damaged)
+        return Inputs(self, self.damaged, self.unchecked)
 
     def missed(self, selector=None):
         """The reports on the damaged inputs that a selector asks for. A period does not exclude
         one, because nobody can read when its connections were."""
-        selector = selector or {}
-        rows = []
-        for key, row in sorted(self.damaged.items()):
-            point = row["capture_point"]  # Without its record nobody may know it.
-            if selector.get("input", key) == key and (
-                point is None or selector.get("capture_point", point) == point
-            ):
-                rows.append(row)
-        return rows
+        return _asked(self.damaged, selector)
+
+
+def _asked(rows, selector):
+    selector, found = selector or {}, []
+    for key, row in sorted(rows.items()):
+        point = row["capture_point"]  # Without its record nobody may know it.
+        if selector.get("input", key) == key and (
+            point is None or selector.get("capture_point", point) == point
+        ):
+            found.append(row)
+    return found
 
 
 def missed(inputs, selector=None):
@@ -85,10 +103,27 @@ def missed(inputs, selector=None):
     return inputs.missed(selector) if isinstance(inputs, Inputs) else []
 
 
-def told(result, inputs, selector=None):
-    """An answer, with the damaged inputs that it should have looked at."""
-    rows = missed(inputs, selector)
-    return dict(result, damaged_inputs=rows) if rows else result
+def notices(inputs, selector=None):
+    """What an answer has to say of the inputs that a selector asks for: the damaged ones, which
+    it lacks, and those that it rests on although not all of them was read since it changed."""
+    found = dict(damaged_inputs=missed(inputs, selector))
+    if isinstance(inputs, Inputs):
+        found["unchecked_inputs"] = _asked(inputs.unchecked, selector)
+    return {name: rows for name, rows in found.items() if rows}
+
+
+def only(inputs, chosen, selector):
+    """Some of the inputs, with what is to say of all that a selector asks for."""
+    said = notices(inputs, selector)
+    rows = (said.get(name, ()) for name in ("damaged_inputs", "unchecked_inputs"))
+    return Inputs(chosen, *({row["input"]: row for row in found} for found in rows))
+
+
+def told(result, inputs, selector=None, schema=None):
+    """An answer with these notices. `schema` is the version that has them, if an earlier one was
+    there before them. An answer without any stays what it was."""
+    found = notices(inputs, selector)
+    return dict(result, **(dict(schema=schema) if found and schema else {}), **found)
 
 
 def chosen(inputs, key):
@@ -115,12 +150,38 @@ def refusal(rows):
     )
 
 
+def suspicious(problem):
+    """Whether a problem can come from the files of an input that were damaged unnoticed, and
+    whether it says that the bytes are others than they were."""
+    other = problem.code in _OTHER_BYTES
+    concerned = (
+        (other or problem.code in _CONFUSED)
+        and problem.artifact not in _ELSEWHERE
+        and "record" not in problem.details
+        # Somebody asked for a connection that the input does not have.
+        and problem.details.get("field") != "export_session_missing"
+    )
+    return concerned, concerned and other
+
+
+def brief(report):
+    """What is said of an input that can be used although it changed."""
+    return {name: report[name] for name in ("input", "capture_point", "unchecked")}
+
+
+def sorted_out(rows):
+    """What some reports say of their inputs, without these."""
+    damaged = {row["input"]: row for row in rows if row["state"] != INTACT}
+    others = (row for row in rows if row["unchecked"] and row["input"] not in damaged)
+    return Inputs((), damaged, {row["input"]: brief(row) for row in others})
+
+
 def _file(name, state, reason, member=None):
     row = dict(file=name, state=state, reason=reason)
     return row if member is None else dict(row, member=member)
 
 
-def report(key, files, *, entry=None, data=None, span=None, checked=None):
+def report(key, files, *, entry=None, span=None, checked=None, unchecked=0):
     """What is said of an input, the same wherever it is said."""
     states = {row["state"] for row in files}
     state = next((state for state in _WORST if state in states), INTACT)
@@ -146,6 +207,8 @@ def report(key, files, *, entry=None, data=None, span=None, checked=None):
         first_timestamp_ns=span and str(span[0]),
         last_timestamp_ns=span and str(span[1]),
         checked=checked,
+        # How many captures changed and were not read since.
+        unchecked=unchecked,
     )
 
 
@@ -201,17 +264,23 @@ class _Files:
             if path == place or path.startswith(os.path.join(place, "")):
                 if isinstance(kind, OSError):
                     return _failure(kind)
-                if kind == "unreadable directory":
-                    return UNREADABLE, "no_permission"
-                return CORRUPT, "link" if kind == "link" else "no_file"
+                return _unusable(kind)
         return MISSING, "file_missing"
 
     def foreign(self):
-        """What no program may follow in the parts that are not made from the others."""
+        """What no program may follow in the parts that are not made from the others, and why."""
         for path, kind in self.unsafe.items():
             name = self.name(path)
-            if isinstance(kind, str) and name.partition("/")[0] != "catalog":
-                yield name, kind
+            # Without the whole directory no file is there, which says enough.
+            if name and isinstance(kind, str) and name.partition("/")[0] != "catalog":
+                yield name, *_unusable(kind)
+
+
+def _unusable(kind):
+    """The state and the reason for what a census could not follow."""
+    if kind == UNREADABLE_ENTRY:
+        return UNREADABLE, "no_permission"
+    return CORRUPT, "link" if kind == "link" else "no_file"
 
 
 def _regular(info):
@@ -219,31 +288,37 @@ def _regular(info):
 
 
 class Notes:
-    """When the captures in a directory were last read in full, and what was wrong with them."""
+    """When the captures of an input were last read in full, and what was wrong with them. All have
+    a signature of the file, which is None if only this is sure: it changed since."""
 
-    def __init__(self, repo, generation):
-        self.path = repo.path / FOLDER / f"{generation}.json"
+    def __init__(self, repo, data):
+        # An earlier `verify-workspace` takes a file whose name is a digest for a record.
+        self.path = repo.path / FOLDER / f"captures-{data['generation']}.json"
         self.captures, self.damaged = {}, {}
-        with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
-            if self.path.is_symlink() or self.path.stat().st_size > MAX_DOC:
-                return
-            found = json.loads(self.path.read_bytes())
-            if found["schema"] == SCHEMA:
-                self.captures = dict(found["captures"])
-                self.damaged = dict(found["damaged"])
+        if found := kept_notes(self.path, SCHEMA):
+            self.captures, self.damaged = found["captures"], found["damaged"]
+        elif os.path.lexists(self.path):
+            # They are damaged. Nobody can tell any more what they said.
+            self.captures = {str(row["member"]): [None, None] for row in _stored(data)}
 
     def save(self):
         """Without the notes a capture is read again, so a failure here is none of the caller."""
         with suppress(OSError, ValueError):
             self.path.parent.mkdir(exist_ok=True)
             document = dict(schema=SCHEMA, captures=self.captures, damaged=self.damaged)
-            publish_state(self.path, document, maximum=MAX_DOC)
+            keep_notes(self.path, document)
 
 
-def note(repo, generation, sound, damaged):
+def _stored(data):
+    return [row for row in data["objects"] if row["status"] == "committed"]
+
+
+def note(repo, data, sound, damaged):
     """Add to the notes what was found out about some captures, by the number of each."""
+    if not sound and not damaged:
+        return
     with _lock:
-        notes = Notes(repo, generation)
+        notes = Notes(repo, data)
         for n, signature in sound.items():
             notes.captures[str(n)] = [signature, round(time.time(), 3)]
             notes.damaged.pop(str(n), None)
@@ -257,61 +332,78 @@ def imported(repo, data, before=None):
     """Note the captures that an import has just read and copied."""
     known = {row["member"]: row["sha256"] for row in before["objects"]} if before else {}
     sound = {}
-    for row in data["objects"]:
+    for row in _stored(data):
         n = row["member"]
-        if row["status"] == "committed" and known.get(n) != row["sha256"]:
+        if known.get(n) != row["sha256"]:
             with suppress(OSError):
                 sound[n] = numbers((data["directory"] / f"sources/{n}.pcap").stat())
-    if sound:
-        note(repo, data["generation"], sound, {})
+    note(repo, data, sound, {})
 
 
-def _captures(repo, data, files, *, everything=False, check=lambda: None):
+def unmark(data):
+    """Forget what the programs noted about captures that contradicted their records, once all of
+    them were found sound. Return whether there was anything."""
+    marks = data["directory"] / _MARKS
+    if marks.parent.is_symlink() or marks.is_symlink() or not marks.is_dir():
+        return False
+    found = [path for path in marks.iterdir() if path.is_file() and not path.is_symlink()]
+    for path in found:
+        path.unlink(missing_ok=True)
+    return bool(found)
+
+
+# When the oldest reading of the captures was. None if not all of them were read, or not since they
+# changed, and then `unchecked` has the number of the latter.
+Reading = namedtuple("Reading", "checked unchecked")
+
+
+def _captures(repo, data, files, *, everything=False, unread=False):
     """What is wrong with the captures of an input, and when all of them were last read in full.
-    With `everything` they are now. Otherwise only those are that changed since."""
-    notes = Notes(repo, data["generation"])
-    wrong, sound, damaged, left, times = [], {}, {}, READ, []
-    for row in data["objects"]:
-        if row["status"] != "committed":
-            continue
-        n, key, name = row["member"], str(row["member"]), f"sources/{row['member']}.pcap"
-        info = files.info(name)
-        if info is None:
-            wrong.append(_file(name, *files.absent(name), n))
-            continue
-        if info.st_size != row["bytes"]:
-            wrong.append(_file(name, CORRUPT, "size_changed", n))
-            continue
-        signature = numbers(info)
-        known, when = notes.captures.get(key) or (None, None)
-        bad, reason = notes.damaged.get(key) or (None, None)
-        if not everything:
-            if bad == signature:
-                wrong.append(_file(name, CORRUPT, reason, n))
+    With `everything` they are now. Otherwise only those are that changed since, and with `unread`
+    those that nobody has read here, as many as one operation may."""
+    notes = Notes(repo, data)
+    wrong, sound, damaged, times, unchecked = [], {}, {}, [], 0
+    try:
+        for row in _stored(data):
+            n, key, name = row["member"], str(row["member"]), f"sources/{row['member']}.pcap"
+            info = files.info(name)
+            if info is None:
+                wrong.append(_file(name, *files.absent(name), n))
                 continue
-            if known == signature:
-                times.append(when)
+            if info.st_size != row["bytes"]:
+                wrong.append(_file(name, CORRUPT, "size_changed", n))
                 continue
-            if known is None and bad is None or info.st_size > left:
-                # Nobody has read it here, or it is one of many that were moved.
-                times.append(None)
+            signature = numbers(info)
+            if not everything:
+                known, when = notes.captures.get(key, (None, None))
+                bad, reason = notes.damaged.get(key, (None, None))
+                if bad == signature:
+                    wrong.append(_file(name, CORRUPT, reason, n))
+                    continue
+                if known == signature:
+                    times.append(when)
+                    continue
+                changed = key in notes.captures or key in notes.damaged
+                if not (changed or unread) or not repo.may_read(info.st_size):
+                    unchecked += changed
+                    times.append(None)
+                    continue
+            try:
+                same = repo.hashed(data["directory"] / name, repo.check) == row["sha256"]
+            except OSError as error:
+                wrong.append(_file(name, *_failure(error), n))
                 continue
-        left -= info.st_size
-        check()
-        try:
-            same = repo.hashed(data["directory"] / name, check) == row["sha256"]
-        except OSError as error:
-            wrong.append(_file(name, *_failure(error), n))
-            continue
-        if same:
-            sound[n] = signature
-            times.append(round(time.time(), 3))
-        else:
-            damaged[n] = signature, "content_changed"
-            wrong.append(_file(name, CORRUPT, "content_changed", n))
-    if sound or damaged:
-        note(repo, data["generation"], sound, damaged)
-    return wrong, None if wrong or None in times else min(times, default=None)
+            if same:
+                sound[n] = signature
+                times.append(round(time.time(), 3))
+            else:
+                damaged[n] = signature, "content_changed"
+                wrong.append(_file(name, CORRUPT, "content_changed", n))
+    finally:
+        # Also if somebody stops this, or the next operation would begin with the same ones.
+        note(repo, data, sound, damaged)
+    checked = None if wrong or None in times else min(times, default=None)
+    return wrong, Reading(checked, unchecked)
 
 
 def _index(repo, data, files, fresh):
@@ -319,6 +411,7 @@ def _index(repo, data, files, fresh):
     wrong = []
     owner = {run: int(n) for n, run in data["runs"].items()}
     for name, expected in data["dependencies"].items():
+        repo.check()
         member = owner.get(named(name).rpartition("/")[0])
         info = files.info(name)
         if info is None:
@@ -326,7 +419,7 @@ def _index(repo, data, files, fresh):
             continue
         try:
             if fresh:
-                same = expected == repo.hashed(data["directory"] / name)
+                same = expected == repo.hashed(data["directory"] / name, repo.check)
             else:
                 same = expected == repo.file_hash(os.path.join(files.directory, name), info)
         except OSError as error:
@@ -334,15 +427,12 @@ def _index(repo, data, files, fresh):
         else:
             if not same:
                 wrong.append(_file(name, CORRUPT, "content_changed", member))
-    for name, kind in files.foreign():
-        if not any(row["file"] == name for row in wrong):
-            wrong.append(_file(name, CORRUPT, "link" if kind == "link" else "no_file"))
     return wrong
 
 
-def examine(repo, key, version, **options):
+def examine(repo, key, version):
     """A version of an input, and the report on it. The version lacks what a damaged step says, and
-    is None if its first record is damaged. `everything` in the options reads all files again."""
+    is None if its first record is damaged."""
     try:
         described = repo.described(version)
     except (Problem, OSError) as error:
@@ -355,49 +445,36 @@ def examine(repo, key, version, **options):
         name = getattr(error, "artifact", None) or files.name(error.filename)
         state = files.absent(name) if files.info(name) is None else _failure(error)
         return described, report(key, [_file(name, *state)], entry=described["entry"])
-    return data, _report(repo, key, data, files, **options)
+    return data, summed(key, data, *_wrong(repo, data, files))
 
 
-def _report(repo, key, data, files, **options):
-    return summed(key, data, *_wrong(repo, data, files, **options))
+def _wrong(repo, data, files, everything=False):
+    wrong, reading = _captures(repo, data, files, everything=everything)
+    wrong += _index(repo, data, files, everything)
+    known = {row["file"] for row in wrong}
+    wrong += [_file(name, *why) for name, *why in files.foreign() if name not in known]
+    return wrong, reading
 
 
-def _wrong(repo, data, files, everything=False, **options):
-    wrong, checked = _captures(repo, data, files, everything=everything, **options)
-    return wrong + _index(repo, data, files, everything), checked
-
-
-def inspect(repo, data, check=lambda: None):
+def inspect(repo, data):
     """Read all files of an input again, whatever is known of them. Return a row for each that is
-    wrong, and when that was if none is."""
-    return _wrong(repo, data, _Files(data["directory"]), everything=True, check=check)
+    wrong."""
+    return _wrong(repo, data, _Files(data["directory"]), everything=True)[0]
 
 
-def summed(key, data, wrong, checked=None):
+def summed(key, data, wrong, reading=None):
     """The report on an input of which these files are wrong."""
     span = _span(data, wrong) if wrong else None
-    return report(key, wrong, entry=data["entry"], span=span, checked=checked)
+    return report(
+        key, wrong, entry=data["entry"], span=span, **reading._asdict() if reading else {}
+    )
 
 
-def vouch(repo, key, data, check):
-    """Read captures that no note tells of, as many as one operation may. Return whether there are
-    more, and the report if one of them is damaged."""
-    known = Notes(repo, data["generation"]).captures.keys()
-    some, size = [], 0
-    for row in data["objects"]:
-        if row["status"] != "committed" or str(row["member"]) in known:
-            continue
-        size += row["bytes"]
-        if some and size > READ:
-            break
-        some.append(row)
-    if not some:
-        return False, None
-    part = dict(data, objects=some)
-    wrong, _ = _captures(repo, part, _Files(data["directory"]), everything=True, check=check)
-    if wrong:
-        return True, summed(key, data, wrong)
-    return size > READ, None
+def vouch(repo, key, data):
+    """Read captures that nobody has read here, or not since they changed, as many as one operation
+    may. Return the report if one of them is damaged."""
+    wrong, _ = _captures(repo, data, _Files(data["directory"]), unread=True)
+    return summed(key, data, wrong) if wrong else None
 
 
 def _span(data, wrong):

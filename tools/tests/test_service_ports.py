@@ -71,7 +71,12 @@ class ServicePorts(unittest.TestCase):
         self.assertEqual(site.call("refresh", dict(ports=None))["snapshot"], before)
         self.assertEqual(site.call("status", {})["ports"], service_ports.USUAL)
         # The status can still be asked for if the snapshot is damaged.
-        (site.workspace.repo.path / "snapshots" / before).write_text("{}")
+        snapshots = site.workspace.repo.path / "snapshots"
+        (snapshots / before).write_text("{}")
+        self.assertEqual(site.call("status", {})["ports"], service_ports.USUAL)
+        # Nothing but its own record tells of other ports.
+        self.assertEqual(site.call("refresh", dict(ports=PORTS))["snapshot"], site.pin)
+        (snapshots / site.pin).write_text("{}")
         self.assertIsNone(site.call("status", {})["ports"])
 
     def test_stations_on_other_ports_have_points(self):

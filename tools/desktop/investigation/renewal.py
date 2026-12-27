@@ -5,19 +5,23 @@ damaged, the operation that finds it replaces only that one and begins again.
 A file that is damaged again and again points to a disk or a program that is, so after some times
 within an hour it is only reported. The notes in `health/` say what was made again and why."""
 
-import json
 import os
 import time
 from contextlib import suppress
 from pathlib import Path
 
-from ..resources import publish_state
-from . import health, plan_store, transaction_store, views
-from .common import MIB, Problem, check_cancel
+from ..storage import UNREADABLE_ENTRY
+from . import health, plan_store, snapshots, transaction_store, views
+from .common import MIB, Problem, check_cancel, keep_notes, kept_notes, trouble
 
 NAME = "made-again.json"
 SCHEMA = "pcap-evidence.made-again.v1"
 ROWS, PLANS, DOCUMENTS, NAMES = "rows", "plans", "search_documents", "names"
+SNAPSHOTS, JOBS = "snapshots", "replay_records"
+# In these folders everything is made again or is a note that the program can do without.
+_MADE = ("results", "replay-jobs", "session-views", "replay-work")
+_NOTES = (health.FOLDER, "recorders")
+LAST = "last-recovery"
 _STORES = {transaction_store.NAME: ROWS, plan_store.NAME: PLANS}
 # An operation begins again at most so often, and one thing is made again so often in an hour.
 AGAIN = 8
@@ -31,13 +35,8 @@ def _path(repo):
 
 def report(repo):
     """What was made again: the latest first, each with how often and with the last reason."""
-    try:
-        found = json.loads(_path(repo).read_bytes())
-        if found["schema"] == SCHEMA and isinstance(found["rows"], list):
-            return found["rows"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass  # Nothing was, or the notes begin again.
-    return []
+    found = kept_notes(_path(repo), SCHEMA)
+    return found["rows"] if found else []
 
 
 def note(repo, what, reason, key=None, error=None):
@@ -58,8 +57,14 @@ def note(repo, what, reason, key=None, error=None):
     row["state"] = "intact" if allowed and error is None else health.REBUILDABLE
     with suppress(OSError, ValueError):
         _path(repo).parent.mkdir(exist_ok=True)
-        publish_state(_path(repo), dict(schema=SCHEMA, rows=[row, *rows][:_SHOWN]))
+        keep_notes(_path(repo), dict(schema=SCHEMA, rows=[row, *rows][:_SHOWN]))
     return allowed
+
+
+def _failed(repo, what, key):
+    """Whether this could not be made again a short time ago."""
+    row = next((r for r in report(repo) if (r["what"], r["input"]) == (what, key)), None)
+    return bool(row and row["error"]) and time.time() - row["last"] < PERIOD / OFTEN
 
 
 def _remove(repo, path):
@@ -81,6 +86,8 @@ def sweep(repo, plans):
     """Remove links and special files from the places of what can be made again, and whatever has
     the place of one of the two files. The store of the plans replaces a damaged plan by itself,
     so this only notes it."""
+    from .repository import set_aside
+
     if plans.damaged:
         plans.damaged = False
         note(repo, PLANS, "content_changed")
@@ -90,9 +97,26 @@ def sweep(repo, plans):
                 if note(repo, what, "no_file"):
                     _drop(repo, name)
     for path, kind in repo.unsafe.items():
-        names = Path(path).relative_to(repo.path).parts
-        if names[0] == "work" and names[2:3] == ("catalog",) and kind != "unreadable directory":
-            Path(path).unlink(missing_ok=True)
+        path = Path(path)
+        names = path.relative_to(repo.path).parts
+        made = names[0] == "work" and names[2:3] == ("catalog",) or names[0] in _MADE
+        if made and kind != UNREADABLE_ENTRY and os.path.lexists(path):
+            set_aside(repo, path)
+    clear(repo, repo.path / LAST)
+    for name in _NOTES:
+        folder = repo.path / name
+        if os.path.lexists(folder) and not folder.is_dir():
+            set_aside(repo, folder)
+        for path in folder.iterdir() if folder.is_dir() else ():
+            clear(repo, path)
+
+
+def clear(repo, path):
+    """Make the place of a note free, if something else than a file has it."""
+    from .repository import set_aside
+
+    if path.is_symlink() or os.path.lexists(path) and not path.is_file():
+        set_aside(repo, path)
 
 
 def rows(repo, problem):
@@ -116,12 +140,8 @@ def replaced(repo, store):
 def documents(workspace, records):
     """Make the search documents of these inputs again. Return whether that helped any."""
     made = False
-    tried = {row["input"]: row for row in report(workspace.repo) if row["what"] == DOCUMENTS}
     for key, data in records.items():
-        if "step" not in data:
-            continue
-        before = tried.get(key)
-        if before and before["error"] and time.time() - before["last"] < PERIOD / OFTEN:
+        if "step" not in data or _failed(workspace.repo, DOCUMENTS, key):
             continue
         if not note(workspace.repo, DOCUMENTS, "documents_damaged", key):
             continue
@@ -136,8 +156,31 @@ def documents(workspace, records):
     return made
 
 
+def snapshot(workspace, manifest, pin):
+    """Make the record of a snapshot again if it is damaged. Return whether that was done."""
+    repo, path = workspace.repo, workspace.repo.path / SNAPSHOTS / pin
+    if pin not in manifest["snapshots"]:
+        return False
+    with suppress(Problem, OSError):
+        if not path.is_symlink() and repo.file_hash(path) == pin:
+            return False
+    if _failed(repo, SNAPSHOTS, pin):
+        return False
+    try:
+        executables = snapshots.executable_hashes(workspace.native.paths)
+        made, error = repo.recall(manifest, pin, executables, workspace.profile), None
+    except (Problem, OSError) as problem:
+        repo.check()
+        made, error = False, trouble(problem) if isinstance(problem, OSError) else problem
+    if not made:
+        error = error or Problem("snapshot_dependency_missing", pin, "restore_backup")
+    note(repo, SNAPSHOTS, "content_changed", pin, error and error.as_dict())
+    return made
+
+
 def renewed(workspace, problem):
     """Make again what an operation found damaged. Return whether it can begin again."""
     if problem.code == "invalid_projection" and problem.artifact == transaction_store.NAME:
         return rows(workspace.repo, problem)
-    return False
+    kind, _, pin = problem.details.get("record", "").partition("/")
+    return kind == SNAPSHOTS and snapshot(workspace, workspace.repo.load(), pin)

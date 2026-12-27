@@ -202,7 +202,7 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
     work = _Round(workspace, snapshot, data, job, ports, failed)
     budget = semantic_search.Budget(_LIMITS | dict(time_ms=milliseconds), patient=True)
     store = transaction_store.Store(repo.path, snapshot, semantic_search.OPTIONS)
-    done, problem, made, doubtful = False, None, 0, False
+    done, problem, made, doubtful = False, None, 0, []
     # Another recorder can have inputs that came after this round began, and one that was
     # removed can come back as long as a snapshot has it.
     known = set(manifest["inputs"]).union(*manifest["snapshots"].values())
@@ -234,7 +234,8 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
                 if status == "pending":
                     break
                 session = unit.job["inputs"]["session"]
-                doubtful |= reason in semantic_search.DOUBTFUL
+                if reason in semantic_search.DOUBTFUL:
+                    doubtful.append([unit.job["key"], reason])
                 if status == "unavailable" and (session in failed or len(failed) < NAMED):
                     failed[session] = reason
                 after = [session, unit.part and unit.part.first]
@@ -254,6 +255,6 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
                     made += 1
     renewal.replaced(repo, store)
     if doubtful:
-        repo.doubt({job["input"]}, workspace.native.flag)
+        repo.doubt({job["input"]}, digest(doubtful))
     full = "projection_bytes" in budget.exhausted
     return Progress(after, failed, done and problem is None, full, made, problem)

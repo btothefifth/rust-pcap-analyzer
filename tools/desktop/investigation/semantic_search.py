@@ -547,11 +547,12 @@ def search(workspace, request, *, read_only=False, observe=None):
         times.session(*told)
 
     selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag), session)
-    damaged = health.missed(inputs, selector)
+    notices = health.notices(inputs, selector)
     if set(selector.get("sessions", ())) and not {*selector["sessions"]} - {
         c.session for c in selected
     }:
-        damaged = []  # The others have all that was asked for.
+        notices.pop("damaged_inputs", None)  # The others have all that was asked for.
+    damaged = notices.get("damaged_inputs", ())
     if read_only:
         workspace = SimpleNamespace(
             repo=repo,
@@ -564,7 +565,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         workspace.replays = replay.Replay(workspace)
     manifests = []
     store = transaction_store.Store(repo.path, snapshot, OPTIONS)
-    details, outcomes, doubtful = [], [], set()
+    details, outcomes, doubtful = [], [], {}
     detail_bytes = 0
     summary = predicate.Summary()
     hits, keep = [], budget.left["rows"]
@@ -628,7 +629,7 @@ def search(workspace, request, *, read_only=False, observe=None):
             summary.add(covered)
             outcomes.append((job["key"], status, reason))
             if reason in DOUBTFUL:
-                doubtful.add(unit.input)
+                doubtful.setdefault(unit.input, []).append([job["key"], reason])
             if listed:
                 details.append(covered)
                 detail_bytes += len(canonical(covered))
@@ -636,7 +637,7 @@ def search(workspace, request, *, read_only=False, observe=None):
                     raise Problem("view_limit", "coverage", "narrow_selection")
         _first(hits, keep, _ORDERS[order])
         if doubtful:
-            repo.doubt(doubtful, workspace.native.flag)
+            repo.doubt(doubtful.keys(), digest(doubtful))
 
         def in_time():
             check_cancel(workspace.native.flag)
@@ -674,9 +675,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             ),
             no_reply=times.waited(chosen, page["rows"]),
             **page,
+            **notices,
         )
-        if damaged:
-            result["damaged_inputs"] = damaged
         from . import quality
 
         with_quality = request.get(

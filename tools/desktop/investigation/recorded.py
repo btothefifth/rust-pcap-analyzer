@@ -4,7 +4,7 @@ could have seen a reply."""
 from operator import itemgetter
 
 from . import recorder, views
-from .common import Problem, canonical, digest, read_notes
+from .common import Problem, canonical, digest
 from .session_rows import sessions
 
 CLOSURE = "pcap-evidence.session-closure.v1"
@@ -58,7 +58,7 @@ def _pattern(path, data):
     (point, recording, _), name = found
     try:
         key = digest([recorder.SCHEMA, point, recording])
-        _, pattern = read_notes(path / "recorders" / f"{key}.json")["seen"]["of"]
+        _, pattern = recorder.notes(path / "recorders" / f"{key}.json")["seen"]["of"]
         names = recorder.Names(pattern)
         first = names.place(name)
         made = digest([recorder.SCHEMA, "input", recording, pattern, first])

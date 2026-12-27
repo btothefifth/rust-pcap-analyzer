@@ -218,6 +218,13 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vou
     key = job["key"]
     if vouch is not None:
         vouch(data, job)
+    # A damaged register map concerns only the traffic that is read with it.
+    lost = mapped = None
+    if model is not None:
+        try:
+            mapped = model()
+        except Problem as problem:
+            lost = problem
     if check and "analysis_key" in body:
         bundle_pin = key
         snapshots.require_snapshot(bundle_pin, body.pop("analysis_key"), "analysis_key")
@@ -232,11 +239,11 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vou
             result = replay(call, out, pin)
         else:
             flags = []
-            if model:
+            if mapped:
                 flags.extend(
                     (
                         "--register-map",
-                        model,
+                        mapped,
                         "--register-map-sha256",
                         snapshot["analysis"]["maps"][0]["sha256"],
                     )
@@ -253,15 +260,22 @@ def resolve(call, snapshot, inputs, operation, request, scratch, model=None, vou
                 path.write_bytes(raw)
                 flags.extend(("--request", path))
                 sources = {n: folder / f"sources/{n}.pcap" for n in members}
-            result = bundle(
-                call,
-                "check" if check else "build",
-                out,
-                bundle_pin,
-                indexes,
-                *flags,
-                sources=sources,
-            )
+            try:
+                result = bundle(
+                    call,
+                    "check" if check else "build",
+                    out,
+                    bundle_pin,
+                    indexes,
+                    *flags,
+                    sources=sources,
+                )
+            except Problem:
+                if lost:
+                    raise lost from None
+                raise
+            if lost and (check or any(b["protocol"] == "modbus" for b in result["bundles"])):
+                raise lost
         if paged:
             result.update(_transactions(result["bundles"], offset))
         return dict(
