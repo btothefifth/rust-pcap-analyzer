@@ -284,9 +284,14 @@ class Store:
 
     def _ended(self, key):
         """Whether nobody waits for this job any more. One that was queued or interrupted can
-        still be run or recovered."""
+        still be run or recovered. Of one with a damaged record nobody knows it."""
         path = self.directory(key) / "state.json"
-        return not path.exists() or read(path, 65536)["state"] in ENDED
+        if not path.exists():
+            return True
+        try:
+            return read(path, 65536)["state"] in ENDED
+        except (Problem, ValueError, OSError, KeyError, TypeError):
+            return False
 
     def reclaim(self, size, entries, executables, keep=(), *, dry=False):
         """Free bytes and files. Take the oldest results that can be made again, then the

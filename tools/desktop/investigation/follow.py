@@ -17,6 +17,7 @@ from . import (
     repository,
     rotation,
     service_ports,
+    silence,
     snapshots,
     transaction_store,
 )
@@ -54,6 +55,8 @@ ENTRIES = 256
 DECLARED = 768 << 10
 SHOWN = 20
 LAGS = 1000
+# Since when a file waits is noted for so many. No document can hold it for more than 4,096.
+WAITING = 2048
 # Of every kind of trouble the notes keep so many files. The rest are only counted.
 TROUBLES = 100
 _CRASHES = ("native_failure", "native_timeout")
@@ -153,6 +156,8 @@ class Follower:
             # more results, or what else.
             decode_storage_full=False,
             decode_error=None,
+            # When the recorder last gave a sign, and what the next one is told from.
+            seen=None,
         )
         try:
             found = read(self.path, MAX_DOC) if self.path.is_file() else {}
@@ -166,6 +171,9 @@ class Follower:
         """Compare the folder with the workspace."""
         self.manifest = self.repo.load()
         self.files = recorders.scan(self.workspace.capture_root, self.recorder)
+        self.state["seen"] = silence.note(
+            self.state["seen"], self.files, self.recorder, time.time()
+        )
         self.inputs = self._inputs(self.manifest["inputs"])
         self.gaps, self.have = {}, {}
         for one in self.inputs:
@@ -693,17 +701,20 @@ class Follower:
     def _note_waits(self):
         """Since when each file waits, by the clock of this computer. The times of the files
         say when the recorder wrote, which is not when they came."""
-        now = time.time()
-        waiting = self.state["waiting"]
-        known = {self.files.sealed[place] for place in (*self.ahead, *self.late)}
-        for name in known - waiting.keys():
-            waiting[name] = now
+        now, before = time.time(), self.state["waiting"]
+        known = [self.files.sealed[place] for place in sorted([*self.ahead, *self.late])]
+        waiting = {name: before.get(name, now) for name in known[:WAITING]}
+        known = set(known)
+        gone = [name for name in before if name not in known]
         if self._current():
-            for name in [name for name in waiting if name not in known]:
-                since = waiting.pop(name)
+            for name in gone:
                 if self.recorder.names.place(name) in self.have:
-                    self.state["lags"].append(round(max(0.0, now - since), 3))
+                    self.state["lags"].append(round(max(0.0, now - before[name]), 3))
             del self.state["lags"][:-LAGS]
+        else:
+            # They are imported, but no search finds them yet.
+            waiting |= {name: before[name] for name in gone[-WAITING:]}
+        self.state["waiting"] = waiting
 
     def _results(self):
         """What results the current snapshot asks for. None without a snapshot."""
@@ -915,6 +926,7 @@ class Follower:
             condition = "decoding"
         else:
             condition = "current"
+        newest, silent = silence.said(self.state["seen"])
         counts = recorder_counts.totals(self.inputs, SHOWN)
         refused = [_view(row) for row in self.state["refused"].values()]
         refused += [
@@ -932,6 +944,9 @@ class Follower:
             error=error,
             decode_error=undecodable,
             being_written=self.files.writing,
+            newest_file_seconds=newest,
+            # A hint that the recorder may have stopped, or nothing. It changes no condition.
+            silent=silent,
             sealed_through=max(self.files.sealed, default=None),
             indexed_through=self._through(self.inputs),
             searchable_through=self._through(searchable),

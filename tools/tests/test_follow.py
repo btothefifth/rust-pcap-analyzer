@@ -225,6 +225,270 @@ class Files(Following):
         self.assertEqual((self.through(report), report["files"]), ((2, 2, 2), 1))
 
 
+class Waits(Following):
+    def test_only_so_many_waiting_files_are_noted(self):
+        """No document can hold more, and one that nobody can read loses the other notes too."""
+        self.write(1, 2, 3, 4, 5)
+        with patch.object(follow, "WAITING", 2), patch.object(follow, "FILES", 1):
+            for left in (4, 3, 2, 1, 0):
+                report = self.step()
+                self.assertEqual(report["pending"]["files"], left)
+                (path,) = (self.repo.path / follow.FOLDER).iterdir()
+                noted = json.loads(path.read_bytes())["waiting"]
+                first = range(6 - left, 6)[:2]
+                self.assertEqual(sorted(noted), [f"trace_{n:05}.pcap" for n in first])
+        self.assertEqual(report["seconds_to_searchable"]["files"], 5)
+
+    def test_files_that_come_before_others_take_their_place_in_the_notes(self):
+        with patch.object(follow, "WAITING", 2):
+            self.write(1)
+            for numbers in ((5, 6), (3, 4)):
+                self.write(*numbers)
+                self.assertEqual(self.step()["condition"], "waiting")
+                (path,) = (self.repo.path / follow.FOLDER).iterdir()
+                noted = json.loads(path.read_bytes())["waiting"]
+                self.assertEqual(sorted(noted), [f"trace_{n:05}.pcap" for n in numbers])
+
+
+class Silence(Following):
+    """Nobody tells the follower that the recorder has stopped, but its files show it."""
+
+    count = 8
+
+    def setUp(self):
+        super().setUp()
+        # When the system noted that a file came or changed. Nobody can set that.
+        self.noted = {}
+        change = patch.object(
+            recorder, "changes", lambda info: [self.noted.get(info.st_ino, info.st_ctime)]
+        )
+        change.start()
+        self.addCleanup(change.stop)
+
+    def write(self, *numbers, ago=0, apart=60, copied=False, **options):
+        """The last file was written so many seconds ago, and each other one so much earlier.
+        Those that are copied came only now."""
+        super().write(*numbers, **options)
+        now = time.time()
+        for back, n in enumerate(reversed(numbers)):
+            path = self.folder / options.get("pattern", "trace_{:05}.pcap").format(n)
+            written = now - ago - back * apart
+            os.utime(path, (written, written))
+            self.noted[path.stat().st_ino] = now if copied else written
+
+    def at(self, seconds):
+        """Work as if it were so many seconds later."""
+        now = time.time() + seconds
+        return patch.object(follow.time, "time", lambda: now)
+
+    def quiet(self, report):
+        """After how many seconds of silence, with files that came so far apart, if it says so."""
+        self.assertIsNone(report["error"])
+        self.assertIn(report["condition"], ("current", "waiting"))
+        silent = report["silent"]
+        return silent and (round(silent["seconds"], -1), round(silent["usual_seconds"]))
+
+    def test_a_recorder_that_has_stopped(self):
+        self.write(1, 2, 3, 4, ago=1500)
+        report = self.step()
+        self.assertEqual((self.quiet(report), report["condition"]), ((1500, 60), "current"))
+        self.assertAlmostEqual(report["newest_file_seconds"], 1500, delta=30)
+        self.assertEqual(self.quiet(self.status()), (1500, 60))
+        # The folder can be cleaned up as soon as the files are imported.
+        for path in self.folder.glob("*.pcap"):
+            path.unlink()
+        self.assertEqual(self.quiet(self.step()), (1500, 60))
+        self.write(5)
+        report = self.step()
+        self.assertEqual((self.quiet(report), report["searchable_through"]), (None, 5))
+        self.assertLess(report["newest_file_seconds"], 30)
+
+    def test_what_is_no_silence(self):
+        self.assertIsNone(self.step()["newest_file_seconds"])
+        for count, ago, apart, silent in (
+            # Nobody knows what is usual.
+            (2, 5000, 60, None),
+            # Three times as long as usual, and not less than a minute.
+            (3, 1500, 600, None),
+            (3, 40, 1, None),
+            (3, 80, 1, (80, 1)),
+        ):
+            with self.subTest(count=count, ago=ago, apart=apart):
+                self.describe(recording=f"{count} {ago} {apart}")
+                self.write(*range(1, count + 1), ago=ago, apart=apart)
+                self.assertEqual(self.quiet(self.step()), silent)
+
+    def test_the_file_that_is_being_written_counts(self):
+        self.describe(sealed="next_file")
+        self.write(1, 2, 3, 4, ago=1500)
+        report = self.step()
+        self.assertEqual(
+            (self.quiet(report), report["being_written"]), ((1500, 60), "trace_00004.pcap")
+        )
+        self.write(4, ago=5)
+        self.assertIsNone(self.quiet(self.step()))
+
+    def test_files_that_say_another_time(self):
+        """They come from a clock that is wrong, or are copies. It counts when they came."""
+        self.assertIsNone(self.step()["newest_file_seconds"])
+        year = 365 * 86400
+        for ago in (year, -year):
+            with self.subTest(ago=ago):
+                self.describe(recording=str(ago))
+                self.write(1, 2, 3, ago=ago, copied=True)
+                self.assertLess(self.step()["newest_file_seconds"], 30)
+                with self.at(1500):
+                    self.assertEqual(self.quiet(self.step()), (1500, 60))
+                    # A recorder that was started again counts from the beginning.
+                    self.write(1, ago=ago + 1620, copied=True)
+                    self.assertIsNone(self.quiet(self.step()))
+                with self.at(3000):
+                    self.assertEqual(self.quiet(self.step()), (1500, 60))
+
+    def test_any_new_or_changed_file_is_a_sign(self):
+        """Also one that takes the place of another and says an earlier time than all of them."""
+        with patch.object(recorder, "RECENT", 3):
+            self.write(*range(3, 9), ago=1500)
+            self.assertEqual(self.quiet(self.step()), (1500, 60))
+            (self.folder / "trace_00005.pcap").unlink()
+            self.assertEqual(self.quiet(self.step()), (1500, 60))
+            for ago in (90_000, 91_000):
+                with self.at(91_000 - ago):
+                    self.write(1, ago=ago, copied=True)
+                    self.assertIsNone(self.quiet(self.step()))
+
+    def test_the_usual_time_is_that_of_the_last_files(self):
+        """Not of those with the latest times. The clock of the recorder was ahead before."""
+        with patch.object(recorder, "RECENT", 4):
+            self.write(1, 2, 3, 4, ago=-86400, apart=900, copied=True)
+            self.step()
+            self.write(5, 6, 7, 8, apart=10)
+            self.assertIsNone(self.quiet(self.step()))
+            with self.at(600):
+                self.assertEqual(self.quiet(self.step()), (600, 10))
+
+    def test_the_folder_can_be_on_a_computer_with_another_clock(self):
+        for ahead in (-3600, 300):
+            with self.subTest(ahead=ahead):
+                self.describe(recording=str(ahead))
+                for path in self.folder.glob("*.pcap"):
+                    path.unlink()
+                for n in range(1, 8):
+                    with self.at(60 * n):
+                        self.write(n, ago=-ahead)
+                        report = self.step()
+                        if n > 1:
+                            self.assertIsNone(self.quiet(report))
+                for since in (200, 290, 310, 1500):
+                    with self.at(60 * 7 + since):
+                        self.assertEqual(self.quiet(self.step()), (since, 60))
+
+    def test_the_clock_of_the_recorder_can_be_set_back(self):
+        """Its last file goes on changing, but no time is later than all before."""
+        self.describe(sealed="next_file")
+        self.write(1, 2, 3)
+        self.assertIsNone(self.quiet(self.step()))
+        for since in (300, 360, 420):
+            with self.at(since):
+                self.write(3, ago=3600)
+                self.assertIsNone(self.quiet(self.step()))
+        with self.at(420 + 300):
+            self.assertEqual(self.quiet(self.step())[0], 300)
+
+    def test_the_usual_time_is_the_middle_one(self):
+        for n, ago in enumerate((300, 210, 120, 30, 20, 10, 0), 1):
+            self.write(n, ago=ago)
+        with self.at(200):
+            self.assertEqual(self.quiet(self.step()), (200, 50))
+
+    def test_the_clock_of_this_computer_can_be_set_back(self):
+        with self.at(7200):
+            self.write(1, 2, 3)
+            self.step()
+        self.assertLess(self.step()["newest_file_seconds"], 30)
+        with self.at(300):
+            self.assertEqual(self.quiet(self.step()), (300, 60))
+            self.write(4)
+            self.assertIsNone(self.quiet(self.step()))
+        with self.at(1500):
+            self.assertEqual(self.quiet(self.step())[0], 1200)
+        with self.at(1300):
+            self.assertIsNone(self.quiet(self.step()))
+
+    def test_files_that_leave_are_no_sign(self):
+        self.write(*range(1, 7), ago=1500)
+        with patch.object(recorder, "RECENT", 4):
+            self.assertEqual(self.quiet(self.step()), (1500, 60))
+            for n in (6, 5, 3):
+                (self.folder / f"trace_{n:05}.pcap").unlink()
+                self.assertEqual(self.quiet(self.step()), (1500, 60))
+
+    def test_a_system_that_notes_no_time(self):
+        """The next file in the order is a sign of its own."""
+        self.write(1, 2, 3, ago=1500)
+        self.step()
+        self.write(4, ago=2000)
+        self.assertIsNone(self.quiet(self.step()))
+
+    def test_damaged_notes_begin_again(self):
+        self.describe(files="*.pcap")
+        self.write(1, 2, 3, ago=1500)
+        self.step()
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        good = json.loads(path.read_bytes())
+        for field, value in (
+            ("at", "now"),
+            ("at", True),
+            ("at", None),
+            ("at", 1e11),
+            ("looked", None),
+            ("changed", "3"),
+            ("recent", []),
+            ("recent", {}),
+            ("recent", {"trace_00003.pcap": None}),
+            ("recent", {"other": 1}),
+            ("recent", {"@.pcap": 1}),
+            ("of", None),
+        ):
+            with self.subTest(field=field, value=value):
+                text = canonical(good | dict(seen=good["seen"] | {field: value}))
+                # No document of this program can hold that name.
+                path.write_bytes(text.replace(b"@", b"\\ud800"))
+                self.assertEqual(self.quiet(self.step()), (1500, 60))
+        for value in (None, [], {}, dict(at=1)):
+            path.write_bytes(canonical(good | dict(seen=value)))
+            self.assertEqual(self.quiet(self.step()), (1500, 60))
+
+    def test_another_pattern_before_the_first_import(self):
+        self.describe(sealed="sha256")
+        self.write(1, 2, 3, ago=1500)
+        self.assertEqual(self.quiet(self.step()), (1500, 60))
+        self.describe(sealed="sha256", files="other_{n}.pcap")
+        self.write(1, 2, pattern="other_{}.pcap")
+        report = self.step()
+        self.assertEqual((report["error"], report["being_written"]), (None, "other_2.pcap"))
+        self.assertLess(report["newest_file_seconds"], 30)
+
+    def test_a_recorder_that_stopped_while_nobody_looked(self):
+        with self.at(-3000):
+            self.write(1, 2, 3)
+            self.step()
+        self.write(4, 5, ago=1500)
+        # Who only looks notes nothing, and still says the same each time.
+        for report in (self.status(), self.status(), self.step(), self.step()):
+            self.assertAlmostEqual(report["silent"]["seconds"], 1500, delta=30)
+
+    def test_the_time_after_the_last_look_is_no_silence(self):
+        """A step can take long, and the recorder can write files all that time."""
+        self.write(1, 2, 3)
+        follower = follow.Follower(self.site.workspace, dict(path="line4/recorder.json"))
+        follower.look()
+        with self.at(360):
+            report = follower.report()
+        self.assertIsNone(report["silent"])
+        self.assertLess(report["newest_file_seconds"], 30)
+
+
 class Gaps(Following):
     def test_a_missing_file_stops_the_rest_until_it_comes(self):
         self.write(1, 3, 4)
@@ -580,6 +844,17 @@ class Trouble(Following):
         self.assertEqual(report["error"]["error"], "workspace_disk_budget")
         self.assertEqual(report["refused"]["count"], 0)
         self.assertEqual(self.through(self.step()), (1, 1, 1))
+
+    def test_too_many_inputs_are_no_fault_of_a_file(self):
+        self.describe(files_per_input=1)
+        self.write(1, 2)
+        with patch.object(repository, "MAX_DATASETS", 1):
+            self.assertEqual(self.step()["indexed_through"], 1)
+            report = self.step()
+        self.assertEqual((report["condition"], report["refused"]["count"]), ("failing", 0))
+        self.assertEqual(
+            report["error"], Problem("input_limit", "workspace", "remove_inputs", limit=1).as_dict()
+        )
 
     def test_the_status_says_why_the_last_step_stopped(self):
         """Also to somebody who did not see its report."""

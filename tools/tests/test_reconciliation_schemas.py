@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 from tools.schemas import Validator
-from tools.tests import ROOT
+from tools.tests import ROOT, stations
+from tools.tests.captures import Plant
 from tools.tests.native import require_binary, run
 
 
@@ -15,15 +16,27 @@ def schema(name):
 
 
 class ReconciliationSchemas(unittest.TestCase):
-    def record(self, capture, field):
-        """The first record of this kind that `pcap-depth` writes for a capture."""
+    def records(self, capture, field):
+        """The records of this kind that `pcap-depth` writes for a capture."""
         program = require_binary(self)
         with tempfile.TemporaryDirectory() as folder:
             made = Path(folder, "made")
-            run(program, "analyze", ROOT / "crates" / capture, "--workspace", made)
+            run(program, "analyze", capture, "--workspace", made)
             lines = (made / "events.ndjson").read_text().splitlines()
         rows = (json.loads(line)["event"]["data"] for line in lines)
-        return next(row[field] for row in rows if field in row)
+        return [row[field] for row in rows if field in row]
+
+    def record(self, capture, field):
+        return self.records(ROOT / "crates" / capture, field)[0]
+
+    def answered(self, objects):
+        """What is said about files where a DNP3 station answers with these objects."""
+        plant = Plant().connect("a", service=stations.DNP3)
+        plant.send("a", 1, stations.dnp3(129, objects))
+        with tempfile.TemporaryDirectory() as folder:
+            capture = Path(folder, "answer.pcap")
+            capture.write_bytes(plant.pcap())
+            return self.records(capture, "depth_file_transfer")
 
     def assert_closed_record(self, validator, record):
         self.assertEqual(validator.errors(record), [])
@@ -36,7 +49,10 @@ class ReconciliationSchemas(unittest.TestCase):
 
     def test_dnp3_diagnostic_and_transfer_have_distinct_required_members(self):
         validator = schema("dnp3-file-reconciliation.v1")
-        diagnostic = self.record("snapshot/tests/fixtures/dnp3_bad_crc.pcap", "depth_file_transfer")
+        # The header of a file object without its count. That of another object is as short.
+        (diagnostic,) = self.answered(bytes((70, 4, 0x5B)))
+        self.assertEqual(diagnostic["reason"], "file_object_header_truncated")
+        self.assertEqual(self.answered(bytes((60, 2, 6))), [])
         transfer = self.record(
             "product/tests/fixtures/dnp3_file_status.pcap", "depth_file_transfer"
         )
@@ -45,6 +61,7 @@ class ReconciliationSchemas(unittest.TestCase):
             self.assert_closed_record(validator, record)
         for status, reason in (
             ("unsupported", "mixed_file_and_non_file_objects"),
+            ("unsupported", "file_object_qualifier_unsupported"),
             ("ambiguous", "one_application_message_contains_multiple_file_handles"),
         ):
             self.assertEqual(validator.errors(dict(diagnostic, status=status, reason=reason)), [])

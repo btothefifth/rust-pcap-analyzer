@@ -65,7 +65,8 @@ of the earlier ones, for example if the follower did not run while the first fil
 came and went. Give the new run its own `recording` name and a
 pattern or folder that finds only its files. This works only if the names differ in something
 else, such as the time. A recorder that writes the same names again replaces its files, and the
-follower lists them as `changed_after_import`.
+follower lists them as `changed_after_import`. Files of a new run whose numbers come before the first imported
+file are not imported. They are listed as `too_late`, and the desktop says so.
 
 ## Run it
 
@@ -146,7 +147,9 @@ decoded once more.
 
 ## Read its status
 
-The desktop shows a summary and how old it is. A report comes after each step, so while a large file
+The desktop shows a summary and how old it is, with the newest file and the one that is still being written. **Up to
+date** only says that no finished file waits. If the recorder has stopped, nothing waits either, so a
+warning appears when [no file has come for long](#when-no-file-comes-any-more). A report comes after each step, so while a large file
 is imported the last one still says what was true before. The status file has the whole report and is written after every
 step, so if it is old, the follower does not run. While no other program has the workspace open, this
 command makes the same report:
@@ -162,6 +165,9 @@ file, or what the follower itself printed, can tell.
 | Field | Meaning |
 | --- | --- |
 | `sealed_through` | The last file that the recorder finished. |
+| `being_written` | The file that does not count as finished yet. With `next_file` it stays out until the next one comes. `null` if there is none, and always with `renamed`. |
+| `newest_file_seconds` | How long ago a file [last came or changed](#when-no-file-comes-any-more). `null` if there never was one. |
+| `silent` | `null`, or the same time in `seconds` if it is clearly longer than the `usual_seconds` between two files. |
 | `indexed_through` | The last file that is imported. |
 | `searchable_through` | The last file that a search of the current snapshot covers. |
 | `decoded_through`, `decoded_snapshot` | The last file and the snapshot up to which [everything new was decoded](#decode-in-advance). |
@@ -179,7 +185,7 @@ file, or what the follower itself printed, can tell.
 | `packets_dropped_by_recorder` | What the recorder says it lost itself. `null` if no file says anything. See [below](#what-the-recorder-lost). |
 | `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
 | `changed_after_import` | Files in the folder that are different now from what was imported. |
-| `too_late` | Files without a place: they come before the first imported one, or their input was removed. |
+| `too_late` | Files without a place: they come before the first imported one or before `first` of the description, or their input was removed. |
 | `history` | Files that were `refused`, `changed` after the import, or `crashed` a program, also if they have left the folder since. Each has a count and the latest 20, with the time of the first and the last try. |
 
 These are different problems with different causes. Packets that a recorder dropped never reached
@@ -192,8 +198,26 @@ its file in `investigation/recorders/` is lost or damaged, they start again, and
 in the `history` says when that was. A backup does not have them. The history counts one trouble with
 the same content of a file once, however often it is tried.
 
-Times are measured by the clock of this computer. The times of the files are not used,
-because a copied file can have any.
+Times are measured by the clock of this computer. The times that the files have are used only for what is
+usual in `silent`, because a copied file can have any. If more than 2,048 files wait, the time of the others
+begins when they move up.
+
+### When no file comes any more
+
+Nothing tells the follower that a recorder has stopped. It only sees that no file comes any more, and that none
+changes. If this lasts three times as long as usual, and longer than a minute, `silent` says so, and the desktop
+shows a warning. What is usual is told from the last 11 files, also those that have left the folder. It needs three.
+This is a hint and no error: `condition` stays as it is. If the recording has ended on purpose, ignore it.
+
+- When a file came or changed is taken from the file system, which notes that by itself. So a wrong clock on the
+  recorder, or a copy with the time of the original, hides no silence and makes none. If that cannot be true, because
+  the folder is on another computer with a wrong clock, a file counts from the first look that finds it.
+- How far apart the files usually come is taken from the times that the files have, in the order of the recorder.
+- The seconds count until the last look at the folder. If one step takes long, nothing is said about that time.
+- To rename a file, or to change who may read it, looks like a sign of the recorder too.
+- If files are brought over in batches, for example every hour, `silent` can appear between two batches.
+- A file that somebody else puts into the folder, for example a missing one, looks like a sign of the recorder too.
+- If the recorder makes a new file by size, files come less often when the traffic is low.
 
 ### What the recorder lost
 
@@ -216,10 +240,12 @@ started. There are two counts: `ifdrop` for the interface and `osdrop` for the o
 ## What to do when it stops
 
 `condition` is `current`, `importing`, `decoding`, `waiting` or `failing`. The last two need
-a look.
+a look, and so does `silent` with any of them.
 
 | Status | Cause | What to do |
 | --- | --- | --- |
+| `silent` | No new file has come for [much longer than usual](#when-no-file-comes-any-more). | Check whether the recorder still runs and can write to the folder. |
+| `too_late` | Files come before those in the workspace, or before `first` of the description. An input that you removed has such files too. | Nothing, if you do not need them. If the recorder was started again and counts from the beginning, [describe the new run](#describe-the-recorder) as a new `recording`, with a pattern or folder that finds only its files. |
 | `waiting`, `missing_file` | A number is missing and later ones are there. | Put the file into the folder. If it is lost, set `missing_after` to a small number. The gap stays visible in every result that it touches. |
 | `waiting`, `refused_file` | A file is damaged or its checksum is wrong. | Replace the file. It is tried again when it changes. Set `missing_after` to go on without it. |
 | `waiting`, `refused_file`, `file_unreadable` | The system does not let the follower read the file or its checksum. `errno` has the reason. | Allow it. The file is tried again when it changes, and once a minute. |
@@ -228,7 +254,10 @@ a look.
 | `waiting`, `numbers_jump` | More than 1,024 numbers are missing. | The recorder counts differently now. Start a new `recording`. |
 | `failing`, `recorder_missing` | The description or the folder is not there. | Check the path and whether the storage is mounted. |
 | `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
-| `failing`, `workspace_disk_budget`, `workspace_denied` | The workspace or the disk is full. | [Make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
+| `failing`, `workspace_disk_budget` | The workspace or the disk is full. While a run of **Analyze** goes on in the desktop, it has almost all of the free space. | Wait for the end of the run. Otherwise [make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
+| `failing`, `workspace_disk_budget` with `"limit":"entries"` | The workspace holds too many [files and directories](#limits). More disk space does not help. | [Remove old inputs](#make-room) and discard the snapshots that still have them. |
+| `failing`, `input_limit` | The workspace has 64 inputs, and the next file needs a new one. | [Remove the oldest inputs](#make-room). If `files_per_input` is small, a larger one lasts longer. |
+| `workspace_denied` when the command starts | The workspace belongs to another user, holds a link or a special file, or has more files than allowed. | `detail` has the reason. |
 | `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. For `invalid_projection` stop the follower and delete `investigation/search.v1` in the workspace. It is made again. |
 | `failing`, `port_of_two_protocols` as `decode_error` | A port of this recorder has another protocol in the workspace. New files are imported as before, but not decoded as this description says. With `too_many_ports` there would be more than 128. | Correct the description, or the [ports of the workspace](INVESTIGATOR.md#devices-on-other-ports). |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
@@ -290,7 +319,8 @@ then decode what they need.
 - A connection is cut where one input ends and the next begins. A request at the end of one
   input and its response at the start of the next are not paired.
 - An input holds 1,024 files, 65,536 pairs of a connection and a file, and the workspace 64
-  inputs. A new input starts by itself when one of the first two is reached. A connection has
+  inputs. A new input starts by itself when one of the first two is reached. With 64 inputs the import
+  stops with `input_limit` until you remove one. A connection has
   one more pair if a later file begins before its two minutes without a packet are over. Most short
   connections so make two pairs, and an input holds about 32,000 of them.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file

@@ -17,7 +17,7 @@ from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
-from ..storage import StorageDenied, inherited
+from ..storage import StorageDenied, TooManyEntries, inherited
 
 try:
     import resource
@@ -77,15 +77,20 @@ class Problem(ValueError):
         return dict(error=self.code, artifact=self.artifact, action=self.action, **self.details)
 
 
-def denied():
-    return Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+def denied(error=None):
+    """There is no room. The code is the same for both limits, because whoever waits for room or
+    tries with less does so for either."""
+    code = "workspace_disk_budget"
+    if isinstance(error, TooManyEntries):
+        return Problem(code, "workspace", "remove_inputs_and_snapshots", limit="entries")
+    return Problem(code, "workspace", "free_space_or_raise_budget")
 
 
 def trouble(error):
     """What a report says about an error that is no Problem yet."""
     full = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
     if full or isinstance(error, StorageDenied):
-        return denied()
+        return denied(error)
     if isinstance(error, OSError):
         return Problem("workspace_io", "workspace", "inspect_workspace")
     detail = type(error).__name__

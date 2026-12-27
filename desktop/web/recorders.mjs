@@ -8,7 +8,7 @@ const RECORDER_SILENCE = 120;
 const RECORDER_STATES = {
   current: 'Up to date',
   importing: 'Importing',
-  decoding: 'Up to date · decoding Modbus',
+  decoding: 'Up to date · decoding',
   waiting: 'Waiting',
   failing: 'Failing · tries again'
 };
@@ -52,10 +52,32 @@ function recorderHistory({refused, changed, crashed}) {
   return kinds.map(([kept, what]) => `${count(kept.count)} ${what} (last ${kept.latest[0].file})`).join(' · ');
 }
 
+function recorderError({error, artifact, action, limit}) {
+  if (error === 'input_limit') {
+    return `The workspace has ${count(limit)} inputs and cannot take another one. Remove the oldest inputs. ` +
+      'The import then goes on by itself.';
+  }
+  if (error === 'workspace_disk_budget' && limit === 'entries') {
+    return 'The workspace holds too many files and folders. More disk space does not help. ' +
+      'Remove old inputs and the snapshots that still have them. The import then goes on by itself.';
+  }
+  return [error, artifact, action].filter(Boolean).join(' · ');
+}
+
+// A recorder that has ended looks the same, so this is a hint and no trouble.
+function recorderSilence({seconds, usual_seconds: usual}, age) {
+  // Files with nearly the same time were copied together. That says nothing about the recorder.
+  const often = usual < 1 ? '' : ` Files usually come every ${recorderDelay(usual)}.`;
+  // Nobody has looked since the last report, so nobody knows about the time after it.
+  const since = age > RECORDER_SILENCE ? `At the last report no file had come for ${recorderDelay(seconds)}.`
+    : `No new file for ${recorderDelay(seconds)}.`;
+  return `${since}${often} Is the recorder still running?`;
+}
+
 function recorderTrouble(report) {
   const found = [];
   const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late} = report;
-  if (error) found.push([error.error, error.artifact, error.action].filter(Boolean).join(' · '));
+  if (error) found.push(recorderError(error));
   if (stop) {
     const after = stop.goes_on_after == null ? 'It waits until this is settled.'
       : `It goes on after ${stop.goes_on_after} later files. ${stop.later_files} came.`;
@@ -65,7 +87,11 @@ function recorderTrouble(report) {
   if (missing?.count) found.push(`Given up: ${count(missing.count)} (${missing.first.join(', ')})`);
   for (const row of refused?.first ?? []) found.push(`Refused: ${row.file} · ${row.error} · ${row.action}`);
   if (changed?.count) found.push(`Written again after the import: ${changed.first.join(', ')}`);
-  if (late?.count) found.push(`Came too late for a place: ${late.first.join(', ')}`);
+  if (late?.count) {
+    found.push(`Not imported: ${late.first.join(', ')}. They come before files that are in the workspace already, ` +
+      'or before the first one of the description. If the recorder was started again and counts from the beginning, describe the new run as a new ' +
+      'recording, with a pattern or a folder that finds only its files.');
+  }
   if (report.decoded_dropped) found.push('Decoded results were dropped to make room for newer ones.');
   if (report.decode_storage_full) found.push('There is no space for more decoded results.');
   const {decode_error: broken, not_decoded: undecoded} = report;
@@ -90,16 +116,21 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
       lines.map(line => el('span', {class: 'ws-error'}, line)));
   }
   const {packets_dropped_by_recorder: dropped, files_without_counts: uncounted, history} = report;
+  const {being_written: writing, newest_file_seconds: newest, silent} = report;
   const past = history && recorderHistory(history);
   return el('div', {class: 'ws-section'},
     el('strong', {}, `${report.capture_point} · ${report.recording}`),
     el('p', {class: 'ws-message'}, RECORDER_STATES[report.condition] ?? report.condition),
+    silent && el('p', {class: 'warning'}, recorderSilence(silent, age)),
     lines.map(line => el('span', {class: 'ws-error'}, line)),
     facts({
       'Last report': recorderDelay(age) + ' ago' + began,
       'Searchable up to': recorderPlace(report.searchable_through),
       ...report.decode_pending != null && {'Decoded up to': recorderPlace(report.decoded_through)},
       'Finished by the recorder': recorderPlace(report.sealed_through),
+      ...writing && {'Still being written': writing},
+      ...newest != null && {'Newest file': recorderDelay(newest) +
+        (age > RECORDER_SILENCE ? ' old at the last report' : ' ago')},
       'Files waiting': count(report.pending.files) +
         (report.pending.files ? ` · oldest ${recorderDelay(report.pending.oldest_seconds)}` : ''),
       'Until searchable': `median ${recorderDelay(report.seconds_to_searchable.median)} · longest ${recorderDelay(report.seconds_to_searchable.longest)}`,

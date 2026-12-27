@@ -19,6 +19,8 @@ SEALED = ("renamed", "next_file", CHECKSUM[1:])
 MAX_FILES = 100_000
 # A jump by more than this is a new way of counting and not that many lost files.
 MAX_MISSING = MAX_MEMBERS
+# So many of the last files say how often one comes.
+RECENT = 11
 _FIELDS = {"schema", "capture_point", "recording", "files", "sealed"}
 _OPTIONS = dict(folder=None, first=None, missing_after=None, files_per_input=MAX_MEMBERS, decode=())
 _NUMBER = "{n}"
@@ -160,13 +162,28 @@ def load(root, path):
 
 class Files(NamedTuple):
     """What the folder holds, by place. `twice` has the places that two files claim, and
-    `unusable` the files whose names no document can hold."""
+    `unusable` the files whose names no document can hold. `changed` says when each file of the
+    recorder came or changed, as the system of the folder noted it. `recent` has the names of the
+    last ones and when each was written, as the file says it."""
 
     folder: object
     sealed: dict
     writing: str | None
     twice: dict
     unusable: list
+    changed: list
+    recent: dict
+
+
+def last(written, place):
+    """Those that come last in the order of the recorder, in that order."""
+    return dict(sorted(written.items(), key=lambda one: place(one[0]))[-RECENT:])
+
+
+def changes(info):
+    """The times at which a file came or changed. Nobody can set them, unlike that in the file."""
+    # On Windows the first one only says when it came.
+    return [info.st_ctime] if os.name == "posix" else [info.st_ctime, info.st_mtime]
 
 
 def unreadable(what, error=None):
@@ -178,7 +195,7 @@ def unreadable(what, error=None):
 
 def scan(root, recorder):
     folder = incoming(root, None if recorder.folder == "." else recorder.folder)
-    found, sums, twice, unusable = {}, set(), {}, []
+    found, sums, twice, unusable, changed, written = {}, set(), {}, [], [], {}
     try:
         with folder.scandir() as entries:
             for count, entry in enumerate(entries):
@@ -200,6 +217,12 @@ def scan(root, recorder):
                 if place in found:
                     twice.setdefault(place, [found[place]]).append(entry.name)
                 found[place] = entry.name
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue  # It has just left the folder.
+                changed += changes(info)
+                written[entry.name] = info.st_mtime
     except FileNotFoundError:
         raise Problem("recorder_missing", "folder", "supply_folder") from None
     except OSError as error:
@@ -215,7 +238,8 @@ def scan(root, recorder):
     for place in twice:
         found.pop(place, None)
     twice = {place: sorted(names) for place, names in twice.items()}
-    return Files(folder, found, writing, twice, sorted(unusable))
+    recent = last(written, recorder.names.place)
+    return Files(folder, found, writing, twice, sorted(unusable), changed, recent)
 
 
 def signature(folder, name, sealed):
