@@ -7,9 +7,10 @@
 //! [`GenerationState`]s, so they follow the same rules as the stream and
 //! history engines. Any other tuple holds one session at a time.
 //!
-//! Idle sweeps retire whole tuples. In tracker mode TCP generations stay
-//! available for ownership decisions if the packet clock later regresses.
-//! The generation classifier applies its idle rule at each arrival.
+//! Idle sweeps retire whole tuples, but not one whose latest TCP connection is open and has
+//! data or both SYNs: silence does not end it. It goes only when there is no room for it. In
+//! tracker mode all TCP generations stay available for ownership decisions if the packet
+//! clock later regresses. The generation classifier applies its idle rule at each arrival.
 mod checkpoint;
 
 use crate::build::scope_key;
@@ -28,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub enum End {
     IdleTime,
     IdleFrames,
-    /// The ledger was full under [`LedgerFull::Cut`]; the frame that needed room.
+    /// There was no room, and this connection was silent for long or [`LedgerFull::Cut`]
+    /// was asked for; the frame that needed room.
     LedgerCut {
         frame: u64,
     },
@@ -178,6 +180,10 @@ impl Tuple {
 /// Section and interface. Each interface can have a clock of its own.
 pub type Interface = (u32, u32);
 
+/// How many connections stay open that were silent for long. Each costs about 400 bytes in the
+/// checkpoint of every file.
+const MAX_SILENT: usize = 16_384;
+
 /// How many packets have to agree on the time.
 pub(crate) const AGREE: usize = 64;
 
@@ -231,6 +237,11 @@ pub struct Ledger {
     /// and the others by their last frame.
     by_time: BTreeSet<(Interface, i128, u64)>,
     untimed: BTreeSet<(u64, u64)>,
+    /// Those of the tuples that the idle rule found silent but not ended, by their last frame.
+    silent: BTreeSet<(u64, u64)>,
+    max_silent: usize,
+    /// The frame of the packet that is read now.
+    frame: u64,
     clocks: BTreeMap<Interface, Clock>,
     /// That of all interfaces.
     clock: Clock,
@@ -273,6 +284,9 @@ impl Ledger {
             by_frame: BTreeSet::new(),
             by_time: BTreeSet::new(),
             untimed: BTreeSet::new(),
+            silent: BTreeSet::new(),
+            max_silent: MAX_SILENT,
+            frame: 0,
             clocks: BTreeMap::new(),
             clock: Clock::default(),
             cut: BTreeMap::new(),
@@ -301,9 +315,9 @@ impl Ledger {
             .collect()
     }
 
-    /// Start a new member. An ACK alone does not settle the question of
-    /// continuity. Each direction waits for its own first stream extent.
-    pub(crate) fn mark_rotation(&mut self) {
+    /// Start a new member after packets up to the time `before`. An ACK alone does not settle
+    /// the question of continuity. Each direction waits for its own first stream extent.
+    pub(crate) fn mark_rotation(&mut self, before: Option<i128>) {
         // Audit passes the ledger directly between members. Its receipt
         // counters must start afresh just as they do on checkpoint resume.
         self.cuts = 0;
@@ -311,6 +325,7 @@ impl Ledger {
         self.peak_sessions = self.sessions.len();
         self.clocks.clear();
         self.clock = Clock::default();
+        self.set_aside(before);
         for session in self.sessions.values_mut() {
             if let Some(state) = &session.tcp {
                 // A direction first seen in the new member has no prior
@@ -321,6 +336,29 @@ impl Ledger {
             }
             session.rotation_gap = false;
             session.ambiguous_in_member = false;
+        }
+    }
+
+    /// Tell anew which connections were silent for long at the time `before`. A checkpoint does
+    /// not say it, and a member must be the same with one or without.
+    fn set_aside(&mut self, before: Option<i128>) {
+        self.silent.clear();
+        for (&id, tuple) in &self.tuples {
+            if !tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
+                continue;
+            }
+            let frame = tuple.last_frame;
+            let pause = before.zip(tuple.last_ns).map(|(now, last)| now - last);
+            if pause.is_some_and(|p| p > self.rules.idle_ns) && self.endures(tuple) {
+                self.silent.insert((frame, id));
+                let last = tuple.last_ns.unwrap_or_default();
+                self.by_time.remove(&(tuple.interface(), last, id));
+            } else {
+                match tuple.last_ns {
+                    Some(last) => self.by_time.insert((tuple.interface(), last, id)),
+                    None => self.untimed.insert((frame, id)),
+                };
+            }
         }
     }
 
@@ -336,11 +374,12 @@ impl Ledger {
     /// The packets of others show the time on the clock of their interface, if enough of them
     /// agree. A tuple's own next packet needs no other (`pause`).
     pub fn sweep(&mut self, frame: u64, interface: Interface, now: Option<i128>) -> Result<()> {
+        self.frame = frame;
         while let Some(&(last, id)) = self.untimed.first() {
             if frame.saturating_sub(last) <= self.idle_frames {
                 break;
             }
-            self.end_tuple(id, End::IdleFrames)?;
+            self.retire(id, End::IdleFrames)?;
         }
         let Some(now) = now else {
             return Ok(());
@@ -387,17 +426,60 @@ impl Ledger {
             .first()
             .filter(|t| t.0 .0 < interface.0 && idle(t))
         {
-            self.end_tuple(id, End::IdleTime)?;
+            self.retire(id, End::IdleTime)?;
         }
         let ours = (interface, i128::MIN, 0)..=(interface, i128::MAX, u64::MAX);
         while let Some(&(_, _, id)) = self.by_time.range(ours.clone()).next().filter(|t| idle(t)) {
-            self.end_tuple(id, End::IdleTime)?;
+            self.retire(id, End::IdleTime)?;
         }
         Ok(())
     }
 
-    /// The tuple of a unit. If that was idle until now, it has ended and the unit begins another.
-    fn pause(&mut self, ident: &(u8, FlowKey), time: Option<i128>) -> Result<Option<u64>> {
+    /// Whether the latest session of a tuple can go on after any silence.
+    fn endures(&self, tuple: &Tuple) -> bool {
+        let latest = tuple.sessions.last().and_then(|b| self.sessions.get(b));
+        latest.is_some_and(|s| s.tcp.as_ref().is_some_and(GenerationState::endures))
+    }
+
+    /// A tuple was silent for long: end it, or set it aside if it can go on.
+    fn retire(&mut self, id: u64, end: End) -> Result<()> {
+        let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+        if !self.endures(tuple) {
+            return self.end_tuple(id, end);
+        }
+        let last = tuple.last_frame;
+        self.unlist(id)?;
+        self.silent.insert((last, id));
+        while self.silent.len() > self.max_silent {
+            self.cut_silent(self.frame)?;
+        }
+        Ok(())
+    }
+
+    /// End the connection that was silent longest. The next one on its tuple names it.
+    fn cut_silent(&mut self, frame: u64) -> Result<bool> {
+        let Some(&(_, id)) = self.silent.first() else {
+            return Ok(false);
+        };
+        self.cuts += 1;
+        self.end_tuple(id, End::LedgerCut { frame })?;
+        Ok(true)
+    }
+
+    /// Take a tuple out of the lists of the idle rule.
+    fn unlist(&mut self, id: u64) -> Result<()> {
+        let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+        self.silent.remove(&(tuple.last_frame, id));
+        match tuple.last_ns {
+            Some(last) => self.by_time.remove(&(tuple.interface(), last, id)),
+            None => self.untimed.remove(&(tuple.last_frame, id)),
+        };
+        Ok(())
+    }
+
+    /// The tuple of a unit, and whether that was silent for long. If it cannot go on, it has
+    /// ended and the unit begins another.
+    fn pause(&mut self, ident: &(u8, FlowKey), time: Option<i128>) -> Result<Option<(u64, bool)>> {
         let Some(&id) = self.ids.get(ident) else {
             return Ok(None);
         };
@@ -405,11 +487,21 @@ impl Ledger {
         let ends = tuple.ends_idle(self.rules.window == SequenceWindow::Frontier);
         let times = time.zip(tuple.last_ns);
         let idle = times.is_some_and(|(now, last)| now.saturating_sub(last) > self.rules.idle_ns);
-        if idle && ends {
+        if idle && ends && !self.endures(tuple) {
             self.end_tuple(id, End::IdleTime)?;
             return Ok(None);
         }
-        Ok(Some(id))
+        Ok(Some((id, idle && ends)))
+    }
+
+    /// The connection `birth` goes on after a silence. Those before it on the tuple do not.
+    fn end_before(&mut self, id: u64, birth: u64) -> Result<()> {
+        let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
+        let at = tuple.sessions.iter().position(|&b| b == birth);
+        let ended: Vec<u64> = tuple.sessions.drain(..at.unwrap_or(0)).collect();
+        ended
+            .into_iter()
+            .try_for_each(|b| self.end_session(b, End::IdleTime))
     }
 
     /// End every session left, at the end of the capture.
@@ -431,12 +523,9 @@ impl Ledger {
     }
 
     fn end_tuple(&mut self, id: u64, end: End) -> Result<()> {
+        self.unlist(id)?;
         let tuple = self.tuples.remove(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
-        match tuple.last_ns {
-            Some(last) => self.by_time.remove(&(tuple.interface(), last, id)),
-            None => self.untimed.remove(&(tuple.last_frame, id)),
-        };
         let ident = (tuple.protocol, tuple.key);
         self.ids.remove(&ident);
         if let (End::LedgerCut { .. } | End::ChainBoundary, Some(&latest)) =
@@ -453,14 +542,17 @@ impl Ledger {
                 }
             }
         }
-        for birth in tuple.sessions {
-            let mut session = self
-                .sessions
-                .remove(&birth)
-                .ok_or_else(|| invariant("session"))?;
-            session.end = end;
-            self.ended.push(session);
-        }
+        tuple
+            .sessions
+            .into_iter()
+            .try_for_each(|b| self.end_session(b, end))
+    }
+
+    fn end_session(&mut self, birth: u64, end: End) -> Result<()> {
+        let ended = self.sessions.remove(&birth);
+        let mut session = ended.ok_or_else(|| invariant("session"))?;
+        session.end = end;
+        self.ended.push(session);
         Ok(())
     }
 
@@ -472,14 +564,17 @@ impl Ledger {
         Some(link)
     }
 
-    /// Room for one more session: under [`LedgerFull::Cut`], the tuple seen
-    /// least recently ends with its sessions marked cut.
+    /// Room for one more session. What was silent for long goes first, then under
+    /// [`LedgerFull::Cut`] the tuple seen least recently. Their sessions are marked cut.
     fn room(&mut self, frame: u64) -> Result<()> {
         if self.sessions.len() < self.max_sessions {
             return Ok(());
         }
         self.sweep_silent()?;
         if self.sessions.len() < self.max_sessions {
+            return Ok(());
+        }
+        if self.cut_silent(frame)? {
             return Ok(());
         }
         if self.full == LedgerFull::Fail {
@@ -500,25 +595,28 @@ impl Ledger {
 
     fn touch(&mut self, id: u64, frame: u64, time: Option<i128>) -> Result<()> {
         let frontier = self.rules.window == SequenceWindow::Frontier;
+        self.unlist(id)?;
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         self.by_frame.remove(&(tuple.last_frame, id));
-        match tuple.last_ns {
-            Some(last) => self.by_time.remove(&(tuple.interface(), last, id)),
-            None => self.untimed.remove(&(tuple.last_frame, id)),
-        };
         tuple.last_frame = tuple.last_frame.max(frame);
         tuple.last_ns = match (tuple.last_ns, time) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
         if tuple.ends_idle(frontier) {
-            self.by_frame.insert((tuple.last_frame, id));
-            match tuple.last_ns {
-                Some(last) => self.by_time.insert((tuple.interface(), last, id)),
-                None => self.untimed.insert((tuple.last_frame, id)),
-            };
+            let (interface, frame, last_ns) = (tuple.interface(), tuple.last_frame, tuple.last_ns);
+            self.by_frame.insert((frame, id));
+            self.list(id, interface, frame, last_ns);
         }
         Ok(())
+    }
+
+    /// Put a tuple in the lists of the idle rule.
+    fn list(&mut self, id: u64, interface: Interface, last_frame: u64, last_ns: Option<i128>) {
+        match last_ns {
+            Some(last) => self.by_time.insert((interface, last, id)),
+            None => self.untimed.insert((last_frame, id)),
+        };
     }
 
     /// Start a session on the tuple `ident` (creating the tuple if needed).
@@ -632,7 +730,8 @@ impl Ledger {
     pub fn tcp(&mut self, scope: Scope, segment: &TcpSegment, unit: &Unit) -> Result<Outcome> {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         let ident = (6u8, key);
-        let id = self.pause(&ident, unit.time)?;
+        let (id, idle) = self.pause(&ident, unit.time)?.unzip();
+        let idle = idle == Some(true);
         let generations: Vec<u64> = id
             .and_then(|id| self.tuples.get(&id))
             .map_or_else(Vec::new, |t| t.sessions.clone());
@@ -657,8 +756,17 @@ impl Ledger {
             )?
         };
         let (birth, id) = match decision {
-            Decision::Existing(g) => (generations[g], id.ok_or_else(|| invariant("tuple"))?),
+            Decision::Existing(g) => {
+                let id = id.ok_or_else(|| invariant("tuple"))?;
+                if idle {
+                    self.end_before(id, generations[g])?;
+                }
+                (generations[g], id)
+            }
             Decision::New { midstream } => {
+                if let Some(id) = id.filter(|_| idle) {
+                    self.end_tuple(id, End::IdleTime)?;
+                }
                 let community = community_id(
                     self.seed,
                     segment.source.address,
@@ -805,7 +913,7 @@ impl Ledger {
         let ident = (protocol, key);
         let existing = self
             .pause(&ident, unit.time)?
-            .and_then(|id| Some((id, *self.tuples.get(&id)?.sessions.last()?)));
+            .and_then(|(id, _)| Some((id, *self.tuples.get(&id)?.sessions.last()?)));
         let (id, birth) = match existing {
             Some(found) => found,
             None => {

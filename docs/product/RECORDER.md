@@ -371,7 +371,8 @@ then decode what they need.
 - An input holds 1,024 files, 65,536 pairs of a connection and a file, and the workspace 64
   inputs. A new input starts by itself when one of the first two is reached. With 64 inputs the import
   stops with `input_limit` until you remove one. A connection has
-  one more pair if a later file begins before its two minutes without a packet are over. Most short
+  one more pair if it ends in a later file without a packet of its own: a closed one ends two minutes after its last
+  packet. Most short
   connections so make two pairs, and an input holds about 32,000 of them.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
   of a recorder takes about 25 of them. That is about 10,000 files.

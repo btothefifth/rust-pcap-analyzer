@@ -110,7 +110,7 @@ fn resume(l: &Ledger, c: &IndexConfig, through: u64) -> Ledger {
             b.probe.json(b.protocol).encode()
         );
     }
-    next.mark_rotation();
+    next.mark_rotation(None);
     next
 }
 

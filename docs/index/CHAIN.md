@@ -133,7 +133,7 @@ digests without creating source bindings or publishing cursor changes.
 A divergence during replay reports the member in the error offset. A chain
 diverges without any damage if an earlier program of the same format revision
 made it and that program [ended a session differently](CONTRACT.md#known-limits):
-it cut sessions with packet times after `--idle-frames` packets of others, or
-where a file began a little earlier than the one before ended. Hashes
+it cut sessions with packet times after `--idle-frames` packets of others, ended open TCP
+connections after `--idle-ns` without a packet, or cut where a file began a little earlier than the one before ended. Hashes
 detect changes relative to trusted inputs. They cannot establish capture
 completeness or the identity of the party that supplied the files.

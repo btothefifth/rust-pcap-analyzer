@@ -255,7 +255,7 @@ The local profile allows 64 inputs, 1,024 files in a rotation, 1 GiB of new
 captures per import, and at most 100 results per page. An input can hold 65,536
 connections. In a rotation a
 connection counts once for each file that contains it, and once more for the file in
-which its two minutes without a packet are over, if that is a later one. An import above
+which it ends, if that is a later one. A closed one ends two minutes after its last packet. An import above
 that fails with `import_sessions`. An import reserves
 three times the size of its new captures, and at least 128 MiB. If its connections need
 more, it starts again with up to 1 GiB on top. It keeps a copy of the

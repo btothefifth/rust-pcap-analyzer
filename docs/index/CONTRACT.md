@@ -319,9 +319,10 @@ identity; settings that only change it (the seed) leave identities unchanged.
 
 | Cutoff | Record | What may be claimed |
 | --- | --- | --- |
-| Idle by packet time (`--idle-ns`), both times exact | `end.reason: idle_time` | the next packet of the tuple starts a new session |
+| Idle by packet time (`--idle-ns`), both times exact, except a TCP connection that is [still open](#silence-of-a-tcp-connection) | `end.reason: idle_time` | the next packet of the tuple starts a new session |
 | Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same; TCP tuples end this way too |
 | End of the capture | `end.reason: capture_end` | only that the capture ended: the connection was not seen to complete, and may continue in a later capture |
+| No room for a TCP connection that was silent for long | it ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Ledger full, default `--ledger-full fail` | none | the run fails with `index_sessions` and publishes nothing |
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
@@ -339,6 +340,25 @@ counts those in `sessions.predecessor_links_forgotten`: a later session on
 such a tuple names no `possible_predecessor` though a cut ended one. A TCP
 generation closed by FIN or reset stays in the ledger until its tuple ends.
 `tcp.closed` records the close itself.
+
+### Silence of a TCP connection
+
+TCP sets no limit for a pause. A control computer can ask every five minutes, or say nothing for a day and go on. So
+`--idle-ns` does not end a TCP tuple whose latest connection is open and of which the index has data or the SYNs of
+both sides. After such a silence the next packet decides:
+
+| Packet | Session |
+| --- | --- |
+| Its sequence number and its acknowledgment number are both at most `--stream-span` away from where the two sides were | The same. If bytes are missing between, they are a gap |
+| A SYN, whatever its number | A new one. The old one ends with `idle_time` |
+| Any other | A new one without a known start. The old one ends with `idle_time` |
+
+A closed connection, one of which only the first packet is known, and one without any data end after `--idle-ns` as
+other tuples do. Tracker mode decides in the same way and keeps its generations.
+
+At most 16,384 connections that were silent for longer than `--idle-ns` stay open. If there are more, or if the ledger
+is full, the one that was silent longest ends with `ledger_cut`, also under `--ledger-full fail`. Each one that stays adds
+about 400 bytes to the checkpoint of every member of a chain.
 
 ## Known limits
 
@@ -358,15 +378,16 @@ the five TCP entries with `tcp_tracker_fixed_span`,
   numbers fall within an earlier generation's extent, or within the span of
   it, is ambiguous rather than a new session, and after a direction has
   carried nearly 2^32 bytes every reuse is (see Long connections).
-- `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time is
-  gone; if packet time then runs backwards, the tracker could still find the
+- `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time, such as a closed
+  connection, is gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.
 - `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule. It
   concerns only tuples of which no unit was completed by a packet with an exact
   time. Earlier programs applied it to all tuples, so a run of theirs can have such
   an end where the packets have times. They also ended tuples by a single time of any
   interface. A build that finds such a run published keeps it as it is.
-- `--max-sessions` counts the sessions of the last `--idle-ns` of packet time. More
+- `--max-sessions` counts the sessions of the last `--idle-ns` of packet time, since those that
+  were silent for longer make room. More
   than 262,144 different ones within two minutes, as a fast scan of a network
   makes them, stop a build with `index_sessions` unless the number is higher or
   the ledger may be cut (`--ledger-full cut`).
