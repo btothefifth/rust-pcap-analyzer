@@ -85,13 +85,14 @@ explanation:
 | `iin` | The internal indications of a DNP3 response, 16 bits about the whole station. The first of the two octets is the low one. |
 | `device_time` | The time in the message, and on what it rests. `utc_ms` counts milliseconds since 1970. `common_time_ms` is a difference that was added to a time in the same message, and `relative_ms` one without such a time. `station_clock` and `minute_of_hour` are those of IEC 104, without a time zone. |
 | `details` | What else the message says about the point, such as pulse times and qualifiers. |
-| `outcome` | `answered`, `rejected`, `unanswered`, `answered_later`, `no_response_expected`, `reported`, `no_request`, `asked_earlier`, `ambiguous` or `unresolved`. `reported` was sent without a request. `answered_later` and `asked_earlier` are for a reply [long after its request](TRANSACTIONS.md#long-connections). `unresolved` also means that a response names a point more or less often than its request, with different states. |
+| `outcome` | [What became of the request](TRANSACTIONS.md#what-became-of-a-request): `answered`, `rejected`, `candidate`, `open`, `unanswered`, `answered_later`, `no_response_expected`, `reported`, `no_request`, `asked_earlier`, `ambiguous` or `unresolved`. `rejected` is the `exception` of the register search. `reported` was sent without a request. `unresolved` also means that a response names a point more or less often than its request, with different states. |
+| `reply` | What the reply says: `accepted`, `rejected`, or `unclear` if it names the point more or less often than the request. Null without a reply, and for what a station reports by itself. |
 
 `association`, `framing` and the `pairing_` members say
 [how sure it is](TRANSACTIONS.md#how-sure-a-reply-is) that a reply belongs to a request. The
 [pairing rules](../streaming/CONTRACT.md#transactions) say how DNP3 and IEC 104 messages are matched. A
-value in a report is what the station sent, whether or not its request is known. The outcome of
-a command with the association `candidate` is only possible.
+value in a report is what the station sent, whether or not its request is known. A command with the
+association `candidate` has the outcome `candidate`, and `reply` says what the reply that fits it does.
 
 ## Conditions
 
@@ -101,7 +102,7 @@ The conditions follow the [rules of the register search](TRANSACTION_PREDICATES.
 | Fields | Literal |
 | --- | --- |
 | `protocol` | `dnp3` or `iec104` |
-| `role`, `item`, `kind`, `operation`, `outcome`, `value_type`, `device_time_basis` | One of the names in the schema |
+| `role`, `item`, `kind`, `operation`, `outcome`, `reply`, `value_type`, `device_time_basis` | One of the names in the schema |
 | `station`, `partner` | JSON integer from 0 through 65535 |
 | `point`, `last_point` | JSON integer from 0 through 4294967295 |
 | `covers` | The same. Matches a point, or a range that includes it. Equality only. |

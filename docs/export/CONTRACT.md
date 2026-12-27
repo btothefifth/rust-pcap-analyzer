@@ -213,9 +213,11 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
 - `later` says what the packets after a part show about its requests: the sequence number
   of the first byte of each one that got a response after everything the part shows, or `none`. With
   `?` before it nobody can tell, because packets are missing, also where the session ends, or several
-  requests with the same identifiers wait. Give it back with `--later`. The manifest keeps it as `part.later`, and nothing in
+  requests with the same identifiers wait. Before all of them stands `closed` or `reset` if the connection
+  ended so while a request of the part still waited, as in `closed,1042,?1200`. Give it back with `--later`.
+  The manifest keeps it as `part.later`, and nothing in
   the replay depends on it. It is for whoever lists the requests of the part: without it a
-  request with a late response looks unanswered. The workspace checks it as it checks `start`.
+  request with a late response looks open. The workspace checks it as it checks `start`.
   - `later` is null if nothing is known, and then `later_unverified` has the reason:
     `role_unknown`, `request_not_readable`, or `too_many_open_requests` above 256.
 - A replay treats the two edges as cuts by the exporter. A message cut off there

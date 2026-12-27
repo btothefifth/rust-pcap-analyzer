@@ -2336,7 +2336,9 @@ class Decoding(Following):
         self.assertEqual(list(results.iterdir()), [])
         answer = ask(self.site)
         told = [claim for claim in answer["claims"] if claim["kind"] == "write"]
-        self.assertEqual([claim["outcome"] for claim in told], ["verified", "verified"])
+        self.assertEqual([claim["outcome"] for claim in told], ["supported", "supported"])
+        labels = {part["outcome"] for claim in told for part in claim["statements"]}
+        self.assertEqual(labels, {"verified"})
         self.assertEqual(answer["coverage"]["coverage"], "complete")
         self.assertEqual(list(results.iterdir()), [])
         # Rows of another result are no evidence.

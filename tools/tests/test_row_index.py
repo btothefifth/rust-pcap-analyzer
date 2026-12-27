@@ -27,7 +27,7 @@ from tools.desktop.investigation import (
     transaction_store,
 )
 from tools.desktop.investigation.common import Problem, canonical, digest
-from tools.tests import ROOT
+from tools.tests import ROOT, stations
 from tools.tests.captures import ACK, CLIENT, RST, SERVER, Plant, Site, register, register_map
 from tools.tests.test_helpers import plant as devices
 from tools.tests.test_long_views import damaged
@@ -121,6 +121,35 @@ def wild(seed, exchanges=60):
     for name in rng.sample("bc", rng.randrange(3)):
         built.close(name)
     return built
+
+
+def ending(rng):
+    """One short connection of each protocol, which a side closes or breaks off."""
+    built = Plant()
+    ports = dict(modbus=502, dnp3=stations.DNP3, iec104=stations.IEC104)
+    for name, port in ports.items():
+        built.connect(name, service=port)
+    for n in range(4):
+        ask, tell = pdu(rng)
+        for side, message in enumerate((ask, tell)):
+            if side == 0 or rng.random() < 0.5:
+                built.send("modbus", side, modbus_adu(message, n), lost=rng.random() < 0.05)
+    stations.wild_dnp3(rng, built, "dnp3", 3, 1)
+    stations.wild_iec104(rng, built, "iec104", 3, 1)
+    for name in ports:
+        if rng.random() < 0.6:
+            built.close(name)
+        else:
+            built.send(name, rng.randrange(2), b"\0", lost=rng.random() < 0.7)
+            built.send(name, rng.randrange(2), flags=rng.choice([RST, RST | ACK]))
+    return built
+
+
+def first(built, packets):
+    """The recording of a recorder that stopped after so many packets."""
+    cut = Plant()
+    cut.records = built.records[:packets]
+    return cut
 
 
 def stray():
@@ -235,6 +264,23 @@ class Rows(unittest.TestCase):
             with self.subTest(seed=seed):
                 found += self.compare(self.site({("x.pcap", "roof"): wild(seed)}, model=MODEL))
         self.assertGreater(found, 50 * len(SEEDS))
+
+    def test_rows_of_a_recording_that_stops_after_any_packet(self):
+        found = dict.fromkeys(("answered", "candidate", "open", "unanswered", "unresolved"), 0)
+        for seed in SEEDS[:2]:
+            whole = ending(random.Random(seed))
+            packets = len(whole.records)
+            captures = {
+                (f"{n}.pcap", str(n)): first(whole, n) for n in range(packets - 24, packets + 1)
+            }
+            with self.subTest(seed=seed):
+                site = self.site(captures)
+                self.assertGreater(self.compare(site), 200)
+                for relation in ("exchanges", "points"):
+                    for outcome in found:
+                        search = site.search(relation=relation, where=dict(outcome=outcome))
+                        found[outcome] += search["counts"]["matched"]
+        self.assertNotIn(0, found.values(), found)
 
     def test_rows_of_parts(self):
         captures = dict(

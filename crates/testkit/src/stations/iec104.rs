@@ -1,5 +1,5 @@
 //! Operators that command the points of IEC 104 stations over one connection.
-use super::{Captured, Habits, Random, Talk, Truth, What, EXCHANGES, SILENCE};
+use super::{Captured, Habits, Random, Talk, Truth, What, SILENCE};
 
 const EVERY_STATION: u16 = 0xffff;
 /// The types of a single command, of an interrogation, of a read, and of a single point.
@@ -98,7 +98,7 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
         value: 1,
     };
     while let Some(event) = talk.next() {
-        let ended = talk.asked == EXCHANGES;
+        let ended = talk.asked >= habits.exchanges;
         match event {
             Event::Ask(_) | Event::Report | Event::Test | Event::Execute(_) if ended => {}
             Event::Ask(operator) => {
@@ -159,7 +159,11 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
                     (told.kind, cause) = (POINT, GET);
                 }
                 let bytes = numbers.message(1, cause | (u8::from(refused) << 6), told);
-                let heard = talk.say(1, bytes, What::Answer(order.n), framing);
+                let what = What::Answer(order.n);
+                let heard = match refused {
+                    true => talk.refuse(bytes, what, framing),
+                    false => talk.say(1, bytes, what, framing),
+                };
                 if !refused && talk.random.chance(habits.parts) {
                     talk.soon(1..61, Event::Done(order));
                 }
