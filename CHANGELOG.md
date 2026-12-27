@@ -10,6 +10,12 @@
   The receipt is `pcap-evidence.qualification-receipt.v3`: `polls` is gone from `offered` and `compared`, and `messages`, `points`, `records`,
   `sessions`, `packets_given_back`, `second_reader` and `because` are new. A real recorder without Modbus could be `passed` before.
   Now it is `not_qualified` at best, because nobody has a list of its sessions. The owner can name `dnp3_ports` and `iec104_ports`.
+- That check notices [every wrong member](docs/product/READINESS.md#what-is-said-of-each-message) of a row and of a session, and a test fails if a
+  schema gets one that nobody compares. The words `open`, `unanswered` and `unresolved` are not taken for one another. After a loss the
+  search must still name a pair as possible if both halves are there. Messages are looked for in all other connections too. TShark must have compared nine
+  tenths of what it can show, in all files of the sample. In a long run [a random sample](docs/product/READINESS.md#how-much-is-compared) of the messages is
+  compared, and the receipt and the names of the checks say so. The lists of what was written are part of `--disk-budget`, and are compressed. New in the
+  receipt are `messages_compared`, `certain_pairs`, `bytes_of_the_lists`, `points` in `offered` and more counts in `sessions`. `seconds_to_compare` says what took how long.
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.

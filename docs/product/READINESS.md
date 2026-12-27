@@ -74,7 +74,10 @@ now, so every target is a proposal.
 It starts the desktop server, follows a recorder and works like a person meanwhile: it lists
 sessions, opens evidence and searches the last minute of a device. Then it compares what it
 measured with the targets of the profile. `--scratch` needs room for twice the `--disk-budget`,
-which is 20 GiB by default. Everything in it is removed at the end.
+which is 20 GiB by default. Everything in it is removed at the end. The lists of what was written are part of
+this budget. With synthetic traffic their size is estimated before the start, and a run whose lists would take more than half of the
+budget does not start. A day of `dense-ot` has about 23 GB of them, one of `mixed` 15 GB and one of `three-protocols` 2 GB. With a real
+recorder they get a tenth of the budget. The packets of files after that are `not_compared`, and their checks `not_measured`.
 
 With synthetic traffic, at twice the rate of the profile:
 
@@ -113,8 +116,10 @@ measure is `not_measured`, and that is never a pass.
   reader of its own. Some packets, at most 300 pages of 100, are also asked for as
   [a person does](INVESTIGATOR.md#look-at-the-packets-of-a-session). `packets_given_back` says how many, and whether these were `all_pages`.
 - Each packet must be in one session, and it must be the one it was sent in, or in none with a reason. Each session must have the packets
-  and bytes that were sent. This also holds for names, web pages and file transfers.
-- [Each message](#what-is-said-of-each-message) of Modbus, DNP3 and IEC 104 is looked for, with all its points, by the public search.
+  and bytes that were sent, who began it, its first and last time, its TCP signs, whether it was closed, its capture point, VLANs and tunnel, and the
+  protocol by which it is known. This also holds for names, web pages and file transfers.
+- [Each message](#what-is-said-of-each-message) of Modbus, DNP3 and IEC 104 is looked for, with all its points, by the public search. In a long run it can be
+  [a sample](#how-much-is-compared) of them, and then the checks have other names, such as `the_sample_of_messages_is_found`.
 - Nobody has a list of sessions and messages for a real recorder, so there these checks are `not_measured`. A real
   recorder can therefore not get further than `not_qualified`. [TShark](#a-second-reader-for-a-real-recorder) reads a sample of it.
 - All work must be done at the end. A run also ends when the rest will never be done, for example
@@ -150,19 +155,34 @@ The program that writes the synthetic traffic notes what it decides to send befo
 file and the number of each of its packets, each point with its number, type, value, quality and time of the station, whether it is
 refused, and which reply belongs to which request. No decoder of this project is asked. TShark reads the same traffic, and agrees.
 
+Every member of every row is held against this list: also the units, addresses, ports, transaction numbers, the capture and the packet that
+it names, and each word about the pair. What nobody can know from outside, such as a digest of the evidence, is on a list
+of exceptions with a reason, `UNCHECKED` in `scripts/recorder_rows.py`. A test fails if a schema gets a member that is on neither.
+
 `compared` has the number of messages and of points for each protocol and each kind of message, such as `refused_command`:
 
 | Word | Meaning | A fault |
 |---|---|---|
 | `right` | Found once, with all that was sent, and certain | no |
-| `uncertain` | The same, but only possible, after a file that was lost on purpose | no |
+| `uncertain` | The same, but only possible, after a file that was lost on purpose. If both halves came and nothing is missing between them, the search must still name the right one as possible | no |
 | `ambiguous` | Nobody can tell which reply belongs to it, and the search says so. For example two requests with the same number wait at once | no |
 | `lost_on_purpose` | In a file that never came | no |
-| `uncertain_without_a_reason` | Only possible, although nothing was lost before it on this connection | yes |
+| `uncertain_without_a_reason` | Only possible, although nothing was lost before it on this connection, or less certain than that loss explains | yes |
 | `falsely_certain` | A pair that is called certain and is another one, or that nobody can know. Also "no reply" if there was one | yes |
 | `wrong_partner` | A pair that is called possible, with the reply of another request | yes |
 | `wrong_value`, `wrong_quality`, `wrong_time` | Found, but it says something else than was sent | yes |
 | `missing`, `duplicated`, `unexpected` | Not found, there more than once, or sent by nobody | yes |
+
+A request without a reply is right only with the right word. It is `open` if its connection was not closed, `unanswered` if it was and nothing is missing
+until then, and `unresolved` if a file is missing between the two. Any other of these words is a fault. For a pair that is certain the
+search may give either of its two proofs, that the number was used once or that all earlier uses had their reply, because both
+prove the same pair.
+
+`certain_pairs` has for each protocol how many pairs must be certain, because nothing was lost before them, and how many are. More
+is no fault. Fewer is one, and is counted at the message.
+
+Web pages, file transfers and all other connections are asked for messages too, and those of the three protocols for messages of the
+other two. Whatever is found there is `unexpected`.
 
 One that is missing and another one that is there twice are two faults. `differences` describes the first 20 faults, with the
 protocol, the kind, the field, the number of the file and of the packet, and nothing of the content. The search must also give as many
@@ -183,8 +203,27 @@ Let these three and `hard-rotation` run for 300 seconds. In a run of a minute th
 wait for the lost one are still there in its last quarter, and `importing_keeps_up` and `decoding_keeps_up` take that for a program
 that is too slow.
 
-To compare takes time of its own, which `seconds_to_compare` says and no target counts: more than a minute after a minute of
-`three-protocols` on a busy computer, and longer for a longer run, because every page of every search is asked for.
+### How much is compared
+
+To compare takes time of its own, which no target counts. `seconds_to_compare` says how long it was for `all`, for the `messages` and
+for the packets that are asked for as a person does (`packets_given_back`). After a short run most of the time goes into these packets:
+at most 300 pages, and each needs a program of its own, about 0.4 seconds on a busy computer. That is two minutes, however long the run
+was. The messages take less after a short run and grow with it: 12 seconds after a minute of `three-protocols`, and 90 seconds for the 300,000 messages and
+points of a sample after two minutes of `dense-ot`. These are single runs of a debug build, on a computer with a load of 30 to 40 on 32 threads.
+
+A search is asked for one connection and one file at a time, so the memory that the comparison takes does not grow with the
+length of a connection. The list of all sessions is held at once. If there are more messages and points than a check can look up in about the time of the run, it takes a random part of these
+pieces. `messages_compared` says so:
+
+| Member | Meaning |
+|---|---|
+| `sample` | `false` if every message was compared. Otherwise the checks speak of the sample only |
+| `share` | The chance of each piece to be compared, from 0 to 1 |
+| `pieces`, `of_pieces` | How many were compared, and how many there are. A piece is one connection in the time of one file |
+| `seed` | Decides which. The same `--seed` with the same traffic takes the same pieces. Without the option it is a random number |
+| `other_sessions`, `of_other_sessions` | In how many of the sessions a message was looked for that nobody sent there. At most 5,000 |
+
+Sessions, files and records are always compared as a whole.
 
 ### A second reader for a real recorder
 
@@ -193,8 +232,10 @@ addresses, points, values, quality and times are compared field by field with th
 which version it was, that this is a sample (`sample`), how large it was, how many messages and points `agree` or `differ`, in which field, and which ones only one of the
 two has. `the_second_reader_agrees` is `failed` if there is any difference. Then one of the two is wrong, and somebody has to look which.
 
-- TShark sees one file alone. What it cannot know is `not_compared`: a message that crosses the edge of a file, what follows a gap or a packet that was sent
-  again, and what [it does not show](../search/POINTS.md#compared-with-tshark).
+- TShark sees one file alone. What it cannot know is `not_compared`: a message that crosses the edge of a file, a packet that was sent
+  again, and what follows a gap until both agree again.
+- The check passes only if all files of the sample were read, and if at least nine tenths of the messages and of the points of each protocol were
+  compared. `share_compared` is the least of these shares. What TShark never shows is counted apart as `not_shown`. Otherwise it is `not_measured`.
 - It says nothing about pairs. It is no list of what was sent, so the outcome stays `not_qualified`.
 - Without TShark, or if it breaks off, the check is `not_measured`.
 
@@ -302,7 +343,7 @@ or an independent product.
 | Repeated searches that read only what they need | yes | yes | yes | no | A new process reads all packet headers once for the quality view. |
 | Find rare transactions without reading all of them | yes | yes | yes | no | Each connection or part has an outline of its rows. A question that every part can answer still reads all of them. [Results](../STATUS.md#searching-decoded-traffic-again). `test_row_outline` |
 | Follow a recorder without help, with progress, delays and reasons | yes | yes | yes | no | [Guide](RECORDER.md). `test_follow` |
-| A check of the whole chain that can fail | yes | yes | yes | no | [The check](#run-the-check) compares each file, packet and session, and each message and point of the three protocols, with a list of its own. With a real recorder there is no such list of messages, and TShark reads a sample. `test_qualify_recorder`, `test_recorder_ledger`, `test_recorder_messages`, `test_recorder_reader` |
+| A check of the whole chain that can fail | yes | yes | yes | no | [The check](#run-the-check) compares each file, packet and session, and each message and point of the three protocols, with a list of its own, in a long run a [sample](#how-much-is-compared) of the messages. With a real recorder there is no such list of messages, and TShark reads a sample. `test_qualify_recorder`, `test_recorder_ledger`, `test_recorder_sessions`, `test_recorder_messages`, `test_recorder_reader` |
 | Decode with several processor cores | yes | yes | yes | no | A very dense network still talks faster. [Results](#measured-with-synthetic-traffic) |
 | Sessions of a period, also with more than 65,536 | yes | yes | | no | [Session queries](../search/SESSION_QUERIES.md). `test_session_query` |
 | Filters for capture point, interface, VLAN, network and TCP signs in the session list | yes | yes | | no | Groups only by endpoint, port, transport and close. [Session queries](../search/SESSION_QUERIES.md#where-and-how-a-session-was-seen). `test_session_query` |
