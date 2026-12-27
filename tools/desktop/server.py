@@ -78,6 +78,7 @@ PAGE_FILES = (
     "case-form.mjs",
     "search-panel.mjs",
     "register-search.mjs",
+    "pairs.mjs",
     "point-search.mjs",
     "investigation-tools.mjs",
     "topology.mjs",
