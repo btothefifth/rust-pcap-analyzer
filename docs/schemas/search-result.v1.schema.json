@@ -15,6 +15,7 @@
     "sessions",
     "exhausted",
     "missing_members",
+    "no_reply",
     "counts",
     "coverage",
     "completeness",
@@ -109,18 +110,42 @@
       }
     },
     "missing_members": {
-      "description": "Members of a selected chain that were never imported.",
+      "description": "Files that the recorder wrote and the workspace lacks, as far as they concern this search: they lie in the chosen time or next to it, or a connection of the answer goes into them or comes out of them.",
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["input", "member"],
+        "required": ["input", "member", "file", "number", "after_ns", "before_ns", "in_time", "sessions", "session_count"],
         "properties": {
           "input": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-          "member": {"type": "integer", "minimum": 1}
+          "member": {"description": "Its place in the input, which is not the number of the recorder.", "type": "integer", "minimum": 1},
+          "file": {"description": "The name that the recorder gave it, or would have given it.", "type": "string", "minLength": 1},
+          "number": {"description": "The number that the recorder gave it, if that is known.", "type": ["integer", "null"], "minimum": 0},
+          "after_ns": {"description": "The last packet before it. Null if there is none, or if nobody knows.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
+          "before_ns": {"description": "The first packet after it. Null if there is none, or if nobody knows.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
+          "in_time": {"description": "Whether it lies in the chosen time or next to it, or nobody can tell. Then the search can lack whole connections. Always false if the request names connections.", "type": "boolean"},
+          "sessions": {"description": "Connections of the answer that were not closed when it came, or of which nobody saw the beginning after it.", "type": "array", "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "maxItems": 16},
+          "session_count": {"description": "How many of these there are. Not all are named.", "type": "integer", "minimum": 0}
         }
       },
       "maxItems": 4096
+    },
+    "no_reply": {
+      "description": "Each request of this page without a reply, and until when a reply could have been seen.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["row", "outcome", "until_ns", "until", "waited_ns"],
+        "properties": {
+          "row": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+          "outcome": {"enum": ["open", "unanswered"]},
+          "until_ns": {"description": "Null if nobody knows the times.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
+          "until": {"description": "What came then. connection_end: the connection ended. recording_end: the last packet of the recording. not_followed: the index stopped following the connection, and this is its last packet.", "enum": ["connection_end", "recording_end", "not_followed"]},
+          "waited_ns": {"description": "The time from the request until then.", "type": ["string", "null"], "pattern": "^(0|[1-9][0-9]{0,38})$"}
+        }
+      },
+      "maxItems": 200
     },
     "counts": {
       "type": "object",
@@ -238,7 +263,7 @@
         ],
         "properties": {
           "schema": {
-            "enum": ["pcap-evidence.transaction-row.v1", "pcap-evidence.modbus-exchange.v1", "pcap-evidence.point-row.v1"]
+            "enum": ["pcap-evidence.transaction-row.v2", "pcap-evidence.modbus-exchange.v2", "pcap-evidence.point-row.v2"]
           }
         }
       },

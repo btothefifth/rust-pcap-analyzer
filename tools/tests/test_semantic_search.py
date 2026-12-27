@@ -299,7 +299,8 @@ class SemanticSearch(unittest.TestCase):
         name = ws.call("import", dict(path="chain.json", gaps=[2]))["input"]
         pin = ws.call("refresh", {})["snapshot"]
         result = ws.call("search-transactions", dict(snapshot=pin, mode="complete"))
-        self.assertEqual(result["missing_members"], [dict(input=name, member=2)])
+        (gap,) = result["missing_members"]
+        self.assertEqual((gap["input"], gap["member"], gap["in_time"]), (name, 2, True))
         self.assertEqual(result["coverage"], "incomplete")
         self.assertIn("chain_member_missing", result["reasons"])
         # A port which matches no session still cannot claim absence.

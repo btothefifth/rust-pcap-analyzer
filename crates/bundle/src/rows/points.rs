@@ -1,12 +1,15 @@
 //! What the messages of DNP3 and IEC 104 say: `point_rows` in another language. The two share
 //! nothing, and the tests compare them.
-use super::project::{identity, optional, reported, require, Beside, Members, Packets, Pair};
+use super::project::{identity, optional, reported, require, Beside, Kind, Members, Packets, Pair};
 use super::tree::Tree;
 use crate::bad;
 use pcap_evidence_core::{json::Json as J, Result};
 use std::collections::HashMap;
 
-const ROW: &str = "pcap-evidence.point-row.v1";
+const ROW: Kind = Kind {
+    schema: "pcap-evidence.point-row.v2",
+    name: "pcap-evidence.point-row.v1",
+};
 
 type References<'a> = HashMap<&'a str, &'a J>;
 
@@ -951,8 +954,18 @@ impl<'a> Reader<'a, '_> {
             Some(one) => one.said.head.at("reference").cloned(),
             None => Ok(J::Null),
         };
+        let refused = refused || !matches!(status, None | Some(J::Null | J::Number(0)));
+        let sure = status.is_some();
+        let flow = bundle.at("flow")?;
+        let outcome = outcome(pair, flow, one, refused, sure, self.beside)?;
+        // What a station reports by itself is no reply.
+        let reply = told.filter(|_| outcome != "reported").map(|_| match sure {
+            _ if refused => "rejected",
+            true => "accepted",
+            false => "unclear",
+        });
         let mut row = Vec::with_capacity(56);
-        row.push(("schema", ROW.into()));
+        row.push(("schema", ROW.schema.into()));
         row.extend(base.iter().cloned());
         row.extend([
             ("id", identity(ROW, base, one.role, &place, Some(ordinal))),
@@ -968,10 +981,8 @@ impl<'a> Reader<'a, '_> {
             ("source", one.packet.at("source")?.clone()),
             ("destination", one.packet.at("destination")?.clone()),
             ("item", item.kind.clone()),
-            (
-                "outcome",
-                outcome(pair, one, refused, status.as_ref(), self.beside)?.into(),
-            ),
+            ("outcome", outcome.into()),
+            ("reply", reply.map_or(J::Null, J::from)),
             ("command_status", status.unwrap_or(J::Null)),
             ("framing", one.framing.into()),
             ("first_frame", J::int(one.first)),
@@ -1068,24 +1079,30 @@ fn answers(message: &J, said: &Said<'_>, direction: i64) -> Result<Vec<String>> 
     Ok(keys)
 }
 
+/// What became of the request that a row is about. A reply that can belong to another one says
+/// nothing certain about it, but a row of that reply keeps what the reply itself says.
 fn outcome(
     pair: &Pair<'_>,
+    flow: &J,
     one: &Seen<'_>,
     refused: bool,
-    status: Option<&J>,
+    sure: bool,
     beside: &Beside,
 ) -> Result<&'static str> {
-    if refused || !matches!(status, None | Some(J::Null | J::Number(0))) {
+    if pair.is_candidate() && !(refused && one.role == "response") {
+        return Ok("candidate");
+    }
+    if refused {
         return Ok("rejected");
     }
-    if status.is_none() {
+    if !sure {
         return Ok("unresolved");
     }
     Ok(match (pair.status.text()?, one.role, pair.reason.text()?) {
         ("paired", ..) => "answered",
         ("ambiguous", ..) => "ambiguous",
         (_, "unknown", _) => "unresolved",
-        (_, _, "response_not_observed") => beside.reply_to(one.sequence),
+        (_, _, "response_not_observed") => beside.reply_to(flow, one.sequence)?,
         (_, _, "request_not_observed") => beside.request_of(&one.answers),
         (
             ..,

@@ -15,7 +15,7 @@ from .common import need as _need
 from .question_provider import ProviderUnavailable
 
 OPERATIONS = {"question", "question-preview"}
-SCHEMA = "pcap-evidence.investigation-answer.v1"
+SCHEMA = "pcap-evidence.investigation-answer.v2"
 MODE = "payload_bytes_omitted"
 WARNING = "This is not anonymization. Decoded values, names, times, addresses and hashes remain."
 DEFAULTS = dict(calls=8, rows=200, context_bytes=2 << 20, output_bytes=1 << 20, time_ms=60000)
@@ -272,7 +272,7 @@ class Session:
         if self.provider is Builtin:
             self.answer["schema"] = SCHEMA
         self.context = None
-        self.rows = None
+        self.rows = self.waited = None
         self.gathered = set()
         self.diagnostics = []
 
@@ -325,7 +325,7 @@ class Session:
         )
         excluded = _Excluded(device, self.unit, int(before))
         result = semantic_search.search(self.workspace, query, read_only=True, observe=excluded)
-        self.rows, self.jobs = result["rows"], excluded.jobs
+        self.rows, self.jobs, self.waited = result["rows"], excluded.jobs, result["no_reply"]
         coverage = {
             k: result[k]
             for k in (
@@ -355,7 +355,14 @@ class Session:
         room = min(self.limits["context_bytes"], self.limits["output_bytes"]) // 2
         out = self.answer
         out["evidence"] = question_claims.evidence(
-            self.workspace, self.inputs, self.pin, self.rows, self.jobs, room, self.checkpoint
+            self.workspace,
+            self.inputs,
+            self.pin,
+            self.rows,
+            self.jobs,
+            self.waited,
+            room,
+            self.checkpoint,
         )
         if len(out["evidence"]) < out["coverage"]["counts"]["matched"]:
             out["reasons"].append("earlier_writes_not_listed")

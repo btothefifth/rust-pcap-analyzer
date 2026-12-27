@@ -13,7 +13,7 @@ use crate::{
 use pcap_evidence::engine::Start;
 use pcap_evidence_core::{
     json::Json as J,
-    tcp::FlowKey,
+    tcp::{ending::Ending, FlowKey},
     wire::{decode_transport, ChecksumPolicy, Datagram, TcpSegment, Transport},
     Result,
 };
@@ -60,7 +60,7 @@ impl Default for Size {
 const STRETCH: u64 = 3;
 
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 6;
+const STATE: u16 = 7;
 
 /// What one packet changed.
 struct Step {
@@ -79,6 +79,7 @@ struct Reader {
     continuity: Option<Continuity>,
     steps: Vec<Step>,
     requests: Requests,
+    ending: Ending,
 }
 
 /// The direction of a packet, what its ports say of the protocol, and its segment.
@@ -137,8 +138,15 @@ impl Reader {
         let continuity = self.continuity.get_or_insert_with(|| Continuity::new(wire));
         let before = continuity.sequences();
         match read {
-            Some((direction, _, s)) => continuity.push(direction, &s.header(), s.payload.data()),
-            None => continuity.skip("packet_not_readable"),
+            Some((direction, _, s)) => {
+                let header = s.header();
+                self.ending.push(direction, &header);
+                continuity.push(direction, &header, s.payload.data());
+            }
+            None => {
+                self.ending.skip();
+                continuity.skip("packet_not_readable");
+            }
         }
         self.steps.push(Step {
             before,
@@ -272,7 +280,7 @@ impl Row {
             Some(Err(reason)) => (J::Null, reason.into()),
         };
         let (later, later_unverified) = match later {
-            Later::Known(all) => (Later::text(&all).into(), J::Null),
+            Later::Known(ended, all) => (Later::text(ended, &all).into(), J::Null),
             Later::Unknown(reason) => (J::Null, reason.into()),
         };
         let [first, last] = self.times;
@@ -426,6 +434,7 @@ impl Divider {
             continuity,
             steps,
             requests,
+            ending,
         } = reader;
         let mut out = Encoder::default();
         out.u16(STATE);
@@ -449,6 +458,7 @@ impl Divider {
             continuity.save(&mut out)?;
         }
         requests.save(&mut out)?;
+        ending.save(&mut out);
         state::save_count(&mut out, parts.len())?;
         parts.iter().try_for_each(|row| row.save(&mut out))?;
         Ok(out.0)
@@ -501,6 +511,7 @@ impl Divider {
             divider.reader.continuity = Some(Continuity::load(from)?);
         }
         divider.reader.requests = Requests::load(from)?;
+        divider.reader.ending = Ending::load(from)?;
         for _ in 0..from.u32()? {
             divider.parts.push(Row::load(from)?);
         }
@@ -527,7 +538,8 @@ impl Divider {
         let continuity = self.reader.continuity.as_mut();
         let later = continuity.filter(|c| c.has_roles()).map(|continuity| {
             continuity.finish();
-            self.reader.requests.finish(continuity.events())
+            let end = self.reader.ending.end();
+            self.reader.requests.finish(continuity.events(), end)
         });
         let mut later = later.into_iter().flatten();
         let parts = self.parts.into_iter().map(|row| {

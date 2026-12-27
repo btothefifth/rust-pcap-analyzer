@@ -9,7 +9,7 @@ import json
 import re
 import unittest
 
-from tools.desktop.investigation.common import START
+from tools.desktop.investigation.common import LATER, START
 from tools.schemas import SchemaError, ValidationError, Validator, check_schema, validate
 from tools.tests import ROOT
 
@@ -155,6 +155,15 @@ class SchemaFiles(unittest.TestCase):
         texts = (path.read_text() for path in SCHEMAS.glob("*.schema.json"))
         found = {p for text in texts for p in re.findall(r'"(\^\(\(dnp3\|iec104\).*?)"', text)}
         self.assertEqual(found, {f"^{START.pattern}$"})
+
+    def test_every_document_takes_what_the_planner_says_of_later_packets(self):
+        for text in "none", "7,?8", "closed", "reset", "closed,7,?8":
+            self.assertTrue(LATER.fullmatch(text), text)
+        for text in "", "closed,", "none,7", "closed,reset", "reset_after_loss":
+            self.assertFalse(LATER.fullmatch(text), text)
+        texts = (path.read_text() for path in SCHEMAS.glob("*.schema.json"))
+        found = {json.loads(p) for text in texts for p in re.findall(r'"\^\(none\|.*?"', text)}
+        self.assertEqual(found, {f"^({LATER.pattern})$"})
 
     def test_rejected_copies(self):
         """Each case: a checked-in golden output that validates, and copies that break

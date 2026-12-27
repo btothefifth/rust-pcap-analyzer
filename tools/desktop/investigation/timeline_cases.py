@@ -388,8 +388,21 @@ def _verify_session(snapshot, view, name, item, primary, parts, prefix, report_s
     return finding, data, verified
 
 
+def _bound(snapshot, report):
+    """Whether a report names the inputs, the program and the request that it was made from."""
+    names = ("schema", "snapshot", "inputs", "projection", "request", "jobs", "omitted")
+    require(
+        report["key"] == digest({name: report[name] for name in names})
+        and report["projection"] == snapshot["projections"]["derived"].get("timeline")
+        and {row["analysis_key"] for row in report["rows"]} <= set(report["jobs"]),
+        "timeline.json",
+        "derived",
+    )
+
+
 def verify(snapshot, manifest, files, call, root):
-    """Validate every dependent finding, then derive the complete report independently."""
+    """Validate every dependent finding, then derive the complete report independently. Say whether
+    that was possible, which it is only for a report of this version of the program."""
     _check(manifest["mode"] == "self_contained", "session_records")
     report = document(files, "timeline.json")
     report_sha = digest(report)
@@ -438,6 +451,11 @@ def verify(snapshot, manifest, files, call, root):
         results.append((name, result))
         inputs[name] = data
     require(not remaining, "inventory", "inventory")
+    if snapshot["projections"]["derived"].get("timeline") != timeline.identity():
+        # Another version of this program made the report, and this one would say some of it in
+        # other words. What the report rests on was verified, and the report is that of the case.
+        _bound(snapshot, report)
+        return findings, report, False
     # The findings are in the order of their keys.
     results.sort(key=lambda r: int(r[1]["inputs"].get("part", {"first": "1"})["first"]))
     request = report["request"]
@@ -454,4 +472,4 @@ def verify(snapshot, manifest, files, call, root):
         omitted=report["omitted"],
     )
     require(canonical(rebuilt) == files["timeline.json"], "timeline.json", "derived")
-    return findings, report
+    return findings, report, True

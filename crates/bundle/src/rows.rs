@@ -135,7 +135,7 @@ pub fn rows(
     let findings = findings::build(&input, &replay, &bundles, units)?;
     let outline = outline::build(&projection)?;
     Ok(J::object([
-        ("schema", "pcap-evidence.transaction-rows.v1".into()),
+        ("schema", "pcap-evidence.transaction-rows.v2".into()),
         ("key", base.key.clone()),
         ("manifest_sha256", input.manifest.into()),
         ("files", J::array(files.into_iter().map(|(_, row)| row))),

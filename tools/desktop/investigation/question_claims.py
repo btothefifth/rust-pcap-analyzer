@@ -3,6 +3,9 @@
 A sentence about a write is always rendered here from the evidence. A provider
 only says which evidence it means and what it believes, so its own numbers and
 prose never appear as a checked statement.
+
+What was asked, what became of it, and whether the list is all there is are different
+statements. Each says for itself how sure it is.
 """
 
 from datetime import datetime, timedelta
@@ -22,14 +25,23 @@ _EXCEPTIONS = {
     10: "gateway path unavailable",
     11: "gateway target failed to respond",
 }
-_REPLIES = {
+# What is certain about the reply if the message itself is.
+_KNOWN = {
     "answered": "The device replied that it accepted the request.",
-    "unanswered": "No reply was captured.",
     "answered_later": "The device replied, but so much later that a search lists that reply on "
     "its own.",
+    "no_response_expected": "This request asks for no reply.",
+}
+_UNKNOWN = {
     "ambiguous": "Other messages share its transaction ID, so its reply is uncertain.",
     "unresolved": "Its reply is unknown, because packets are missing or could not be decoded, or "
     "because several requests with its transaction ID waited at the same time.",
+}
+# What came when nobody could see a reply any more.
+_UNTIL = {
+    "connection_end": "the end of the connection",
+    "recording_end": "the end of the recording",
+    "not_followed": "the last packet of the connection",
 }
 _SHOWN = 8
 
@@ -68,7 +80,7 @@ def _fields(bundle, name):
     return [f for f in bundle["fields"] if f["role"] == "request" and f["name"] == name]
 
 
-def _item(pin, exchange, projection, bundle):
+def _item(pin, exchange, projection, bundle, waited):
     """One write request, its items in address order, and the reply it received."""
     refs = {r["sha256"]: r for r in bundle["references"]}
     same = ("bundle_sha256", "message")
@@ -108,11 +120,13 @@ def _item(pin, exchange, projection, bundle):
                     "source_function",
                     "space",
                     "outcome",
+                    "reply",
                     "exception_code",
                     "association",
                     "framing",
                 )
             },
+            no_reply=waited and {k: waited[k] for k in ("until_ns", "until", "waited_ns")},
             span=exchange["write"],
             values=values or None,
             masks=masks,
@@ -139,8 +153,10 @@ def _item(pin, exchange, projection, bundle):
     )
 
 
-def evidence(workspace, inputs, pin, rows, jobs, room, checkpoint):
-    """Reopen the replays of `rows`, latest first, and keep what fits in `room` bytes."""
+def evidence(workspace, inputs, pin, rows, jobs, waited, room, checkpoint):
+    """Reopen the replays of `rows`, latest first, and keep what fits in `room` bytes. A row only
+    says where to look, so each has to come out of its evidence again."""
+    waited = {item["row"]: item for item in waited}
     sessions = {}
     for row in rows:
         sessions.setdefault(row["analysis_key"], []).append(row)
@@ -156,8 +172,12 @@ def evidence(workspace, inputs, pin, rows, jobs, room, checkpoint):
         result = workspace.replays.reopen(jobs[first["analysis_key"]])
         projection = transaction_rows.build(result, data)
         bundles = {b["bundle_sha256"]: b for b in result["bundles"]}
+        made = {exchange["id"]: exchange for exchange in projection["exchanges"]}
         for row in selected:
-            items[row["id"]] = _item(pin, row, projection, bundles[row["bundle_sha256"]])
+            if made.get(row["id"]) != row:
+                raise Problem("transaction_evidence_mismatch", "rows", "rebuild")
+            bundle = bundles[row["bundle_sha256"]]
+            items[row["id"]] = _item(pin, row, projection, bundle, waited.get(row["id"]))
     kept = []
     for row in rows:
         room -= len(canonical(items[row["id"]]))
@@ -177,8 +197,8 @@ def _place(space, span):
     return f"{name} {first}" if count == 1 else f"{name}s {first} to {first + count - 1}"
 
 
-def sentence(write):
-    """Say what was asked and what the device replied, never what happened to the plant."""
+def asked(write):
+    """Say what was asked, never what happened to the plant."""
     span, values, masks = write["span"], write["values"], write["masks"]
     place = _place(write["space"], span)
     if masks:
@@ -193,30 +213,100 @@ def sentence(write):
     named = [f"{r['name']} {r['value']} {r['unit']}".strip() for r in write["readings"][:_SHOWN]]
     if named:
         action += f" ({', '.join(named)})"
-    code = write["exception_code"]
-    exception = f"exception {code}" + (f" ({_EXCEPTIONS[code]})" if code in _EXCEPTIONS else "")
-    if write["association"] == "candidate":
-        reply = "A matching reply " + (
-            "accepts it" if code is None else f"rejects it with {exception}"
-        )
-        reply += ". Packets are missing, or another request with its transaction ID got no reply "
-        reply += "or two, so this reply could belong to another request."
-    elif code is not None:
-        reply = f"The device rejected it with {exception}."
-    else:
-        reply = _REPLIES.get(write["outcome"], _REPLIES["unresolved"])
-    if write["framing"] == "candidate":
-        reply += " It is also not certain where this message begins."
     return (
         f"{utc(write['request_time_ns'])}: {write['client']['address']} asked "
         f"{write['server']['address']} unit {write['unit_id']} to {action} "
-        f"(function {write['source_function']}). {reply}"
+        f"(function {write['source_function']})."
     )
 
 
-def _certain(write):
-    """Whether the evidence shows what the sentence is about, and does not only suggest it."""
-    return write["framing"] == "verified" and write["association"] != "candidate"
+def exception(code):
+    return f"exception {code}" + (f" ({_EXCEPTIONS[code]})" if code in _EXCEPTIONS else "")
+
+
+def _long(ns):
+    """A time span in a unit that a person can read."""
+    seconds = int(ns) / 10**9
+    for size, unit in ((86400, "days"), (3600, "hours"), (60, "minutes")):
+        if seconds >= 2 * size:
+            return f"{seconds / size:.0f} {unit}"
+    return f"{seconds:.3g} seconds"
+
+
+def _nothing(write):
+    """Until when nobody replied."""
+    waited = write["no_reply"]
+    if not waited or waited["until_ns"] is None:
+        text = "No reply was recorded" + (f" until {_UNTIL[waited['until']]}." if waited else ".")
+    else:
+        text = f"No reply was recorded until {utc(waited['until_ns'])}, {_UNTIL[waited['until']]}"
+        text += f", {_long(waited['waited_ns'])} later." if waited["waited_ns"] else "."
+    if write["outcome"] == "open":
+        text += " The connection had not ended, so one can still have come."
+    return text
+
+
+def _reply(write):
+    """What became of the request, and how sure that is."""
+    outcome, code = write["outcome"], write["exception_code"]
+    if outcome == "candidate":
+        said = (
+            "accepts it" if write["reply"] == "accepted" else f"rejects it with {exception(code)}"
+        )
+        return (
+            f"A matching reply {said}. Packets are missing, or another request with its "
+            "transaction ID got no reply or two, so this reply could belong to another request.",
+            "candidate",
+        )
+    if outcome in _UNKNOWN:
+        return _UNKNOWN[outcome], "unknown"
+    if outcome == "exception":
+        text = f"The device rejected it with {exception(code)}."
+    else:
+        text = _nothing(write) if outcome in ("open", "unanswered") else _KNOWN[outcome]
+    return text, "verified" if write["framing"] == "verified" else "candidate"
+
+
+def _statement(about, text, outcome, basis):
+    return dict(about=about, text=text, outcome=outcome, label=f"{outcome} ({basis})")
+
+
+def statements(write):
+    """What was asked, and what became of it. The first can be a fact if the second is not."""
+    text = asked(write)
+    if write["framing"] != "verified":
+        text += " It is not certain where this message begins."
+    return [
+        _statement("request", text, write["framing"], "stored_bundle"),
+        _statement("reply", *_reply(write), "stored_bundle"),
+    ]
+
+
+def _counted(answer):
+    """How many there are, how many of them were checked, and whether there can be more."""
+    n, listed = answer["coverage"]["counts"]["matched"], len(answer["evidence"])
+    found = f"The search found {n} write request{'' if n == 1 else 's'}."
+    if listed < n:
+        found += f" {listed} of them are listed here and were checked. The others were not."
+        count = _statement("count", found, "candidate", "search_result")
+    else:
+        count = _statement("count", found, "verified", "stored_bundle")
+    coverage, excluded = answer["coverage"], answer["excluded"]
+    doubts = ("functions", "reply_without_request", "request_time_unknown")
+    if (
+        coverage["coverage"] != "complete"
+        or coverage["counts"]["unknown_predicate"]
+        or any(excluded[name] for name in doubts)
+    ):
+        rest = "The search did not see everything, so there can be more."
+        return [count, _statement("search", rest, "unknown", "search_result")]
+    rest = "The search read all that this question is about and found no other. No second program "
+    rest += "checked that."
+    return [count, _statement("search", rest, "candidate", "search_result")]
+
+
+def _text(parts):
+    return " ".join(part["text"] for part in parts)
 
 
 def _resolve(answer, citation, items):
@@ -239,6 +329,12 @@ def _resolve(answer, citation, items):
     return "resolved", answer["coverage"]["counts"]
 
 
+def _unchecked(claim, resolution, text, label):
+    return dict(
+        claim, text=text, resolution=resolution, outcome="unchecked", label=label, statements=[]
+    )
+
+
 def _check(answer, claim, items):
     _require(isinstance(claim, dict) and claim.get("kind") in ("write", "count", "prose"))
     kind = claim["kind"]
@@ -250,23 +346,22 @@ def _check(answer, claim, items):
         _require(isinstance(text, str) and text.strip() and len(text) <= 4096)
         _require(text.replace("\n", " ").isprintable())
         label = "citation-resolved only" if resolution == "resolved" else resolution
-        return dict(claim, resolution=resolution, outcome="unchecked", label=label)
+        return _unchecked(claim, resolution, text, label)
     if resolution == "resolved" and ("write" in cited) != (kind == "write"):
         resolution = "unresolvable"
     if resolution != "resolved":
         text = f"The provider stated a {kind} without evidence from this answer."
-        return dict(claim, text=text, resolution=resolution, outcome="unchecked", label=resolution)
+        return _unchecked(claim, resolution, text, resolution)
     if kind == "write":
-        actual, basis, text = cited["write"], "stored_bundle", sentence(cited["write"])
+        actual, parts = cited["write"], statements(cited["write"])
     else:
-        actual, basis = cited["matched"], "search_result"
-        text = f"The search matched {actual} write request{'' if actual == 1 else 's'}."
-    # The bytes are checked either way. A candidate says that they may belong to something else.
-    outcome = "verified" if kind == "count" or _certain(actual) else "candidate"
+        actual, parts = cited["matched"], _counted(answer)
+    outcome, text = "supported", _text(parts)
     if canonical(claim["asserted"]) != canonical(actual):
         outcome, text = "contradicted", "The provider stated something else. Evidence: " + text
-    label = f"{outcome} ({basis})"
-    return dict(claim, text=text, resolution=resolution, outcome=outcome, label=label)
+    return dict(
+        claim, text=text, resolution=resolution, outcome=outcome, label=outcome, statements=parts
+    )
 
 
 def check(answer, completion):
@@ -279,10 +374,10 @@ def check(answer, completion):
     reported = {
         c["citation"]["row"]
         for c in checked
-        if c["kind"] == "write" and c["outcome"] in ("verified", "candidate")
+        if c["kind"] == "write" and c["outcome"] == "supported"
     }
     omitted = [
-        dict(row=row, text=sentence(item["write"]))
+        dict(row=row, text=_text(statements(item["write"])))
         for row, item in items.items()
         if row not in reported
     ]

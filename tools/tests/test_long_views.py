@@ -322,8 +322,8 @@ class Views(unittest.TestCase):
             for row in timeline["rows"]
             if row["kind"] == "write_unconfirmed"
         }
-        unknown = "response_may_be_in_a_later_part"
-        self.assertEqual(reasons, {900: unknown, 901: unknown, 902: "response_not_observed"})
+        unknown, ended = "response_may_be_missing", "no_response_before_the_connection_ended"
+        self.assertEqual(reasons, {900: unknown, 901: unknown, 902: ended})
 
     def test_one_session_with_too_much_to_say_costs_no_other(self):
         site = self.site()

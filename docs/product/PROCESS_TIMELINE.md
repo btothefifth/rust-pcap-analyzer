@@ -108,9 +108,10 @@ either, because the uncertain request may have changed it.
 A write without a reply is `write_unconfirmed`, and `reason` says why. In a long connection
 a reply can come so late that it is decoded in [another part](../search/TRANSACTIONS.md#long-connections).
 If that part still shows the write, the timeline has the reply like any other. If not, the reason
-is `response_in_a_later_part`, or `response_may_be_in_a_later_part` if packets are missing or
-several requests with the same number waited. `response_not_observed` means that the whole
-connection has no reply.
+is `response_in_a_later_part`, or `response_may_be_missing` if packets are missing or
+several requests with the same number waited. `no_response_before_the_connection_ended` means that
+the whole connection has no reply. `no_response_before_the_recording_ends` means that there is none
+in what was recorded, and that the connection had not ended.
 
 ## Pages and limits
 

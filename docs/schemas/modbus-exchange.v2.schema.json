@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.modbus-exchange.v1",
-  "title": "One Modbus request with its response, v1",
+  "$id": "urn:pcap-evidence.modbus-exchange.v2",
+  "title": "One Modbus request with its response, v2",
   "$comment": "Every request yields one entry, whatever its function. A response yields its own entry only when no request pairs with it. Functions are reported without the exception bit. Read and write hold the first address and the quantity named by the request. Frames are decimal strings and first_frame refers to export order. An answered write reports what the device said, not what it did.",
   "type": "object",
   "additionalProperties": false,
@@ -26,6 +26,7 @@
     "server",
     "unit_id",
     "outcome",
+    "reply",
     "exception_code",
     "read",
     "write",
@@ -47,7 +48,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "pcap-evidence.modbus-exchange.v1"
+      "const": "pcap-evidence.modbus-exchange.v2"
     },
     "id": {
       "description": "Names the message. It follows from the packet and the place of its first byte, and is the same in every division of the connection.",
@@ -96,7 +97,7 @@
         },
         "later": {
           "type": "string",
-          "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+          "pattern": "^(none|closed|reset|((closed|reset),)?\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
         }
       }
     },
@@ -197,10 +198,12 @@
       "maximum": 255
     },
     "outcome": {
-      "description": "answered_later: a response came so long after the request that it has a row of its own. asked_earlier: the row of such a response, if its request is not shown. unresolved: missing packets, or several requests with one number that waited, leave it open.",
+      "description": "candidate: a reply was seen that fits this message, but it can belong to another one; reply tells what it says. open: no reply until the end of what is recorded, nothing is missing, and the connection had not ended. unanswered: the same, but the connection ended afterwards. exception: the reply rejects the request, or this row is that reply. answered_later: a response came so long after the request that it has a row of its own. asked_earlier: the row of such a response, if its request is not shown. unresolved: missing packets, or several requests with one number that waited, leave it open.",
       "enum": [
         "answered",
         "exception",
+        "candidate",
+        "open",
         "unanswered",
         "answered_later",
         "no_response_expected",
@@ -208,6 +211,14 @@
         "asked_earlier",
         "ambiguous",
         "unresolved"
+      ]
+    },
+    "reply": {
+      "description": "What the reply says, whichever request it belongs to. Null without a reply.",
+      "enum": [
+        "accepted",
+        "exception",
+        null
       ]
     },
     "exception_code": {
@@ -360,7 +371,7 @@
       "then": {"properties": {"read": {"type": "null"}, "write": {"type": "null"}}}
     },
     {
-      "if": {"properties": {"outcome": {"enum": ["unanswered", "answered_later", "no_response_expected"]}}},
+      "if": {"properties": {"outcome": {"enum": ["open", "unanswered", "answered_later", "no_response_expected"]}}},
       "then": {"properties": {"role": {"enum": ["request"]}, "response_reference": {"type": "null"}}}
     },
     {
@@ -370,7 +381,7 @@
     {
       "if": {
         "properties": {
-          "outcome": {
+          "reply": {
             "enum": [
               "exception"
             ]
@@ -379,6 +390,12 @@
       },
       "then": {
         "properties": {
+          "outcome": {
+            "enum": [
+              "exception",
+              "candidate"
+            ]
+          },
           "exception_code": {
             "type": "integer"
           },
@@ -394,6 +411,27 @@
           }
         }
       }
+    },
+    {
+      "if": {"properties": {"reply": {"type": "null"}}},
+      "then": {"properties": {"response_reference": {"type": "null"}}},
+      "else": {"properties": {"response_reference": {"$ref": "#/$defs/hash"}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"enum": ["exception"]}}},
+      "then": {"properties": {"reply": {"enum": ["exception"]}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"enum": ["answered"]}}},
+      "then": {"properties": {"reply": {"enum": ["accepted"]}, "association": {"enum": ["verified"]}}}
+    },
+    {
+      "if": {"properties": {"outcome": {"enum": ["candidate"]}}},
+      "then": {"properties": {"association": {"enum": ["candidate"]}}}
+    },
+    {
+      "if": {"properties": {"role": {"enum": ["request"]}, "association": {"enum": ["candidate"]}}},
+      "then": {"properties": {"outcome": {"enum": ["candidate"]}}}
     },
     {
       "if": {"properties": {"association": {"enum": ["verified", "candidate"]}}},

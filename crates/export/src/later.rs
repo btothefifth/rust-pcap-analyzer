@@ -1,6 +1,6 @@
 //! What the packets after a part say about the requests in it. A response can come long after
 //! its request. Without this, the part with the request would call it unanswered.
-use pcap_evidence_core::Result;
+use pcap_evidence_core::{tcp::ending::End, Result};
 use pcap_evidence_protocols::continuity::{
     after,
     state::{self, load_keys, load_total, save_count, save_key, Decoder, Encoder},
@@ -17,34 +17,63 @@ const SAME: usize = 1 << 16;
 /// after the part (`true`) or nobody can tell (`false`).
 pub(crate) type Answered = BTreeMap<u32, bool>;
 
+/// How a connection ended after a part. Any other end leaves its requests open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Ended {
+    Closed,
+    Reset,
+}
+
+impl Ended {
+    const ALL: [Self; 2] = [Self::Closed, Self::Reset];
+
+    /// The same word as in a replay of the whole connection.
+    fn text(self) -> &'static str {
+        match self {
+            Self::Closed => End::Closed.as_str(),
+            Self::Reset => End::Reset.as_str(),
+        }
+    }
+}
+
 pub(crate) enum Later {
-    Known(Answered),
+    /// The end is there only if a request of the part still waited when it came. The others do
+    /// not need it, and a part must not change with everything that comes after it.
+    Known(Option<Ended>, Answered),
     Unknown(&'static str),
 }
 
 impl Later {
-    /// `SEQUENCE,...`, with `?` before those of which nobody can tell, or `none` if no request
-    /// of the part got a response after it.
-    pub(crate) fn text(all: &Answered) -> String {
-        if all.is_empty() {
+    /// `[closed|reset,]SEQUENCE,...`, with `?` before those of which nobody can tell, or `none`
+    /// without any of this. So a request without either of them waits, as far as was recorded.
+    pub(crate) fn text(ended: Option<Ended>, all: &Answered) -> String {
+        let ended = ended.map(|ended| ended.text().to_owned());
+        let name = |(n, sure): (&u32, &bool)| format!("{}{n}", if *sure { "" } else { "?" });
+        let words: Vec<_> = ended.into_iter().chain(all.iter().map(name)).collect();
+        if words.is_empty() {
             return "none".into();
         }
-        let name = |(n, sure): (&u32, &bool)| format!("{}{n}", if *sure { "" } else { "?" });
-        all.iter().map(name).collect::<Vec<_>>().join(",")
+        words.join(",")
     }
 
     /// Whether this is such a text. It has one spelling, because it is part of what identifies
     /// a result.
     pub(crate) fn is_text(text: &str) -> bool {
+        let (first, rest) = text.split_once(',').unwrap_or((text, ""));
+        let ended = Ended::ALL.into_iter().find(|ended| ended.text() == first);
+        let items = if ended.is_some() { rest } else { text };
         let mut all = Answered::new();
-        for item in text.split(',').filter(|_| text != "none") {
+        for item in items
+            .split(',')
+            .filter(|_| !(items.is_empty() || text == "none"))
+        {
             let number = item.strip_prefix('?');
             let Ok(sequence) = number.unwrap_or(item).parse() else {
                 return false;
             };
             all.insert(sequence, number.is_none());
         }
-        all.len() <= MOST && Self::text(&all) == text
+        all.len() <= MOST && Self::text(ended, &all) == text
     }
 }
 
@@ -56,7 +85,7 @@ struct Closed {
 
 impl Closed {
     fn add(&mut self, sequence: u32, sure: bool) {
-        if let Later::Known(all) = &mut self.later {
+        if let Later::Known(_, all) = &mut self.later {
             all.entry(sequence)
                 .and_modify(|known| *known &= sure)
                 .or_insert(sure);
@@ -208,7 +237,7 @@ impl Requests {
         self.parts.push(Closed {
             last,
             shown_to,
-            later: Later::Known(Answered::new()),
+            later: Later::Known(None, Answered::new()),
         });
         for found in std::mem::take(&mut self.found) {
             self.add(found);
@@ -250,7 +279,8 @@ impl Requests {
             out.u64(part.last);
             out.u64(part.shown_to);
             match &part.later {
-                Later::Known(all) => {
+                // The end comes only with [`Self::finish`].
+                Later::Known(_, all) => {
                     state::save_reason(out, None)?;
                     save_count(out, all.len())?;
                     for (sequence, sure) in all {
@@ -299,7 +329,7 @@ impl Requests {
                     for _ in 0..from.u32()? {
                         all.insert(from.u32()?, from.boolean()?);
                     }
-                    Later::Known(all)
+                    Later::Known(None, all)
                 }
             };
             requests.parts.push(Closed {
@@ -319,18 +349,42 @@ impl Requests {
         Ok(requests)
     }
 
-    /// One item for each part. `events` are the last ones, after all packets.
-    pub(crate) fn finish(mut self, events: &[Event]) -> impl Iterator<Item = Later> {
+    /// One item for each part. `events` are the last ones, after all packets, and `end` is how the
+    /// connection ended, if it did.
+    pub(crate) fn finish(
+        mut self,
+        events: &[Event],
+        end: Option<End>,
+    ) -> impl Iterator<Item = Later> {
         self.hear(u64::MAX, events);
-        let packets = self.packets;
-        self.parts.into_iter().map(move |part| {
-            if part.shown_to < packets {
-                part.later
-            } else {
-                // Nothing comes after what this part shows.
-                Later::Known(Answered::new())
+        let ended = match end {
+            None | Some(End::AfterLoss) => None,
+            Some(End::Closed) => Some(Ended::Closed),
+            Some(End::Reset) => Some(Ended::Reset),
+        };
+        for part in &mut self.parts {
+            // Nothing comes after what such a part shows. Only the end can hide something from it.
+            if part.shown_to >= self.packets && end != Some(End::AfterLoss) {
+                let open = !matches!(&part.later, Later::Known(_, all) if all.is_empty());
+                part.later = Later::Known(ended.filter(|_| open), Answered::new());
             }
-        })
+        }
+        // What still waits.
+        for asked in std::mem::take(&mut self.waiting)
+            .into_values()
+            .flat_map(|waiting| waiting.asked)
+        {
+            let at = self.parts.partition_point(|part| part.last < asked.packet);
+            let Some(part) = self.parts.get_mut(at) else {
+                continue;
+            };
+            if end == Some(End::AfterLoss) {
+                part.add(asked.sequence, false);
+            } else if let Later::Known(own, _) = &mut part.later {
+                *own = ended;
+            }
+        }
+        self.parts.into_iter().map(|part| part.later)
     }
 }
 
@@ -349,6 +403,15 @@ mod tests {
         told: &[(u64, Event)],
         last: &[Event],
     ) -> Vec<std::result::Result<String, &'static str>> {
+        ended(packets, told, last, None)
+    }
+
+    fn ended(
+        packets: u64,
+        told: &[(u64, Event)],
+        last: &[Event],
+        end: Option<End>,
+    ) -> Vec<std::result::Result<String, &'static str>> {
         let mut requests = Requests::default();
         for packet in 1..=packets {
             let events = told.iter().filter(|(at, _)| *at == packet);
@@ -359,8 +422,8 @@ mod tests {
             }
         }
         requests.close(packets, packets);
-        let parts = requests.finish(last).map(|later| match later {
-            Later::Known(all) => Ok(Later::text(&all)),
+        let parts = requests.finish(last, end).map(|later| match later {
+            Later::Known(ended, all) => Ok(Later::text(ended, &all)),
             Later::Unknown(reason) => Err(reason),
         });
         parts.collect()
@@ -396,7 +459,16 @@ mod tests {
 
     #[test]
     fn a_text_has_one_spelling() {
-        for text in ["none", "0", "?0", "4294967295", "7,?8,9"] {
+        for text in [
+            "none",
+            "0",
+            "?0",
+            "4294967295",
+            "7,?8,9",
+            "closed",
+            "reset",
+            "closed,7,?8",
+        ] {
             assert!(Later::is_text(text), "{text}");
         }
         for text in [
@@ -413,6 +485,12 @@ mod tests {
             "??7",
             "-1",
             "4294967296",
+            "closed,",
+            "closed,none",
+            "none,closed",
+            "7,closed",
+            "closed,reset",
+            "reset_after_loss",
         ] {
             assert!(!Later::is_text(text), "{text}");
         }
@@ -449,6 +527,43 @@ mod tests {
             later(40, &told, &[answered(40, 1).1]),
             [none(), none(), none(), none()]
         );
+    }
+
+    #[test]
+    fn the_end_of_a_connection_is_told_to_the_parts_whose_requests_waited_for_it() {
+        let told = [
+            asked(3, 1),
+            asked(4, 2),
+            answered(20, 2),
+            asked(13, 3),
+            answered(14, 3),
+            asked(35, 4),
+        ];
+        let of = |end| ended(40, &told, &[], end);
+        let ok = |all: [&str; 4]| all.map(|text| Ok(text.to_owned()));
+        assert_eq!(of(None), ok(["400", "none", "none", "none"]));
+        // The second part has nothing that waits, so it stays as it was.
+        assert_eq!(
+            of(Some(End::Closed)),
+            ok(["closed,400", "none", "none", "closed"])
+        );
+        assert_eq!(
+            of(Some(End::Reset)),
+            ok(["reset,400", "none", "none", "reset"])
+        );
+        // The bytes that are missing can be the response to any of them.
+        assert_eq!(
+            of(Some(End::AfterLoss)),
+            ok(["?300,400", "none", "none", "?3500"])
+        );
+        // The same if bytes are missing long before the end, and nobody tells any more what waits.
+        let lost = [asked(3, 1), (12, Event::Interrupted), asked(35, 4)];
+        for last in [&[][..], &[Event::Interrupted]] {
+            let of = |end| ended(40, &lost, last, end).swap_remove(3).unwrap();
+            assert_eq!(of(None), "none");
+            assert_eq!(of(Some(End::Closed)), "closed");
+            assert_eq!(of(Some(End::AfterLoss)), "?3500");
+        }
     }
 
     #[test]

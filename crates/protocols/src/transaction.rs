@@ -90,6 +90,30 @@ pub enum Ambiguity {
     DirectionsNotOpposite,
 }
 
+/// How sure it is that the reply of a pair belongs to its request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Association {
+    /// The reply can belong to no other request.
+    Verified,
+    /// It can also belong to another one.
+    Candidate,
+}
+
+impl Association {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Verified => "verified",
+            Self::Candidate => "candidate",
+        }
+    }
+    /// What the reason of a pair says. `None` if no pair has this reason, and then nobody may
+    /// take it for one that is certain.
+    pub fn of_reason(reason: &str) -> Option<Self> {
+        let mut pairs = Verdict::PAIRS.iter();
+        pairs.find_map(|(pair, how)| (pair.reason() == reason).then_some(*how))
+    }
+}
+
 /// The outcome for one transaction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Verdict {
@@ -125,15 +149,23 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// Every verdict that is a pair, and how sure each one is. This is the one list of them: the
+    /// tables of the search and of the pages are compared with it.
+    pub const PAIRS: [(Self, Association); 4] = [
+        (Self::Pair, Association::Verified),
+        (Self::PairByOrder, Association::Verified),
+        (Self::PairUnverifiedBoundary, Association::Candidate),
+        (Self::PairByOrderUnverifiedBoundary, Association::Candidate),
+    ];
+    /// Why several messages can belong together in more than one way.
+    pub const AMBIGUOUS: [Ambiguity; 3] = [
+        Ambiguity::CompetingObservation,
+        Ambiguity::IdentifierReuse,
+        Ambiguity::DirectionsNotOpposite,
+    ];
     /// Whether the transaction is one request with its response.
     pub fn is_pair(self) -> bool {
-        matches!(
-            self,
-            Self::Pair
-                | Self::PairUnverifiedBoundary
-                | Self::PairByOrder
-                | Self::PairByOrderUnverifiedBoundary
-        )
+        Self::PAIRS.iter().any(|(pair, _)| *pair == self)
     }
     /// The verdict's status, from the one status vocabulary.
     pub fn status(self) -> EvidenceStatus {

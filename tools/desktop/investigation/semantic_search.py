@@ -14,6 +14,7 @@ from . import (
     parts,
     point_predicate,
     predicate,
+    recorded,
     replay,
     row_outline,
     transaction_rows,
@@ -86,17 +87,6 @@ def _selected(inputs, selector):
         point = data["entry"]["capture_point"]
         if selector.get("input", key) == key and selector.get("capture_point", point) == point:
             yield key, data
-
-
-def missing_members(inputs, selector):
-    """Rotated files a chain declares but the workspace lacks. No session can report these."""
-    return [
-        dict(input=key, member=int(row["member"]))
-        for key, data in _selected(inputs, selector)
-        if data["projection"] is not None
-        for row in data["projection"]["members"]
-        if row["status"] == "gap"
-    ]
 
 
 def _need_selector(selector):
@@ -546,10 +536,13 @@ def search(workspace, request, *, read_only=False, observe=None):
         raise Problem("projection_mismatch", "transaction", "refresh")
     _need_selector(selector)
     beside = left_out.LeftOut(selector, wanted.protocols)
-    selected = candidates(
-        inputs, selector, lambda: check_cancel(workspace.native.flag), beside.session
-    )
-    gaps = missing_members(inputs, selector)
+    times = recorded.Recorded(repo.path, selector)
+
+    def session(*told):
+        beside.session(*told)
+        times.session(*told)
+
+    selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag), session)
     if read_only:
         workspace = SimpleNamespace(
             repo=repo,
@@ -566,6 +559,11 @@ def search(workspace, request, *, read_only=False, observe=None):
     detail_bytes = 0
     summary = predicate.Summary()
     hits, keep = [], budget.left["rows"]
+    # The connections that the request names, or of which the answer says something, or could if
+    # they were read.
+    rows, concerned = {c.session: c.row for c in selected}, defaultdict(dict)
+    for c in selected if "sessions" in selector else ():
+        concerned[c.input][c.session] = c.row
     with (
         store.reader() if read_only else store.batch() as tx,
         helpers.ahead(
@@ -602,6 +600,10 @@ def search(workspace, request, *, read_only=False, observe=None):
             found, unknown = wanted.hits(projection) if projection is not None else ([], 0)
             budget.charge("rows", len(found))
             hits += found
+            name = job["inputs"]["session"]
+            unread = projection is None and parts.suggests(rows[name], wanted.protocols)
+            if found or unknown or unread:
+                concerned[unit.input][name] = rows[name]
             if len(hits) > 2 * keep:
                 _first(hits, keep, _ORDERS[order])
             covered = predicate.coverage(
@@ -628,11 +630,14 @@ def search(workspace, request, *, read_only=False, observe=None):
             if not budget.within_time():
                 raise left_out.Late
 
-        beside = beside.result(list(_selected(inputs, selector)), in_time)
+        chosen = list(_selected(inputs, selector))
+        beside = beside.result(chosen, in_time)
+        gaps = times.missing(chosen, concerned)
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
         page_manifest = digest([manifest, outcomes, exhausted])
+        page = _page(hits, limit, pin, page_manifest, query, request.get("cursor"))
         result = dict(
             schema="pcap-evidence.search-result.v1",
             snapshot=pin,
@@ -648,7 +653,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             **summary.result(
                 exhausted=bool(exhausted), gaps=bool(gaps), beside=left_out.reasons(beside)
             ),
-            **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
+            no_reply=times.waited(chosen, page["rows"]),
+            **page,
         )
         from . import quality
 
