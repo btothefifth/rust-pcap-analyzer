@@ -160,8 +160,8 @@ class Times(unittest.TestCase):
         # Zeek prints .400000 as .4, which is not a time of low precision.
         (found,) = outcomes(site, "zeek", conn("C1", 41000, 400, "0.009", (6, 4)))
         self.assertEqual(milliseconds(found), [400])
-        # So soon after the first connection, most packets of the second could be of either.
-        self.assertEqual((found.local["packets"], found.local["ambiguous_packets"]), (1, 9))
+        # Both have the same numbers. The last packet, after both were closed, can be of either.
+        self.assertEqual((found.local["packets"], found.local["ambiguous_packets"]), (9, 1))
         self.assertEqual(brief([found]), [MATCHED])
         (found,) = outcomes(site, "zeek", conn("C1", 41000, 400, "0.009", (7, 4)))
         self.assertEqual(brief([found]), [("different", None, ["packets"])])
