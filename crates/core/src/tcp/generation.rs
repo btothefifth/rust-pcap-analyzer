@@ -2,6 +2,7 @@
 mod checkpoint;
 
 use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamResult};
+use super::ending::{End, Ending};
 use super::loss::{HeaderDisposition, UnretainedHeader};
 use super::ownership::{
     self, Basis, Candidate, Class, Control, Handshake, OwnershipPolicy, Survey,
@@ -122,6 +123,8 @@ pub struct FlowResult {
     /// Whether the capture has the FIN of each direction.
     pub fin: [bool; 2],
     pub closed: bool,
+    /// How its packets show that it ended. Unlike [`Self::closed`], which any reset sets.
+    pub end: Option<End>,
     pub midstream: bool,
     pub first_ns: Option<i128>,
     pub last_ns: Option<i128>,
@@ -1326,6 +1329,10 @@ impl TcpTracker {
             let (mut a, mut b) = (assembler(0)?, assembler(1)?);
             let received = [1, 0].map(|other| received(&flow.inputs, other, edges, max_span));
             let told = acknowledgements(&flow.inputs);
+            let mut ending = Ending::default();
+            for input in &flow.inputs {
+                ending.push(input.direction, &input.segment.header());
+            }
             // Up to where the other side has got each stream by now.
             let mut got: [Option<u32>; 2] = [None; 2];
             for input in flow.inputs {
@@ -1411,6 +1418,7 @@ impl TcpTracker {
                 syn: flow.state.syn,
                 fin: flow.state.fin_observed(),
                 closed,
+                end: ending.end(),
                 midstream: flow.state.midstream,
                 first_ns: flow.state.first_ns,
                 last_ns: flow.state.last_ns,

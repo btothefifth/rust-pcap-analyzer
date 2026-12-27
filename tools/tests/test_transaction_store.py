@@ -56,7 +56,7 @@ def snapshot(*datasets, profile="base", version="1", engine="first", builder="v1
         digest(profile),
         [dict(id="example", version=version, sha256=digest(version))],
     )
-    spec = dict(schema_version=1, builder_sha256=digest(builder))
+    spec = dict(schema_version=2, builder_sha256=digest(builder))
     return snapshots.build([d["entry"] for d in datasets], analysis, derived=dict(transaction=spec))
 
 

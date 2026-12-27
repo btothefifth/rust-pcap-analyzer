@@ -248,7 +248,7 @@
           "anyOf": [
             {
               "type": "string",
-              "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+              "pattern": "^(none|closed|reset|((closed|reset),)?\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
             },
             {
               "type": "null"

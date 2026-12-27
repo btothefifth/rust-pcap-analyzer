@@ -357,7 +357,7 @@ class Searches(unittest.TestCase):
             made["maps"] = [item for item in made["maps"] if item["row_id"] in left]
             return source, (made, findings, row_outline.build(made))
 
-        other = dict(schema_version=1, builder_sha256="a" * 64)
+        other = dict(schema_version=2, builder_sha256="a" * 64)
         with (
             patch.object(transaction_rows, "identity", return_value=other),
             patch.object(row_index, "make", without_writes),

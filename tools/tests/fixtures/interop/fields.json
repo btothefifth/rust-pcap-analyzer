@@ -69,7 +69,7 @@
         "tcp"
       ]
     },
-    "pcap-evidence.transaction-row.v1": {
+    "pcap-evidence.transaction-row.v2": {
       "csv_scalar_if_selected": [
         "address",
         "address_basis",
@@ -93,6 +93,7 @@
         "pairing_reason",
         "pairing_reference",
         "pairing_status",
+        "reply",
         "request_reference",
         "request_time_ns",
         "response_reference",

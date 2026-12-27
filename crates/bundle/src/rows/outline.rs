@@ -4,7 +4,7 @@ use super::{canonical, project::Projection, tree::Tree};
 use pcap_evidence_core::{json::Json as J, Result};
 use std::{cmp::Ordering, collections::HashMap};
 
-const BOTH: [&str; 13] = [
+const BOTH: [&str; 14] = [
     "flow",
     "scope",
     "server",
@@ -13,6 +13,7 @@ const BOTH: [&str; 13] = [
     "space",
     "source_function",
     "outcome",
+    "reply",
     "exception_code",
     "association",
     "framing",
@@ -20,7 +21,7 @@ const BOTH: [&str; 13] = [
     "pairing_reason",
 ];
 const TIMES: [&str; 3] = ["request_time_ns", "response_time_ns", "transaction_id"];
-const POINT: [&str; 19] = [
+const POINT: [&str; 20] = [
     "flow",
     "scope",
     "source",
@@ -36,6 +37,7 @@ const POINT: [&str; 19] = [
     "operation",
     "value_type",
     "outcome",
+    "reply",
     "association",
     "framing",
     "pairing_status",

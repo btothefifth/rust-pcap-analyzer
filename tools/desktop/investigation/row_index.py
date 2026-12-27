@@ -9,7 +9,7 @@ gets the evidence, made by the other programs and checked against the packets, a
 from . import case_writer, job_store, opening, session_rows
 from .common import Problem, digest
 
-SCHEMA = "pcap-evidence.transaction-rows.v1"
+SCHEMA = "pcap-evidence.transaction-rows.v2"
 
 
 def make(service, job, stage, checkpoint):

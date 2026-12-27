@@ -2863,7 +2863,7 @@ class Decoding(Following):
             self.describe(decode=[502, 503])
 
         def update():
-            identity = dict(schema_version=1, builder_sha256="a" * 64)
+            identity = dict(schema_version=2, builder_sha256="a" * 64)
             changed = patch("tools.desktop.investigation.transaction_rows.identity")
             changed.start().return_value = identity
             self.addCleanup(changed.stop)

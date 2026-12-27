@@ -313,7 +313,7 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
         if "timeline.json" in files:
             from . import timeline_cases
 
-            findings, extra["timeline"] = timeline_cases.verify(
+            findings, extra["timeline"], extra["timeline_rebuilt"] = timeline_cases.verify(
                 snapshot, manifest, files, call, root
             )
             claims = []

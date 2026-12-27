@@ -1,6 +1,7 @@
 //! Offline TCP generations and sequence-space reconstruction. These policies are
 //! explicit interpretations; none claims to emulate every endpoint OS TCP stack.
 mod assembler;
+pub mod ending;
 mod generation;
 mod loss;
 pub mod ownership;

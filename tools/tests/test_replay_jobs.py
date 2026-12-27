@@ -55,7 +55,7 @@ def output(job, stage, checkpoint, content=b"fixture replay"):
     (export / "manifest.json").write_bytes(raw)
     checkpoint("export")
     sha = hashlib.sha256(raw).hexdigest()
-    replay = dict(manifest_sha256=sha, applied_boundaries=rows)
+    replay = dict(manifest_sha256=sha, applied_boundaries=rows, connection_ends=[])
     (stage / "replay.json").write_bytes(canonical(replay))
     (stage / "bundles.json").write_bytes(canonical(dict(bundles=[])))
     (stage / "map.json").write_bytes(b"{}")
