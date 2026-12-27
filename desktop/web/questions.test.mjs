@@ -5,7 +5,7 @@ import {mountPanel} from './dom-harness.test.mjs';
 import {questionPanel} from './questions.mjs';
 
 const sample = JSON.parse(readFileSync(new URL(
-  '../../tools/tests/fixtures/schema_samples/investigation-answer.v1.json', import.meta.url)));
+  '../../tools/tests/fixtures/schema_samples/investigation-answer.v2.json', import.meta.url)));
 
 function asking(reply) {
   const ui = mountPanel(questionPanel, sample.snapshot, reply);
@@ -20,15 +20,20 @@ const request = {snapshot: sample.snapshot, provider: 'builtin', question: 'Writ
 
 test('an answer shows each write with its label beside it, and what is left out', async () => {
   const data = structuredClone(sample);
-  data.claims.push({kind: 'prose', text: '<img> fabricated', label: 'citation-resolved only'});
+  data.claims.push({kind: 'prose', text: '<img> fabricated', outcome: 'unchecked', label: 'citation-resolved only', statements: []});
   data.omitted = [{row: data.evidence[1].row, text: 'An unreported write.'}];
   const ui = asking(() => data);
   await ui.press('Show writes');
   assert.deepEqual(ui.sent, [['question', request]]);
   const labels = ui.all().filter(n => n.className === 'question-label');
-  const statements = data.claims.filter(c => c.kind !== 'count');
+  const words = {verified: 'read again from the packets', candidate: 'not certain', unknown: 'not known'};
+  const [counted, writes] = [true, false].map(kind => data.claims.filter(c => (c.kind === 'count') === kind && c.kind !== 'prose')
+    .flatMap(c => c.statements));
+  // What was asked and what became of it are two statements, and so are the count and the rest of the search.
+  assert.deepEqual([counted.map(s => s.about), writes.slice(0, 2).map(s => s.about)], [['count', 'search'], ['request', 'reply']]);
   assert.deepEqual(labels.map(n => [n.parent.textContent, n.textContent]), [
-    ...statements.map(c => [c.text + ' ' + c.label, c.label]),
+    ...[...counted, ...writes].map(({text, outcome}) => [text + ' ' + words[outcome], words[outcome]]),
+    ['<img> fabricated citation-resolved only', 'citation-resolved only'],
     ['An unreported write. not reported', 'not reported']]);
   for (const label of labels) {
     for (let n = label; n; n = n.parent) {
@@ -36,24 +41,35 @@ test('an answer shows each write with its label beside it, and what is left out'
       if (n.tag === 'details') assert.equal(n.attrs.id, 'ws-questions');
     }
   }
-  assert.doesNotMatch(ui.text(), /Marked as candidate/);
+  assert.doesNotMatch(ui.text(), /it is not certain whether/);
   assert.ok(!ui.all().some(n => n.tag === 'img'));
   for (const note of [/4 writes before 2023-11-14 22:13:35 UTC\. This answer is incomplete/,
     /you asked about one unit: requests to unit 5 \(2\)/, /Writes at an unknown time: 2/,
     /2 sessions with lost or undecoded packets/, /provider left out this evidence/]) assert.match(ui.text(), note);
   await ui.press('Show evidence', 1);
-  assert.equal(ui.opened[0].row, data.claims[1].citation.row);
+  assert.equal(ui.opened[0].row, data.claims.filter(c => c.kind === 'write')[1].citation.row);
   assert.deepEqual(ui.searches[0], {operation: 'search-transactions', ...data.query});
   ui.fill('ws-question-unit', '2');
   assert.doesNotMatch(ui.text(), /incomplete|fabricated/);
 });
 
-test('writes whose reply could belong to another request are counted as candidates', async () => {
+test('a write is a fact even if its reply could belong to another request', async () => {
   const data = structuredClone(sample);
-  Object.assign(data.claims[1], {outcome: 'candidate', label: 'candidate (stored_bundle)'});
+  const {asserted, statements} = data.claims[1];
+  asserted.outcome = 'candidate';
+  Object.assign(statements[1], {text: 'A matching reply accepts it.', outcome: 'candidate'});
   const ui = asking(() => data);
   await ui.press('Show writes');
-  assert.match(ui.text(), /Marked as candidate, because packets are missing or a request with the same transaction ID got no reply or two: 1\..*candidate \(stored_bundle\)/);
+  assert.match(ui.text(), /Writes of which it is not certain whether the device accepted them: 1\./);
+  assert.match(ui.text(), /\(function 23\)\. read again from the packetsA matching reply accepts it\. not certainShow evidence/);
+});
+
+test('a claim that the evidence contradicts is not split into what the evidence says', async () => {
+  const data = structuredClone(sample);
+  Object.assign(data.claims[1], {outcome: 'contradicted', label: 'contradicted', text: 'The provider stated something else. Evidence: this.'});
+  const ui = asking(() => data);
+  await ui.press('Show writes');
+  assert.match(ui.text(), /The provider stated something else\. Evidence: this\. contradictedShow evidence/);
 });
 
 test('writes that are counted but not listed are described', async () => {

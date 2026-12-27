@@ -95,6 +95,23 @@ test('mapped points, exact clocks, scope bands and history keep the exported row
   assert.match(ui.find(n => n.attrs['data-selected'] === change.id).textContent, /Previous report.*20 psi/);
 });
 
+test('a write without a reply says what became of it in plain words', async () => {
+  const data = structuredClone(sample);
+  const write = data.rows.find(r => r.kind === 'write_requested');
+  const reasons = {no_response_before_the_recording_ends: /No reply up to the end of the recording\. The connection had not ended/,
+    no_response_before_the_connection_ended: /No reply before the connection ended/,
+    response_in_a_later_part: /Replied much later/, response_may_be_missing: /it can be in packets that are missing/};
+  const rows = Object.keys(reasons).map(reason => ({...write, id: reason, kind: 'write_unconfirmed', address: null, reason}));
+  data.rows.unshift(...rows);
+  const ui = setup(data);
+  await ui.press('Show timeline');
+  for (const [reason, words] of Object.entries(reasons)) {
+    assert.match(ui.find(n => n.attrs['data-row'] === reason).textContent, words);
+    await ui.click(ui.find(n => n.attrs['data-row'] === reason));
+    assert.match(ui.find(n => n.attrs['data-selected'] === reason).textContent, words);
+  }
+});
+
 test('values that are not verified are apart from the verified ones and say why', async () => {
   const data = structuredClone(sample);
   const [read] = data.series.filter(s => s.operation === 'read');

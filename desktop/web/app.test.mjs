@@ -473,7 +473,7 @@ function sampleBundle(name, omitted = false, transaction = '0') {
   }
   const pairing = {
     status: undecoded.length ? 'unpaired' : 'paired',
-    reason: undecoded.length ? 'response_may_lie_in_transport_loss' : 'correlation_key',
+    reason: undecoded.length ? 'response_may_lie_in_transport_loss' : 'matching_identifiers_not_causality',
     boundaries: [], reference: derived('pairing', fields.map(f => f.reference))
   };
   return {
@@ -765,7 +765,7 @@ function workspaceSample(mode, snapshot = 'a'.repeat(64)) {
     references, packets, fields: [{...field, reference, witnesses, status: 'observed'}],
     observations: witnesses.map((id, offset) => ({direction: 0, offset, length: 1,
       status: 'observed', witnesses: [id]})),
-    pairing: {status: 'paired', reason: 'correlation_key', boundaries: []},
+    pairing: {status: 'paired', reason: 'matching_identifiers_not_causality', boundaries: []},
     interpretations: [], undecoded: []
   };
   return {snapshot, link, verification: 'record_verified', bundles: [bundle], boundaries: []};
@@ -896,7 +896,7 @@ test('a search row opens only its own transaction, checked under its replay key'
       request_time_ns: '0', response_time_ns: '0'};
     const ui = await workspaceUI(data, op => {
       if (op === 'search-transactions') {
-        return {snapshot, rows: [hit], maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
+        return {snapshot, rows: [hit], maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [], no_reply: [],
           counts: {candidates: 1, evaluated: 1, matched: 1, pending: 0, unavailable: 0, stale_excluded: 0,
             evaluated_with_undecoded_regions: 0, unknown_predicate: 0}};
       }
@@ -1729,7 +1729,7 @@ test('a baseline report under another snapshot is never displayed', async () => 
 
 test('a baseline takes UTC times and shows who did what, when, and what was not covered', async () => {
   const data = workspaceSample('modbus');
-  const run = JSON.parse(readFileSync(new URL('../../tools/tests/fixtures/schema_samples/anomaly-run.v1.json', import.meta.url)));
+  const run = JSON.parse(readFileSync(new URL('../../tools/tests/fixtures/schema_samples/anomaly-run.v2.json', import.meta.url)));
   run.basis.snapshot = data.snapshot;
   for (const row of run.results) {
     for (const bin of row.bins) for (const item of bin.evidence ?? []) item.link.snapshot = data.snapshot;
@@ -1773,7 +1773,8 @@ test('a baseline takes UTC times and shows who did what, when, and what was not 
   }
   const alerts = run.results.flatMap(row => row.bins).filter(bin => bin.alert);
   assert.match(main.textContent, new RegExp(`Alerts${alerts.length}Candidate alerts0`));
-  assert.doesNotMatch(main.textContent, /rests on a connection of which packets are missing/);
+  assert.doesNotMatch(main.textContent, /A candidate alert could be wrong|only a candidate/);
+  assert.match(main.textContent, /All \d connections or parts that it rests on were read again from the packets\./);
   for (const shown of [
     /Client 192\.0\.2\.9 · Server 192\.0\.2\.2:502 · Unit 1/, /Requests in this bin: 2; in the baseline: 0/,
     /Writes in this bin: 5; most in one baseline bin: 1/, /pressure \(input register 200\)/,
@@ -1783,9 +1784,13 @@ test('a baseline takes UTC times and shows who did what, when, and what was not 
   ]) assert.match(main.textContent, shown);
   field('Connections with missing packets').value = 'candidate';
   alerts[0].outcome = 'candidate_alert';
+  alerts[0].checked = {connections: 1, of: 9};
+  delete alerts[1].checked;
   await ui.action('Run baseline');
   assert.ok(ui.calls.at(-1)[1].rules.rules.every(rule => rule.certainty === 'candidate'));
-  assert.match(main.textContent, new RegExp(`Alerts${alerts.length - 1}Candidate alerts1.*rests on a connection of which packets are missing.*candidate_alert`, 's'));
+  assert.match(main.textContent, new RegExp(`Alerts${alerts.length - 1}Candidate alerts1.*A candidate alert could be wrong.*candidate_alert`, 's'));
+  assert.match(main.textContent, /1 of 9 connections or parts that it rests on were read again from the packets\. So it is only a candidate\./);
+  assert.match(main.textContent, /An earlier version made this run\. Nobody read its connections a second time\./);
   const link = walk(main).find(n => n.tag === 'button' && n.textContent.includes('192.0.2.9:'));
   assert.match(link.textContent, /^2023-11-15 22:.* · 192\.0\.2\.9:\d+ → 192\.0\.2\.2:502 · function \d+ · /);
   await ui.click(link);

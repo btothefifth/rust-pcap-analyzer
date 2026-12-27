@@ -109,6 +109,15 @@
       "transactions": [4, 7]
     },
     {
+      "form": {"relation": "exchanges", "outcome": "no_reply"},
+      "sent": {
+        "relation": "exchanges",
+        "selector": {},
+        "where": {"and": [{"or": [{"outcome": "open"}, {"outcome": "unanswered"}]}]}
+      },
+      "transactions": [110]
+    },
+    {
       "form": {"relation": "exchanges", "outcome": "exception"},
       "sent": {"relation": "exchanges", "selector": {}, "where": {"and": [{"outcome": "exception"}]}},
       "transactions": [6]

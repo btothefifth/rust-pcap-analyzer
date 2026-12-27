@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {mountPanel, walk} from './dom-harness.test.mjs';
+import {PAIRED, SEVERAL, association, noReplyText} from './pairs.mjs';
 import {pointPanel} from './point-search.mjs';
 import {registerPanel} from './register-search.mjs';
 import {coverageNotes} from './search-panel.mjs';
@@ -14,7 +15,7 @@ const scope = directory.endpoints[0].scope;
 
 function row(n, changes = {}) {
   return {id: String(n).padStart(64, '0'), analysis_key: 'k' + n, bundle_sha256: 'b' + n, session: 's' + n,
-    capture_point: 'local', scope, server: {address: '192.0.2.2', port: 502}, unit_id: 1,
+    reply: 'accepted', capture_point: 'local', scope, server: {address: '192.0.2.2', port: 502}, unit_id: 1,
     source_function: 6, operation: 'write', space: 'holding_register', address: 100, value: 2500,
     outcome: 'answered', exception_code: null, request_time_ns: '1700000000005000001',
     response_time_ns: null, association: 'verified', framing: 'verified', ...changes};
@@ -22,7 +23,7 @@ function row(n, changes = {}) {
 
 function result(rows, changes = {}) {
   const {counts, ...rest} = changes;
-  return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
+  return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [], no_reply: [],
     ...rest, counts: {candidates: 2, evaluated: 2, matched: rows.length, verified_pairs: rows.length,
       candidate_pairs: 0, ambiguous_pairs: 0, pending: 0, unavailable: 0,
       stale_excluded: 0, time_unknown: 0, evaluated_with_undecoded_regions: 0, unknown_predicate: 0, ...counts}};
@@ -102,13 +103,13 @@ test('a late reply has a row of its own, and both say so', async () => {
 });
 
 test('a row says when, who, what and the outcome, and opens its own evidence', async () => {
-  const rejected = row(2, {exception_code: 2, outcome: 'exception'});
+  const rejected = row(2, {exception_code: 2, outcome: 'exception', reply: 'exception'});
   const request = row(3, {source_function: 23, operation: 'read_write', client: {address: '192.0.2.1', port: 42000},
-    read: {start: 100, quantity: 1}, write: {start: 101, quantity: 2}, outcome: 'unanswered'});
+    read: {start: 100, quantity: 1}, write: {start: 101, quantity: 2}, outcome: 'unanswered', reply: null});
   delete request.value;
   const answer = row(4, {operation: 'read', request_time_ns: null, response_time_ns: '1700000001000000000',
-    association: 'candidate', pairing_reason: 'matched_by_order_unverified_boundary'});
-  const refused = row(5, {exception_code: 2, outcome: 'exception', association: 'candidate', framing: 'candidate'});
+    outcome: 'candidate', association: 'candidate', pairing_reason: 'matched_by_order_unverified_boundary'});
+  const refused = row(5, {exception_code: 2, outcome: 'candidate', reply: 'exception', association: 'candidate', framing: 'candidate'});
   const ui = form(() => result([row(1), rejected, request, answer, refused], {maps: [
     {row_id: row(1).id, status: 'interpreted', name: 'setpoint', value: '25', unit: 'psi'}],
   counts: {verified_pairs: 2, candidate_pairs: 2}}));
@@ -116,10 +117,11 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
   const text = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
   assert.match(text[0], /^2023-11-14 22:13:20\.005000001 UTCWrite 2500 to holding register 100setpoint 25 psi192\.0\.2\.2 · Unit 1 · Function 6Accepted/);
   assert.match(text[1], /Rejected · code 2/);
-  assert.match(text[2], /Read holding register 100 and write holding registers 101 to 102192\.0\.2\.1 → 192\.0\.2\.2.*No reply captured/);
+  assert.match(text[2], /Read holding register 100 and write holding registers 101 to 102192\.0\.2\.1 → 192\.0\.2\.2.*No reply/);
   assert.match(text[3], /^2023-11-14 22:13:21 UTCRead 2500 possibly from holding register 100.*Matched by order · Reply not verifiedPossibly answered/);
   assert.match(text[4], /Reply not verified · Start of message not verifiedPossibly rejected · code 2/);
   assert.doesNotMatch(text.slice(0, 3).join(), /Matched by order|not verified|ossibly/);
+  assert.match(ui.text(), /One program made this list\. A second one reads the packets again when you show the evidence/);
   const badges = ui.all().filter(n => n.className?.startsWith('badge ')).map(n => n.className.slice(6));
   assert.deepEqual(badges, ['observed', 'rejected', 'incomplete', 'candidate', 'candidate']);
   assert.match(ui.text(), /1 to 5 of 5, oldest first.*2 sessions searched in full.*Of 5, 2 with a verified reply, 2 with a reply that is not verified\./);
@@ -129,9 +131,72 @@ test('a row says when, who, what and the outcome, and opens its own evidence', a
   assert.deepEqual(ui.searches, [{operation: 'search-transactions', ...query}]);
 });
 
+test('every outcome that a row can have has its own words', async () => {
+  const schema = name => JSON.parse(readFileSync(new URL(`../../docs/schemas/${name}.v2.schema.json`, import.meta.url)));
+  for (const [panel, name] of [[registerPanel, 'transaction-row'], [registerPanel, 'modbus-exchange'], [pointPanel, 'point-row']]) {
+    const {properties} = schema(name);
+    const seen = new Set();
+    for (const outcome of properties.outcome.enum) {
+      for (const reply of outcome === 'candidate' ? properties.reply.enum.filter(Boolean) : [null]) {
+        const found = name === 'point-row' ? {id: 'p', protocol: 'dnp3', item: 'point', kind: 'counter', operation: 'read', point: 1,
+          last_point: 1, value: null, source: {}, destination: {}, pairing_reason: ''} : row(1);
+        const ui = mountPanel(panel, pin, () => result([{...found, outcome, reply}]));
+        await ui.press('Search');
+        const badge = ui.all().find(n => n.className?.startsWith('badge ')).textContent;
+        assert.match(badge, outcome === 'candidate' ? /^Possibly [a-z]/ : /^[A-Z][a-z ]+$/, `${name} ${outcome} ${reply}`);
+        if (outcome !== 'candidate') assert.ok(!seen.has(badge), badge);
+        seen.add(badge);
+      }
+    }
+  }
+});
+
+test('a request without a reply says until when nothing came, and whether one can still come', async () => {
+  const waited = (outcome, until, until_ns, waited_ns) => noReplyText({outcome, until, until_ns, waited_ns});
+  const end = '1700000000000000000';
+  assert.equal(waited('open', 'recording_end', end, '35000000000'),
+    'No reply until 2023-11-14 22:13:20 UTC, the end of the recording, 35 s after the request. The connection had not ended, so one can still have come.');
+  assert.equal(waited('unanswered', 'connection_end', end, '7200000000000'),
+    'No reply until 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. None can come after that.');
+  assert.equal(waited('open', 'not_followed', null, null),
+    'No reply until the last packet that was seen of the connection. The connection had not ended, so one can still have come.');
+  const asked = row(1, {outcome: 'open', reply: null, association: 'none'});
+  const ui = form(() => result([asked, row(2)], {no_reply: [
+    {row: asked.id, outcome: 'open', until: 'recording_end', until_ns: end, waited_ns: '100000000'}]}));
+  await ui.press('Search');
+  const [first, second] = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
+  assert.match(first, /the end of the recording, 0\.1 s after the request\..*No reply yet/);
+  assert.doesNotMatch(second, /No reply/);
+});
+
+test('how sure a pair is comes from a closed list of reasons', () => {
+  const known = JSON.parse(readFileSync(new URL('../../tools/tests/fixtures/pair_reasons.json', import.meta.url)));
+  assert.deepEqual({...PAIRED}, known.paired);
+  assert.deepEqual([...SEVERAL], known.ambiguous);
+  for (const [reason, sure] of Object.entries(PAIRED)) assert.equal(association({status: 'paired', reason}), sure);
+  for (const reason of SEVERAL) assert.equal(association({status: 'ambiguous', reason}), 'ambiguous');
+  assert.equal(association({status: 'unpaired', reason: 'response_not_observed'}), 'none');
+  for (const [status, reason] of [['paired', 'matched_by_something_new'], ['paired', 'new_unverified_boundary'],
+    ['paired', 'toString'], ['paired', 'identifier_reuse'], ['ambiguous', 'another_reason'], ['unpaired', 'matched_by_order'],
+    ['likely', 'response_not_observed']]) assert.throws(() => association({status, reason}), /does not know the pair/, reason);
+});
+
+test('a missing file is named with its time and with what was found that goes on in it', () => {
+  const gap = {input: 'f', member: 2, file: 'x.pcap', number: null, after_ns: '1700000000000000000', before_ns: '1700000060000000000',
+    in_time: true, sessions: [], session_count: 0};
+  const note = changes => coverageNotes({counts: {}, reasons: [], exhausted: [], missing_members: [{...gap, ...changes}]})[0];
+  assert.equal(note({}), 'Capture file x.pcap is missing. It was recorded between 2023-11-14 22:13:20 UTC and ' +
+    '2023-11-14 22:14:20 UTC. Any registers in it are not here. Import the chain again once you have the file.');
+  assert.match(note({before_ns: null}), /It was recorded after 2023-11-14 22:13:20 UTC\./);
+  assert.match(note({after_ns: null}), /It was recorded before 2023-11-14 22:14:20 UTC\./);
+  assert.match(note({in_time: false, session_count: 1}), /UTC\. 1 connection found here goes on in it, so some of what it sent is missing\./);
+  assert.match(note({in_time: false, session_count: 3}), /3 connections found here go on in it, so some of what they sent/);
+});
+
 test('an incomplete search names what is missing and decodes the rest on request', async () => {
   const waiting = {counts: {candidates: 9, evaluated: 1, pending: 3, unavailable: 2, unknown_predicate: 4,
-    evaluated_with_undecoded_regions: 1}, exhausted: ['time_ms'], missing_members: [{input: 'f'.repeat(64), member: 7}],
+    evaluated_with_undecoded_regions: 1}, exhausted: ['time_ms'], missing_members: [{input: 'f'.repeat(64), member: 2, file: 'trace_00007.pcap', number: 7,
+      after_ns: null, before_ns: null, in_time: true, sessions: [], session_count: 0}],
   reasons: ['pending', 'replay_limit', 'chain_member_missing']};
   let decoded = false;
   const ui = form(args => {
@@ -144,7 +209,7 @@ test('an incomplete search names what is missing and decodes the rest on request
   ui.fill('ws-register-device', '192.0.2.2');
   await ui.press('Search');
   for (const note of [/Nothing matched in the decoded sessions/, /3 of 9 sessions not decoded yet/, /too large to decode/,
-    /Capture file 7 of input ffffffff is missing/, /1 session with lost or undecoded packets/,
+    /Capture file trace_00007\.pcap is missing, number 7 of its recorder/, /1 session with lost or undecoded packets/,
     /4 messages could not be compared/, /reached its limit on time\. Choose a device/]) assert.match(ui.text(), note);
   assert.doesNotMatch(ui.text(), /searched in full/);
   await ui.press('Decode and search again');
