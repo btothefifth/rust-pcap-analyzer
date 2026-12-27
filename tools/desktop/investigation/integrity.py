@@ -7,6 +7,8 @@ report lists every damaged or missing item, so one run is enough to know what to
 import itertools
 import random
 import time
+from contextlib import suppress
+from pathlib import Path
 
 from . import (
     case_operations,
@@ -15,6 +17,7 @@ from . import (
     casefile,
     health,
     identities,
+    job_store,
     plan_store,
     replay,
     retention,
@@ -80,8 +83,12 @@ class _Audit:
     def matches(self, path, expected, **details):
         if path not in self.hashes:
             self.check()
-            present = path.is_file() and not path.is_symlink()
-            self.hashes[path] = file_hash(path) if present else None
+            try:
+                present = path.is_file() and not path.is_symlink()
+                self.hashes[path] = file_hash(path) if present else None
+            except OSError:
+                self.hashes[path] = None
+                self.report(self.name(path), "unreadable", **details)
         if self.hashes[path] == expected:
             return True
         missing = self.hashes[path] is None
@@ -104,12 +111,14 @@ class _Audit:
             data = self.run(f"datasets/{version}", self.repo.dataset, version)
             if data is None:
                 continue
-            sound, damaged = self.captures.setdefault(data["generation"], ({}, {}))
+            _, sound, damaged = self.captures.setdefault(data["generation"], (data, {}, {}))
             for item, path in objects(data):
-                known = path.is_file() and rotation.signature(path)
+                known = None
+                with suppress(OSError):
+                    known = path.is_file() and rotation.signature(path)
                 if self.matches(path, item["sha256"]):
                     sound[item["member"]] = known
-                elif known:
+                elif known and self.hashes[path]:
                     damaged[item["member"]] = known, "content_changed"
             # The versions of a rotation share their files. Look at each once.
             files = {(data["directory"], *item) for item in data["dependencies"].items()}
@@ -144,15 +153,15 @@ class _Audit:
             for path in sorted(self.repo.path.glob(pattern)):
                 folder = path.relative_to(self.repo.path).parts[0]
                 stem = path.name.partition(".")[0]
-                if folder in UNCITED or not HEX.fullmatch(stem):
-                    continue
+                if folder in UNCITED or not HEX.fullmatch(stem) or path.is_symlink():
+                    continue  # The start of the operation has reported each link.
                 if folder == "results":
                     self.results[stem] = self.run(self.name(path), self.result, path)
                 elif not path.is_file():
                     continue
                 elif folder == "cases":
                     self.cases[stem] = self.run(self.name(path), self.case, path, stem)
-                elif file_hash(path) != stem:
+                elif self.run(self.name(path), file_hash, path) not in (None, stem):
                     self.run(self.name(path), self.self_named, path, stem)
 
     def case(self, path, identity):
@@ -278,11 +287,20 @@ def operate(workspace, request):
     if request:
         raise Problem("invalid_request", "verify-workspace", "check_request")
     repo = workspace.repo
-    audit = _Audit(repo, lambda: check_cancel(workspace.native.flag))
+    audit = _Audit(repo, repo.check)
     state = repo.load()
+    if (repo.path / "replay-jobs").is_dir():
+        records = replay.Replay(workspace).jobs
+        for directory in sorted((repo.path / "replay-jobs").iterdir()):
+            if HEX.fullmatch(directory.name):
+                repo.check()
+                records.mend(directory.name)
     found = _run(audit, state)
-    for generation, captures in audit.captures.items():
-        health.note(repo, generation, *captures)
+    for data, *captures in audit.captures.values():
+        health.note(repo, data, *captures)
+        if len(captures[0]) == len([*objects(data)]) and health.unmark(data):
+            # The programs still refused a capture that was damaged and came back.
+            job_store.forget_failures(repo.path)
     if "identities" not in state:
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
@@ -314,6 +332,8 @@ def operate(workspace, request):
 
 def _run(audit, state):
     repo = audit.repo
+    for path, kind in repo.unsafe.items():
+        audit.report(audit.name(Path(path)), kind.replace(" ", "_"))
     audit.inputs(state)
     audit.records()
     if "identities" in state:

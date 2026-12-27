@@ -8,14 +8,19 @@ names. Nothing here decides between two states.
 import re
 from datetime import UTC, datetime
 
-from ..resources import publish_state
 from ..storage import loose
-from . import health, jobs
-from .common import Problem, read, sync
+from . import health, jobs, renewal
+from .common import Problem, keep_notes, kept_notes, sync
 from .discard import remove_all
 
-RECEIPT = "last-recovery"
+RECEIPT = renewal.LAST
 SCHEMA = "pcap-evidence.workspace-recovery.v1"
+_FIELDS = frozenset(
+    (
+        *("schema", "ended_process", "time", "imports", "removed", "bytes"),
+        *("interrupted_replays", "refused"),
+    )
+)
 # The names tempfile, publish_state and the session index give to what they stage.
 _FOLDER = re.compile(r"tmp[a-z0-9_]{8}|\.building-[a-z0-9_]{8}")
 STAGED = re.compile(r".+\.[0-9a-f]{32}\.next")
@@ -81,7 +86,8 @@ def recover(repo, ended):
     for path in {path.parent for path in removed}:
         if path.is_dir():  # Not one that was removed as well.
             sync(path)
-    publish_state(repo.path / RECEIPT, receipt)
+    renewal.clear(repo, repo.path / RECEIPT)
+    keep_notes(repo.path / RECEIPT, receipt)
     return receipt
 
 
@@ -95,5 +101,5 @@ def after(owner, repo):
 
 
 def last(repo):
-    path = repo.path / RECEIPT
-    return read(path, 65536) if path.is_file() else None
+    """That receipt, if it can be read."""
+    return kept_notes(repo.path / RECEIPT, SCHEMA, _FIELDS)

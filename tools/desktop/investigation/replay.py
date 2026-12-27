@@ -1,5 +1,6 @@
 """Replay only inputs fixed by an existing workspace snapshot and verified job envelope."""
 
+import os
 import shutil
 import time
 from contextlib import contextmanager
@@ -19,6 +20,7 @@ from . import (
     jobs,
     parts,
     records,
+    renewal,
     row_outline,
     snapshots,
     transaction_rows,
@@ -36,7 +38,7 @@ from .common import (
     seal,
     sync,
 )
-from .repository import file_hash
+from .repository import file_hash, set_aside
 
 OPERATIONS = {
     "run-job",
@@ -72,12 +74,11 @@ def select_maps(workspace, request):
         staged.write_bytes(raw)
         workspace.native("pcap-bundle", "validate-map", staged)
         doc = read(staged)
-        if target.exists():
-            if file_hash(target) != sha:
-                raise Problem("identity_mismatch", "register_map", "restore_dependency")
-        else:
-            import os
-
+        whole = target.is_file() and not target.is_symlink() and file_hash(target) == sha
+        if not whole:
+            if os.path.lexists(target):
+                # The stored copy is damaged, and this is the same map.
+                set_aside(workspace.repo, target)
             with staged.open("rb") as file:
                 os.fsync(file.fileno())
             os.link(staged, target)
@@ -91,7 +92,8 @@ def model(repo, snapshot):
         return None
     sha = checked(maps[0]["sha256"])
     path = repo.path / "maps" / sha
-    if not path.is_file() or file_hash(path) != sha or any(m["sha256"] != sha for m in maps):
+    whole = path.is_file() and not path.is_symlink() and file_hash(path) == sha
+    if not whole or any(m["sha256"] != sha for m in maps):
         raise Problem(
             "snapshot_dependency_missing", "register_map", "restore_dependency", missing=[sha]
         )
@@ -126,6 +128,7 @@ class Replay:
         self.ahead = None
         self.repo = workspace.repo
         self.jobs = jobs.Jobs(self.repo.path, self._worker, read_only=read_only)
+        self.jobs.mended = lambda: renewal.note(self.repo, renewal.JOBS, "content_changed")
 
     def selection(self, job):
         job_key.validate(job)
@@ -258,6 +261,16 @@ class Replay:
         state = self.jobs.run(job, limits=limits, expected=expected)
         if state.get("error") == "reproduction_mismatch":
             raise _mismatch(job)
+        return self._sound(job, state)
+
+    def _sound(self, job, state):
+        """The state of a job, unless it failed because the files of its input are damaged."""
+        if state["state"] != "failed" or state["error"] not in job_store.DAMAGE:
+            return state
+        _, chosen = self.selection(job)
+        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"], partial=True)
+        asked = {key for key, data in inputs.items() if data["generation"] == chosen["generation"]}
+        self.repo.doubt(asked, digest([job["key"], state["error"]]))
         return state
 
     def opened(self, job, wanted=None):
@@ -503,7 +516,7 @@ class Replay:
                 if wanted is not None:
                     return self._transaction(job, result)
             return result
-        result = self.jobs.verify(job)
+        result = self._sound(job, self.jobs.verify(job))
         if result["state"] == "complete":
             checked_result = self.opened(job)[1]
             result.update(records=checked_result["records"], digests=checked_result["digests"])

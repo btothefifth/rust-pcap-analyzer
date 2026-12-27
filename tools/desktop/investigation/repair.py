@@ -6,19 +6,35 @@ made it. Everything is made apart, and a file takes its place only if it has exa
 the record of the input names. So no snapshot, no pin and no case can tell the difference. The
 damaged file goes to `quarantine/`. What cannot be made again stays as it is, with the reason.
 
+A folder that is a link leads to where somebody moved the files. Nothing is put there or beside
+it, and the answer says where that is.
+
 A repair that is killed leaves the input as damaged as it was, or less. The next one begins
 again."""
 
 import os
 import shutil
+from contextlib import closing, suppress
 from functools import partial
+from pathlib import Path
 
 from ..resources import publish_state
-from . import health, ingest, rotation
-from .common import Problem, check_cancel, checked, digest, incoming, patience, sync
+from . import health, ingest, job_store, recorder, rotation
+from .common import (
+    Problem,
+    check_cancel,
+    checked,
+    digest,
+    incoming,
+    patience,
+    sync,
+    trouble,
+)
 from .repository import Work, file_hash, inspect_file, set_aside, versions
 
 OPERATIONS = {"repair-input"}
+# What a recorder's folder has beside its files.
+DESCRIPTION = "recorder.json"
 # How many files an answer names of each kind.
 SHOWN = 200
 
@@ -39,28 +55,115 @@ def _stores(repo, state, key):
             repo.described(version)
             found.append(version)
         except (Problem, OSError):
-            lost += repo.examined(key, version)[1]["files"]
+            lost += [_left(row) for row in repo.examined(key, version)[1]["files"]]
     grown = repo.lineages(found)
     alone = sorted(set(found).difference(*grown))
     return [newest for newest, *_ in grown] + alone, lost
 
 
-def _original(root, item, path):
-    """Where the original of a capture may still be: beside the file of the import, or under the
-    name that the workspace has for it."""
-    n = item["member"]
-    if path is not None:
-        given = incoming(root, path)
-        if given.is_dir():
-            return given / "capture.pcapng"
-        return given.parent / f"{n}.pcap" if n else given
-    return incoming(root, item["object"]["key"])
+def _left(row, why=None):
+    """A file that stays damaged, and what a person can do about it."""
+    reasons = dict(
+        no_permission="check_permissions", read_error="check_disk", unknown_record="update_program"
+    )
+    return dict(row, why=why or reasons.get(row["reason"], "restore_backup"))
+
+
+class _Originals:
+    """Where the original of a capture may still be: under the name that the workspace has for it,
+    or where a person says that it is now. Only its digest decides whether it is the one."""
+
+    def __init__(self, root, path, flag):
+        self.root, self.path, self.flag = root, path, flag
+        # The digest of each file that was read in full, by its name and what the system says.
+        self.known = {}
+        self._others = None
+
+    def places(self, item):
+        """The files that it can be, the likely ones first. Those that only have the number of the
+        capture in a recorder's name for it are marked."""
+        n, (_, _, own) = item["member"], item["object"]["key"].rpartition("/")
+        if self.path is None:
+            yield incoming(self.root, item["object"]["key"]), True
+            return
+        given = incoming(self.root, self.path)
+        folder = given if given.is_dir() else given.parent
+        if folder is not given and given.suffix.lower() != ".json":
+            yield given, True
+        for name in (own, f"{n}.pcap", "capture.pcapng"):
+            yield folder / name, True
+        if self._others is None:
+            self._others = self._recorded(given, folder)
+        names, files = self._others
+        place = names and names.place(own)
+        for file in files if place is not None else ():
+            if names.place(file.name) == place:
+                yield file, False
+
+    def _recorded(self, given, folder):
+        """How a recorder names its files if its description is here, and the files that it has."""
+        description = folder / DESCRIPTION if folder is given else given
+        if description.suffix.lower() != ".json" or not description.is_file():
+            return None, []
+        with suppress(Problem, OSError):
+            found = recorder.load(self.root, "/".join(description.names))
+            files = []
+            for place in (folder, incoming(self.root, found.folder or ".")):
+                with place.scandir() as entries:
+                    files += [place / entry.name for entry in entries]
+            return found.names, sorted(files, key=lambda file: file.names)
+        return None, []
+
+    def fetch(self, item, target):
+        """Copy the original to a place of our own. Return why that was not possible."""
+        why = "original_missing"
+        for place, named in self.places(item):
+            if not place.is_file():
+                continue
+            info = place.stat()
+            mark = place.names, *rotation.numbers(info)
+            if info.st_size == item["bytes"] and self.known.get(mark) in (None, item["sha256"]):
+                with closing(_Copy(target)) as out:
+                    size, self.known[mark] = inspect_file(place, self.flag, out)
+                if (size, self.known[mark]) == (item["bytes"], item["sha256"]):
+                    return None
+                target.unlink()
+            if named:
+                why = "original_changed"
+        return why
+
+
+class _NotWritten(Exception):
+    """The disk of the workspace refused a copy, which says nothing about the original."""
+
+    def __init__(self, reason):
+        super().__init__(str(reason))
+        self.reason = reason
+
+
+class _Copy:
+    def __init__(self, path):
+        self.stream = self._do(path.open, "xb")
+
+    def write(self, chunk):
+        self._do(self.stream.write, chunk)
+
+    def close(self):
+        self._do(self.stream.close)
+
+    @staticmethod
+    def _do(act, *args):
+        try:
+            return act(*args)
+        except OSError as error:
+            raise _NotWritten(error) from error
 
 
 class _Repair:
     def __init__(self, workspace, data, wrong, path):
         self.workspace, self.repo, self.data = workspace, workspace.repo, data
-        self.directory, self.path = data["directory"], path
+        self.directory = data["directory"]
+        self.originals = _Originals(workspace.capture_root, path, workspace.native.flag)
         self.stage = self.repo.path / health.STAGE / data["generation"]
         self.wrong = {row["file"]: row for row in wrong}
         self.objects = {
@@ -70,22 +173,27 @@ class _Repair:
         }
         self.restored, self.left = [], []
 
-    def leave(self, name, reason):
-        self.left.append(dict(self.wrong[name], why=reason))
+    def leave(self, name, reason=None):
+        """Note a file that stays as it is. A second attempt with more room begins again."""
+        self.left.append(_left(self.wrong[name], reason))
 
     def run(self):
         """Repair what can be repaired."""
-        self.ready = {}
         lost, index = [], []
+        if moved := self._moved():
+            self.left += [
+                dict(_left(row, "folder_moved"), led_to=moved) for row in self.wrong.values()
+            ]
+            return
         for name, row in self.wrong.items():
             if row["reason"] == "no_permission":
-                self.leave(name, "check_permissions")
+                self.leave(name)
             elif name in self.objects:
                 lost.append(name)
             elif name.startswith("ledger/") and name in self.data["dependencies"]:
                 index.append(name)
             elif name in self.data["dependencies"]:
-                self.leave(name, "restore_backup")
+                self.leave(name)
             elif not any(known.startswith(name + "/") for known in self._known()):
                 set_aside(self.repo, self.directory / name)
                 self.restored.append(name)
@@ -96,13 +204,28 @@ class _Repair:
             0,
             max(1, len(lost) + (len(sizes) if index else 0)),
         )
+        self.before = [*self.left]
         self.workspace.admit(work, partial(self._make, lost, index))
+
+    def _moved(self):
+        """Where the first folder of this input leads that is a link. Somebody moved the files, and
+        they may be fine there."""
+        folders = {self.directory}
+        for name in self._known():
+            folders |= {self.directory / parent for parent in Path(name).parents}
+        for folder in sorted(folders):
+            if folder.is_symlink():
+                return os.readlink(folder)
+        return None
 
     def _known(self):
         return self.objects.keys() | self.data["dependencies"].keys()
 
     def _make(self, lost, index):
         (self.stage / "sources").mkdir(parents=True)
+        # There can have been an attempt that had too little room.
+        self.left = [*self.before]
+        lost, index = ([n for n in names if n not in self.restored] for names in (lost, index))
         try:
             for name in lost:
                 self._fetch(name)
@@ -116,20 +239,15 @@ class _Repair:
         item, native = self.objects[name], self.workspace.native
         target = self.stage / name
         try:
-            source = _original(self.workspace.capture_root, item, self.path)
-            if not source.is_file():
-                return self.leave(name, "original_missing")
-            if source.stat().st_size != item["bytes"]:
-                return self.leave(name, "original_changed")
-            with target.open("xb") as out:
-                same = inspect_file(source, native.flag, out) == (item["bytes"], item["sha256"])
+            why = self.originals.fetch(item, target)
+        except _NotWritten as error:
+            raise trouble(error.reason) from error
         except (Problem, OSError) as error:
             check_cancel(native.flag)
             target.unlink(missing_ok=True)
-            return self.leave(name, getattr(error, "code", "original_unreadable"))
-        if not same:
-            target.unlink()
-            return self.leave(name, "original_changed")
+            why = getattr(error, "code", "original_unreadable")
+        if why:
+            return self.leave(name, why)
         native.check_space()
         return self._place(name)
 
@@ -243,18 +361,18 @@ def operate(workspace, op, request):
     path = request.get("path")
     if path is not None and not isinstance(path, str):
         raise Problem("invalid_request", "path", "check_request")
-    found, lost = _stores(repo, repo.load(), key)
+    found, left = _stores(repo, repo.load(), key)
     _clear(repo)  # One that was killed left that.
-    restored, left = [], [dict(row, why="restore_backup") for row in lost]
+    restored = []
     for version in found:
         try:
             data = repo.dataset(version)
         except (Problem, OSError):
-            left += [
-                dict(row, why="restore_backup") for row in repo.examined(key, version)[1]["files"]
-            ]
+            left += [_left(row) for row in repo.examined(key, version)[1]["files"]]
             continue
         repair(workspace, data, path, restored, left)
+    if restored:
+        job_store.forget_failures(repo.path)
     repo.changed()
     # Said again by a look at what is there now.
     rows = [row for row in repo.damaged(repo.load()).values() if row["input"] == key]
@@ -270,9 +388,9 @@ def operate(workspace, op, request):
 
 
 def repair(workspace, data, path, restored, left):
-    check = partial(check_cancel, workspace.native.flag)
-    wrong, _ = health.inspect(workspace.repo, data, check)
+    wrong = health.inspect(workspace.repo, data)
     if not wrong:
+        health.unmark(data)
         return
     work = _Repair(workspace, data, wrong, path)
     try:
@@ -281,4 +399,5 @@ def repair(workspace, data, path, restored, left):
         restored += work.restored
         left += work.left
     # A program had a second name for the captures, which changed what the system says of them.
-    health.inspect(workspace.repo, data, check)
+    if not health.inspect(workspace.repo, data):
+        health.unmark(data)

@@ -332,10 +332,18 @@ class Census:
         return whole + sum(n for name, n in self.names.items() if name.startswith(start))
 
 
-# In these places it is the damage of one input, or of a file that can be made again, or was put
-# aside. The module investigation.health tells of it, and nothing there is used before somebody has
-# asked it.
-_APART = ("work", "datasets", "quarantine"), ("search.v1", "plans.v1")
+# In these places it is the damage of one input, of one record, or of a file that can be made again
+# or was put aside. The readers of these refuse a link, and nothing that is lost there makes
+# something else look as if it belonged to nobody.
+_APART = (
+    (
+        *("work", "datasets", "quarantine", "health", "recorders", "results", "replay-jobs"),
+        *("replay-work", "session-views", "identities", "snapshots", "maps", "cases", "retention"),
+    ),
+    ("search.v1", "plans.v1", "last-recovery"),
+)
+# What a census says of a directory that it may not read.
+UNREADABLE_ENTRY = "unreadable directory"
 
 
 def _apart(path, root):
@@ -389,7 +397,7 @@ def census(directory, max_entries=MAX_ENTRIES, note=None, unsafe=None):
                 raise
             continue  # A running program just removed its scratch directory.
         except PermissionError:
-            refuse(parent, "unreadable directory")
+            refuse(parent, UNREADABLE_ENTRY)
             continue
         with found as iterator:
             for entry in iterator:
@@ -402,6 +410,10 @@ def census(directory, max_entries=MAX_ENTRIES, note=None, unsafe=None):
                     info = entry.stat(follow_symlinks=False)
                 except FileNotFoundError:
                     continue  # Atomic worker state staging may have just moved.
+                except PermissionError:
+                    # The names in it can be read, but not what they are.
+                    refuse(parent, UNREADABLE_ENTRY)
+                    break
                 if stat.S_ISLNK(info.st_mode):
                     refuse(entry.path, "link")
                     continue

@@ -309,7 +309,8 @@ def query(call, snapshot: dict, inputs: dict, request: dict, unassigned: bool = 
     if "input" in request:
         keys = [request["input"]]
         health.chosen(inputs, *keys)
-    _require(not first or first in keys, "cursor")
+    # One that was damaged since is left out like in every answer, and the page says so.
+    _require(not first or first in keys or first in inputs.damaged, "cursor")
 
     page = []
     pending = []

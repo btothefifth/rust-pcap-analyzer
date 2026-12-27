@@ -14,7 +14,6 @@ import time
 from contextlib import contextmanager
 from typing import NamedTuple
 
-from ..resources import publish_state
 from . import (
     decoding,
     discard,
@@ -32,7 +31,6 @@ from . import (
 from . import recorder as recorders
 from .common import (
     HEX,
-    MAX_DOC,
     MAX_SOURCE,
     MIB,
     Problem,
@@ -40,13 +38,12 @@ from .common import (
     check_cancel,
     denied,
     digest,
+    keep_notes,
     need,
     patience,
-    read_notes,
     trouble,
 )
 
-STATE = "pcap-evidence.recorder-state.v1"
 STATUS = "pcap-evidence.recorder-status.v1"
 FOLDER = "recorders"
 # What one step imports at most: so many files, and no further file after so many bytes.
@@ -154,7 +151,7 @@ class Follower:
         # Whether there was no room for something that every later file waits for.
         self.urgent = False
         self.state = dict(
-            schema=STATE,
+            schema=recorders.NOTES,
             waiting={},
             refused={},
             changed={},
@@ -176,12 +173,8 @@ class Follower:
             # What the description no longer keeps.
             expired=expiry.notes(),
         )
-        try:
-            found = read_notes(self.path) if self.path.is_file() else {}
-        except (Problem, ValueError):
-            found = {}
-        if isinstance(found, dict) and found.get("schema") == STATE:
-            self.state |= {name: found[name] for name in self.state.keys() & found.keys()}
+        found = recorders.notes(self.path) or {}
+        self.state |= {name: found[name] for name in self.state.keys() & found.keys()}
         numbered = self.recorder.names.numbered
         self.state["expired"] = expiry.notes(self.state["expired"], numbered)
         self.look()
@@ -229,7 +222,7 @@ class Follower:
         which files the workspace has."""
         entry = self.repo.cited(self.manifest, key, version)
         if entry is None or entry["capture_point"] == self.recorder.point:
-            raise health.refusal([report])
+            raise health.refusal([dict(report, capture_point=entry and entry["capture_point"])])
 
     def _claims(self):
         """The places that two files claim, also if one of them is only in the workspace now.
@@ -1054,7 +1047,7 @@ class Follower:
         names = set(self.files.sealed.values())
         for field in ("waiting", "refused", "changed", "crashes"):
             self.state[field] = {k: v for k, v in self.state[field].items() if k in names}
-        publish_state(self.path, self.state, maximum=MAX_DOC)
+        keep_notes(self.path, self.state)
 
     def _through(self, inputs):
         """The last file up to which nothing is left out but what was given up."""

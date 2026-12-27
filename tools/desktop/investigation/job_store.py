@@ -1,10 +1,13 @@
 """Create-only replay results. A workspace owns all parent directories."""
 
 import hashlib
+import json
 import os
 import shutil
 import uuid
+from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 from ..resources import publish_state
 from ..storage import census
@@ -16,6 +19,7 @@ from .common import (
     checked,
     digest,
     document_limit,
+    kept_notes,
     read,
     read_sealed,
     seal,
@@ -25,6 +29,20 @@ from .common import (
 SCHEMA = "pcap-evidence.analysis-manifest.v1"
 MANIFEST = "analysis-manifest.json"
 ENDED = {"complete", "failed", "cancelled"}
+STATES = {"queued", "running", "cancelling", "interrupted", *ENDED}
+ATTEMPTS = 3
+# The digest that an earlier result had is in the state too, also while the job runs again.
+_STATE = frozenset(
+    (
+        *("key", "state", "attempts", "envelope_sha256", "issues", "error"),
+        *("manifest_sha256", "expected_sha256"),
+    )
+)
+# These say that the packets were damaged. Once they are repaired, a new attempt can succeed.
+DAMAGE = {
+    *("source_mismatch", "source_quarantined", "member_missing", "invalid_index"),
+    *("identity_mismatch", "snapshot_dependency_missing"),
+}
 EXPORT = "export/manifest.json"
 FILES = frozenset((EXPORT, "export/session.pcapng", "replay.json", "bundles.json"))
 KINDS = {
@@ -151,13 +169,33 @@ def finish(stage, job, details):
 def repeatable(directory, executables):
     """Whether the installed programs are those that made the result of a job. If its records do
     not say so, nobody can tell."""
+    inputs = envelope_inputs(directory)
     try:
-        for path in directory.glob("*.json"):
-            if HEX.fullmatch(path.stem):
-                return read(path)["inputs"]["executables"].items() <= executables.items()
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, Problem):
-        pass
-    return False
+        return inputs["executables"].items() <= executables.items()
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def envelope_inputs(directory):
+    """What a job was made from. Its envelopes differ only in their snapshot and limits. None if
+    no one can be read."""
+    for path in directory.glob("*.json"):
+        with suppress(OSError, ValueError, KeyError, TypeError, Problem):
+            if HEX.fullmatch(path.stem) and digest(found := read(path)) == path.stem:
+                return found["inputs"]
+    return None
+
+
+def expected(state):
+    return state and (state.get("manifest_sha256") or state.get("expected_sha256"))
+
+
+def forget_failures(root):
+    """Let the next search try again what failed because of damaged packets."""
+    for path in (Path(root) / "replay-jobs").glob("*/state.json"):
+        state = kept_notes(path, earlier=_STATE)
+        if state and state.get("state") == "failed" and state.get("error") in DAMAGE:
+            path.unlink(missing_ok=True)
 
 
 class Store:
@@ -187,16 +225,104 @@ class Store:
     def stage(self, key):
         return self.work / (checked(key) + "-" + uuid.uuid4().hex)
 
-    def _anchor(self, key, manifest):
-        # Keep the expected digest outside the expendable result. Eviction
-        # cannot turn a later, different result into the same past finding.
+    def state(self, key):
+        """What is noted of a job. None if nothing is."""
+        path = self.directory(key) / "state.json"
+        if not os.path.lexists(path):
+            return None
+        state = kept_notes(path, earlier=_STATE)
+        if (
+            state is None
+            or state.get("key") != key
+            or state.get("state") not in STATES
+            or type(state.get("attempts")) is not int
+            or not 0 <= state["attempts"] <= ATTEMPTS
+            or not isinstance(state.get("issues"), list)
+            or state["state"] == "complete"
+            and not state.get("manifest_sha256")
+        ):
+            raise Problem("job_state_invalid", key, "inspect_workspace")
+        return state
+
+    def anchor(self, key):
+        """The digest that a result had when it was made. It outlives the result, so no later and
+        different one can take its place in a past finding."""
         path = self.directory(key) / "analysis-sha256"
-        expected = dict(sha256=digest(manifest))
-        if path.exists():
-            _require(read(path, 1024) == expected)
+        if not os.path.lexists(path):
+            return None
+        with suppress(OSError, ValueError, KeyError, TypeError, Problem):
+            return checked(read(path, 1024)["sha256"])
+        raise Problem("job_state_invalid", key, "inspect_workspace")
+
+    def expected(self, key):
+        """The same, also if only the state of the job still tells it."""
+        anchor, noted = self.anchor(key), expected(self.state(key))
+        if anchor and noted and anchor != noted:
+            raise Problem("job_state_invalid", key, "inspect_workspace")
+        return anchor or noted
+
+    def known(self, key):
+        """Each digest that a readable record gives for the result. If there are two, one record
+        is damaged, and the result itself tells which."""
+        found = set()
+        for look in (self.anchor, lambda key: expected(self.state(key))):
+            with suppress(Problem):
+                found.add(look(key))
+        return found - {None}
+
+    def _anchor(self, key, manifest):
+        path, sha = self.directory(key) / "analysis-sha256", digest(manifest)
+        with suppress(Problem):
+            if self.anchor(key) == sha:
+                return
+        _require(not self.read_only)
+        publish_state(path, dict(sha256=sha))
+
+    def mend(self, key):
+        """Put away what is noted of a job and cannot be read, or is contradicted by something that
+        is surely sound. The next result brings it back. Return whether there was anything."""
+        from .repository import set_aside
+
+        directory, bad, noted = self.directory(key), [], None
+        if not directory.is_dir():
+            if found := os.path.lexists(directory):
+                set_aside(SimpleNamespace(path=self.root), directory)
+            return found
+        state, anchor = directory / "state.json", directory / "analysis-sha256"
+        for path in directory.glob("*.json"):
+            with suppress(OSError, ValueError, Problem):
+                if not HEX.fullmatch(path.stem) or digest(read(path)) == path.stem:
+                    continue
+            if HEX.fullmatch(path.stem):
+                bad.append(path)
+        try:
+            noted = expected(self.state(key))
+        except Problem:
+            bad.append(state)
+        try:
+            known = self.anchor(key)
+        except Problem:
+            bad.append(anchor)
         else:
-            _require(not self.read_only)
-            publish_state(path, expected)
+            if known and noted and known != noted:
+                bad += self._wrong(key, state, noted, anchor, known)
+        for path in bad:
+            set_aside(SimpleNamespace(path=self.root), path)
+        if noted and anchor in bad and state not in bad:
+            publish_state(anchor, dict(sha256=noted))
+        return bool(bad)
+
+    def _wrong(self, key, state, noted, anchor, known):
+        """Which of two records is wrong that name different results. A state has its own digest,
+        unless an earlier version wrote it. Then the result can still tell."""
+        with suppress(OSError, ValueError, TypeError):
+            if "sha256" in json.loads(state.read_bytes()):
+                return [anchor]
+        with suppress(OSError, ValueError, Problem):
+            sha = digest(read(self.results / key / MANIFEST))
+            if sha in (noted, known):
+                return [anchor if sha == noted else state]
+        return [state, anchor]
 
     def load(self, job):
         key = checked(job["key"])
@@ -206,15 +332,12 @@ class Store:
         try:
             _require(path.is_dir() and not path.is_symlink())
             value = read(path / MANIFEST)
-            expected = _manifest(path, key, value, sealed=True)
-            raw = canonical(expected)
+            found = _manifest(path, key, value, sealed=True)
+            raw = canonical(found)
             _require((path / MANIFEST).read_bytes() == raw)
-            state_path = self.directory(key) / "state.json"
-            if state_path.exists():
-                state = read(state_path, 65536)
-                if state["state"] == "complete":
-                    _require(state["manifest_sha256"] == digest(expected))
-            self._anchor(key, expected)
+            known = self.known(key)
+            _require(not known or digest(found) in known)
+            self._anchor(key, found)
         except (
             KeyError,
             TypeError,
@@ -231,15 +354,15 @@ class Store:
             sync(self.results)
             raise Problem("cache_entry_corrupt", key, "run_job") from exc
         # A smaller budget in a new request never invalidates a good result.
-        budget(manifest_size(expected), job)
-        return expected
+        budget(manifest_size(found), job)
+        return found
 
     def publish(self, stage, job, manifest):
         key = checked(job["key"])
         if (self.results / key).exists():
             return self.load(job), False
-        previous = self.directory(key) / "analysis-sha256"
-        if previous.exists() and read(previous, 1024) != dict(sha256=digest(manifest)):
+        known = self.known(key)
+        if known and digest(manifest) not in known:
             raise Problem("reproduction_mismatch", key, "inspect_worker")
         try:
             stage.rename(self.results / key)
@@ -285,13 +408,11 @@ class Store:
     def _ended(self, key):
         """Whether nobody waits for this job any more. One that was queued or interrupted can
         still be run or recovered. Of one with a damaged record nobody knows it."""
-        path = self.directory(key) / "state.json"
-        if not path.exists():
-            return True
         try:
-            return read(path, 65536)["state"] in ENDED
-        except (Problem, ValueError, OSError, KeyError, TypeError):
+            state = self.state(key)
+        except Problem:
             return False
+        return state is None or state["state"] in ENDED
 
     def reclaim(self, size, entries, executables, keep=(), *, dry=False):
         """Free bytes and files. Take the oldest results that can be made again, then the

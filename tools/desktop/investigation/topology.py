@@ -10,6 +10,8 @@ from .common import MAX_DOC, Problem, canonical, checked, digest, read, seal
 
 SCHEMA = "pcap-evidence.asset-annotations.v1"
 EXCERPT = "pcap-evidence.annotation-excerpt.v1"
+# An export that has to name what it lacks. See `health.told`.
+LACKING = "pcap-evidence.topology-export.v2"
 KINDS = ("labels", "assets")
 LISTED = 500
 OPERATIONS = {
@@ -108,7 +110,8 @@ def revision_path(repo, revision):
     return repo.path / "annotations" / (_revision(revision) + ".json")
 
 
-def _load(repo, revision):
+def revised(repo, revision):
+    """The names of one revision."""
     if revision == "0":
         return None
     path = revision_path(repo, revision)
@@ -186,7 +189,7 @@ def bound(doc, concerned):
 
 
 def load(repo, snapshot):
-    doc = _load(repo, snapshot["analysis"]["annotation_revision"])
+    doc = revised(repo, snapshot["analysis"]["annotation_revision"])
     if doc is not None and snapshot["projections"]["derived"].get("annotations") != binding(doc):
         raise Problem("identity_mismatch", "annotation_revision", "restore_dependency")
     return doc
@@ -319,7 +322,8 @@ def operate(workspace, op, request):
         traversal.check()
     if op in ("topology", "graph-query"):
         report = graph(workspace, snapshot, inputs, request, traversal=traversal)
-        return health.told(report, inputs)
+        schema = LACKING if op == "topology" else None
+        return health.told(report, inputs, schema=schema)
     if op == "annotations":
         return dict(snapshot=pin, annotations=load(repo, snapshot))
     if op == "endpoints":
@@ -365,7 +369,7 @@ def operate(workspace, op, request):
     else:
         _need(request.keys() == {"snapshot", "revision"}, "request")
         revision = _revision(request["revision"])
-        doc = _load(repo, revision)
+        doc = revised(repo, revision)
         if doc:
             _known(doc, inputs)
     return _publish(repo, manifest, pin, snapshot, doc)

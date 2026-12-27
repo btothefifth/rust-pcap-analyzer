@@ -372,6 +372,9 @@ class Questions(unittest.TestCase):
         self.assertEqual(files(), before)
         anchor = next(found.workspace.repo.path.glob("replay-jobs/*/analysis-sha256"))
         anchor.rename(found.root / "anchor")
+        # The state of the job still says the same.
+        self.assertEqual(canonical(ask(found)), canonical(answer))
+        (anchor.parent / "state.json").write_bytes(b"")
         broken = files()
         with self.assertRaisesRegex(Problem, "cache_entry_corrupt"):
             ask(found)

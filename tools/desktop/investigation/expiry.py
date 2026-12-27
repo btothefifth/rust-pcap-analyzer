@@ -9,8 +9,8 @@ import time
 from collections import Counter
 from contextlib import suppress
 
-from . import discard
-from .common import Problem, read_notes
+from . import discard, recorder
+from .common import Problem
 
 # So many seconds pass before the snapshots with a removed input go too.
 GRACE = 600
@@ -112,14 +112,12 @@ def _others(path, mine):
     finished before, of which it needs neither afterwards, and the inputs that they gave up."""
     busy, gone, found = set(), set(), [mine]
     for other in path.parent.glob("*.json"):
-        try:
-            if other != path:
-                state = read_notes(other)
-                # Without a follower nobody can tell whether its description still says so.
-                if abs(time.time() - other.stat().st_mtime) < ABANDONED:
-                    found.append(state)
-        except (Problem, OSError, ValueError, TypeError):
-            continue  # Notes that cannot be read are begun again, and so is their round.
+        # Notes that cannot be read are begun again, and so is their round.
+        state = recorder.notes(other) if other != path else None
+        # Without a follower nobody can tell whether its description still says so.
+        with suppress(OSError):
+            if state and abs(time.time() - other.stat().st_mtime) < ABANDONED:
+                found.append(state)
     for state in found:
         with suppress(KeyError, TypeError, AttributeError):
             if state["round"]:
