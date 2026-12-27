@@ -99,7 +99,7 @@ of each kind:
   - Without it, or with `"verified"`, a rule leaves them out and counts them in `skipped`, as
     `reply_not_verified` or `framing_not_verified`. Their bins are not covered for that register,
     or for that client and server. So an alert never rests on them.
-  - With `"candidate"` they count. What would be an `alert` is then a `candidate_alert`, and a
+  - With `"candidate"` they count. Every finding is then a `candidate_alert`, and a
     `process_range` result says how many of its values are `candidates`.
 
 ## What counts as covered
@@ -131,13 +131,13 @@ without a recorded end. Each result lists its uncovered intervals and the reason
 
 ## Read a result
 
-The [run](../schemas/anomaly-run.v1.schema.json) has one result per rule and key,
+The [run](../schemas/anomaly-run.v2.schema.json) has one result per rule and key,
 with one outcome per bin of the held-out window:
 
 | Outcome | Meaning |
 | --- | --- |
-| `alert` | The condition is met and enough of the baseline is covered. |
-| `candidate_alert` | The same for a rule that also uses what is not verified. |
+| `alert` | The condition is met, enough of the baseline is covered, and a second program read the connections that the rule compares again from the packets and found the same. |
+| `candidate_alert` | The condition is met, but not all of these connections were read again, or the rule also uses what is not verified. |
 | `no_alert` | The bin is covered and the condition is not met. |
 | `partial_scope` | The condition is met but too little of the baseline is covered, or an observation without an exact time could change the answer. |
 | `insufficient_data` | The bin or the whole baseline is not covered, has no value to compare, or lies where two files overlap. |
@@ -145,9 +145,18 @@ with one outcome per bin of the held-out window:
 
 An alert names the client, server, unit, function and values. It keeps up to 16
 transactions as links into the capture and the true count. Readings outside the
-range come first. A run compares the [rows](../search/TRANSACTIONS.md#rows-and-their-evidence) of a search.
-Open a link before you act on an alert: only then a second program checks that transaction
-against the packets. A case with the alert does that too.
+range come first.
+
+A run compares the [rows](../search/TRANSACTIONS.md#rows-and-their-evidence) of a search, which one program made.
+Before it calls anything an `alert`, it makes the evidence again of every connection, or part of one, that can have a message
+with that key in the baseline or in that bin, and compares it with the rows. That is what the rule rests on: a new function is new only
+if the whole baseline does not have it.
+
+- `checked` of the run and of each finding has the number of `connections` that were read again, `of` how many.
+- At most 256 connections are read again, which `limits.checks` can change, and that takes at most half of
+  the time that is left. A finding beyond that is a `candidate_alert`. Compare a shorter time or fewer devices, or allow more.
+- If the evidence does not agree with the rows, the run stops with an error.
+- The check does not cover `no_alert`, nor the list of packets that belong to no connection.
 
 Read these lists before you trust a quiet result:
 
@@ -173,7 +182,8 @@ Read these lists before you trust a quiet result:
 `baseline-open` returns a stored run by its digest. `baseline-diff` compares two,
 as above. Each change names the rule, key, bin and both outcomes. `removed` means the
 condition was checked again and not met. An alert that could not be checked
-again is `coverage_lost` or, if the bin or key is gone, `not_compared`.
+again is `coverage_lost` or, if the bin or key is gone, `not_compared`. A run of an earlier version opens as it
+was. Its alerts rest on rows alone, and the page says so.
 
 A [case](../cases/PACKAGES.md) can cite an alert. The desktop does this under
 **Review this alert in a case**. The case holds the run, its rules and the

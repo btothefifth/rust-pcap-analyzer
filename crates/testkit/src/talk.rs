@@ -36,6 +36,7 @@ pub struct Network {
 #[derive(Clone)]
 struct Packet {
     side: usize,
+    flags: u8,
     sequence: u32,
     acknowledged: u32,
     bytes: Vec<u8>,
@@ -54,9 +55,16 @@ pub struct Wire {
 /// The sequence number of the first byte of each side.
 pub const START: [u32; 2] = [101, 501];
 
+const FIN: u8 = 0x01;
+const RST: u8 = 0x04;
+const ACK: u8 = 0x10;
+const DATA: u8 = 0x18;
+
 /// A capture of a [`Wire`].
 pub struct Captured {
     pub bytes: Vec<u8>,
+    /// Whether it shows the end of the connection: both sides closed it, or one broke it off.
+    pub ended: bool,
     /// Of each byte of a side, whether the capture has it.
     pub held: [Vec<bool>; 2],
     /// Of each packet of the capture, its side and the place of its first byte in the stream.
@@ -65,19 +73,129 @@ pub struct Captured {
     pub before: [u32; 2],
     /// How many bytes of each side must have been sent, by the packets of the capture.
     pub shown: [u32; 2],
+    port: u16,
+    seen: Vec<(u64, Packet)>,
+}
+impl Captured {
+    /// The packets that a recorder got, each with its time.
+    fn new(port: u16, seen: Vec<(u64, Packet)>, sizes: [usize; 2], before: [u32; 2]) -> Self {
+        let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
+        let mut held = sizes.map(|size| vec![false; size]);
+        let mut shown = [0; 2];
+        let mut closed = [false; 2];
+        let mut broken = false;
+        for (time, packet) in &seen {
+            let (side, from) = (packet.side, packet.place());
+            source = source.packet(0, *time, &packet.frame(port));
+            broken |= packet.flags & RST != 0;
+            closed[side] |= packet.flags & FIN != 0;
+            let end = from + packet.bytes.len() as u32;
+            if !packet.bytes.is_empty() {
+                held[side][from as usize..end as usize].fill(true);
+            }
+            // The number of a FIN is not one of a byte.
+            let mut show = |side: usize, end: u32| {
+                shown[side] = end.min(sizes[side] as u32).max(shown[side]);
+            };
+            show(side, end);
+            if packet.flags & ACK != 0 {
+                show(1 - side, packet.acknowledged);
+            }
+        }
+        Self {
+            bytes: source.bytes(),
+            ended: closed == [true; 2] || broken,
+            packets: seen.iter().map(|(_, p)| (p.side, p.place())).collect(),
+            held,
+            before,
+            shown,
+            port,
+            seen,
+        }
+    }
+
+    /// What a recorder has that stopped after so many packets.
+    pub fn first(&self, packets: usize) -> Self {
+        let sizes = [0, 1].map(|side| self.held[side].len());
+        Self::new(self.port, self.seen[..packets].to_vec(), sizes, self.before)
+    }
+}
+
+/// The number before the first byte of a side, which only its SYN has.
+const NOTHING: u32 = u32::MAX;
+
+impl Packet {
+    /// One without data or anything that a side has to say.
+    fn handshake(side: usize, flags: u8) -> Self {
+        Self {
+            side,
+            flags,
+            sequence: if flags & 2 != 0 { NOTHING } else { 0 },
+            acknowledged: 0,
+            bytes: Vec::new(),
+            lost: false,
+        }
+    }
+
+    fn place(&self) -> u32 {
+        if self.sequence == NOTHING {
+            0
+        } else {
+            self.sequence
+        }
+    }
+
+    fn frame(&self, port: u16) -> Vec<u8> {
+        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], port)];
+        let ((from, from_port), (to, to_port)) = (ends[self.side], ends[1 - self.side]);
+        let segment = Tcp {
+            sequence: START[self.side].wrapping_add(self.sequence),
+            acknowledgment: match self.flags & ACK {
+                0 => 0,
+                _ => START[1 - self.side].wrapping_add(self.acknowledged),
+            },
+            flags: self.flags,
+            ..Tcp::new(from_port, to_port)
+        }
+        .segment_ipv4(from, to, &self.bytes);
+        Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment))
+    }
 }
 
 impl Wire {
     /// One packet, also without data.
     pub fn send(&mut self, side: usize, bytes: &[u8]) {
+        self.packet(side, DATA, bytes);
+        self.next[side] += bytes.len() as u32;
+    }
+
+    fn packet(&mut self, side: usize, flags: u8, bytes: &[u8]) {
         self.packets.push(Packet {
             side,
+            flags,
             sequence: self.next[side],
             acknowledged: self.next[1 - side],
             bytes: bytes.to_vec(),
             lost: false,
         });
-        self.next[side] += bytes.len() as u32;
+    }
+
+    /// Both sides say that nothing more comes from them, `first` before the other one.
+    pub fn close(&mut self, first: usize) {
+        self.packet(first, FIN | ACK, &[]);
+        let end = self.next[first] + 1;
+        self.packet(1 - first, FIN | ACK, &[]);
+        self.packets.last_mut().expect("a packet").acknowledged = end;
+        let end = self.next[1 - first] + 1;
+        self.packet(first, ACK, &[]);
+        let last = self.packets.last_mut().expect("a packet");
+        (last.sequence, last.acknowledged) = (last.sequence + 1, end);
+    }
+
+    /// A side breaks the connection off. Only some say what they had got.
+    pub fn reset(&mut self, side: usize, acknowledges: bool) {
+        let ack = if acknowledges { ACK } else { 0 };
+        self.packet(side, RST | ack, &[]);
     }
 
     /// The capture lacks the last packet.
@@ -136,75 +254,19 @@ impl Wire {
                 packets.swap(at - 1, at);
             }
         }
-        let mut link = Link {
-            source: PcapNg::new().interface_with_resolution(1, 65535, 9),
-            port,
-            sent: 0,
-            skipped,
-            packets: Vec::new(),
-        };
-        link.packet(0, 2, [START[0] - 1, 0], &[]);
-        link.packet(1, 0x12, [START[1] - 1, START[0]], &[]);
-        link.packet(0, 0x10, START, &[]);
-        let mut held = self.next.map(|end| vec![false; end as usize]);
-        let (mut before, mut shown) = ([0; 2], [0; 2]);
-        for Packet {
-            side,
-            sequence,
-            acknowledged,
-            bytes,
-            lost,
-        } in packets
-        {
-            let numbers = [START[side] + sequence, START[1 - side] + acknowledged];
-            let lost = random.chance(network.lost) || lost;
-            let end = sequence + bytes.len() as u32;
-            if !lost && link.packet(side, 0x18, numbers, &bytes) {
-                held[side][sequence as usize..end as usize].fill(true);
-                shown[side] = end.max(shown[side]);
-                shown[1 - side] = acknowledged.max(shown[1 - side]);
-            } else if link.packets.is_empty() {
-                before[side] = end.max(before[side]);
+        let open =
+            [(0, 2), (1, 2 | ACK), (0, ACK)].map(|(side, flags)| Packet::handshake(side, flags));
+        packets.splice(0..0, open);
+        let (mut before, mut seen) = ([0; 2], Vec::new());
+        for (at, packet) in packets.into_iter().enumerate() {
+            let lost = at >= 3 && random.chance(network.lost) || packet.lost;
+            if at >= skipped && !lost {
+                seen.push((at as u64 + 1, packet));
+            } else if seen.is_empty() {
+                let end = packet.place() + packet.bytes.len() as u32;
+                before[packet.side] = end.max(before[packet.side]);
             }
         }
-        Captured {
-            bytes: link.source.bytes(),
-            packets: link.packets,
-            held,
-            before,
-            shown,
-        }
-    }
-}
-
-struct Link {
-    source: PcapNg,
-    port: u16,
-    sent: u64,
-    skipped: usize,
-    packets: Vec<(usize, u32)>,
-}
-impl Link {
-    /// Whether the capture has it.
-    fn packet(&mut self, side: usize, flags: u8, numbers: [u32; 2], payload: &[u8]) -> bool {
-        self.sent += 1;
-        if self.sent <= self.skipped as u64 {
-            return false;
-        }
-        let ends = [([192, 0, 2, 1], 41000), ([192, 0, 2, 2], self.port)];
-        let ((from, from_port), (to, to_port)) = (ends[side], ends[1 - side]);
-        let segment = Tcp {
-            sequence: numbers[0],
-            acknowledgment: numbers[1],
-            flags,
-            ..Tcp::new(from_port, to_port)
-        }
-        .segment_ipv4(from, to, payload);
-        let packet = Ipv4::new(from, to, 6).packet(&segment);
-        let frame = Ethernet::new(ETHERTYPE_IPV4).frame(&packet);
-        self.source = std::mem::take(&mut self.source).packet(0, self.sent, &frame);
-        self.packets
-            .push((side, numbers[0].saturating_sub(START[side])));
-        true
+        Captured::new(port, seen, self.next.map(|end| end as usize), before)
     }
 }

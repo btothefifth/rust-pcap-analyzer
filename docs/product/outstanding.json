@@ -200,14 +200,33 @@
     "owner"
    ],
    "offline_goal": "Accept index-only discoverability with separate verification, independent proof for every asserted finding/answer/case, no alert exception.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_baseline.py Checked",
+     "fixture": "tools/tests/captures.py Plant"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_question.py",
+     "fixture": "tools/tests/captures.py Plant"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_timeline_cases.py",
+     "fixture": "tools/tests/captures.py Plant"
+    }
+   ],
+   "left": "That a device sent nothing outside of the known connections, and what the quality view says about lost bytes, still come from one program."
   },
   {
    "id": "A12",
@@ -750,9 +769,21 @@
      "commit": null,
      "check": "full local gate; tools.tests.test_silence; tracker::silence_ends_no_connection_that_is_open",
      "fixture": "tools/tests/test_silence.py"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "crates/bundle/tests/it/truth/points.rs stopped",
+     "fixture": "crates/testkit/src/stations.rs"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_recorded.py",
+     "fixture": "crates/testkit/src/stations.rs"
     }
    ],
-   "left": "The word `open` for a request on a connection that has not ended."
+   "left": null
   },
   {
    "id": "D5",
@@ -763,13 +794,20 @@
     "code"
    ],
    "offline_goal": "Actual recorder epoch/member and relevant scope/time/crossing flow; avoid blanket group taint.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_recorded.py",
+     "fixture": "tools/tests/captures.py Plant"
+    }
+   ],
    "left": null
   },
   {
