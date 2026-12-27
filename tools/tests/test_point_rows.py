@@ -360,6 +360,27 @@ class HandMade(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual((row["type"], said(row, "kind", *VALUE)), (str(kind), expected))
 
+    def test_the_place_of_a_message_is_that_of_its_first_byte(self):
+        """The first field of a message comes later: three bytes in DNP3, one in IEC 104."""
+        for service, message in (
+            (stations.DNP3, stations.dnp3(130, stations.points(2, 1, 8, b"\x81"))),
+            (stations.IEC104, reports(1, stations.at(7) + b"\1")(0)),
+        ):
+            for cut in (0, 1, 2, 3, 4, 11):
+                with self.subTest(service=service, cut=cut):
+                    built = Plant().connect("a", service=service)
+                    # Something else comes before it in the same packet.
+                    before = stations.dnp3(130, stations.points(2, 1, 1, b"\x81"), sequence=1)
+                    if service == stations.IEC104:
+                        before = stations.control(0x43)
+                    for part in (before + message[:cut], message[cut:]):
+                        built.send("a", 1, part)
+                    row = next(row for row in self.rows(built) if row["point"] in (7, 8))
+                    # The value itself is in the second one.
+                    began, place = ("4", 54 + len(before)) if cut else ("5", 54)
+                    self.assertEqual(said(row, "first_frame", "offset"), (began, place))
+                    self.assertEqual(row["frame"], "5")
+
 
 class Conditions(unittest.TestCase):
     """What a condition means for a row that has or lacks the member."""

@@ -117,7 +117,8 @@ The conditions follow the [rules of the register search](TRANSACTION_PREDICATES.
 | `source`, `destination`, `endpoint` | IP address. `endpoint` is either of the two. |
 | `source_port`, `destination_port` | JSON integer from 0 through 65535 |
 | `time_ns`, `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds. `time_ns` is that of the message itself. |
-| `frame`, `first_frame`, `revision`, `flow`, `transaction`, `member`, `offset`, `ordinal`, `session`, `epoch`, `analysis_key`, `capture_point`, `scope`, `vlan`, `vlans`, `interface`, `link_interface`, `section`, `tunnel_path`, `association`, `framing`, `pairing_status`, `pairing_reason` | As in the register search |
+| `offset` | Where the message begins in packet `first_frame`: the number of the byte, counted from 0 |
+| `frame`, `first_frame`, `revision`, `flow`, `transaction`, `member`, `ordinal`, `session`, `epoch`, `analysis_key`, `capture_point`, `scope`, `vlan`, `vlans`, `interface`, `link_interface`, `section`, `tunnel_path`, `association`, `framing`, `pairing_status`, `pairing_reason` | As in the register search |
 
 A row that lacks what a condition asks for does not meet it, and does not meet the opposite either:
 neither `value_gt` nor `value_ne` finds a message without a value. Only `not` finds such rows. A time that
