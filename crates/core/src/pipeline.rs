@@ -21,8 +21,8 @@ use crate::reassembly::{
 use crate::tcp::{Assignment, Cut, FlowResult, HeaderDisposition, OverlapPolicy, TcpTracker};
 use crate::tunnel::{TunnelHop, TunnelPath};
 use crate::wire::{
-    self, Checksum, ChecksumContext, ChecksumPolicy, Datagram, Scope, TcpHeader, TcpSegment,
-    Transport, UdpDatagram,
+    self, Checksum, ChecksumContext, ChecksumPolicy, Datagram, Endpoint, Scope, TcpHeader,
+    TcpSegment, Transport, UdpDatagram,
 };
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::BTreeMap;
@@ -321,6 +321,10 @@ pub trait EvictionPolicy<O: ?Sized> {
 pub struct NeverEvict {
     tracker: Option<TcpTracker>,
     overlap: OverlapPolicy,
+    resumed: bool,
+    /// The sides of the connection that is [resumed](Self::resume) which have sent another packet
+    /// than a copy of the handshake.
+    begun: Vec<Endpoint>,
 }
 
 impl NeverEvict {
@@ -345,7 +349,15 @@ impl NeverEvict {
         Ok(Self {
             tracker: Some(TcpTracker::new(limits, idle_timeout_ns)?),
             overlap,
+            resumed: false,
+            begun: Vec::new(),
         })
+    }
+    /// Whether the packets to come belong to one connection, and the caller left out its first
+    /// ones. A handshake among them is a copy of the one before. No generation has that, so it
+    /// would seem to be the start of another connection.
+    pub fn resume(&mut self, resumed: bool) {
+        self.resumed = resumed;
     }
     fn tracker(&mut self) -> Result<&mut TcpTracker> {
         self.tracker
@@ -368,16 +380,34 @@ impl<O: PacketObserver + ?Sized> EvictionPolicy<O> for NeverEvict {
         &mut self,
         observer: &mut O,
         arrival: Arrival<'_>,
-        segment: TcpSegment,
+        mut segment: TcpSegment,
     ) -> Result<()> {
         let header = segment.header();
         let checksum = segment.checksum;
-        let assignment = self.tracker()?.ingest_with_packets(
-            arrival.datagram.scope.clone(),
-            &arrival.packets,
-            arrival.time,
-            segment,
-        )?;
+        let copy = self.resumed && segment.syn();
+        if copy {
+            // What is left is an old packet that comes again. It can have data, and it shows that
+            // the connection still goes on.
+            segment.sequence = segment.data_sequence();
+            segment.flags &= !0x02;
+        }
+        let begun = self.begun.contains(&segment.source);
+        // The numbers of this side can be far beyond it by now.
+        let assignment = if copy && !begun && segment.payload.is_empty() {
+            Assignment::Unassigned {
+                reason: "handshake_copy",
+            }
+        } else {
+            if self.resumed && !begun {
+                self.begun.push(segment.source);
+            }
+            self.tracker()?.ingest_with_packets(
+                arrival.datagram.scope.clone(),
+                &arrival.packets,
+                arrival.time,
+                segment,
+            )?
+        };
         observer.tcp_segment(
             arrival,
             TcpOutcome {

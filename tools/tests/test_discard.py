@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from tools.desktop.investigation import integrity, repository
+from tools.desktop.investigation import discard, integrity, repository
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.desktop.storage import census
 from tools.schemas import Validator
@@ -41,6 +41,21 @@ class Discard(unittest.TestCase):
     def held(self):
         rows = self.call("snapshots", {})["snapshots"]
         return {row["snapshot"]: [holder["kind"] for holder in row["held_by"]] for row in rows}
+
+    def test_it_forgets_the_oldest_of_so_many(self):
+        """A document cannot name more than 4,096."""
+        third = self.grow("three.pcap", 3)
+        state = self.repo.load()
+        state["discarded"] = {digest(n): int(n > 1) for n in range(1, 4096)}
+        self.repo.commit(state)
+        self.call("discard-snapshots", dict(snapshots=[self.first]))
+        self.call("discard-snapshots", dict(snapshots=[self.second]))
+        found = self.repo.load()["discarded"]
+        self.assertEqual(len(found), discard.REMEMBERED)
+        self.assertNotIn(digest(1), found)
+        for pin in (self.first, self.second):
+            self.refused("snapshot_discarded", "query", dict(snapshot=pin))
+        self.assertEqual(self.held(), {third: ["current"]})
 
     def test_only_unused_snapshots_go_and_later_answers_are_unchanged(self):
         before = self.site.search()

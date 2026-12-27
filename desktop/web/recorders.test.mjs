@@ -56,11 +56,13 @@ test('the panel shows progress and delays', async () => {
       condition: 'decoding', pending: {files: 2, bytes: 10, oldest_seconds: 130}})},
     {path: 'other.json', report: null}
   ]);
-  for (const part of ['line-4 · run-1', 'Up to date · decoding Modbus', '2 · oldest 2 min',
+  for (const part of ['line-4 · run-1', 'Up to date · decoding', '2 · oldest 2 min',
     'median 0.4 s · longest 3 min', 'Lost by the recorder itselfNot reported', 'other.json · starting']) {
     assert.ok(text().includes(part), part + ' in ' + text());
   }
-  for (const part of ['started again', 'without counts', 'trouble so far']) assert.ok(!text().includes(part), part);
+  // The devices can speak DNP3 or IEC 104 too.
+  for (const part of ['Modbus', 'started again', 'without counts', 'trouble so far', 'No new file',
+    'Newest file', 'Still being written']) assert.ok(!text().includes(part), part);
 });
 
 test('what the recorder lost is shown for each interface and never added up', async () => {
@@ -114,11 +116,63 @@ test('everything that holds up a recorder is named', async () => {
   ]);
   for (const part of ['Stopped at 7: a file is missing. It goes on after 3 later files. 2 came.',
     'Given up: 1 (4)', 'Refused: t5 · truncated · replace_member', 'Written again after the import: t1',
-    'Came too late for a place: t2', 'There is no space for more decoded results.',
+    'Not imported: t2. They come before files that are in the workspace already, or before the first one of the ' +
+      'description. If the recorder was started again',
+    'describe the new run as a new recording', 'There is no space for more decoded results.',
     'Decoded results were dropped to make room for newer ones.',
     'Decoding fails: invalid_projection · search.v1 · rebuild',
     'Connections that could not be decoded: 1,500',
     'the numbers jump too far. It needs a decision.', 'recorder_missing · folder · supply_folder']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+});
+
+test('a recorder that wrote nothing for long is not simply up to date', async () => {
+  const at = async (silent, newest = 1500, age = 0) => (await opened(() => [{path: 'a', seconds_since_report: age,
+    report: report({silent, newest_file_seconds: newest, being_written: '3.pcap'})}])).text();
+  const quiet = await at({seconds: 1500, usual_seconds: 60.02});
+  for (const part of ['Up to date', 'Newest file25 min ago', 'Still being written3.pcap',
+    'No new file for 25 min. Files usually come every 60 s. Is the recorder still running?']) {
+    assert.ok(quiet.includes(part), part + ' in ' + quiet);
+  }
+  // Files that were copied together have nearly the same time.
+  assert.ok((await at({seconds: 90, usual_seconds: 0.02})).includes('No new file for 2 min. Is the recorder'));
+  // While a step takes long nobody looks at the folder, so files can have come.
+  const old = await at({seconds: 1500, usual_seconds: 60}, 1500, 3000);
+  assert.ok(old.includes('At the last report no file had come for 25 min. Files usually come every 60 s.'), old);
+  assert.ok(old.includes('Newest file25 min old at the last report') && !old.includes('No new file'), old);
+  const steady = await at(null, 12);
+  assert.ok(steady.includes('Newest file12 s ago'), steady);
+  assert.ok(!steady.includes('No new file'));
+});
+
+test('a limit that more disk space does not help is named in plain words', async () => {
+  const at = async error => (await opened(() => [{path: 'a',
+    report: report({condition: 'failing', error})}])).text();
+  const full = {error: 'workspace_disk_budget', artifact: 'workspace'};
+  const entries = await at({...full, action: 'remove_inputs_and_snapshots', limit: 'entries'});
+  assert.ok(entries.includes('The workspace holds too many files and folders. More disk space does not help. ' +
+    'Remove old inputs and the snapshots that still have them.'), entries);
+  const inputs = await at({error: 'input_limit', artifact: 'workspace', action: 'remove_inputs', limit: 64});
+  assert.ok(inputs.includes('The workspace has 64 inputs and cannot take another one. Remove the oldest inputs.'), inputs);
+  assert.ok((await at({...full, action: 'free_space_or_raise_budget'}))
+    .includes('workspace_disk_budget · workspace · free_space_or_raise_budget'));
+});
+
+test('files that were given up on purpose are named, and what still needs them', async () => {
+  const expired = {keep_files: 1000, files: 2048, through: 2048, error: null, still_there: [
+    {first: 1, last: 1024, held_by: [{kind: 'pin', pin: PIN}]}, {first: 1025, last: 2048, held_by: []},
+    {first: 2049, last: 2050, held_by: [{kind: 'only_here', input: 'e'.repeat(64)}]}]};
+  const {text} = await opened(() => [
+    {path: 'a', report: report({expired})},
+    {path: 'b', report: report({expired: {...expired, files: 0, through: null, still_there: [],
+      error: {error: 'invalid_projection', artifact: 'x', action: 'rebuild'}}})},
+    {path: 'c', report: report({expired: null})}
+  ]);
+  assert.equal(text().split('Older than').length, 3);
+  for (const part of ['Older than the newest 1,000 files and removed2,048 up to 2048 · still needed by a case, ' +
+    'a pin or a saved result: 1 to 1024 · kept because the last snapshot of another capture has them too: 2049 to 2050', 'removedNone yet',
+  'Old files cannot be removed: invalid_projection · x · rebuild']) {
     assert.ok(text().includes(part), part + ' in ' + text());
   }
 });

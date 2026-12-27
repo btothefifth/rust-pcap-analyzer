@@ -77,7 +77,8 @@ class LostBytes(unittest.TestCase):
             with self.subTest(sequence=sequence):
                 self.assertEqual(found["coverage"], coverage)
                 left_out = coverage == "incomplete"
-                self.assertEqual(found["reasons"], ["ambiguous_excluded"] * left_out)
+                reasons = ["ambiguous_excluded", "packets_without_session"]
+                self.assertEqual(found["reasons"], reasons if left_out else [])
                 self.assertEqual(found["counts"]["matched"], 200 if left_out else 205)
 
     def test_a_lost_end_lasts_to_the_last_packet(self):

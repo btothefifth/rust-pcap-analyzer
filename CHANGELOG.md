@@ -2,6 +2,58 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A long recording slows the desktop down less. After a new file, the list of sessions and a search read only the sessions
+  of that file, and not those of all files again. To see whether there is space for a request, the server counts the files
+  of the workspace twice and not seven times.
+- The evidence of a DNP3 or IEC 104 value opens again if the point reported both `0` and `-0`. Before, it failed with
+  `reproduction_mismatch`, because two programs did not agree which of the two is the lower one.
+- Fewer replies are called `verified` that may belong to another request. These are now candidates or `ambiguous`: replies
+  after requests that overlapped, if the replies to those did not fit them one for one; replies in a part of a long
+  connection, if an earlier part had such a reply; confirmations in IEC 104 after a message with the same
+  identifiers that is no command but could be refused; replies whose packets acknowledge nothing; and replies to
+  a second request of which the capture lacks only the last byte. Before, each could have the address of another
+  request. See [how sure a reply is](docs/search/TRANSACTIONS.md#how-sure-a-reply-is).
+- In a long connection a request is no longer called unanswered beside its reply, if the client sent
+  it once more in one packet with an earlier one that was lost, if the capture has its packets in another order, or
+  if a DNP3 message to another station went on around it.
+- A request is no longer called unanswered if its reply can lie in a missing file of a rotation, or beyond another
+  [cut in the connection](docs/export/CONTRACT.md#how-replay-treats-missing-observations). Its `outcome` is `unresolved`, as is
+  that of a reply whose request can lie there. In a long connection this also holds for the parts before the cut,
+  and the replies in the parts after it are candidates.
+- If the network delivers a packet of the handshake once more in a later part of a long connection, the exchanges
+  after it are no longer missing in a search. They still are if the connection was cut before that packet, or if the
+  capture does not have the first handshake.
+- Packets of others with a wrong time no longer end a connection. It [ends](docs/index/CONTRACT.md#what-ends-a-session)
+  after two minutes without a packet of its own. Before, one packet of anybody with a time in the future ended all of them, and so did
+  the first packet of the next file of a rotation if it was a little earlier than the last one of the file before. Replies whose packets
+  have times out of order are paired as others are, by what they acknowledge. If a packet of the connection itself has a time that is
+  more than two minutes late, it still divides the connection.
+- A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
+  Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
+  happened although it was in the file (`unassigned_frame`).
+- The desktop and the status of a recorder say when [no file has come for much longer than
+  usual](docs/product/RECORDER.md#when-no-file-comes-any-more) (`silent`), how old the newest file is
+  (`newest_file_seconds`) and which one is still being written. Before, a recorder that had stopped was only **Up to date**.
+- What stops a recorder is said more plainly. The desktop explains why files of a recorder that was started again
+  stay out. If a workspace has too many files, `workspace_disk_budget` has `"limit":"entries"`, and says to remove inputs and
+  snapshots. Before, it asked for more disk space, which does not help. With 64 inputs, `input_limit` no longer asks for a smaller input.
+- A run of **Analyze** gives its space back as soon as it ends. Before, imports and searches could be refused with
+  `workspace_disk_budget` until somebody looked at the run. **Saved runs** begins with the newest run. Before, the order
+  was random, and with more than 100 runs the newest could be missing.
+- A DNP3 message with a short list of other objects, such as a poll for one class of events, is no longer reported as an
+  incomplete file transfer (`depth_file_transfer`).
+- A search is no longer called complete if the files have packets it could not read. It now counts [what is in no
+  session](docs/search/TRANSACTIONS.md#what-is-in-no-session): packets that went on after a reset or were cut by the
+  recorder, and messages over UDP. It also names the times without a recording. A search has `left_out` for it, also
+  in the `coverage` of an answer, and `completeness` has `capture`. A process timeline names the connections of DNP3
+  and IEC 104, of which it has no values. Before, both were silent about all of this.
+- A connection that is quiet for some seconds is no longer cut because others sent 100,000 packets meanwhile.
+  It ends after [two minutes without a packet](docs/index/CONTRACT.md#what-ends-a-session), and the number of packets
+  only counts where they have no time. Before, a device in a busy capture fell into many sessions, and only the
+  first replies were verified. What was imported before stays divided as it was. A new workspace with the same
+  captures has the connections whole. An [input of a recorder](docs/product/RECORDER.md#limits) that sees very many
+  short connections now holds fewer of them, and `pcap-index` stops after more than 262,144 connections within two
+  minutes unless `--max-sessions` is higher.
 - A search, a baseline and a recorder that decodes in advance make their
   [rows with one native program](docs/search/TRANSACTIONS.md#rows-and-their-evidence) and no longer write the
   evidence of every message. A row still names its evidence with a digest. Who opens it gets the evidence, checked
@@ -71,6 +123,14 @@
 - The [topology](docs/product/TOPOLOGY.md) knows who opened a connection also if the capture has its normal end. Before,
   `pcap-history` left the last acknowledgement of such a connection out, so the topology only named the first observed sender.
   The digests of a [history](docs/history/CONTRACT.md) with such a connection are different now. Build it again.
+- A recorder's description can say how many of the newest files the workspace [keeps](docs/product/RECORDER.md#give-up-old-files-by-a-rule),
+  with `keep_files`. Older inputs are then removed by themselves, but not if a case, a pin or a saved result cites
+  a snapshot with them. The folder of the recorder is never touched. Without the field nothing changes. An earlier
+  version refuses a description that has it.
+- An operation that writes to the workspace also needs its space on the disk and not only in the disk budget. Before, a
+  nearly full disk stopped it in the middle, and a search could note connections as `replay_failed` for good.
+- After 4,096 discarded snapshots a workspace refused to discard any more. Now it remembers only the last 1,000. A
+  follower also forgot its notes at each step if more than 4,096 files waited, for example since when they wait.
 - A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
   parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
   command `session-parts` lists them.

@@ -109,7 +109,7 @@ pub struct IndexConfig {
     /// A session idle longer than this, by packet time, ends. TCP generations
     /// follow the tracker's rule; a missing time never expires anything.
     pub idle_timeout_ns: i128,
-    /// End idle tuples after this many frames, except in tracker-mode TCP.
+    /// End tuples without a packet time after this many frames, except in tracker-mode TCP.
     pub idle_frames: u64,
     /// Maximum TCP distance outside a direction's extent or fixed anchor.
     pub max_stream_span: usize,

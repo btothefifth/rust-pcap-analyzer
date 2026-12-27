@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from scripts.bench_index import generate
+from scripts.fixture_builder import ethernet, ipv4, pcap, udp
 from tools.desktop import quick
 from tools.desktop.investigation.common import digest
 from tools.desktop.preview_pages import PAGE, Pages, seal
@@ -112,6 +113,17 @@ class QuickPreview(unittest.TestCase):
         self.assertEqual(data.read((16 << 20) - 2, 4), b"test")
         with self.assertRaisesRegex(ValueError, "ledger range"):
             data.read(0, PAGE + 1)
+
+    def test_many_connections_within_two_minutes(self):
+        """All of them are open at the same time, because none was silent for long."""
+        count, ends = 17_000, (b"\x0a\0\0\1", b"\x0a\0\0\2")
+        source, folder = self.root / "many.pcap", self.root / "many"
+        packets = (ethernet(ipv4(udp(b"", *ends, 1024 + n, 9), 17, *ends)) for n in range(count))
+        source.write_bytes(pcap(packets, lambda n: (1_700_000_000 + n // 1000, 0)))
+        folder.mkdir()
+        with ResourceGuard(folder, 384 << 20, 60) as guard:
+            info = quick.build(folder, source, self.engine, guard)
+        self.assertEqual((info["packets"], info["sessions"]), (str(count), str(count)))
 
     def test_legacy_whole_file_snapshot(self):
         source = ROOT / "fixtures/semantics/modbus_fc23_split.pcap"

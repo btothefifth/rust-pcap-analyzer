@@ -2,6 +2,7 @@
 
 import argparse
 import re
+import shutil
 import sys
 import threading
 import time
@@ -51,7 +52,9 @@ from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
 from .storage import (
     DISK_BUDGET,
+    Look,
     StorageDenied,
+    TooManyEntries,
     WorkspaceBudget,
     WorkspaceBusy,
     census,
@@ -151,30 +154,32 @@ class Workspace:
         self.fruitless = 0
         self.resolute = False
         self.beside = None
+        # How many people read beside the step of a program, and whether nobody may for now.
+        self.reading = 0
+        self.alone = False
         self.closing = False
         self.replays = None
         self.session_index = None
         self.pending = None
         self.named = frozenset()
 
-    def short(self, peak, entries):
+    def short(self, peak, entries, look=None):
         """How many bytes and entries are missing for an operation. None if neither is above 0."""
-        size, entries = self.budget.short(peak, entries)
-        # The investigation may have only a share of the budget.
-        return max(size, census(self.repo.path).bytes + peak - self.limit), entries
+        look = look or Look(self.budget)
+        size, entries = self.budget.short(peak, entries, look=look)
+        # The investigation may have only a share of the budget, and the disk less than that.
+        size = max(size, look.found.inside(self.repo.path) + peak - self.limit)
+        return max(size, peak - self._free()), entries
 
-    def _make_room(self, peak, entries, rows=True, spare=(0, 0)):
-        """Drop old replay results rather than refuse the operation, and the `rows` of searches
-        if even that is not enough. All of it can be made again, so what is left of it counts
-        as room to `spare`. Drop nothing if that is not enough, and return whether it is."""
-        if not self.repo.path.is_dir():
-            return True
-        size, entries = self.short(peak, entries)
-        more, further = size + spare[0], entries + spare[1]
-        if max(more, further) <= 0:
-            return True
-        if not (self.repo.path / "results").is_dir():
-            return False
+    def _free(self):
+        """How much room the disk has."""
+        path = self.repo.path
+        while not path.exists():
+            path = path.parent
+        return shutil.disk_usage(path).free
+
+    def _droppable(self, rows):
+        """What drops replay results, and the files with the `rows` of searches and with plans."""
         reclaim = partial(
             job_store.Store(self.repo.path).reclaim,
             executables=snapshots.executable_hashes(self.native.paths),
@@ -183,13 +188,38 @@ class Workspace:
         # It is quicker to divide the long connections again than to decode everything.
         names = [plan_store.NAME, *([transaction_store.NAME] if rows else [])]
         paths = [self.repo.path / name for name in names]
-        stores = [(p, p.stat().st_size) for p in paths if p.is_file() and not p.is_symlink()]
+        return reclaim, [(p, p.stat().st_size) for p in paths if p.is_file() and not p.is_symlink()]
+
+    def _crowded(self, entries, rows=True):
+        """Whether there are too many files for so many more, whatever the disk space. What
+        others only reserved is free again when they have ended."""
+        _, entries = self.budget.short(0, entries, alone=True)
+        if entries <= 0 or not (self.repo.path / "results").is_dir():
+            return entries > 0
+        reclaim, stores = self._droppable(rows)
+        return not reclaim(0, entries - len(stores), dry=True)
+
+    def _make_room(self, peak, entries, rows=True, spare=(0, 0), look=None):
+        """Drop old replay results rather than refuse the operation, and the `rows` of searches
+        if even that is not enough. All of it can be made again, so what is left of it counts
+        as room to `spare`. Drop nothing if that is not enough, and return whether it is."""
+        if not self.repo.path.is_dir():
+            return True
+        look = look or Look(self.budget)
+        size, entries = self.short(peak, entries, look)
+        more, further = size + spare[0], entries + spare[1]
+        if max(more, further) <= 0:
+            return True
+        if not (self.repo.path / "results").is_dir():
+            return False
+        reclaim, stores = self._droppable(rows)
         if any(spare):
             most = sum(size for _, size in stores)
             if not reclaim(more - most, further - len(stores), dry=True):
                 return False
             if max(size, entries) <= 0:
                 return True
+        look.again()
         dropped = []
         while not reclaim(size, entries):
             if not stores:
@@ -201,31 +231,47 @@ class Workspace:
             path.unlink()
         return True
 
-    def _with_helpers(self, peak, entries, spare=(0, 0)):
+    def _with_helpers(self, peak, entries, spare=(0, 0), look=None):
         """Add the space for what helpers still make of the decoding that stopped for this. They
         stop too if there is no room for both, with what is to `spare`."""
         going = self.helpers.unfinished() if self.helpers is not None else 0
         if not going:
             return peak, entries
+        look = look or Look(self.budget)
         both = peak + going * RESULT_PEAK, entries + going * 16
-        if max(self.short(both[0] + spare[0], both[1] + spare[1])) <= 0:
+        if max(self.short(both[0] + spare[0], both[1] + spare[1], look)) <= 0:
             return both
         self.helpers.forget()
+        look.again()
         return peak, entries
 
     @contextmanager
-    def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0), resumes=False):
+    def reserve(
+        self,
+        peak,
+        entries=2048,
+        *,
+        frees=False,
+        rows=True,
+        spare=(0, 0),
+        resumes=False,
+        look=None,
+    ):
         """Admit a writer. One that frees space is admitted even where there is none left. One
         with bytes and entries to `spare` is admitted only if they stay free, or can be freed.
         One that `resumes` has the space for what the helpers make already."""
+        look = look or Look(self.budget)
         if not resumes:
-            peak, entries = self._with_helpers(peak, entries, spare)
+            peak, entries = self._with_helpers(peak, entries, spare, look)
         try:
-            if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
-                raise denied()
+            if not frees and not self._make_room(peak, entries, rows, spare, look) and any(spare):
+                raise StorageDenied("spare")
+            if not frees and self._free() < peak:
+                raise StorageDenied("disk")
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
-            raise denied() from error
+            crowded = not frees and self._crowded(entries + spare[1], rows)
+            raise denied(TooManyEntries() if crowded else None) from error
 
         def check_space():
             check_cancel(self.native.flag)
@@ -248,24 +294,47 @@ class Workspace:
     def searching(self, peak, entries, *, rows=True, resumes=False):
         """Admit an operation that may replay. Without the space for several results at a time
         it makes one after the other. One that `resumes` goes on with what helpers make already."""
-        ahead = 0
+        ahead, look = 0, Look(self.budget)
         if self.helpers is not None and self.repo.path.is_dir():
             most = self.helpers.ahead
             space = peak + most * RESULT_PEAK, entries + most * 16
-            self._make_room(*space, rows=False)
+            self._make_room(*space, rows=False, look=look)
             # What goes on for the decoding does not count here. If there is no room for it beside
             # all of this, `reserve` stops it.
-            short, crowded = self.short(peak, space[1])
+            short, crowded = self.short(peak, space[1], look)
             ahead = max(0, min(most, -short // RESULT_PEAK)) if crowded <= 0 else 0
             if resumes and self.helpers.unfinished() > ahead:
                 self.helpers.forget()
+                look.again()
         space = peak + ahead * RESULT_PEAK, entries + ahead * 16
-        with self.reserve(*space, rows=rows, resumes=resumes):
+        with self.reserve(*space, rows=rows, resumes=resumes, look=look):
             self.ahead = ahead
             try:
                 yield
             finally:
                 self.ahead = 0
+
+    @contextmanager
+    def removing(self, patience=None):
+        """Admit what removes snapshots, once nobody reads beside it any more. Yield whether
+        that was so within `patience` seconds. Nobody else begins to read meanwhile."""
+        with self.control:
+            self.alone = True
+        try:
+            with self.control:
+                alone = self.control.wait_for(lambda: not self.reading, patience)
+            if not alone:
+                yield False
+                return
+            if self.helpers is not None:
+                self.helpers.forget()
+            with self.reserve(2 * MAX_DOC, 0, frees=True):
+                self.repo.prepare()
+                yield True
+        finally:
+            with self.control:
+                self.alone = False
+                self.control.notify_all()
 
     def recover(self, owner):
         recovery.after(owner, self.repo)
@@ -288,7 +357,8 @@ class Workspace:
         try:
             return reserved(peak)
         except Problem as error:
-            if error.code != "workspace_disk_budget":
+            # More bytes do not help if there are too many files.
+            if error.code != "workspace_disk_budget" or error.details:
                 raise
         # A connection of one packet takes 100 times the space of the packet.
         return reserved(peak + min(100 * (work.added + work.again), SESSIONS_PEAK))
@@ -310,9 +380,9 @@ class Workspace:
             made.get("ports"),
         )
 
-    def refresh(self, request=None):
-        """Make a snapshot of the current inputs."""
-        with self.reserve(2 * MAX_DOC):
+    def refresh(self, request=None, *, frees=False):
+        """Make a snapshot of the current inputs. `frees` says that others can go after it."""
+        with self.reserve(2 * MAX_DOC, frees=frees):
             self.repo.prepare()
             request = dict(request or {})
             # Without a word about them it keeps those of the snapshot before.
@@ -391,7 +461,7 @@ class Workspace:
         place, before = object(), self.withdrawn
 
         def ready():
-            if self.active and self.background and operation in BESIDE:
+            if self.active and self.background and not self.alone and operation in BESIDE:
                 return True
             if self.active and self.pending and self.pending[0] == ticket:
                 return True
@@ -494,6 +564,7 @@ class Workspace:
             beside = waiting = None
             if self.active and self.background:
                 beside = self._beside()
+                self.reading += 1
             elif self.active:
                 waiting = self.pending[1]
             else:
@@ -505,7 +576,12 @@ class Workspace:
                 # Who waits counts the time of a step apart.
                 self.control.notify_all()
         if beside is not None:
-            return beside.call(operation, request)
+            try:
+                return beside.call(operation, request)
+            finally:
+                with self.control:
+                    self.reading -= 1
+                    self.control.notify_all()
         if waiting is not None:
             return waiting.result()
         try:
@@ -613,14 +689,7 @@ class Workspace:
             if self.shared is not None:
                 # The shared state names every snapshot its readers may still open.
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
-            if self.beside is not None:
-                # It may still read what this removes. No new reading starts meanwhile.
-                with self.beside.control:
-                    self.beside.control.wait_for(
-                        lambda: not (self.beside.active or self.beside.people)
-                    )
-            with self.reserve(2 * MAX_DOC, 0, frees=True):
-                repo.prepare()
+            with self.removing():
                 return discard.operate(self, op, request)
         if op in (
             "baseline-run",

@@ -107,7 +107,7 @@ mid-connection, decoding resumes at the next message the bytes support, as
 An exception to FC43 omits the MEI type, so a competing opaque MEI request
 with the same identifiers also prevents a unique pair. Where a client reuses an
 identifier, messages can still [pair by their order](../streaming/CONTRACT.md#transactions).
-A capture clock that ran backwards keeps unique pairs and rules out pairs by order.
+A capture clock that ran backwards changes no pair.
 
 For FC43/14 stream access, basic object IDs 0 through 2 are mandatory. A page
 starting within that sequence must return consecutive IDs up to object 2

@@ -6,17 +6,24 @@ since when a file waits, what went wrong with files so far, and what is decoded.
 lost, a refused file is tried once more, the waiting time and the history start again, and the
 results are looked up. The history says since when it goes back."""
 
+import copy
+import hashlib
 import secrets
+import shutil
 import time
+from contextlib import contextmanager
 from typing import NamedTuple
 
 from ..resources import publish_state
 from . import (
     decoding,
+    discard,
+    expiry,
     recorder_counts,
     repository,
     rotation,
     service_ports,
+    silence,
     snapshots,
     transaction_store,
 )
@@ -29,10 +36,11 @@ from .common import (
     Problem,
     canonical,
     check_cancel,
+    denied,
     digest,
     need,
     patience,
-    read,
+    read_notes,
     trouble,
 )
 
@@ -54,12 +62,16 @@ ENTRIES = 256
 DECLARED = 768 << 10
 SHOWN = 20
 LAGS = 1000
+# Since when a file waits is noted for so many. No document can hold it for more than 4,096.
+WAITING = 2048
 # Of every kind of trouble the notes keep so many files. The rest are only counted.
 TROUBLES = 100
 _CRASHES = ("native_failure", "native_timeout")
 # Native programs name the file as the cause of every error, but these say nothing about it.
 _ELSEWHERE = ("io", "usage", "invalid_index", "output_exists", "invariant")
 FULL = "workspace_disk_budget"
+# If a program could not write and the disk has less than this left, that is taken for the reason.
+FREE = 128 * MIB
 _TOO_LARGE = ("import_bytes", "document_bytes", "document_structure", "late_member_outside_horizon")
 
 
@@ -135,6 +147,8 @@ class Follower:
         self.done = []
         # Whether this step decoded something.
         self.progress = False
+        # Whether there was no room for something that every later file waits for.
+        self.urgent = False
         self.state = dict(
             schema=STATE,
             waiting={},
@@ -153,19 +167,28 @@ class Follower:
             # more results, or what else.
             decode_storage_full=False,
             decode_error=None,
+            # When the recorder last gave a sign, and what the next one is told from.
+            seen=None,
+            # What the description no longer keeps.
+            expired=expiry.notes(),
         )
         try:
-            found = read(self.path, MAX_DOC) if self.path.is_file() else {}
+            found = read_notes(self.path) if self.path.is_file() else {}
         except (Problem, ValueError):
             found = {}
         if isinstance(found, dict) and found.get("schema") == STATE:
             self.state |= {name: found[name] for name in self.state.keys() & found.keys()}
+        numbered = self.recorder.names.numbered
+        self.state["expired"] = expiry.notes(self.state["expired"], numbered)
         self.look()
 
     def look(self):
         """Compare the folder with the workspace."""
         self.manifest = self.repo.load()
         self.files = recorders.scan(self.workspace.capture_root, self.recorder)
+        self.state["seen"] = silence.note(
+            self.state["seen"], self.files, self.recorder, time.time()
+        )
         self.inputs = self._inputs(self.manifest["inputs"])
         self.gaps, self.have = {}, {}
         for one in self.inputs:
@@ -224,7 +247,24 @@ class Follower:
             after = {place for place in self.files.sealed if first is None or place >= first}
         late = sorted(place for place in self.files.sealed if place in self.gaps)
         known = after | self.have.keys() | self.gaps.keys()
-        return sorted(after), late, sorted(p for p in self.files.sealed if p not in known)
+        old = {place: [name] for place, name in self.files.sealed.items() if place not in known}
+        # What was given up on purpose has not come too late. But a recorder that was started
+        # again uses the same numbers.
+        if (gone := self.state["expired"]["through"]) is not None:
+            old |= {p: n for p, n in self.files.twice.items() if p <= gone and p not in known}
+            seen = set(self.state["expired"]["seen"])
+            old = {
+                place: [n for n in names if place > gone or self._mark(n) not in seen]
+                for place, names in old.items()
+            }
+        return sorted(after), late, [name for place in sorted(old) for name in old[place]]
+
+    def _mark(self, name):
+        """A short name for a file as it is now. None once it is gone."""
+        found = self._signature(name)
+        if found is None:
+            return None
+        return hashlib.sha256(f"{name}/{found[2]}/{found[3]}".encode()).hexdigest()[:12]
 
     def _late(self):
         """The late files that can be tried now."""
@@ -530,13 +570,29 @@ class Follower:
                 raise Problem("source_mismatch", "member", "replace_member", member=old["member"])
         _, seen = rotation.imported(self.repo, self.manifest, key)
         found = repository.Collected(key, data["declared"], data["objects"], {}, None, seen)
-        self.workspace.admit(
-            repository.Work(0, 0, 0, 1),
-            lambda: repository.add(self.repo, self.repo.load(), found, self.workspace.native),
-        )
+        with self._full_disk():
+            self.workspace.admit(
+                repository.Work(0, 0, 0, 1),
+                lambda: repository.add(self.repo, self.repo.load(), found, self.workspace.native),
+            )
         self.done.append(dict(returned=key))
         self.look()
         return True
+
+    @contextmanager
+    def _full_disk(self):
+        """Say so if that is why something failed. A native program tells only that it could not
+        write."""
+        try:
+            yield
+        except OSError as error:
+            if (problem := trouble(error)).code != FULL:
+                raise
+            raise problem from error
+        except Problem as problem:
+            if problem.code != "io" or shutil.disk_usage(self.repo.path).free >= FREE:
+                raise
+            raise denied() from problem
 
     def _commit(self, header, members, objects, files, names, again=()):
         """Return whether the input has these files now. Otherwise the next step tries again."""
@@ -559,11 +615,12 @@ class Follower:
         self._save()
         workspace = self.workspace
         started = time.monotonic()
-        workspace.admit(
-            work,
-            lambda: repository.add(self.repo, self.repo.load(), found, workspace.native),
-            followed=True,
-        )
+        with self._full_disk():
+            workspace.admit(
+                work,
+                lambda: repository.add(self.repo, self.repo.load(), found, workspace.native),
+                followed=True,
+            )
         self.took["import"] = self.took.get("import", 0) + time.monotonic() - started
         for name in names.values():
             self.state["refused"].pop(name, None)
@@ -686,24 +743,37 @@ class Follower:
         if not self.inputs or self._current():
             return
         started = time.monotonic()
-        self.workspace.refresh(dict(ports=self._ports()[0]))
+        request = dict(ports=self._ports()[0])
+        try:
+            with self._full_disk():
+                self.workspace.refresh(request)
+        except Problem as problem:
+            before = self.manifest["snapshots"].get(self.manifest["current_snapshot"], {})
+            if problem.code != FULL or before.keys() <= self.manifest["inputs"].keys():
+                raise
+            # Only after this one can the snapshot with an input that was given up go.
+            with self._full_disk():
+                self.workspace.refresh(request, frees=True)
         self.took["refresh"] = time.monotonic() - started
         self.manifest = self.repo.load()
 
     def _note_waits(self):
         """Since when each file waits, by the clock of this computer. The times of the files
         say when the recorder wrote, which is not when they came."""
-        now = time.time()
-        waiting = self.state["waiting"]
-        known = {self.files.sealed[place] for place in (*self.ahead, *self.late)}
-        for name in known - waiting.keys():
-            waiting[name] = now
+        now, before = time.time(), self.state["waiting"]
+        known = [self.files.sealed[place] for place in sorted([*self.ahead, *self.late])]
+        waiting = {name: before.get(name, now) for name in known[:WAITING]}
+        known = set(known)
+        gone = [name for name in before if name not in known]
         if self._current():
-            for name in [name for name in waiting if name not in known]:
-                since = waiting.pop(name)
+            for name in gone:
                 if self.recorder.names.place(name) in self.have:
-                    self.state["lags"].append(round(max(0.0, now - since), 3))
+                    self.state["lags"].append(round(max(0.0, now - before[name]), 3))
             del self.state["lags"][:-LAGS]
+        else:
+            # They are imported, but no search finds them yet.
+            waiting |= {name: before[name] for name in gone[-WAITING:]}
+        self.state["waiting"] = waiting
 
     def _results(self):
         """What results the current snapshot asks for. None without a snapshot."""
@@ -803,13 +873,92 @@ class Follower:
         try:
             with self.workspace.giving_way():
                 self._decode()
-        except Problem as problem:
+        except (Problem, OSError) as error:
+            problem = error if isinstance(error, Problem) else trouble(error)
             if problem.code == "import_cancelled":
                 raise
             if problem.code == FULL:
                 self.state["decode_storage_full"] = True
             else:
                 self.state["decode_error"] = problem.as_dict()
+
+    def _expire(self):
+        """Go on without the inputs that the description no longer keeps."""
+        keep = self.recorder.keep_files
+        if keep is None or not (due := expiry.due(self.inputs, keep)):
+            return
+        kept = self.state["expired"]
+        before = copy.deepcopy(kept)
+        expiry.give_up(kept, due)
+        there = {place: [name] for place, name in self.files.sealed.items()} | self.files.twice
+        old = {self._mark(n) for p, names in there.items() if p <= kept["through"] for n in names}
+        self._see(old.intersection(kept["seen"]), due)
+        # First the notes. Otherwise a program that is killed here takes these files for ones
+        # that came too late.
+        self._save()
+        try:
+            with self._full_disk():
+                discard.remove(self.repo, self.repo.load(), [one.key for one in due])
+        except Problem:
+            self.state["expired"] = before
+            raise
+        self.done += [dict(expired=one.key, through=one.places[-1]) for one in due]
+        self.look()
+
+    def _see(self, before, inputs):
+        """Note which files in the folder were given up. One that came for a gap and was not
+        tried is none of them."""
+        found = set(before)
+        for one in inputs:
+            for place, row in zip(one.places, one.data["objects"], strict=True):
+                gap, (_, _, name) = row["status"] == "gap", row["object"]["key"].rpartition("/")
+                # Only a pattern with `*` lets another file have the number. A name with one was
+                # made up for a gap.
+                if gap or "*" in name or "*" not in self.recorder.names.pattern:
+                    name = self.files.sealed.get(place)
+                if gap and name not in self.state["refused"]:
+                    continue
+                if name is not None:
+                    found.add(self._mark(name))
+        self.state["expired"]["seen"] = sorted(found - {None})
+
+    def _past(self, key, version, inputs=None):
+        """An input of this recorder that is past its time, although it is no input any more."""
+        try:
+            found = self._inputs({key: version})
+        except Problem:
+            return None  # The recording had another pattern or folder then.
+        inputs = self.inputs if inputs is None else inputs
+        if found and inputs and expiry.past(found[0], inputs, self.recorder.keep_files):
+            return found[0]
+        return None
+
+    def _clean(self):
+        """Free their space. A failure does not hold up the next files."""
+        kept, before = self.state["expired"], self.state["expired"]["through"]
+        if self.recorder.keep_files is None:
+            # Nothing goes any more, also not by the rule of another recorder.
+            kept |= dict(left={}, error=None)
+            return
+        failed = False
+
+        def find(key, version):
+            if (one := self._past(key, version)) and key not in kept["left"]:
+                self._see(kept["seen"], [one])
+            return one
+
+        try:
+            found = expiry.clean(self.workspace, self.path, self.state, find, urgent=self.urgent)
+        except (Problem, OSError) as error:
+            problem = error if isinstance(error, Problem) else trouble(error)
+            if problem.code == "import_cancelled":
+                raise
+            kept["error"] = problem.as_dict()
+            found, failed = None, True
+        if found:
+            self.done.append(found)
+        if found or failed or kept["through"] != before:
+            self.look()
 
     def step(self):
         """Import and publish, or else decode, so that a report of new files does not wait for
@@ -819,21 +968,17 @@ class Follower:
         try:
             self._note_waits()
             self._recheck()
-            try:
-                self._import()
-            except Problem as problem:
-                if problem.code != FULL:
-                    raise
-                # What is there can still be searched, and decoding may have the room it needs.
-                self.state["error"] = problem.as_dict()
-            self._publish()
+            for work in (self._expire, self._import, self._publish):
+                self._attempt(work)
             self._note_waits()
+            # First, because decoding could take the last room.
+            self._clean()
             if not self.done:
                 self._try_decoding()
         except Problem as problem:
             if problem.code == "import_cancelled":
                 raise
-            self.state["error"] = self.state["error"] or problem.as_dict()
+            self._fail(problem)
         except Exception as error:
             self.state["error"] = trouble(error).as_dict()
             raise
@@ -841,8 +986,22 @@ class Follower:
             self._save()
         return self.report()
 
+    def _attempt(self, work):
+        """What fails here does not keep what is there from being searched, or old files from
+        making room."""
+        try:
+            work()
+        except Problem as problem:
+            if problem.code == "import_cancelled":
+                raise
+            self.urgent |= problem.code == FULL
+            self._fail(problem)
+
+    def _fail(self, problem):
+        """Tell the first error of a step."""
+        self.state["error"] = self.state["error"] or problem.as_dict()
+
     def _import(self):
-        refused = None
         for place in self._late():
             try:
                 self._fill(place)
@@ -850,13 +1009,11 @@ class Follower:
                 if problem.code != FULL:
                     raise
                 # It takes the room for all files after it. A new file takes less.
-                refused = problem
+                self._fail(problem)
             if self.done:
                 break
         else:
             self._take(self._plan()[0])
-        if refused:
-            raise refused
 
     def _save(self):
         # These say what to do with a file in the folder. The history keeps what is past.
@@ -892,6 +1049,14 @@ class Follower:
             # Also after somebody removed old inputs or made another snapshot.
             decoded = dict(through=self._through(self.inputs), snapshot=pin)
         lags = sorted(self.state["lags"])
+        expired = expiry.report(
+            self.state["expired"],
+            self.recorder.keep_files,
+            self.inputs,
+            self.repo,
+            self.manifest,
+            self._past,
+        )
         more = bool(items or self._late() or self.inputs and not self._current())
         undecodable, full = self.state["decode_error"], self.state["decode_storage_full"]
         left = bool(jobs) and not full and not undecodable
@@ -909,12 +1074,13 @@ class Follower:
             condition = "importing"
         elif stop:
             condition = "waiting"
-        elif undecodable:
+        elif undecodable or expired and expired["error"]:
             condition = "failing"
         elif left:
             condition = "decoding"
         else:
             condition = "current"
+        newest, silent = silence.said(self.state["seen"])
         counts = recorder_counts.totals(self.inputs, SHOWN)
         refused = [_view(row) for row in self.state["refused"].values()]
         refused += [
@@ -932,6 +1098,9 @@ class Follower:
             error=error,
             decode_error=undecodable,
             being_written=self.files.writing,
+            newest_file_seconds=newest,
+            # A hint that the recorder may have stopped, or nothing. It changes no condition.
+            silent=silent,
             sealed_through=max(self.files.sealed, default=None),
             indexed_through=self._through(self.inputs),
             searchable_through=self._through(searchable),
@@ -958,8 +1127,9 @@ class Follower:
             missing=_some(sorted(self.gaps)),
             refused=_some(refused),
             changed_after_import=_some(sorted(self.state["changed"])),
-            too_late=_some(self.files.sealed[p] for p in self.ignored),
+            too_late=_some(self.ignored),
             history=_past(self.state["history"]),
+            expired=expired,
             inputs=[one.key for one in self.inputs],
             snapshot=pin,
             # A search of this one finds everything decoded. Later ones can have connections

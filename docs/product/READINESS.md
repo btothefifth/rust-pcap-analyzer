@@ -12,7 +12,7 @@ network can supply. [Status](../STATUS.md) has the details of each part.
 | Use | Decision | Why |
 |---|---|---|
 | Look into saved captures on one Linux computer | **Go**, to evaluate it | Checked by the local gate and against public captures. No independent security review. |
-| Follow the finished files of a recorder on one Linux computer, next to the tools in use today | **Go for a trial** once the [questions](#what-the-owner-has-to-supply) about the recorder are answered | Works with synthetic traffic and with files that `dumpcap` wrote. Nothing was lost, but [some requests are slow and dense Modbus is decoded minutes later](#measured-with-synthetic-traffic). Rates and formats of the real network are unknown. |
+| Follow the finished files of a recorder on one Linux computer, next to the tools in use today | **Go for a trial** once the [questions](#what-the-owner-has-to-supply) about the recorder are answered | Works with synthetic traffic and with files that `dumpcap` wrote. Nothing was lost. Very dense Modbus is [decoded half a minute later, and a few requests are slow](#measured-with-synthetic-traffic). Rates and formats of the real network are unknown. |
 | Rely on it instead of the tools in use today | **No go** | No real network, no agreed targets, no comparison with Arkime or Zeek on the same traffic, and no trial by its users. |
 | Windows or macOS | **No go** | Never run there since the workspace changed. |
 | A server for several people, or the cloud | **No go** | A prototype on one computer. Four people at the same time wait for each other. Sign-in, restoring the stored objects on their own, and failover are missing. |
@@ -25,9 +25,9 @@ stop, end the program. Do not let it be the only copy of a capture.
 
 | Gate | Needed | State |
 |---|---|---|
-| 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now, and its fix still needs an independent review. |
-| 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. A long connection is decoded again after each file, the stored results are up to 49 times as large as the captures, and nothing is removed by a rule. |
-| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets [opens in parts](INVESTIGATOR.md#open-a-long-session), if it looks like Modbus, DNP3 or IEC 104. The packets of any other one [can be listed](INVESTIGATOR.md#look-at-the-packets-of-a-session). Requests are [not fast enough](#measured-with-synthetic-traffic) while dense traffic is decoded. |
+| 0. No data is lost | Cleaning up keeps what a later snapshot needs. A killed program is recovered. Files are private. One name never stands for two contents. | **Built and tested on Linux.** A later review found that a file could get the name of another one that an older snapshot still uses. That is refused now. |
+| 1. History grows with the traffic | Each file is stored once and only new files are read. Old traffic can be removed by a rule. Backup, restore, upgrades and damaged files are tested. | **In part.** The first and the last work on Linux. The last part of a long connection is decoded again after each file and the stored results are up to 98 times as large as the captures. [A rule](RECORDER.md#give-up-old-files-by-a-rule) can remove the old files of a recorder. Where one input ends, connections are cut. |
+| 2. Transactions are right | The same answer however a connection is divided. Every view says how sure it is and rests on verified pairs only. Long connections can be opened, and answers are fast enough. | **In part.** All views use the same [certainty](../search/TRANSACTIONS.md#how-sure-a-reply-is). A session of more than 16,384 packets [opens in parts](INVESTIGATOR.md#open-a-long-session), if it looks like Modbus, DNP3 or IEC 104. The packets of any other one [can be listed](INVESTIGATOR.md#look-at-the-packets-of-a-session). Requests are [fast enough](#measured-with-synthetic-traffic) for one person in the first minutes, and just miss a target after half an hour or with four people. |
 | 3. A real network | The owner's recorder, traffic, targets, comparison and users. | **Blocked.** Needs the owner. |
 | 4. A supported installation | Packages, updates, other systems, security review. | **Blocked** in part. Only Linux from a checkout or a staged folder. |
 | 5. Live capture, alerts, models | A separate decision. | Not started. |
@@ -169,72 +169,58 @@ done soon after the end: within a twentieth of the run, or the time of one file 
 
 ## Measured with synthetic traffic
 
-**These numbers come from an earlier version of the check, which could say `passed` for a run that
-had failed.** It counted packets and transactions, and did not compare each one. The times stay
-useful for a comparison. The words "passed" and "nothing was lost" need a new run with the check
-described above. So far there are two short ones on the same computer:
+These runs used the check described above, which compares every packet and every Modbus poll one by one.
+They were made on one Linux computer with 16 cores, 62 GB of memory and a local NVMe disk, with a release build and
+four decoding helpers. Other programs used about 2 of its 32 processor threads meanwhile. Each run took 300 seconds, if
+nothing else is said, and was made once. The [profile](qualification.json) describes the traffic.
 
-| Traffic | Time | Outcome | Packets | Modbus polls |
-|---|---:|---|---|---|
-| `hard-rotation` | 120 s | `passed` | 81,276 of 81,276 compared and equal | Of 4,760, 1,160 right and verified, 3,200 right and uncertain, 400 in files that were lost on purpose. None missing, doubled or wrong. |
-| `mixed` | 100 s | `failed` | equal | None missing, doubled or wrong. Decoding needed 11.2 s after the end, and 10 were allowed. |
+**Nothing was missing, doubled or wrong in any run**, also with files that came late or damaged and a server that was
+killed. `hard-rotation` loses files on purpose. Of its 11,960 polls, 1,160 were right and verified, 9,200 right and marked as
+uncertain, and 1,600 were in the lost files, which the status named.
 
-The runs of the earlier version were made on one Linux computer with 16 cores, 62 GB of memory and a local NVMe disk, with a release build
-and four decoding helpers. Each took 300 seconds, and the one of the plant network at its
-normal rate 30 minutes. The [profile](qualification.json) describes the traffic. Only
-`long-polls` and `hard-rotation` met all targets.
+**It is fast enough for most of this traffic, but not for all.** The times are for 95 of 100 requests, and a miss
+is bold:
 
-**No loss was seen.** The number of imported packets was that of the files that came, a search
-afterwards counted as many Modbus requests as were in them, and the workspace was intact. That was
-so in every run, also with files that came late or damaged and a server that was killed. The files
-that never came were named.
+| Traffic | Outcome | Packets per second | Mbit/s | File can be searched | Modbus is decoded, half / 95 of 100 files | Rest after the end | List of sessions | Open evidence | Repeat a search |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `mixed`, plant network, twice its rate | `passed` | 2,456 | 21.2 | 3.1 s | 7 / 14 s | 6 s | 0.3 s | 1.6 s | 0.2 s |
+| `mixed`, normal rate, 30 minutes | `failed` | 1,232 | 10.6 | 4.2 s | 9 / 25 s | 7 s | 0.7 s | **2.07 s** | 0.5 s |
+| `dense-ot`, 1,000 polls a second | `passed` | 2,989 | 1.5 | 2.2 s | 20 / 33 s | 17 s | 0.1 s | 1.6 s | 0.5 s |
+| `dense-ot`, with 12 helpers | `passed` | 2,990 | 1.5 | 2.6 s | 8 / 11 s | 8 s | 0.2 s | 1.8 s | 0.8 s |
+| `dense-ot`, 500 polls a second | `failed` | 1,495 | 0.8 | 2.4 s | 14 / 23 s | **16 s** | 0.1 s | 1.5 s | 0.4 s |
+| `long-polls`, twice its rate | `passed` | 399 | 0.2 | 2.4 s | 3 / 4 s | 2 s | 0.02 s | 1.1 s | 0.1 s |
+| `hard-rotation`, late, missing and damaged files | `passed` | 742 | 2.6 | 17 s | 6 / 17 s | 2 s | 0.03 s | 0.4 s | 0.1 s |
+| `people`, four at the same time | `failed` | 2,257 | 21.1 | 3.5 s | 6 / 11 s | 5 s | 0.9 s | **2.04 s** | 1.4 s |
+| `people`, on 4 cores with 8 threads | `failed` | 2,257 | 21.1 | 3.3 s | 6 / 12 s | 5 s | 0.8 s | **2.2 s** | 1.5 s |
+| `short-flows`, 59,801 sessions | `failed` | 1,594 | 0.8 | 3.9 s | | 2 s | **1.3 s** | 0.8 s | |
+| `large-frames` | `failed` | 19,259 | 200 | 8.3 s | | 7 s | 0.03 s | **too large** | |
 
-**It is not always fast enough.** The times are for 95 of 100 requests, and a miss is bold:
-
-| Traffic | Packets per second | Mbit/s | File can be searched | Modbus is decoded, half / 95 of 100 files | List of sessions | Open evidence | Repeat a search |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| `mixed`, plant network, twice its rate | 2,456 | 21.2 | 4.3 s | 44 / 106 s, **falls behind** | 0.7 s | **3.8 s** | 2.6 s |
-| `mixed`, normal rate, 30 minutes | 1,232 | 10.6 | 5.6 s | 66 / 171 s | **2.2 s** | **4.8 s** | **3.1 s** |
-| `dense-ot`, 1,000 polls a second | 2,989 | 1.5 | 4.8 s | 284 / 384 s, **falls behind** | 0.8 s | **3.3 s** | 2.1 s |
-| `dense-ot`, 500 polls a second | 1,495 | 0.8 | 3.6 s | 153 / 223 s, **falls behind** | 0.8 s | **2.9 s** | 1.9 s |
-| `long-polls`, twice its rate | 399 | 0.2 | 2.4 s | 10 / 31 s | 0.4 s | 1.3 s | 0.1 s |
-| `hard-rotation`, late, missing and damaged files | 742 | 2.6 | 21 s | 9 / 25 s | 0.04 s | 0.4 s | 0.1 s |
-| `people`, four at the same time | 2,256 | 21.1 | 4.1 s, **falls behind** | 34 / 66 s, **falls behind** | 0.4 s | **6.4 s** | **7.0 s** |
-| `short-flows`, 59,801 sessions | 1,594 | 0.8 | 3.9 s | | **2.2 s** | 0.4 s | |
-| `large-frames` | 19,264 | 200 | 8.3 s | | 0.03 s | **too large** | |
-
-A file lasted 10 seconds, with `long-polls` 30 and with `hard-rotation` 5. The 21 seconds include
-the wait for files that came late on purpose, so no target applies to them.
+A file lasted 10 seconds, with `long-polls` 30 and with `hard-rotation` 5. The 17 seconds include
+the wait for files that came late on purpose, so no target applies to them. "Rest after the end" is how long it took
+until the status said that everything was done after the recorder had stopped. The check asks for the moment in which the last
+file was decoded, which is up to some seconds earlier, and allows 15 seconds.
 
 What this means:
 
-- **Decoding is the narrow place.** After the recorder had stopped, the four helpers worked off about
-  850 polls of four registers a second. While it runs they manage less, because a connection that
-  stays open is decoded again from its beginning after each file until it has about 2,000 polls.
-  Files that wait are not lost. They can be searched by session at once, and by transaction later.
-  With 12 helpers half of the files with 1,000 polls a second were decoded after 99 seconds instead
-  of 284, but more and more still waited. How dense traffic goes on after five minutes was not measured.
-- **The first list of sessions after a new file** reads all sessions again. That takes about one
-  second for 30,000 when nothing else runs. The next lists take some hundredths of a second.
-- **Opening evidence** is slow while connections are decoded, and when its stored result was
-  removed to save space and has to be made again.
-- **People and the recorder wait for each other**, because the server does one thing at a time and
-  they take turns. With four people the last file could be searched 16 seconds after it was
-  finished. The check allows 15, so it says that importing falls behind.
-- **The first search** for transactions has no target. For 95 of 100 it took up to 6 seconds with four
-  people, and up to 4.4 seconds with one.
-- **A connection with more than 16,384 packets did not open** from the list of sessions. The answer
-  was `limit_exceeded`. With `large-frames` that was every connection, and with `people` it was 4 of 196
-  requests. Those of Modbus, DNP3 and IEC 104 now open in parts. The packets of the others can be listed.
-- **The workspace is much larger than captures of small packets**: 3.5 GB for 71 MB with
-  `dense-ot`, and 2.8 GB for 807 MB with `mixed`. The 30 minutes took 12.1 GB for 2.4 GB. Most of
-  it can be made again, and the oldest is removed when room is needed.
-- **Old captures are not removed by themselves.** A day of `mixed` at its normal rate is 116 GB of
-  captures. When the disk budget is used up, importing stops and says so until somebody removes old
-  inputs. Plan the budget for the length of a trial.
+- **Four helpers are just enough for dense traffic.** Both runs of `dense-ot` with four helpers were at the limit, and one of them
+  was over it. In runs made just before, both were a little over it. With 12 helpers there is room, and
+  all programs together then take 3.3 GB of memory and not 1.3.
+- **Opening evidence** is at its limit of 2 seconds with four people, and after 30 minutes of recording. Most of that time
+  the connection is decoded again.
+- **A recording gets a little slower as it goes on**, because each file adds sessions to the list and files to the workspace.
+  How it goes on after 30 minutes was not measured.
+- **The list of sessions** is built again after each new file. With 60,000 sessions that takes over one second.
+- **A connection with more than 16,384 packets does not open whole.** The check asks for that, so `large-frames` fails. In the desktop, connections of
+  Modbus, DNP3 and IEC 104 open in parts, and of all others the packets can be listed.
+- **The workspace is much larger than captures of small packets**: 3.6 GB for 71 MB with `dense-ot`, 98 times as large with
+  `long-polls`, and 3.5 GB for 807 MB with `mixed`. The 30 minutes took 13.9 GB for 2.4 GB. Most of it can be made again, and the oldest
+  is removed when room is needed.
+- **Old captures are removed only if [a rule](RECORDER.md#give-up-old-files-by-a-rule) says so.** A day of `mixed` at its normal rate is 116 GB of
+  captures. When the disk budget is used up, importing stops and says so until there is room again. Plan the
+  budget for the length of a trial, or for the number of files to keep. No run here used the rule.
 
 The [receipts](../archive/2026/qualification/README.md) have all numbers. Not measured: a slower or a
-network disk, a smaller computer, more than 30 minutes, and several recorders at the same time.
+network disk, a computer with little memory, more than 30 minutes, and several recorders at the same time.
 
 ## What is done and what is not
 
@@ -245,11 +231,11 @@ or an independent product.
 | Objective | Built | Tested | Measured | Outside | Limits and where it is described |
 |---|---|---|---|---|---|
 | Cleaning up never deletes what is still needed | yes | yes | | no | [Free space](INVESTIGATOR.md#free-space-from-old-snapshots). `test_discard`, `test_workspace_recovery` |
-| One name never stands for two contents, also in old snapshots, saved cases and backups | yes | yes | | no | [ADR 0006](../adr/0006-rotation-store.md#one-name-one-content). About 64,000 files in one workspace. `test_object_identities` |
+| One name never stands for two contents, also in old snapshots, saved cases and backups | yes | yes | | no | [ADR 0006](../adr/0006-rotation-store.md#one-name-one-content). About [10,000 files of a recorder](RECORDER.md#limits) in one workspace. `test_object_identities` |
 | What a recorder lost, in the order of the recording and for each interface | yes | yes | | no | [Guide](RECORDER.md#what-the-recorder-lost). Not tried with a real recorder that loses packets. `test_follow` |
 | Recovery after a kill, private files, limits on time, output and memory | yes | yes | | no | An empty marker after a power cut is deleted by hand. The memory limit works on Linux only. |
 | A rotation is stored once and read once | yes | yes | yes | no | [ADR 0006](../adr/0006-rotation-store.md). An import still takes a little longer for every file that is there. `test_rotation_store` |
-| Automatic retention | no | | | | People remove old inputs and snapshots. Pinned cases stay. |
+| Automatic retention | part | yes | | no | A recorder's description can say how many files the workspace keeps. Pinned cases stay. Inputs that no recorder brought are removed by hand. [Rule](RECORDER.md#give-up-old-files-by-a-rule). `test_follow` |
 | The same transactions however a connection is divided, in every view, export and comparison | yes | yes | yes | part | Every message has one row with a lasting name. A few pairs near an edge are less certain than in the whole, and a few before a loss are more certain. 576,000 random polls with losses, copies and wrong order had no false pair among the verified ones, in the whole or in parts. An export holds about 4,000 register values. The comparison with the log of one public Zeek capture agrees in 39,971 of 39,972 messages. `test_parts`, `test_long_views`, `crates/bundle/tests/it/truth.rs` |
 | Pairs after lost bytes or a request without a response when a client reuses one identifier | yes | yes | yes | no | Such pairs are marked, and a filter hides them. They are right for clients that wait for each response. A device that is always one answer behind cannot be told from a normal one, and gets pairs with the request before. [Rules](../streaming/CONTRACT.md#transactions) |
 | Results that later files do not make worthless | yes | yes | yes | no | [Replay jobs](replay-jobs.md). `test_replay_keys` |
@@ -262,7 +248,7 @@ or an independent product.
 | Filters for capture point, interface, VLAN, network and TCP signs in the session list | yes | yes | | no | Groups only by endpoint, port, transport and close. [Session queries](../search/SESSION_QUERIES.md#where-and-how-a-session-was-seen). `test_session_query` |
 | Save, list, check and pass on cases in the desktop | yes | yes | | no | One transaction in each, from any session, with or without packets. More of them need the [command line](../cases/PACKAGES.md#in-the-desktop). A session without decoded transactions cannot be a case. A workspace takes [some thousands of cases](../cases/PACKAGES.md#retain-or-revise) over its life. |
 | Search for DNP3 and IEC 104 like for Modbus | yes | yes | | part | One row for each point, with value, quality, station time and outcome. The points of every kind of object agree with TShark. Replies in long connections are as certain as in short ones. The timeline, baselines and questions are for Modbus only. [Guide](../search/POINTS.md). `test_point_rows` |
-| Arkime and Zeek | part | yes | | part | Compared with the expected output of their own tests, and with one public Zeek capture and its log. Neither program was run. [Arkime](ARKIME.md), [Zeek](ZEEK.md) |
+| Arkime and Zeek | part | yes | | part | Compared with the expected output of their own tests, and with one public Zeek capture and its log. Both programs were run once, on 31 small captures, to [compare their sessions](OBSERVERS.md) with these. The searches, summaries and logs that people rely on were not compared. [Arkime](ARKIME.md), [Zeek](ZEEK.md) |
 | Read parts of remote objects, sign-in, failover | no | | | | [Shared worker](SHARED.md) |
 | Packages, updates, other systems | part | yes | | no | [Deployment](DEPLOYMENT.md) |
 | Independent security review | no | | | no | [Security](../../SECURITY.md) |
@@ -272,8 +258,8 @@ or an independent product.
 [What is still open](OUTSTANDING.md) lists every known fault and limit. The largest steps without the
 owner of a network, in this order:
 
-1. Keep the state of a connection from one file to the next, so that nothing is decoded twice. Store decoded values in less space, and remove old ones by a rule.
-2. Repeat the measurements above with the new check, also on a smaller computer and for longer.
+1. Keep the state of a connection from one input to the next, so that it is not cut there. Store decoded values in less space.
+2. Repeat the measurements above for a day, and on a computer with less memory and a slower disk.
 3. Run Arkime, Zeek and TShark on the same captures.
 
 With the owner: answer the questions above, run the check next to the recorder, and let two people

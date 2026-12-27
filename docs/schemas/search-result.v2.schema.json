@@ -81,6 +81,34 @@
       },
       "maxItems": 5
     },
+    "left_out": {
+      "description": "What was sent and is in none of the searched sessions, as far as the capture shows. Results of earlier versions lack it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["packets", "packet_reasons", "first_time_ns", "last_time_ns", "packets_not_examined", "files_not_examined", "udp_sessions", "not_recorded"],
+      "properties": {
+        "packets": {"description": "Packets with data that belong to no session and could be part of the answer.", "type": "integer", "minimum": 0},
+        "packet_reasons": {"description": "Why the index gave them to no session.", "type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "first_time_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]},
+        "last_time_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]},
+        "packets_not_examined": {"description": "Packets in no session, of which nobody looked whether they matter, because a file has too many or too large ones.", "type": "integer", "minimum": 0},
+        "files_not_examined": {"description": "Capture files of which nobody looked at the packets in no session: the time was over, or a file is not the one that was imported.", "type": "integer", "minimum": 0},
+        "udp_sessions": {"description": "Selected sessions over UDP that look like a protocol of this search, and tunnels that nobody could read. Only TCP is decoded.", "type": "integer", "minimum": 0},
+        "not_recorded": {
+          "description": "The parts of the selected time of a minute or more, or all of it, that no selected capture covers. null is a period without a beginning or an end. Both are null if no time was selected and no imported file belongs to the selection. This is empty if a file was not examined or a capture has no times.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from_ns", "until_ns"],
+            "properties": {
+              "from_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]},
+              "until_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]}
+            }
+          }
+        }
+      }
+    },
     "missing_members": {
       "description": "Members of a selected chain that were never imported.",
       "type": "array",
@@ -173,14 +201,14 @@
       "additionalProperties": false
     },
     "coverage": {
-      "description": "Complete if execution and decoding are.",
+      "description": "Complete if execution, decoding and capture are.",
       "enum": [
         "complete",
         "incomplete"
       ]
     },
     "completeness": {
-      "description": "Whether the search did all of its work, whether all bytes were decoded, whether the filter could be decided for each row, and whether each reply is certainly that of its request.",
+      "description": "Whether the search did all of its work, whether all bytes were decoded, whether the filter could be decided for each row, whether each reply is certainly that of its request, and whether the sessions are all that was sent (`capture`, which results of earlier versions lack).",
       "type": "object",
       "required": [
         "execution",

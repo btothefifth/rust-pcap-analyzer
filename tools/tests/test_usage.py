@@ -15,7 +15,7 @@ from scripts import demo, qualify
 from tools.desktop import backup
 from tools.desktop import workspace as workspace_module
 from tools.desktop.follow import Loop
-from tools.desktop.investigation import snapshots, usage
+from tools.desktop.investigation import job_store, snapshots, usage
 from tools.desktop.investigation.common import Problem
 from tools.desktop.storage import census, ownership
 from tools.tests import ROOT
@@ -412,6 +412,13 @@ class Room(Following):
         self.assertEqual(report["error"]["error"], "workspace_disk_budget")
         self.assertEqual((report["condition"], report["more"]), ("failing", False))
 
+    def crowded(self, error):
+        """More disk space does not help, and the advice says what does."""
+        self.assertEqual(
+            (error["error"], error["action"], error["limit"]),
+            ("workspace_disk_budget", "remove_inputs_and_snapshots", "entries"),
+        )
+
     def test_a_recorder_leaves_room_to_search_and_to_save_a_case(self):
         self.write(1)
         pin = self.step()["snapshot"]
@@ -419,6 +426,7 @@ class Room(Following):
         self.write(2)
         report = self.step()
         self.refused(report)
+        self.assertEqual(report["error"]["action"], "free_space_or_raise_budget")
         self.assertEqual(self.through(report), (2, 1, 1))
         link = self.site.call("search-sessions", dict(snapshot=pin))["rows"][0]["link"]
         bundle = self.site.call("open", dict(snapshot=pin, link=link))["bundles"][2]
@@ -441,7 +449,9 @@ class Room(Following):
         self.step()
         self.write(2)
         self.crowd(4000)
-        self.refused(self.step())
+        report = self.step()
+        self.refused(report)
+        self.crowded(report["error"])
         self.crowd(4200)
         self.assertEqual(self.through(self.step()), (2, 2, 2))
 
@@ -450,8 +460,71 @@ class Room(Following):
         self.write(1)
         self.step()
         self.write(2)
+        # There are too many files, also if a larger import would not find the bytes either.
+        self.fill((128 << 20) + 1000)
+        self.crowd(100)
+        self.crowded(self.step()["error"])
         self.fill(200 << 20)
         self.crowd(2100)
+        self.assertEqual(self.through(self.step()), (2, 2, 2))
+
+    def test_the_limit_that_decoded_results_do_not_help(self):
+        """Decoded results can go, so what they take does not count as missing."""
+        self.write(1)
+        pin = self.step()["snapshot"]
+        found = self.site.call("search-transactions", dict(snapshot=pin, mode="complete"))
+        open_all(self.site.call, found)
+        workspace = self.site.workspace
+        budget = workspace.budget
+        # The record of one of them says nothing any more.
+        damaged = min((self.repo.path / "replay-jobs").iterdir()) / "state.json"
+        self.assertTrue(damaged.is_file())
+        damaged.write_bytes(b"{}")
+        for size, entries, limit in ((100, 2000, "entries"), (1 << 40, 1, None)):
+            now = census(budget.root)
+            now.entries = budget.max_entries + entries
+            usage = now, budget.limit + size, now.entries
+            with (
+                self.subTest(limit=limit),
+                patch.object(budget, "_usage", return_value=usage),
+                self.assertRaises(Problem) as refused,
+                workspace.reserve(0, 0),
+            ):
+                pass
+            self.assertEqual(refused.exception.details.get("limit"), limit)
+
+    def test_a_record_that_says_nothing_stays(self):
+        """Somebody could still wait for this result. Nobody knows it."""
+        self.write(1)
+        pin = self.step()["snapshot"]
+        found = self.site.call("search-transactions", dict(snapshot=pin, mode="complete"))
+        open_all(self.site.call, found)
+        store = job_store.Store(self.repo.path)
+        key, *others = sorted(path.name for path in store.jobs.iterdir())
+        store.evict(key)
+        record = store.directory(key) / "state.json"
+        ended = record.read_bytes()
+        for damaged in (b"", b"[]", b"{}", b'{"state":[]}', b"\xff"):
+            with self.subTest(damaged=damaged):
+                record.write_bytes(damaged)
+                self.assertFalse(store.reclaim(0, 1, {}, keep=others))
+                self.assertEqual(record.read_bytes(), damaged)
+        record.write_bytes(ended)
+        self.assertTrue(store.reclaim(0, 1, {}, keep=others))
+        self.assertFalse(record.parent.exists())
+
+    def test_files_that_others_only_reserved_are_not_too_many(self):
+        self.write(1)
+        self.step()
+        self.write(2)
+        self.crowd(5000)
+        budget = self.site.workspace.budget
+        claim = budget.reserve(budget.root / "run", 0, entries=4000)
+        report = self.step()
+        self.refused(report)
+        self.assertEqual(report["error"]["action"], "free_space_or_raise_budget")
+        self.assertNotIn("limit", report["error"])
+        claim.release()
         self.assertEqual(self.through(self.step()), (2, 2, 2))
 
     def test_what_is_decoded_stays_when_the_next_file_does_not_fit(self):

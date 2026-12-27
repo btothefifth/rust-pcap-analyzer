@@ -24,7 +24,7 @@ pub(crate) mod member;
 use crate::chain::declaration::InterfaceMap;
 use crate::community_id::{icmp_ports, Ports};
 use crate::config::{IndexCodec, IndexConfig, IndexEncoder, TcpPolicy};
-use crate::ledger::{End, Ledger, Outcome, Session, Unit};
+use crate::ledger::{End, Ledger, Outcome, Session, Unit, AGREE};
 use crate::partition::Partition;
 use crate::range::{RangeIndex, RangeWriter};
 use crate::receipt::Receipt;
@@ -50,10 +50,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The revision of what the outputs mean and how they are written. Bump it with
-/// any change that can alter an output byte for the same source and profile:
-/// ownership rules, record fields, serialization. The run key carries it, so a
-/// build never reuses a run an incompatible revision wrote; a change that
-/// alters no output leaves it, and every published run, alone.
+/// any change to the record fields or the serialization. The run key carries it,
+/// so a build never reuses a run an incompatible revision wrote. A new ownership
+/// rule in the same form may leave it: bumping it ends every existing workspace.
+/// Then a run published before keeps the old division, a chain made before no
+/// longer verifies, and the known limits in docs/index/CONTRACT.md must say so.
 /// `tests/it/revision.rs` pins a fixed corpus's outputs to it.
 pub const FORMAT_REVISION: u32 = 6;
 /// The build that wrote a run, recorded for provenance; not part of the run key.
@@ -781,6 +782,33 @@ fn walk_config(config: &IndexConfig, namespace: [u8; 32]) -> WalkConfig {
     }
 }
 
+/// How much earlier than the end of one file the next one can begin. The packets of a recorder can
+/// be a little out of order anywhere, and so between two files. More is a clock that was set back.
+const OUT_OF_ORDER: i128 = 1_000_000_000;
+
+/// Whether the clock of a file was set back after `last`, the time at the end of the file before.
+/// None of its first packets with a time is as late then. One of them alone can have a wrong time,
+/// and each interface can have a clock of its own.
+fn set_back(source: &Path, config: &IndexConfig, last: i128) -> Result<bool> {
+    let source = io::BufReader::new(File::open(source)?);
+    let mut reader = CaptureReader::new(source, config.reader_limits(), config.parse_mode)?;
+    let mut asked = 0;
+    while let Some(record) = reader.next_record()? {
+        let time = Packet::of(&record).and_then(|p| p.meta.timestamp?.unix_nanos().ok());
+        let Some(time) = time else {
+            continue;
+        };
+        asked += 1;
+        if last - time <= OUT_OF_ORDER {
+            return Ok(false);
+        }
+        if asked == AGREE {
+            break;
+        }
+    }
+    Ok(true)
+}
+
 /// Read the capture once and write every output into `work/out`. Returns the
 /// output directory, the source length and its SHA-256.
 fn pass(
@@ -831,6 +859,7 @@ fn pass(
     let mut reader = CaptureReader::new(reader, config.reader_limits(), config.parse_mode)?;
     let mut records = 0u64;
     let mut packets = 0u64;
+    let mut before: Option<i128> = None;
     let result = (|| -> Result<()> {
         while let Some(record) = reader.next_record()? {
             records += 1;
@@ -848,15 +877,25 @@ fn pass(
                     return Err(crate::chain::bad("chain_untimed_start"));
                 }
                 if let Some(now) = time {
-                    if !r.observed_time && c.last_ns.is_some_and(|last| now < last) {
-                        state.ledger.boundary()?;
-                        r.clock_boundary = true;
+                    if let Some(last) = c.last_ns.filter(|_| !r.observed_time) {
+                        if last > now && set_back(source, config, last)? {
+                            state.ledger.boundary()?;
+                            r.clock_boundary = true;
+                        }
                     }
-                    c.last_ns = Some(now);
+                    // The last packet alone can have a wrong time as well.
+                    let alone = |before: &i128| now - before > config.idle_timeout_ns;
+                    c.last_ns = Some(before.replace(now).filter(alone).unwrap_or(now));
                     r.observed_time = true;
                 }
             }
-            state.ledger.sweep(global(base, packet.meta.frame)?, time)?;
+            let interface = (packet.meta.section, packet.meta.interface);
+            let interface = match &state.interfaces {
+                Some(map) => (0, map.logical(interface)?),
+                None => interface,
+            };
+            let frame = global(base, packet.meta.frame)?;
+            state.ledger.sweep(frame, interface, time)?;
             walk.packet(&packet, &mut state, &mut Forward)?;
             state.settle_walk()?;
         }
@@ -865,6 +904,7 @@ fn pass(
         state.settle_pending()?;
         if let Some(map) = &state.interfaces {
             map.finish()?;
+            state.ledger.sweep_all()?;
             state.flush_open()?;
         } else {
             state.ledger.finish()?;

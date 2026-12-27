@@ -118,12 +118,12 @@ fn standalone_keeps_the_exact_row_and_verifies_the_receipt_and_limits() {
 fn a_new_visible_set_can_replace_a_gap_or_clock_closure_with_a_clean_continuation() {
     let limits = limits();
     let mut previous = None;
-    for second in [None, Some(1), Some(3)] {
+    for second in [None, Some(1), Some(203)] {
         let root = Scratch::new("search-chain");
         let (declaration, config) = input();
         let chain = Chain::open(&root, declaration, config).unwrap();
         let source = root.join("one.pcap");
-        fs::write(&source, capture(2)).unwrap();
+        fs::write(&source, capture(202)).unwrap();
         assert!(chain.prepare(1, &source).unwrap().commit().unwrap());
         let first = chain.resolve(1, 1).unwrap();
         let mut docs = build(&first.directory, first.entry, &limits).unwrap();
@@ -147,24 +147,24 @@ fn a_new_visible_set_can_replace_a_gap_or_clock_closure_with_a_clean_continuatio
             |times: &MemberTimes| build_with_times(&last.directory, last.entry, &limits, times);
         let mut next = load(&MemberTimes::new()).unwrap();
         assert!(summarize(&next, &limits).is_err(), "missing birth");
-        if second == Some(3) {
+        if second == Some(203) {
             let carried = json::document(next.values().next().unwrap());
             assert!(carried.at("member_first_timestamp_ns").is_null());
             assert_eq!(carried.dec_at("frame_count"), 2);
             assert_eq!(carried.dec_at("session.packets.initiator"), 4);
             let times =
-                MemberTimes::from([(id.clone(), (Some(3_000_000_001), Some(3_000_000_999)))]);
+                MemberTimes::from([(id.clone(), (Some(203_000_000_001), Some(203_000_000_999)))]);
             let enriched = load(&times).unwrap();
             assert_eq!(enriched, load(&times).unwrap());
             assert_eq!(next.keys().next(), enriched.keys().next());
             let carried = json::document(enriched.values().next().unwrap());
             assert_eq!(
                 carried.str_at("member_first_timestamp"),
-                "1970-01-01T00:00:03.000000001Z"
+                "1970-01-01T00:03:23.000000001Z"
             );
             assert_eq!(
                 carried.str_at("first_timestamp"),
-                "1970-01-01T00:00:02.000000001Z"
+                "1970-01-01T00:03:22.000000001Z"
             );
             assert!(load(&MemberTimes::from([(id.clone(), (Some(0), Some(1)))])).is_err());
             next = enriched;
@@ -172,14 +172,14 @@ fn a_new_visible_set_can_replace_a_gap_or_clock_closure_with_a_clean_continuatio
         docs.extend(next);
         let sessions = summarize(&docs, &limits).unwrap();
         let old = sessions.iter().find(|s| s.identity == id).unwrap();
-        if second == Some(3) {
+        if second == Some(203) {
             assert_eq!(sessions.len(), 1);
             assert_eq!(old.members, [1, 2]);
             assert!(old.open);
             assert_eq!(old.frame_count, 4);
             assert_eq!(old.payload_bytes, 12);
-            assert_eq!(old.first_timestamp_ns, Some(2_000_000_001));
-            assert_eq!(old.last_timestamp_ns, Some(3_000_000_999));
+            assert_eq!(old.first_timestamp_ns, Some(202_000_000_001));
+            assert_eq!(old.last_timestamp_ns, Some(203_000_000_999));
         } else {
             assert_eq!(old.members, [1]);
             assert!(!old.open);

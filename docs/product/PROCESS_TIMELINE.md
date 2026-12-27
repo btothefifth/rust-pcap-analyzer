@@ -57,7 +57,8 @@ and manifests, and [several replays](../search/TRANSACTIONS.md#several-at-a-time
 run at a time. A failed replay stops the request. So does a selection of more
 than 64 jobs (`timeline_limit`), and then a device or a shorter time helps.
 A long session that nothing marks as Modbus is not replayed. `omitted`
-names it. The selectors `unit_id`, `space` and `address` narrow
+names it (`no_modbus_sign`). It also names the sessions of DNP3 and IEC 104 (`not_modbus`), because a timeline
+has only the values of Modbus. The [point search](../search/POINTS.md) has theirs. The selectors `unit_id`, `space` and `address` narrow
 observations after replay. Use
 `filters.functions` and `filters.kinds` to refine the visible rows.
 The [report](../schemas/process-timeline.v1.schema.json) binds the

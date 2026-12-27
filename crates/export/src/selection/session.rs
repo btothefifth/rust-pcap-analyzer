@@ -11,6 +11,8 @@ pub struct Sessions {
     /// The members that were looked at. Not all of them have packets of the sessions.
     pub(crate) range: RangeInclusive<u32>,
     pub(crate) members: Vec<Frames>,
+    /// Those that end where something is missing, in one of the members.
+    pub(crate) severed: BTreeSet<usize>,
     pub(crate) ports: Ports,
 }
 
@@ -23,6 +25,8 @@ pub(crate) struct Frames {
     packets: u64,
     /// The place of each session in that file, and its packets in earlier members.
     ranges: BTreeMap<usize, (Range<u64>, u64)>,
+    /// The packets that can belong to a session, but also to another one.
+    pub cuts: BTreeMap<usize, Vec<u64>>,
 }
 
 impl Frames {
@@ -94,17 +98,30 @@ impl Sessions {
         let range = numbers().min().unwrap_or(0)..=numbers().max().unwrap_or(0);
         let mut missing: BTreeSet<_> = wanted.values().copied().collect();
         let mut members = Vec::new();
+        let mut severed = BTreeSet::new();
         for input in inputs {
-            if input.boundary == Some("chain_gap") {
-                continue;
-            }
+            let gap = input.boundary == Some("chain_gap");
             let mut ranges = BTreeMap::new();
+            let mut ambiguous = false;
             let directory = input.member.directory.clone();
             rows(
                 &directory.join(SESSIONS),
                 limits.max_document_bytes,
                 |_, row| {
                     if let Some(&i) = wanted.get(&*row.string("identity")?) {
+                        missing.remove(&i);
+                        if gap
+                            || matches!(
+                                &*row.string("end.reason")?,
+                                "ledger_cut" | "chain_boundary"
+                            )
+                        {
+                            severed.insert(i);
+                        }
+                        if gap {
+                            return Ok(());
+                        }
+                        ambiguous |= decimal(row, "ambiguous_frames")? > 0;
                         let start = decimal(row, "frames.offset")?;
                         let count = decimal(row, "frames.count")?;
                         let end = start.checked_add(count);
@@ -112,17 +129,37 @@ impl Sessions {
                         let before = packets(row)?.checked_sub(count);
                         let before = before.ok_or_else(|| bad("export_session_packets"))?;
                         ranges.insert(i, (start..end, before));
-                        missing.remove(&i);
                     }
                     Ok(())
                 },
             )?;
+            let mut cuts = BTreeMap::<_, Vec<_>>::new();
+            if ambiguous {
+                rows(
+                    &directory.join(UNASSIGNED),
+                    limits.max_document_bytes,
+                    |_, row| {
+                        if row.string("reason")? != "ambiguous_tcp_generation" {
+                            return Ok(());
+                        }
+                        for n in 0..row.array_len("candidate_sessions")? {
+                            let id = row.string(&format!("candidate_sessions.{n}"))?;
+                            if let Some(&i) = wanted.get(&*id) {
+                                cuts.entry(i).or_default().push(decimal(row, "frame")?);
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+            }
+            cuts.values_mut().for_each(|frames| frames.sort_unstable());
             if !ranges.is_empty() {
                 members.push(Frames {
                     member: input.member,
                     file: None,
                     packets: input.count,
                     ranges,
+                    cuts,
                 });
             }
         }
@@ -133,6 +170,7 @@ impl Sessions {
             ids: ids.into(),
             range,
             members,
+            severed,
             ports: Ports::default(),
         })
     }

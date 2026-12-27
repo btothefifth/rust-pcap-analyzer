@@ -319,6 +319,13 @@ function processReport(data, access) {
   const candidates = data.rows.filter(r => CANDIDATES.includes(r.kind));
   const lane = (title, entries, draw, open = false) => el('details', {class: 'pt-lane', open},
     el('summary', {}, title, ' · ', entries.length), transactionPages(entries, draw, 6));
+  const leftOut = (title, reason) => {
+    const sessions = data.omitted.filter(item => item.reason === reason);
+    return sessions.length ? lane(title, sessions, item => button(item.session, () => {
+      access.guard();
+      return access.openSession({snapshot: data.snapshot, input: item.input, session: item.session});
+    })) : null;
+  };
   return el('div', {class: 'pt-report'},
     lane('Snapshot and quality views', data.inputs, item => facts({Input: item.input, 'Quality view': item.view_sha256, ...item.limit && {'Only of these connections, because of': item.limit}})),
     el('small', {}, 'Markers show observed values only. Amber marks a break in coverage. Blue marks an informational boundary.'),
@@ -330,11 +337,8 @@ function processReport(data, access) {
     lane('Unknown time', data.unknown_time, id => ctx.link(id), data.unknown_time.length > 0),
     lane('Raw and undecoded', raw, row => ctx.link(row.id)),
     lane('Coverage intervals', data.bands, b => ctx.band(b.id)),
-    data.omitted.length ? lane('Long connections without a sign of Modbus, not read', data.omitted, item =>
-      button(item.session, () => {
-        access.guard();
-        return access.openSession({snapshot: data.snapshot, input: item.input, session: item.session});
-      })) : null,
+    leftOut('Connections of DNP3 or IEC 104, by their messages or their ports. A timeline has no values of them', 'not_modbus'),
+    leftOut('Long connections without a sign of Modbus, not read', 'no_modbus_sign'),
     lane('Configuration history', data.history, writes),
     lane('Changes in reported values', changes, r => ctx.link(r.id)),
     lane('Values and replies that are not verified', candidates, r => ctx.link(r.id)),

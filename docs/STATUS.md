@@ -116,7 +116,7 @@ Checked by `python3 scripts/check.py full` on the current tree (see
   Import captures or rotations, pin search results across refreshes, and
   inspect field witnesses through the CLI or local desktop server.
 - **Following a recorder** ([guide](product/RECORDER.md), [measurements](#following-a-recorder)).
-  Import each file of a recorder when it is finished, decode Modbus in advance, and show what is
+  Import each file of a recorder when it is finished, decode Modbus, DNP3 and IEC 104 in advance, and show what is
   missing, refused, late or lost. Search sessions meanwhile. Tested with synthetic traffic, also
   written by `dumpcap`, and with no real network.
 - **Rotated session walkthrough** ([commands and expected bytes](product/ROTATED_SESSION.md)).

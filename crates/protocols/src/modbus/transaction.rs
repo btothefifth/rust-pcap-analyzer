@@ -346,6 +346,26 @@ fn bits_match(count: u16, bytes: u16, last: u16) -> bool {
         && last <= 255
         && (count % 8 == 0 || last >> (count % 8) == 0)
 }
+/// What a request and its response agree in, for [`forms_fit`]. It is empty for a function that
+/// this program does not know, and `None` if the PDU is not whole or has another content than its
+/// function says.
+pub(crate) fn form(bytes: &[u8], role: Role) -> Option<String> {
+    if !pdu::supported(bytes) {
+        return Some(String::new());
+    }
+    correlation_token(bytes, role)
+}
+/// Whether the [`form`] of a response is one to that of a request.
+pub(crate) fn forms_fit(request: &[u8], response: &[u8]) -> bool {
+    let of = |form| std::str::from_utf8(form).unwrap_or_default();
+    match (of(request), of(response)) {
+        ("", "") => true,
+        // A device can refuse any request.
+        ("", refusal) => refusal == Summary::Exception.token(),
+        (_, "") => false,
+        (request, response) => matches(request, response),
+    }
+}
 pub(crate) fn matches(request: &str, response: &str) -> bool {
     if request.is_empty() || response.is_empty() {
         return true;

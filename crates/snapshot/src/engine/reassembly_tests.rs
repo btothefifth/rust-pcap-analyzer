@@ -136,6 +136,7 @@ fn pending_checksum_verdict_keeps_its_capture_witness_until_retirement() {
             &apps,
             &config.limits,
             crate::correlate::BoundaryEvidence::Flows(&flows),
+            &|_| [false; 2],
         )
         .unwrap();
         snapshot.flows = flows;

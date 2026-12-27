@@ -47,8 +47,8 @@ struct Decoded {
     window: u64,
     generation: Option<usize>,
     direction: u8,
-    /// The context's ambiguity for a reason other than transport loss.
-    ambiguous_beyond_loss: bool,
+    /// [`Context::cannot_pair`]
+    cannot_pair: bool,
     /// The confirmation context rule, shared with the snapshot engine: the
     /// flow lost transport bytes in either direction, or more than one
     /// analyzer was selected. Clock anomalies are not confirmation inputs.
@@ -250,12 +250,13 @@ fn transactions(
                     // side may lie in the lost bytes.
                     // A failed chunk whose bytes span captures blocks no
                     // one capture: the context is ambiguous instead.
-                    ambiguous: d.ambiguous_beyond_loss
+                    ambiguous: d.cannot_pair
                         || failed
                             .get(&(d.session, d.window, d.generation))
                             .is_some_and(|captures| captures.contains(&None)),
-                    order_uncertain: d.ambiguous_beyond_loss,
                     acknowledged,
+                    // Datagrams have no generation, and no such number.
+                    silent: d.generation.is_some() && acknowledged.is_none(),
                     missing,
                     transport_loss,
                     // A loss with a known place says nothing about what came before it.
@@ -747,7 +748,7 @@ pub(super) fn decode(
             window: out.context.window,
             generation: out.context.generation,
             direction: out.context.direction,
-            ambiguous_beyond_loss: out.context.ambiguous_beyond_loss,
+            cannot_pair: out.context.cannot_pair(),
             confirmation_ambiguous: out.context.transport_loss || out.context.competing_analyzers,
             boundary_verified: out.context.boundary_verified,
             anchored: out.context.anchored,
@@ -858,7 +859,6 @@ mod tests {
             },
             transport: ProbeTransport::Tcp,
             ambiguous: false,
-            ambiguous_beyond_loss: false,
             competing_analyzers: false,
             untimed: false,
             acknowledgements: Default::default(),

@@ -46,11 +46,15 @@ class CheckDocsTests(unittest.TestCase):
         )
 
     def failures_in(self, text):
-        with tempfile.TemporaryDirectory(dir=ROOT / "tools" / "tests") as directory:
-            path = Path(directory) / "page.md"
-            path.write_text(text, encoding="utf-8")
-            name = str(path.relative_to(ROOT))
-            return [f.split(": ", 1)[1] for f in check_docs.check([name])]
+        """Check a page beside another one, not in the repository, where other tests look around."""
+        with (
+            tempfile.TemporaryDirectory() as root,
+            mock.patch.object(check_docs, "ROOT", Path(root).resolve()),
+        ):
+            (Path(root) / "docs").mkdir()
+            (Path(root) / "docs" / "page.md").write_text(text, encoding="utf-8")
+            (Path(root) / "other.md").write_text("# Support matrix\n", encoding="utf-8")
+            return [f.split(": ", 1)[1] for f in check_docs.check(["docs/page.md"])]
 
     def test_links_in_prose_references_and_fences(self):
         missing = "link target missing: missing.md"
@@ -64,12 +68,11 @@ class CheckDocsTests(unittest.TestCase):
         self.assertEqual(self.failures_in(nested), [missing])
 
     def test_fragments_must_name_a_heading(self):
-        good = "[m](../../../docs/product/BGP_COMPLETION.md#support-matrix)\n"
+        good = "[m](../other.md#support-matrix)\n"
         self.assertEqual(self.failures_in(good), [])
-        bad = "[m](../../../docs/product/BGP_COMPLETION.md#no-such-heading)\n"
+        bad = "[m](../other.md#no-such-heading)\n"
         self.assertEqual(
-            self.failures_in(bad),
-            ["link anchor missing: ../../../docs/product/BGP_COMPLETION.md#no-such-heading"],
+            self.failures_in(bad), ["link anchor missing: ../other.md#no-such-heading"]
         )
         page = (
             "# Top `code` [x](y.md) here\n\n## Again\n\n## Again\n\n"

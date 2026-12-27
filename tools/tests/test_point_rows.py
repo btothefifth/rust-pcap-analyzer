@@ -602,6 +602,22 @@ class Rows(unittest.TestCase):
                 self.assertEqual(set(asked), {"answered_later"})
                 self.assertIn(answer, ("asked_earlier", "answered"))
 
+    def test_a_point_with_both_zeros(self):
+        """Both are the lowest and the highest value. The first one counts."""
+        for numbers in ((0.0, -0.0), (-0.0, 0.0), (0.0, -0.0, 1.5), (-0.0, 0.0, -1.5)):
+            values = [struct.pack("<f", number) for number in numbers]
+            dnp3 = [
+                (1, stations.dnp3(129, stations.points(30, 5, 1, b"\1" + value), sequence=n))
+                for n, value in enumerate(values)
+            ]
+            iec104 = [
+                (1, stations.iec104(n, 0, 13, 3, stations.at(1) + value + b"\0"))
+                for n, value in enumerate(values)
+            ]
+            for port, messages in ((stations.DNP3, dnp3), (stations.IEC104, iec104)):
+                with self.subTest(numbers=numbers, port=port):
+                    self.assertEqual(self.compare(talk(port, *messages)), len(numbers))
+
     def test_every_kind(self):
         for protocol in tshark_points.CAPTURES:
             self.assertGreater(self.compare(tshark_points.capture(protocol)), 150)

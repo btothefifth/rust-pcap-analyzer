@@ -704,7 +704,7 @@ def add(repo, manifest, found, native, point=None):
     key = found.key
     previous, names = _check(manifest, repo, found)
     if key not in manifest["inputs"] and len(manifest["inputs"]) >= MAX_DATASETS:
-        raise Problem("input_limit", "workspace", "reduce_input")
+        raise Problem("input_limit", "workspace", "remove_inputs", limit=MAX_DATASETS)
     if previous:
         if len(previous["objects"]) > len(found.objects):
             raise Problem("chain_sequence", "member", "replace_member")

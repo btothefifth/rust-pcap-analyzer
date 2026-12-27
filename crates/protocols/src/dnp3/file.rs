@@ -203,25 +203,22 @@ fn parse(bytes: &EvidenceBytes, limits: &Limits) -> Result<Parsed> {
     if b.is_empty() {
         return Ok(Parsed::None);
     }
-    if b.len() < 4 {
-        return Ok(Parsed::Incomplete("file_object_header_truncated"));
-    }
     let mut p = 0;
     let mut objects = Vec::new();
     while p < b.len() {
+        // The header of another object can be shorter than that of a file.
+        let of_file = b[p] == 70;
+        if !of_file || *b.get(p + 2).unwrap_or(&0x5b) != 0x5b {
+            return Ok(match (objects.is_empty(), of_file) {
+                (true, _) => Parsed::None,
+                (false, true) => Parsed::Unsupported("file_object_qualifier_unsupported"),
+                (false, false) => Parsed::Unsupported("mixed_file_and_non_file_objects"),
+            });
+        }
         if b.len() - p < 4 {
             return Ok(Parsed::Incomplete("file_object_header_truncated"));
         }
-        let group = b[p];
         let variation = b[p + 1];
-        let qualifier = b[p + 2];
-        if group != 70 || qualifier != 0x5b {
-            return if objects.is_empty() {
-                Ok(Parsed::None)
-            } else {
-                Ok(Parsed::Unsupported("mixed_file_and_non_file_objects"))
-            };
-        }
         let count = usize::from(b[p + 3]);
         if count > limits.elements.saturating_sub(objects.len()) {
             return Err(Error::limit("dnp_file_objects"));
@@ -694,6 +691,44 @@ mod tests {
         b.extend_from_slice(&number.to_le_bytes());
         b.push(status);
         evidence(&b, frame)
+    }
+
+    #[test]
+    fn a_short_object_list_is_a_file_only_if_its_group_says_so() {
+        let descriptor = status(7, 6, 3, 4);
+        let then = |rest: &[u8]| [descriptor.data(), rest].concat();
+        let cut = Some("file_object_header_truncated");
+        for (objects, reason) in [
+            // Class 1 data, all of it. Many polls have no more than that.
+            (vec![60, 2, 6], None),
+            (vec![60], None),
+            (vec![70, 0, 6], None),
+            (vec![70], cut),
+            (vec![70, 4, 0x5b], cut),
+            (then(&[70, 5]), cut),
+            (then(&[60, 2, 6]), Some("mixed_file_and_non_file_objects")),
+            (then(&[70, 7, 6]), Some("file_object_qualifier_unsupported")),
+        ] {
+            let found = FileReconciler::new()
+                .observe(
+                    Observation {
+                        session: 1,
+                        direction: 0,
+                        source: 10,
+                        destination: 20,
+                        function: 1,
+                        objects: &evidence(&objects, 1),
+                        evidence: Json::Null,
+                    },
+                    &Limits::default(),
+                )
+                .unwrap()
+                .map(|found| found.encode());
+            assert_eq!(found.is_some(), reason.is_some(), "{objects:?}");
+            if let (Some(found), Some(reason)) = (found, reason) {
+                assert!(found.contains(reason), "{objects:?}: {found}");
+            }
+        }
     }
 
     #[test]

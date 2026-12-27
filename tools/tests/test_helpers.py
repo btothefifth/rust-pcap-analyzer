@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from tools.desktop.investigation import drilldown, helpers, job_key, replay, semantic_search
 from tools.desktop.investigation.common import RESULT_PEAK, Problem, canonical
-from tools.desktop.storage import WorkspaceBusy, ownership
+from tools.desktop.storage import WorkspaceBusy, census, ownership
 from tools.tests import ROOT
 from tools.tests.captures import Plant, Site
 from tools.tests.test_parts import mixed, small
@@ -64,7 +64,7 @@ def alive(pid):
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii") as file:
             return file.read().rpartition(")")[2].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -200,7 +200,7 @@ class Failures(unittest.TestCase):
             os.kill(helper.process.pid, signal.SIGKILL)
         thread.join(30)
         self.assertEqual(canonical(found[0]), canonical(self.expected))
-        self.assertFalse(any(map(alive, children)))
+        self.assertTrue(soon(lambda: not any(map(alive, children))))
 
     def stuck(self):
         return patch.object(self.helpers, "command", [sys.executable, "-c", STUCK])
@@ -227,7 +227,7 @@ class Failures(unittest.TestCase):
             self.site.call("cancel", {})
             thread.join(10)
         self.assertEqual(problems, ["import_cancelled"])
-        self.assertFalse(any(map(alive, children)))
+        self.assertTrue(soon(lambda: not any(map(alive, children))))
         self.assertEqual(left(self.site, "replay-work"), set())
         self.works()
 
@@ -328,7 +328,7 @@ class Kept(unittest.TestCase):
 
     def test_a_person_gets_as_much_space_as_without_them(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for room, stays in ((4, False), (5, True)):
             with self.subTest(room=room):
                 self.work("a")
@@ -341,9 +341,14 @@ class Kept(unittest.TestCase):
                     self.assertEqual(workspace.ahead, 4)
                 self.assertEqual("a" in self.pool.kept, stays)
 
+    def test_nothing_of_a_snapshot_is_read_while_it_goes(self):
+        self.work("a")
+        with self.site.workspace.removing():
+            self.assertEqual((self.pool.kept, self.killed), ({}, ["a"]))
+
     def test_an_import_goes_before_them(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for spare, stays in ((RESULT_PEAK, False), (0, True)):
             with self.subTest(spare=spare):
                 self.work("a")
@@ -356,7 +361,7 @@ class Kept(unittest.TestCase):
 
     def test_decoding_keeps_them_if_there_is_space_for_as_many(self):
         workspace = self.site.workspace
-        size = workspace.short(0, 0)[0] + workspace.limit
+        size = census(workspace.repo.path).bytes
         for room, stays in ((2, True), (1, False)):
             with self.subTest(room=room):
                 self.work("a")

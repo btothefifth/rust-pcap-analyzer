@@ -681,6 +681,126 @@ fn a_repeated_identifier_pairs_by_order_when_each_request_waits_for_its_response
     );
 }
 
+/// The device repeated its response to the first of two requests. That to the second one can
+/// still come, and looks like that to the next request.
+#[test]
+fn overlapping_requests_need_responses_that_fit_all_of_them() {
+    use Verdict::{PairByOrder, PairByOrderUnverifiedBoundary};
+    let run = |messages: &str| one_identifier(messages, true, context);
+    // `W` fits no request here.
+    assert_eq!(
+        run("RSRRSWRS"),
+        named(&[("1+3+4+7>2+5+6+8", REUSE)]),
+        "nothing says since when the device is late"
+    );
+    assert_eq!(
+        run("RSRRSXRS"),
+        named(&[
+            ("1>2", PairByOrder),
+            ("3+4>5+6", REUSE),
+            ("7>8", PairByOrder)
+        ])
+    );
+    // Nobody compares any number of them. An exchange after so many is only possible.
+    let many = |n| format!("RS{}{}RS", "R".repeat(n), "S".repeat(n));
+    for (n, after) in [(32, PairByOrder), (33, PairByOrderUnverifiedBoundary)] {
+        let found = run(&many(n));
+        assert_eq!(found[0], ("1>2".into(), PairByOrder));
+        let last = format!("{}>{}", 2 * n + 3, 2 * n + 4);
+        assert_eq!(found.last(), Some(&(last, after)));
+        assert!(found[1..found.len() - 1].iter().all(|(_, v)| *v == REUSE));
+    }
+}
+
+/// Every packet of a connection but the first one says what its sender had. A response that does
+/// not can have been sent before the request arrived.
+#[test]
+fn a_response_that_does_not_say_what_its_sender_had_is_no_sure_one() {
+    use Verdict::{Orphan, Pair, PairByOrder, PairByOrderUnverifiedBoundary};
+    use Verdict::{PairUnverifiedBoundary, Unanswered};
+    let from = |side: usize| {
+        move |direction| Context {
+            silent: direction == side,
+            ..context(direction)
+        }
+    };
+    assert_eq!(
+        one_identifier("RS", true, from(1)),
+        named(&[("1>2", PairUnverifiedBoundary)])
+    );
+    // It can also be a response that the capture has before its request.
+    assert_eq!(
+        one_identifier("SR", true, from(1)),
+        named(&[("2>1", PairUnverifiedBoundary)])
+    );
+    assert_eq!(
+        one_identifier("SR", false, from(1)),
+        named(&[(">1", Orphan), ("2>", Unanswered)])
+    );
+    let twice = |verdict| named(&[("1>2", verdict), ("3>4", verdict)]);
+    let found = one_identifier("RSRS", true, from(1));
+    assert_eq!(found, twice(PairByOrderUnverifiedBoundary));
+    // Nor is one that comes after it.
+    let count = std::cell::Cell::new(0);
+    let found = one_identifier("RSRSRS", true, |direction| {
+        count.set(count.get() + 1);
+        from(if count.get() == 4 { 1 } else { 2 })(direction)
+    });
+    let after = PairByOrderUnverifiedBoundary;
+    let pairs = [("1>2", PairByOrder), ("3>4", after), ("5>6", after)];
+    assert_eq!(found, named(&pairs));
+    // A request can come with the first packet.
+    assert_eq!(one_identifier("RS", true, from(0)), named(&[("1>2", Pair)]));
+    assert_eq!(one_identifier("RSRS", true, from(0)), twice(PairByOrder));
+}
+
+/// The capture lacks something after the first three messages. The second request does not say what
+/// its client had, or it says it only of a copy that was sent after the loss. It still came before
+/// the response that acknowledges it, so that the first one is not the only one for the response.
+#[test]
+fn a_request_before_a_response_is_not_after_a_loss_that_comes_later() {
+    use Verdict::PairByOrderUnverifiedBoundary;
+    let size = modbus::adu(0, 1, &READ).len() as i64;
+    let answer = modbus::adu(0, 1, &DATA).len() as i64;
+    let order = (vec![1], PairByOrderUnverifiedBoundary);
+    for (acknowledged, missing, expected) in [
+        (Some(0), Some([0, 0]), order),
+        (None, None, (vec![0, 1, 2], REUSE)),
+        (Some(500), Some([0, 100]), (vec![0, 1, 2], REUSE)),
+    ] {
+        let requests = (0..3).map(|n| {
+            let start = n * size + if n == 2 { 100 } else { 0 };
+            let raw = bytes(&modbus::adu(0, 1, &READ), n as u64 + 1);
+            let message = ModbusMessage::from_adu(raw, Role::Request, start, true).unwrap();
+            let told = match n {
+                1 => (acknowledged, missing),
+                2 => (Some(answer), Some([100, 0])),
+                _ => (Some(0), Some([0, 0])),
+            };
+            (message, 0, told)
+        });
+        let raw = bytes(&modbus::adu(0, 1, &DATA), 4);
+        let response = ModbusMessage::from_adu(raw, Role::Response, 0, true).unwrap();
+        let told = (Some(2 * size), Some([0, 0]));
+        let messages: Vec<_> = requests.chain([(response, 1, told)]).collect();
+        let inputs: Vec<_> = messages
+            .iter()
+            .map(|(message, direction, (acknowledged, missing))| {
+                let context = Context {
+                    acknowledged: *acknowledged,
+                    missing: *missing,
+                    ..lossy(*direction)
+                };
+                (message, context)
+            })
+            .collect();
+        let found = modbus_transactions(&inputs);
+        let mut found = found.into_iter().filter(|t| t.responses == [3]);
+        let found = found.next().map(|t| (t.requests, t.verdict));
+        assert_eq!(found, Some(expected), "{acknowledged:?}");
+    }
+}
+
 #[test]
 fn a_response_captured_first_answers_a_request_from_before_the_capture() {
     use Verdict::{MissingInTransportLoss, Orphan, Pair, PairUnverifiedBoundary, Unanswered};
@@ -704,22 +824,12 @@ fn a_response_captured_first_answers_a_request_from_before_the_capture() {
             ("2>", MissingInTransportLoss(Side::Response))
         ])
     );
-    // A clock that ran backwards does not make the response an answer.
-    let uncertain = |direction| Context {
-        order_uncertain: true,
-        ..context(direction)
-    };
-    assert_eq!(
-        run(false, uncertain),
-        named(&[(">1", Orphan), ("2>", Unanswered)])
-    );
     // Where the capture holds every message, the identifier is enough.
     assert_eq!(run(true, context), named(&[("2>1", Pair)]));
     // The response acknowledges the request, so the capture swapped the two.
     let run = |seen, open: fn(usize) -> Context| one_identifier("sR", seen, open);
     let uncertain_pair = named(&[("2>1", PairUnverifiedBoundary)]);
     assert_eq!(run(false, context), uncertain_pair);
-    assert_eq!(run(false, uncertain), uncertain_pair);
     assert_eq!(run(true, lossy), uncertain_pair);
     assert_eq!(run(true, context), named(&[("2>1", Pair)]));
 }
@@ -821,20 +931,12 @@ fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
         assert_eq!(found.len(), 1, "{messages}: {found:?}");
         assert_eq!(found[0].1, REUSE, "{messages}");
     }
-    let uncertain = |direction| Context {
-        order_uncertain: true,
-        ..context(direction)
-    };
-    for open in [lossy as fn(usize) -> Context, uncertain] {
-        for (messages, all) in [("RSRS", "1+3>2+4"), ("RRSR", "1+2+4>3"), ("RSS", "1>2+3")] {
-            assert_eq!(one_identifier(messages, true, open), named(&[(all, REUSE)]));
-        }
+    for (messages, all) in [("RSRS", "1+3>2+4"), ("RRSR", "1+2+4>3"), ("RSS", "1>2+3")] {
+        assert_eq!(
+            one_identifier(messages, true, lossy),
+            named(&[(all, REUSE)])
+        );
     }
-    // A unique identifier needs no order.
-    assert_eq!(
-        one_identifier("RS", true, uncertain),
-        named(&[("1>2", Verdict::Pair)])
-    );
 }
 
 /// A client can send all its requests with one identifier for days.

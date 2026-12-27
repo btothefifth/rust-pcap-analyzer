@@ -420,10 +420,10 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
             false,
             "matched_by_order_unverified_boundary",
         ),
-        // A clock that ran backwards leaves only the order open. A response that
-        // acknowledges a request captured after it shows the order.
+        // What the packets acknowledge shows the order, also if the clock ran backwards or the
+        // capture holds a request after its response.
         (false, true, Some(5), false, UNIQUE),
-        (true, true, Some(5), false, "identifier_reuse"),
+        (true, true, Some(5), false, "matched_by_order"),
         (false, true, None, true, UNIQUE),
         (false, false, None, true, "candidate_unverified_boundary"),
         (true, true, None, true, "matched_by_order"),
@@ -444,8 +444,7 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
             .iter()
             .map(|t| t.verdict.reason())
             .collect();
-        let groups = if reason == "identifier_reuse" { 1 } else { 3 };
-        assert_eq!(reasons, vec![reason; groups], "{name}");
+        assert_eq!(reasons, [reason; 3], "{name}");
         let comparison = diff::compare(
             &snapshot::reduce(&bytes, &base),
             &stream::reduce(&bytes, &stream_options),
@@ -509,15 +508,10 @@ fn review_reproductions_differ_only_where_the_allowlist_says() {
     };
     assert_eq!(verdicts(&cases[0].1).0, ["candidate_unverified_boundary"]);
     assert_eq!(verdicts(&cases[1].1).1, ["unverified_stream_boundary"]);
-    // The request and response no longer pair; the unsolicited response keeps
-    // its own reason.
+    // The times say nothing about what a response is to.
     assert_eq!(
         verdicts(&cases[2].1).0,
-        [
-            "ambiguous_stream_context",
-            "ambiguous_stream_context",
-            "no_request_required"
-        ]
+        ["no_request_required", "matching_identifiers_not_causality"]
     );
     assert_eq!(
         verdicts(&cases[3].1).0,

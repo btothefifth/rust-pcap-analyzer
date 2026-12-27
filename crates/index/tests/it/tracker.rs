@@ -9,7 +9,7 @@ use pcap_evidence_core::pipeline::{
 use pcap_evidence_core::tcp::{Assignment, Cut, FlowResult, OverlapPolicy};
 use pcap_evidence_core::{Limits, Result};
 use pcap_evidence_index::TcpPolicy;
-use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::capture::{Pcap, PcapNg};
 use pcap_evidence_testkit::scratch;
 use std::collections::BTreeMap;
 
@@ -292,7 +292,8 @@ fn retained_tcp_generations_obey_the_clock_at_each_arrival() {
         assert!(rejected.is_empty());
         cfg.tcp_policy = TcpPolicy::Frontier;
         let legacy = run(&root, label, &capture, &cfg).unwrap();
-        assert_eq!(legacy.partition(), [vec![1], vec![2, 3], vec![4]]);
+        // Frames do not count, because every packet has a time. Nor do the times of a few others.
+        assert_eq!(legacy.partition(), owners);
         cfg.tcp_policy = TcpPolicy::Tracker;
         let indexed = run(&root, label, &capture, &cfg).unwrap();
         assert_ne!(legacy.built.directory, indexed.built.directory);
@@ -411,14 +412,17 @@ fn tracker_retention_is_charged_and_other_protocols_still_expire() {
     cfg.idle_frames = 1;
     cfg.tcp_policy = TcpPolicy::Tracker;
     cfg.max_sessions = 2;
-    let frames = pcap(&[
+    let mut frames = PcapNg::new().interface(1, 0);
+    for frame in [
         tcp(C, S, 100, 0, SYN, b""),
         udp(C, S, b"x"),
         tcp(C, S, 101, 0, ACK, b""),
         udp(C, S, b"y"),
         tcp(C, S, 101, 0, ACK, b""),
-    ]);
-    let indexed = run(&root, "mixed", &frames, &cfg).unwrap();
+    ] {
+        frames = frames.simple_packet(frame.len() as u32, &frame);
+    }
+    let indexed = run(&root, "mixed", &frames.bytes(), &cfg).unwrap();
     assert_eq!(indexed.partition(), [vec![1, 3, 5], vec![2], vec![4]]);
     assert_eq!(indexed.sessions[1].str_at("end.reason"), "idle_frames");
     let over = pcap(&[

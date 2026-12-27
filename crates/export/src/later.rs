@@ -76,13 +76,20 @@ struct Found {
     sure: bool,
 }
 
+/// A request, by the sequence numbers of its first byte and after its last one.
+#[derive(Clone, Copy)]
+struct Asked {
+    sequence: u32,
+    end: u32,
+    packet: u64,
+}
+
 /// Requests with the same identifiers. A part never calls one of them unanswered if it shows a
 /// response that can be the one to it. So it is enough to know the first such response.
 #[derive(Default)]
 struct Waiting {
-    /// The sequence number and the packet of each one that no response can belong to so far, in
-    /// the order in which they were sent.
-    asked: VecDeque<(u32, u64)>,
+    /// Each one that no response can belong to so far, in the order in which they were sent.
+    asked: VecDeque<Asked>,
     /// How many responses to the others have not come. The next one can be such a response.
     due: usize,
 }
@@ -92,7 +99,7 @@ struct Waiting {
 pub(crate) struct Requests {
     packets: u64,
     waiting: BTreeMap<Key, Waiting>,
-    /// Identifiers with a response too many. Any other one can be that of another request.
+    /// Identifiers of which nobody can tell any more which response is to which request.
     doubted: BTreeSet<Key>,
     /// After a loss a response can belong to a request that the capture does not have.
     lossy: bool,
@@ -108,46 +115,51 @@ impl Requests {
         self.hear(self.packets, events);
     }
 
+    /// What a [cut](pcap_evidence_protocols::continuity::Continuity::cut) after the last packet says.
+    pub(crate) fn cut(&mut self, events: &[Event]) {
+        self.hear(self.packets, events);
+    }
+
     fn hear(&mut self, now: u64, events: &[Event]) {
         for event in events {
             match *event {
                 Event::Asked {
                     key,
                     sequence,
+                    end,
                     packet,
                 } => {
                     let waiting = self.waiting.entry(key).or_default();
-                    waiting.asked.push_back((sequence, packet));
+                    waiting.asked.push_back(Asked {
+                        sequence,
+                        end,
+                        packet,
+                    });
                     if waiting.asked.len() > SAME {
                         waiting.due += 1;
                         let first = waiting.asked.pop_front();
                         self.tell(first, u64::MAX, false);
                     }
                 }
-                Event::Answered { key, acknowledged } => {
+                Event::Answered { key, acknowledged } | Event::Perhaps { key, acknowledged } => {
+                    // Otherwise the response can still come.
+                    let came = matches!(event, Event::Answered { .. });
                     let Some(waiting) = self.waiting.get_mut(&key) else {
                         continue;
                     };
                     // Its sender had got these. It cannot answer those that came later.
-                    let sent = |request: &(u32, u64)| after(acknowledged, request.0);
+                    let sent = |request: &Asked| !after(request.end, acknowledged);
                     let count = waiting.asked.partition_point(sent);
                     let before: Vec<_> = waiting.asked.drain(..count).collect();
-                    let sure = count == 1 && waiting.due == 0;
-                    waiting.due = (waiting.due + count).saturating_sub(1);
+                    let sure = came && count == 1 && waiting.due == 0;
+                    waiting.due = (waiting.due + count).saturating_sub(usize::from(came));
                     if waiting.asked.is_empty() && waiting.due == 0 {
                         self.waiting.remove(&key);
                     }
                     let sure = sure && !self.lossy && !self.doubted.contains(&key);
                     self.tell(before, now, sure);
                 }
-                Event::Perhaps { key, acknowledged } => {
-                    let waiting = self.waiting.get(&key).map(|waiting| &waiting.asked);
-                    let sent = |request: &&(u32, u64)| after(acknowledged, request.0);
-                    let asked = waiting.into_iter().flatten().filter(sent);
-                    let asked: Vec<_> = asked.copied().collect();
-                    self.tell(asked, now, false);
-                }
-                Event::Unasked(key) => {
+                Event::Doubted(key) => {
                     self.doubted.insert(key);
                 }
                 Event::Unread { packet } => self.add(Found {
@@ -166,12 +178,12 @@ impl Requests {
         }
     }
 
-    fn tell(&mut self, asked: impl IntoIterator<Item = (u32, u64)>, since: u64, sure: bool) {
-        for (sequence, packet) in asked {
+    fn tell(&mut self, asked: impl IntoIterator<Item = Asked>, since: u64, sure: bool) {
+        for asked in asked {
             self.add(Found {
-                packet,
+                packet: asked.packet,
                 since,
-                sequence: Some(sequence),
+                sequence: Some(asked.sequence),
                 sure,
             });
         }
@@ -225,9 +237,10 @@ impl Requests {
             save_key(out, key);
             out.u64(*due as u64);
             save_count(out, asked.len())?;
-            for (sequence, packet) in asked {
-                out.u32(*sequence);
-                out.u64(*packet);
+            for asked in asked {
+                out.u32(asked.sequence);
+                out.u32(asked.end);
+                out.u64(asked.packet);
             }
         }
         save_count(out, doubted.len())?;
@@ -266,7 +279,11 @@ impl Requests {
                 let due = load_total(from)? as usize;
                 let mut asked = VecDeque::new();
                 for _ in 0..from.u32()? {
-                    asked.push_back((from.u32()?, from.u64()?));
+                    asked.push_back(Asked {
+                        sequence: from.u32()?,
+                        end: from.u32()?,
+                        packet: from.u64()?,
+                    });
                 }
                 Ok(Waiting { asked, due })
             })?,
@@ -356,13 +373,14 @@ mod tests {
             Event::Asked {
                 key: key(id),
                 sequence,
+                end: sequence + 12,
                 packet,
             },
         )
     }
 
-    fn unasked(packet: u64, id: u16) -> (u64, Event) {
-        (packet, Event::Unasked(key(id)))
+    fn doubted(packet: u64, id: u16) -> (u64, Event) {
+        (packet, Event::Doubted(key(id)))
     }
 
     /// A response to a request of a packet before `packet`.
@@ -458,7 +476,7 @@ mod tests {
         assert_eq!(later(30, &told, &[])[0], Ok("?300".into()));
         // Nor is one with the identifiers of a response too many.
         let told = [
-            unasked(2, 1),
+            doubted(2, 1),
             asked(3, 1),
             asked(4, 2),
             answered(20, 1),
@@ -554,6 +572,22 @@ mod tests {
         assert_eq!(found[2], Ok("?2200".into()));
     }
 
+    /// A device whose responses nobody can read must not cost more with each of them.
+    #[test]
+    fn each_request_is_told_once() {
+        let mut requests = Requests::default();
+        let asked: Vec<_> = (0..100).map(|n| asked(n, 1).1).collect();
+        requests.push(&asked);
+        let (key, acknowledged) = (key(1), 20_000);
+        for _ in 0..100 {
+            requests.push(&[Event::Doubted(key), Event::Perhaps { key, acknowledged }]);
+        }
+        assert_eq!(requests.found.len(), 100);
+        assert!(requests.found.iter().all(|found| !found.sure));
+        let waiting = &requests.waiting[&key];
+        assert_eq!((waiting.asked.len(), waiting.due), (0, 100));
+    }
+
     #[test]
     fn a_part_says_why_nothing_is_known_about_its_requests() {
         let unread = |at, packet| (at, Event::Unread { packet });
@@ -566,8 +600,9 @@ mod tests {
         assert_eq!(found[2], Ok("none".into()));
         let mut told: Vec<_> = (0..257).map(|id| asked(3, id)).collect();
         for (n, event) in told.iter_mut().enumerate() {
-            if let Event::Asked { sequence, .. } = &mut event.1 {
+            if let Event::Asked { sequence, end, .. } = &mut event.1 {
                 *sequence += n as u32;
+                *end = *sequence;
             }
         }
         told.extend((0..256).map(|id| answered(20, id)));

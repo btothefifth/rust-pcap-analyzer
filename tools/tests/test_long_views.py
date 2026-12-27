@@ -125,9 +125,10 @@ class Findings(unittest.TestCase):
                 broken.frame(ethernet(ipv4(bytes(16), 6, *ends, fragment=2)))
         reused.send("a", 1, flags=RST)
         reused.connect("again", port=42000, sequence=(90_000, 1)).read("again", 100, 7)
-        # The request of the second connection is one of those left out.
+        # The request of the second connection is one of those left out, so nobody can say that its
+        # response has none.
         for reason, built, count, outcomes in (
-            ("ambiguous_excluded", reused, 4, dict(answered=60, no_request=1)),
+            ("ambiguous_excluded", reused, 4, dict(answered=60, unresolved=1)),
             ("fragment_unassigned", broken, 8, dict(answered=60)),
         ):
             site = Site(self, {("x.pcap", "local"): built})

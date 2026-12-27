@@ -426,7 +426,10 @@ fn isolated_side(run: &Run, b: &Bundle, role: &str, reason: &str, member: u64) {
 
     if role == "request" {
         assert_eq!(doc.str_at("pairing.status"), "unpaired");
-        assert_eq!(doc.str_at("pairing.reason"), "response_not_observed");
+        assert_eq!(
+            doc.str_at("pairing.reason"),
+            "response_may_lie_in_another_flow"
+        );
         assert_eq!(range.dec_at("offset"), 19);
         assert_eq!(bytes.length, 9);
     } else {

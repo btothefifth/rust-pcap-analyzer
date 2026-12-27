@@ -103,7 +103,7 @@ regions and exhausted budgets make coverage incomplete. Unknown times and
 unknown item predicates have their own counts even when every candidate
 was evaluated.
 
-A search can do all of its work and still leave doubts, so `completeness` answers four questions
+A search can do all of its work and still leave doubts, so `completeness` answers five questions
 apart. Each is `complete` or `incomplete`:
 
 | Field | It is `complete` if |
@@ -112,6 +112,7 @@ apart. Each is `complete` or `incomplete`:
 | `decoding` | each of them could be decoded in full, and no declared capture file is absent |
 | `predicate` | each item could be compared with the whole filter |
 | `association` | no matched row has a reply that is a `candidate` or `ambiguous` |
+| `capture` | nothing was [left out](TRANSACTIONS.md#what-is-in-no-session) that is in no TCP session, and the chosen time was recorded |
 
-`coverage` is `complete` if the first two are. A search that asks only for `verified` replies has
+`coverage` is `complete` if `execution`, `decoding` and `capture` are. A search that asks only for `verified` replies has
 a complete `association`, because what it leaves out does not match.

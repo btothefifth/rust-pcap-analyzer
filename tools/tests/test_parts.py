@@ -4,6 +4,7 @@ import random
 import struct
 import unittest
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 from ipaddress import ip_address
 from unittest.mock import Mock, patch
@@ -14,7 +15,7 @@ from tools.desktop.investigation import drilldown, parts, predicate, semantic_se
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.schemas import Validator
 from tools.tests import ROOT, stations
-from tools.tests.captures import SECOND, START, Plant, Site, open_all
+from tools.tests.captures import ACK, SECOND, START, SYN, SYN_ACK, Plant, Site, open_all
 
 # What a part cannot change. Its analysis has its own key, bundles and references.
 SAME = """session member frame first_frame ordinal operation space address starting_address value
@@ -341,6 +342,69 @@ class Parts(unittest.TestCase):
             )
         self.assertEqual([row["outcome"] for row in found["rows"]], ["answered"] * 60)
         self.assertEqual(found["coverage"], "complete")
+
+    def test_a_handshake_that_is_captured_again_begins_no_connection(self):
+        # The network can deliver any packet once more. The part with it lacks the first one.
+        for again in ((0,), (1,), (0, 1)):
+            built = plant()
+            place = len(built.records) * 2 // 3
+            time = built.records[place][0]
+            built.records[place:place] = [(time, *built.records[n][1:]) for n in again]
+            captures = {("x.pcap", "local"): built}
+            whole, split = Site(self, captures), Site(self, captures)
+            expected = whole.search(relation="exchanges", page_size=200)
+            with self.subTest(again=again), small():
+                found = split.search(relation="exchanges", page_size=200)
+                self.assertEqual({row["outcome"] for row in found["rows"]}, {"answered"})
+                self.assertEqual(found["coverage"], "complete")
+                self.assertEqual(content(found), content(expected))
+                self.assertEqual(len(found["rows"]), 60)
+
+    def test_a_handshake_that_is_captured_again_shows_that_the_connection_goes_on(self):
+        # Neither pause is long enough to end a connection, but both together are.
+        built = Plant().connect("a")
+        for n in range(60):
+            built.at(1 + n).read("a", 100, 1000 + n)
+        last = built.at(150).exchange("a", "0300640001", None).records[1]
+        built.records.append((START + 240 * SECOND, *last[1:]))
+        built.at(330).send("a", 1, modbus_adu(bytes.fromhex("03020007"), built.transactions))
+        site = Site(self, {("x.pcap", "local"): built})
+        with small():
+            found = site.search(relation="exchanges", page_size=200)
+        self.assertEqual({row["outcome"] for row in found["rows"]}, {"answered"})
+        self.assertEqual((found["coverage"], len(found["rows"])), ("complete", 61))
+
+    def test_the_first_packet_of_a_connection_can_come_late_and_have_a_write(self):
+        built = Plant().connect("a", handshake=False)
+        ask = modbus_adu(bytes.fromhex("060045000a"), 1)
+        built.send("a", 0, ask, flags=SYN)
+        first = built.records.pop()
+        built.send("a", 1, flags=SYN_ACK)
+        for n in range(100):
+            built.at(1 + n).send("a", 0, flags=ACK)
+        built.records.append((built.now, *first[1:]))
+        captures = {("x.pcap", "local"): built}
+        whole, split = Site(self, captures), Site(self, captures)
+        expected = whole.search()
+        with small():
+            found = split.search()
+        for result in (expected, found):
+            self.assertEqual([(r["address"], r["value"]) for r in result["rows"]], [(0x45, 10)])
+
+    def test_after_a_packet_of_which_nobody_knows_the_connection_all_is_uncertain(self):
+        # The client connects again from the same port, and the first connection still goes on.
+        built = Plant().connect("a").connect("b", port=42000, sequence=(200_000, 10_000_000))
+        built.exchange("b", "0300640001", None)
+        for n in range(90):
+            built.at(1 + n).read("a", n, 1000 + n)
+        captures = {("x.pcap", "local"): built}
+        whole, split = Site(self, captures), Site(self, captures)
+        expected = whole.search(relation="exchanges", page_size=200)
+        with small():
+            found = split.search(relation="exchanges", page_size=200)
+        for result in (expected, found):
+            certain = Counter(row["association"] for row in result["rows"])
+            self.assertEqual(certain, {"candidate": 90})
 
     def test_a_part_knows_that_answers_are_missing_beside_it(self):
         # The tap loses the server's side for many polls. No part shows both ends of that.
@@ -866,26 +930,116 @@ class Fits(unittest.TestCase):
                 )
 
 
+def rotated(site, *files):
+    """Import the files of one rotation. None stands for one which is missing."""
+    members = []
+    for n, built in enumerate(files, 1):
+        if built:
+            (site.sources / f"{n}.pcap").write_bytes(built.pcap())
+        members.append(
+            dict(
+                sequence=n,
+                object=dict(store="local", key=f"{n}.pcap", version="v1"),
+                expected_sha256=None,
+                mappings=[dict(section=0, interface=0, logical=0)],
+            )
+        )
+    header = dict(
+        capture_point="tap", epoch="ab" * 32, interfaces=[dict(id=0, link_type=1, name=None)]
+    )
+    chain = dict(schema="pcap-evidence.capture-chain.v1", header=header, members=members)
+    (site.sources / "chain.json").write_bytes(canonical(chain))
+    gaps = [n for n, built in enumerate(files, 1) if not built]
+    return site.call("import", dict(path="chain.json", gaps=gaps))["input"]
+
+
 class Rotated(unittest.TestCase):
+    def test_nobody_says_what_a_missing_file_holds(self):
+        """The first file ends after a request of the first client, the second one after the
+        next. The device never replies to one request of the second client."""
+        built = Plant().connect("a").connect("b", client="192.0.2.9")
+        for n in range(8):
+            built.at(1 + n).read("a", n, 1000 + n)
+            built.exchange("b", "0300010001", None if n == 1 else "03020001")
+        files = [Plant() for _ in range(3)]
+        for file, start, end in zip(files, (0, 18, 22), (18, 22, None), strict=True):
+            file.records = built.records[start:end]
+        for missing in (False, True):
+            site = Site(self, {})
+            rotated(site, files[0], None if missing else files[1], files[2])
+            site.pin = site.call("refresh", {})["snapshot"]
+            rows = pages(site, relation="exchanges")
+            found = Counter((row["client"]["port"], row["role"], row["outcome"]) for row in rows)
+            expected = {
+                (42000, "request", "answered"): 6 if missing else 8,
+                (42001, "request", "answered"): 6 if missing else 7,
+            }
+            if missing:
+                expected[42000, "request", "unresolved"] = 1
+                expected[42000, "response", "unresolved"] = 1
+                expected[42001, "request", "unresolved"] = 1
+            else:
+                expected[42001, "request", "unanswered"] = 1
+            with self.subTest(missing=missing):
+                self.assertEqual(found, expected)
+
+    def test_a_part_knows_that_its_connection_ends_where_something_is_missing(self):
+        """The first request gets its reply after a missing file, or after the clock was set
+        back."""
+        built = Plant().connect("a").exchange("a", "0300640001", None)
+        for n in range(80):
+            built.at(1 + n).read("a", n, 1000 + n)
+        after = Plant()
+        after.connections, after.transactions = built.connections, built.transactions
+        after.at(200).send("a", 1, modbus_adu(bytes.fromhex("03020007"), 1))
+        back = Plant()
+        back.records = [(START - 500 * SECOND, *after.records[0][1:])]
+        for files in ((built, None, after), (built, back)):
+            for later in (False, True):
+                site = Site(self, {})
+                with self.subTest(files=len(files), later=later), small():
+                    if later:
+                        rotated(site, built)
+                        site.pin = site.call("refresh", {})["snapshot"]
+                        rows = pages(site, relation="exchanges")
+                        found = Counter(row["outcome"] for row in rows)
+                        self.assertEqual(found, dict(answered=80, unanswered=1))
+                    rotated(site, *files)
+                    site.pin = site.call("refresh", {})["snapshot"]
+                    rows = pages(site, relation="exchanges")
+                    found = Counter(row["outcome"] for row in rows)
+                    self.assertEqual(found, dict(answered=80, unresolved=2))
+
+    def test_a_wrong_time_is_no_end_of_a_connection(self):
+        """Some packets of others are from the future, also at the end of the first file."""
+        built = Plant().connect("a")
+        for n in range(80):
+            built.at(1 + n).read("a", n, 1000 + n)
+            if n in (20, 40):
+                for _ in range(n // 20):
+                    built.at(5000).frame(build.ethernet(bytes(40), 0x8892))
+        files = Plant(), Plant()
+        # Between a request and its response.
+        files[0].records, files[1].records = built.records[:128], built.records[128:]
+        files[0].at(5000).frame(build.ethernet(bytes(40), 0x8892))
+        for limited in (False, True):
+            site = Site(self, {})
+            rotated(site, *files)
+            site.pin = site.call("refresh", {})["snapshot"]
+            with self.subTest(limited=limited), small() if limited else nullcontext():
+                rows = pages(site, relation="exchanges")
+                found = Counter((row["association"], row["outcome"]) for row in rows)
+                self.assertEqual(found, {("verified", "answered"): 80})
+            sessions = site.call("query", dict(snapshot=site.pin))["sessions"]
+            self.assertEqual(len(sessions), 1)
+
     def test_what_was_opened_whole_counts_for_all_of_it(self):
         """Between the two limits a search divides one that a person can still open whole."""
         built = Plant().connect("a")
         for n in range(1000):
             built.at(1 + n / 100).read("a", 100, n)
         site = Site(self, {})
-        (site.sources / "1.pcap").write_bytes(built.close("a").pcap())
-        member = dict(
-            sequence=1,
-            object=dict(store="local", key="1.pcap", version="v1"),
-            expected_sha256=None,
-            mappings=[dict(section=0, interface=0, logical=0)],
-        )
-        header = dict(
-            capture_point="tap", epoch="ab" * 32, interfaces=[dict(id=0, link_type=1, name=None)]
-        )
-        chain = dict(schema="pcap-evidence.capture-chain.v1", header=header, members=[member])
-        (site.sources / "chain.json").write_bytes(canonical(chain))
-        data = site.call("import", dict(path="chain.json"))["input"]
+        data = rotated(site, built.close("a"))
         request = dict(snapshot=site.call("refresh", {})["snapshot"])
 
         def seen():

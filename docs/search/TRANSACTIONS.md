@@ -106,6 +106,12 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
+- Where a file of a rotation is missing, the clock was set back by more than two minutes from one file to the next, or a packet fits several
+  connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
+  without a reply before the cut is `unresolved` and not unanswered, as is a reply without its request after it.
+  All later replies are candidates.
+- A connection ends after two minutes without a packet. If a reply takes longer, the request is `unanswered` and
+  the reply has `no_request`, although the capture has both.
 - After a lost packet all later replies in the connection are candidates, since the lost bytes may
   hold another request with the same number. The replies before it stay verified. If it is not known
   where bytes are missing, or two packets contradict each other, the whole connection has only candidates.
@@ -115,7 +121,8 @@ that a message begins there, since the bytes could be the middle of a longer one
   `ambiguous`, and all later replies with that number are candidates for the request right before
   them. If the device is one behind, each of these values belongs to the request before.
   - Requests that overlap are not matched. If one of the replies does not fit its request, for
-    example because it has another number of registers, none of them is matched.
+    example because it has another number of registers, none of them is matched. The same is so if replies
+    to requests that overlap do not fit them one for one.
   - A client that always has several such requests under way looks the same once the capture ends or
     a reply is missing. Its candidates are then wrong.
 - In a [long connection](#long-connections) the parts are decoded one by one. Each gets from the packets
@@ -188,6 +195,46 @@ service. Provide a snapshot and optionally these inputs.
 The cursor binds the available sessions, including changes after eviction.
 Pass the cursor through unchanged.
 
+## What is in no session
+
+A search reads the TCP sessions of a snapshot. The files can have more, and the chosen time can have
+less. `left_out` says so for the same selection, and makes the answer incomplete if there is any of it:
+
+- `packets` with data that belong to no session, though they could have messages this search is about.
+  `packet_reasons` counts them by the [reason of the index](../index/CONTRACT.md), and `first_time_ns` and
+  `last_time_ns` say when they were sent. Most often a device went on after a reset, a port was used again and
+  the start of the new connection is not in the capture, or the recorder kept only the first bytes of each
+  packet.
+- `packets_not_examined`: a file has more than 200,000 packets or 256 MiB without a session, or they are of more
+  than 65,536 conversations. Packets of protocols that never have such messages, for example PROFINET, GOOSE and IGMP, do not
+  count towards this. If there are more than 20,000 of them, the first ones say what the others are.
+- `files_not_examined`: the time of the search was over before it came to these files, or a file is not the one
+  that was imported.
+- `udp_sessions` that look like the protocol, by their port or their first bytes. If you chose their `port`,
+  those that could be Modbus count too. If the other end has the port of a known service, such as DNS, a session does
+  not count. A VXLAN or Geneve tunnel that this program could not read always does. Only TCP is decoded.
+- `not_recorded`: stretches of at least one minute of `time_ns` in which none of the selected captures has a
+  packet of a session or with data, or all of `time_ns` if it lies in such a stretch. An end that `time_ns`
+  leaves open, by a number far outside of all captures, says nothing. If no capture belongs to the selection, this
+  is all of `time_ns`, and both ends are `null` without one. If a capture has no times at all, or a file is one of
+  `files_not_examined`, this is empty.
+
+A packet counts if a port or an address is one of this search: the usual port of the protocol, one that
+[was given to it](../product/INVESTIGATOR.md#devices-on-other-ports), the chosen `port`, or an end of a session
+that looks like the protocol. Its ends are those inside of GRE, PPP in GRE, VXLAN, Geneve, MPLS, IP in IP and
+authentication headers. It also counts if too little of it is there to see its ends, or if it is in a tunnel this
+program cannot read, such as PPPoE and ERSPAN. A later fragment of a packet does not say what is in it. It gets the
+ends of the last first fragment with its addresses and number, from the same interface and VLAN and within a minute,
+and counts if there is none. Numbers repeat, so these can be those of another packet. ARP, ICMP and encrypted packets
+do not count. A packet that was sent again after the end of its connection does, though nothing is missing then.
+
+The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recorded`. What the recorder itself did
+not get, for example because it was too slow, is in no file and so is not here. The files of one
+[rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
+quiet hour in it was recorded. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)
+does not cover the times of those that can have a message of its server, and has each later fragment of that server
+among them. The `scope` of the selector is not applied to packets without a session.
+
 ## Long connections
 
 One replay holds about 2,000 polls of one register. A longer connection is divided
@@ -201,8 +248,8 @@ get only the rows of that time, also test `time_ns` in `where`, as the desktop d
 and `response_time_ns` only if one part has both messages. Otherwise a test of the other time is unknown, and
 a wider `selector` finds no more rows.
 
-- Decoding takes about one second for 100 to 170 polls of 10 registers. See the
-  [measurements](../STATUS.md#large-captures-in-the-investigator).
+- One helper decodes about 1,100 polls of one register a second, or 640 of 10 registers, and four about
+  three times as many. See the [measurements](../STATUS.md#several-replays-at-a-time).
 - Candidates that look like Modbus come first: port 502 or a [known other one](../product/INVESTIGATOR.md#devices-on-other-ports) at either end, or a first
   message that reads as Modbus. A long connection without either is most often a
   file transfer. It stays `unavailable` with the reason `no_modbus_sign` unless
@@ -227,15 +274,17 @@ a wider `selector` finds no more rows.
     because the device answers nothing for a while.
     [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
-    connection. This is so if the part ends before a loss whose place is not known, before two
-    packets that contradict each other, or before a packet with an earlier time than the one before it.
-    It is also so if a later request or reply with the same number makes the order unclear.
-    Everything before the reply was captured, so it is right.
+    connection. This is so if the part ends before a loss whose place is not known, or before two
+    packets that contradict each other. It is also so if a later request or reply with the same number makes the
+    order unclear.
+    Everything before the reply was captured, so it is right, but for one case: a device that replies twice to a
+    request. The second reply looks like the one to the next request with the same number, until the part ends.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,
     without a match. So can a request that a merged capture holds more than 32 packets
-    after its answer.
+    after its answer. In a part without a known start, the `outcome` of this second row can be
+    `unanswered`, although the first one has the reply.
 
 ## Several at a time
 

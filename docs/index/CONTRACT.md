@@ -90,9 +90,12 @@ Under the root given on the command line:
 `<run>` is a SHA-256 over the format revision, the object identity and the
 profile: every setting that can change an output byte. It is known before the
 source is read. The format revision (`FORMAT_REVISION`, also in the receipt)
-moves with any change to what the outputs mean or how they are written, so a
+moves with any change to what a field means or how the outputs are written, so a
 build never reuses a run an incompatible revision wrote; a test pins a fixed
-corpus's outputs to it. The `implementation` the receipt names is the build
+corpus's outputs to it. A rule that divides packets into sessions differently, but
+writes them in the same form, may leave it, so that a workspace goes on after an
+update. Then a build that finds a run of an earlier program keeps what that program
+made. The [known limits](#known-limits) name each such change. The `implementation` the receipt names is the build
 that wrote the run, for provenance, and is not part of the key.
 
 - **Every packet frame appears exactly once**, in one session's frames or as an
@@ -317,13 +320,19 @@ identity; settings that only change it (the seed) leave identities unchanged.
 | Cutoff | Record | What may be claimed |
 | --- | --- | --- |
 | Idle by packet time (`--idle-ns`), both times exact | `end.reason: idle_time` | the next packet of the tuple starts a new session |
-| Idle by frames (`--idle-frames`) | `end.reason: idle_frames` | the same; TCP tuples end this way too |
+| Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same; TCP tuples end this way too |
 | End of the capture | `end.reason: capture_end` | only that the capture ended: the connection was not seen to complete, and may continue in a later capture |
 | Ledger full, default `--ledger-full fail` | none | the run fails with `index_sessions` and publishes nothing |
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
 
-The idle cutoffs apply to all tuples except TCP in tracker mode. A tuple
+The idle cutoffs apply to all tuples except TCP in tracker mode. The time of a
+tuple is that of its own packets. Those of others end it only if the last 64 of
+its interface are all that much later, because some can have a wrong time, and
+each interface can have a clock of its own. At the end of a file the later half of
+fewer packets is enough, but never one alone. So a tuple on an interface without any
+more packets stays open. If the ledger is full, the last 64 packets of all interfaces
+end such tuples too. A tuple
 ends as a whole, never one generation at a time. A ledger cut keeps at most
 `--max-sessions` predecessor links; an older cut is forgotten, and the receipt
 counts those in `sessions.predecessor_links_forgotten`: a later session on
@@ -352,7 +361,15 @@ the five TCP entries with `tcp_tracker_fixed_span`,
 - `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time is
   gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.
-- `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule.
+- `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule. It
+  concerns only tuples of which no unit was completed by a packet with an exact
+  time. Earlier programs applied it to all tuples, so a run of theirs can have such
+  an end where the packets have times. They also ended tuples by a single time of any
+  interface. A build that finds such a run published keeps it as it is.
+- `--max-sessions` counts the sessions of the last `--idle-ns` of packet time. More
+  than 262,144 different ones within two minutes, as a fast scan of a network
+  makes them, stop a build with `index_sessions` unless the number is higher or
+  the ledger may be cut (`--ledger-full cut`).
 - `ip_protocols_without_ports_unassigned`: IP protocols other than TCP, UDP,
   ICMP, ICMPv6 and SCTP are unassigned with `transport_rejected`; Community ID
   supports them, the walk does not deliver them as units.

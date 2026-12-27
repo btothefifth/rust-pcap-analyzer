@@ -131,6 +131,7 @@ fn packet(row: &Receipt<'_>) -> Result<Frame> {
             pairing_epoch: 0,
             resumes: false,
             continues: false,
+            cut: false,
             protocol: None,
         },
     })
@@ -308,6 +309,16 @@ pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Inp
         f.replay.epoch = cuts.get(&f.scope).copied().unwrap_or_default();
         f.replay.pairing_epoch = pairing.get(&f.scope).copied().unwrap_or_default();
         frames.push(f);
+    }
+    // The last cut of each scope can come after its last packet.
+    for b in &boundaries[next..] {
+        if kind(&b.reason) == "reconstruction-limiting" {
+            cuts.insert(b.scope, u32::MAX);
+        }
+    }
+    for f in &mut frames {
+        let last = cuts.get(&f.scope).copied().unwrap_or_default();
+        f.replay.cut = f.replay.epoch != last;
     }
     let part = match r.raw("part") {
         Ok(_) => Some(part(&r, &mut frames)?),

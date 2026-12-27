@@ -324,12 +324,16 @@ impl InterfaceMap {
     }
 
     pub fn apply(&self, scope: &mut Scope) -> Result<()> {
-        let index = self.mappings[..self.seen]
-            .binary_search_by_key(&(scope.section, scope.interface), Mapping::local)
-            .map_err(|_| mismatch(0, "scope has no verified interface"))?;
+        scope.interface = self.logical((scope.section, scope.interface))?;
         scope.section = 0;
-        scope.interface = self.mappings[index].logical;
         Ok(())
+    }
+
+    pub(crate) fn logical(&self, interface: (u32, u32)) -> Result<u32> {
+        self.mappings[..self.seen]
+            .binary_search_by_key(&interface, Mapping::local)
+            .map(|index| self.mappings[index].logical)
+            .map_err(|_| mismatch(0, "scope has no verified interface"))
     }
 
     pub fn finish(&self) -> Result<()> {

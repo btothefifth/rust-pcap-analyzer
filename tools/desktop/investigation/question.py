@@ -327,7 +327,15 @@ class Session:
         result = semantic_search.search(self.workspace, query, read_only=True, observe=excluded)
         self.rows, self.jobs = result["rows"], excluded.jobs
         coverage = {
-            k: result[k] for k in ("counts", "coverage", "reasons", "exhausted", "missing_members")
+            k: result[k]
+            for k in (
+                "counts",
+                "coverage",
+                "reasons",
+                "exhausted",
+                "missing_members",
+                "left_out",
+            )
         }
         out.update(
             query=query,

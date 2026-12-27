@@ -117,6 +117,11 @@ things uncover a bin:
 - a frame cut before its connection could be named, or packets dropped by a live
   recording, since they could be anyone's;
 - a connection that could not be evaluated;
+- a packet with data that [belongs to no connection](../search/TRANSACTIONS.md#what-is-in-no-session), if it has a
+  port of Modbus or an end that speaks Modbus somewhere in the files, or if nobody can tell (`unassigned_frame`). This
+  happens when a device goes on after a reset. It uncovers the servers with this address and VLAN on every interface and in
+  every tunnel, or all if it does not say.
+  Encrypted Wi-Fi frames do not count, because nobody can read them;
 - for `process_range`, a response without its request or a register without a map;
 - a message that is not verified, unless the rule has the `certainty` `candidate`;
 - for the two novelty rules, an excluded interval of the baseline.

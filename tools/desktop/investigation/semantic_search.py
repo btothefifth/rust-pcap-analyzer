@@ -10,12 +10,12 @@ from typing import NamedTuple
 from . import (
     helpers,
     job_key,
+    left_out,
     parts,
     point_predicate,
     predicate,
     replay,
     row_outline,
-    service_ports,
     transaction_rows,
     transaction_store,
     views,
@@ -30,6 +30,7 @@ from .common import (
     digest,
 )
 from .common import need as _need
+from .session_rows import sessions
 
 DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, time_ms=60000)
 MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, time_ms=120000)
@@ -80,22 +81,6 @@ class Unit(NamedTuple):
     reason: str | None = None
 
 
-def sessions(data):
-    """The last segment carries cumulative counters. A gap can only close a session."""
-    result = {}
-    chain = data["entry"]["header_sha256"] is not None
-    schema = "pcap-evidence.session-segment.v1" if chain else "pcap-evidence.session-record.v1"
-    ports = service_ports.member(data.get("ports"))
-    for member in sorted(map(int, data["runs"])):
-        if chain and data["projection"]["members"][member - 1]["status"] == "gap":
-            continue
-        for row in views._read_rows(data, member, "sessions", schema):
-            result[row["identity"]] = row | ports
-            if len(result) > views.MAX_ROWS:
-                raise Problem("view_limit", "sessions", "reduce_input")
-    return result
-
-
 def _selected(inputs, selector):
     for key, data in sorted(inputs.items()):
         point = data["entry"]["capture_point"]
@@ -114,31 +99,29 @@ def missing_members(inputs, selector):
     ]
 
 
-def untimed(row):
-    """Whether some packets of a session have no time, so that a period cannot exclude it."""
-    return (
-        bool(int(row["packets_without_timestamp"]))
-        or row["first_timestamp_ns"] is None
-        or row["last_timestamp_ns"] is None
-    )
-
-
-def candidates(inputs, selector, check=lambda: None):
+def _need_selector(selector):
     _need(
         isinstance(selector, dict)
         and not selector.keys()
         - {"input", "capture_point", "sessions", "address", "port", "time_ns", "scope", "tuple"},
         "selector",
     )
-    if "input" in selector and checked(selector["input"]) not in inputs:
-        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
-    chosen = None
     if "sessions" in selector:
         _need(isinstance(selector["sessions"], list), "sessions")
-        chosen = {checked(s) for s in selector["sessions"]}
-    port = selector.get("port")
+        for session in selector["sessions"]:
+            checked(session)
     if "port" in selector:
+        port = selector["port"]
         _need(type(port) is int and 0 <= port <= 65535, "port")
+
+
+def candidates(inputs, selector, check=lambda: None, seen=None):
+    """The selected TCP sessions. `seen` gets every session of the selected captures."""
+    _need_selector(selector)
+    if "input" in selector and checked(selector["input"]) not in inputs:
+        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+    chosen = set(selector["sessions"]) if "sessions" in selector else None
+    port = selector.get("port")
     address = str(ip_address(selector["address"])) if "address" in selector else None
     timed = views.Filters(dict(selector, transport="tcp"))
     always = views.Filters(
@@ -148,6 +131,8 @@ def candidates(inputs, selector, check=lambda: None):
     for key, data in _selected(inputs, selector):
         check()
         for session, row in sessions(data).items():
+            if seen:
+                seen(key, session, row)
             if chosen is not None and session not in chosen:
                 continue
             if port is not None and port not in (
@@ -160,7 +145,7 @@ def candidates(inputs, selector, check=lambda: None):
                 row["responder"]["address"],
             ):
                 continue
-            unknown = untimed(row)
+            unknown = left_out.untimed(row)
             if (always if unknown else timed).matches(row):
                 result.append(Candidate(session, key, unknown, row))
                 if len(result) > views.MAX_ROWS:
@@ -559,7 +544,11 @@ def search(workspace, request, *, read_only=False, observe=None):
     snapshot, inputs = repo.open_snapshot(repo.load(), pin)
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
-    selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag))
+    _need_selector(selector)
+    beside = left_out.LeftOut(selector, wanted.protocols)
+    selected = candidates(
+        inputs, selector, lambda: check_cancel(workspace.native.flag), beside.session
+    )
     gaps = missing_members(inputs, selector)
     if read_only:
         workspace = SimpleNamespace(
@@ -633,6 +622,13 @@ def search(workspace, request, *, read_only=False, observe=None):
                 if detail_bytes > MAX_DOC:
                     raise Problem("view_limit", "coverage", "narrow_selection")
         _first(hits, keep, _ORDERS[order])
+
+        def in_time():
+            check_cancel(workspace.native.flag)
+            if not budget.within_time():
+                raise left_out.Late
+
+        beside = beside.result(list(_selected(inputs, selector)), in_time)
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
@@ -648,7 +644,10 @@ def search(workspace, request, *, read_only=False, observe=None):
             sessions=details if listed else None,
             exhausted=exhausted,
             missing_members=gaps,
-            **summary.result(exhausted=bool(exhausted), gaps=bool(gaps)),
+            left_out=beside,
+            **summary.result(
+                exhausted=bool(exhausted), gaps=bool(gaps), beside=left_out.reasons(beside)
+            ),
             **_page(hits, limit, pin, page_manifest, query, request.get("cursor")),
         )
         from . import quality

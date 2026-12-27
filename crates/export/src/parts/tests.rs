@@ -282,10 +282,16 @@ fn a_plan_that_goes_on_is_the_one_that_read_everything() {
             let size = size(random);
             let (mut whole, mut often) = (Divider::new(size), Divider::new(size));
             for packet in &line.packets {
+                if random.below(150) == 0 {
+                    whole.reader.cut();
+                    often.reader.cut();
+                }
                 whole.push(packet);
                 often.push(packet);
                 often = reload(&often);
             }
+            (whole.severed, often.severed) = (seed % 2 == 0, seed % 2 == 0);
+            often = reload(&often);
             assert_eq!(
                 often.save(SESSION, 7).unwrap(),
                 whole.save(SESSION, 7).unwrap()
@@ -306,6 +312,45 @@ fn a_plan_that_goes_on_is_the_one_that_read_everything() {
     }
     // The connections above have nearly everything that a plan can say.
     assert!(seen.len() > 10, "{seen:?}");
+}
+
+/// The second request never gets a response. The capture lacks something long after it, or after
+/// the last packet.
+#[test]
+fn nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there() {
+    let plan = |cut: Option<usize>, severed| {
+        let mut line = Line::new(3, 0, 100);
+        for id in 0..200 {
+            line.send(0, &message(MODBUS, 0, id));
+            if id != 1 {
+                line.send(1, &message(MODBUS, 1, id));
+            }
+        }
+        let mut divider = Divider::new(Size {
+            packets: 20,
+            payload_bytes: 10_000,
+        });
+        for (n, packet) in line.packets.iter().enumerate() {
+            if cut == Some(n) {
+                divider.reader.cut();
+            }
+            divider.push(packet);
+        }
+        divider.severed = severed;
+        let text = divider.document(SESSION).encode();
+        let count = |what: &str| text.matches(what).count();
+        [
+            count(r#""start_unverified":"connection_cut""#),
+            count(r#""later":"none""#),
+            count(r#""later":"?"#),
+        ]
+    };
+    let [none, silent, unknown] = plan(None, false);
+    assert_eq!((none, unknown), (0, 0));
+    assert_eq!(plan(None, true), [0, silent - 1, 1]);
+    let [after, certain, unknown] = plan(Some(199), false);
+    assert_eq!((certain, unknown), (silent - 1, 1));
+    assert!((5..silent / 2).contains(&after), "{after} of {silent}");
 }
 
 #[test]

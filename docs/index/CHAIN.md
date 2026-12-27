@@ -73,9 +73,9 @@ it receives frames or participates in ambiguity in this member. A closing
 segment can contain zero local frames. A gap instead writes
 [closure rows](../schemas/session-closure.v1.schema.json).
 
-A forward TCP sequence gap at rotation marks the affected segment. An
-earlier first timestamp than the last observed in the preceding members
-ends carried sessions before assigning any new packet. If a previous time
+A forward TCP sequence gap at rotation marks the affected segment. A
+[clock that was set back](#resume-and-audit) ends carried sessions before
+assigning any new packet. If a previous time
 exists and the next file starts with an untimed packet, ingestion refuses
 with `chain_untimed_start`. A committed gap resets the time comparison.
 Fragment sets end at each rotation. An unfinished set is accounted for in
@@ -104,8 +104,13 @@ sessions. Under [tracker mode](CONTRACT.md#tcp-policy), each TCP direction
 with payload or a FIN and no SYN carries two additional little-endian
 `u32` sequence positions after the generation state, in direction order.
 These range endpoints allow a first SYN in a later member to check the
-earlier assignments. A declared gap or reversal at a member boundary
-still closes the prior identity. Completion budgets such as sort memory
+earlier assignments. A declared gap at a member boundary still closes the prior
+identity, and so does a clock that was set back there: each of the first 64 packets
+of the member that have a time is more than a second earlier than the last one of
+the earlier members. Less is no other clock, because a recorder can write packets
+a little out of order, single packets can have a wrong time, and each interface can
+have a clock of its own. If the last packet of a member is more than `--idle-ns`
+later than the one before it, that one counts. Completion budgets such as sort memory
 can change on retry.
 A checkpoint body is limited to 256 MiB and a receipt to 256 KiB. Each
 member has a separate work budget. Total retained output grows with members,
@@ -125,6 +130,10 @@ Normal resume trusts the committed checkpoint and needs no earlier capture.
 artifacts. `verify-chain` reads the current revision's sources in order,
 regenerates the outputs and checkpoints in scratch, and compares the sealed
 digests without creating source bindings or publishing cursor changes.
-A divergence during replay reports the member in the error offset. Hashes
+A divergence during replay reports the member in the error offset. A chain
+diverges without any damage if an earlier program of the same format revision
+made it and that program [ended a session differently](CONTRACT.md#known-limits):
+it cut sessions with packet times after `--idle-frames` packets of others, or
+where a file began a little earlier than the one before ended. Hashes
 detect changes relative to trusted inputs. They cannot establish capture
 completeness or the identity of the party that supplied the files.

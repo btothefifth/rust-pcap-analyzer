@@ -17,7 +17,7 @@ from tools.evidence.incoming import Held, Incoming
 from tools.product import comparison
 from tools.research.contract import decode_json, safe_file
 
-from ..storage import StorageDenied, inherited
+from ..storage import StorageDenied, TooManyEntries, inherited
 
 try:
     import resource
@@ -56,7 +56,7 @@ MAX_ERROR = 1 << 16
 MEMORY = 4096 * MIB
 # What the packets before a part of a session say about it. The native planner writes it.
 START = re.compile(
-    r"((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdsu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}"
+    r"((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdosu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}"
 )
 # What the packets after it say about its requests, by the sequence number of the first byte.
 LATER = re.compile(r"none|\??[0-9]{1,10}(,\??[0-9]{1,10}){0,255}")
@@ -77,15 +77,20 @@ class Problem(ValueError):
         return dict(error=self.code, artifact=self.artifact, action=self.action, **self.details)
 
 
-def denied():
-    return Problem("workspace_disk_budget", "workspace", "free_space_or_raise_budget")
+def denied(error=None):
+    """There is no room. The code is the same for both limits, because whoever waits for room or
+    tries with less does so for either."""
+    code = "workspace_disk_budget"
+    if isinstance(error, TooManyEntries):
+        return Problem(code, "workspace", "remove_inputs_and_snapshots", limit="entries")
+    return Problem(code, "workspace", "free_space_or_raise_budget")
 
 
 def trouble(error):
     """What a report says about an error that is no Problem yet."""
     full = isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
     if full or isinstance(error, StorageDenied):
-        return denied()
+        return denied(error)
     if isinstance(error, OSError):
         return Problem("workspace_io", "workspace", "inspect_workspace")
     detail = type(error).__name__
@@ -178,6 +183,14 @@ def read(path, limit=None):
     if len(data) > limit:
         raise Problem("document_bytes", path.name, "reduce_input")
     return parse(data, limit)
+
+
+def read_notes(path):
+    """Read what `publish_state` wrote for a program alone. It can name more files than a
+    document may have names, so only its size is limited."""
+    if path.is_symlink() or path.stat().st_size > MAX_DOC:
+        raise Problem("document_bytes", path.name, "reduce_input")
+    return json.loads(path.read_bytes())
 
 
 def read_sealed(path):

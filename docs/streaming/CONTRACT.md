@@ -12,9 +12,9 @@ snapshot API. The sibling `pcap_evidence_stream::analyze_reader(Read, StreamConf
 container decoder, provenance buffers, IP reassembler and TCP tracker rather than
 inventing an unrelated interpretation of those layers.
 
-The new crate is a separate workspace with a path dependency on the root. It does
-not introduce a third-party dependency into ordinary library or CLI execution.
-Python/SQLite is optional downstream tooling, not part of the Rust runtime.
+The crate is a member of the one Cargo workspace. No crate of it has a third-party
+dependency. The Python and SQLite tools read its output and are not part of the Rust
+runtime.
 
 ## Memory, ordering and reconstruction windows
 
@@ -54,7 +54,7 @@ capacity, provenance spans, packet references, plugin metadata, JSON trees and
 allocator overhead consume additional memory. The driver preserves bounded
 collections; trusted plugin code can still allocate or compute arbitrarily. Use
 OS-level memory, CPU, disk and execution limits when processing untrusted captures.
-Do not advertise 50–500 GB qualification before running `QUALIFICATION.md`.
+Captures of 50 to 500 GB were never qualified. The [plan for that](../archive/2026/streaming/QUALIFICATION.md) was not run.
 
 ## Stable identities during one-pass input
 
@@ -253,15 +253,16 @@ rendered `transaction:unit:function` text.
   answer can have come before the capture. Other ambiguity keeps
   a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
   both engines, or more than one selected analyzer in the stream engine. A capture clock that
-  ran backwards does so too, except for Modbus, whose unique identifiers pair without an order.
+  ran backwards does not: what each packet acknowledges tells which message came first.
 - A response acknowledges the bytes of its request. So one whose packets do not acknowledge
   a request cannot answer it, and one that does can, even if a capture that merges both
   directions holds the request later. A request and a response that are kept apart by this are
   listed with the reasons that apply to a message without its partner. Near the end of a
   window or an export, a response can acknowledge more than the captured requests, which is
   no gap there. It can answer a later request, so a pair with it is not a verified one, and
-  with a reused identifier it stays `identifier_reuse`. This and the next points cover
-  Modbus, DNP3 and IEC 104, unless they name one of them.
+  with a reused identifier it stays `identifier_reuse`. If no packet of a response has an
+  acknowledgment number, nothing shows what its sender had got, so a pair with it is not a verified one either.
+  This and the next points cover Modbus, DNP3 and IEC 104, unless they name one of them.
 - Messages which share their identifiers are paired by order (`matched_by_order`). Some Modbus
   clients send every request with one transaction identifier. DNP3 has 16 application sequence
   numbers, so the 17th request between two stations has that of the first. In IEC 104 a second
@@ -270,8 +271,11 @@ rendered `transaction:unit:function` text.
   Requests are ordered by their place in the stream, and a response follows the last request
   that it acknowledges. An exchange counts when every earlier request with the same
   identifiers has its response, and the next such message is the response to this one.
-  Requests which overlap stay `identifier_reuse`. No message of the group is paired by order if
-  packet times of the flow reverse or are missing, or if a response does not fit its request.
+  Requests which overlap stay `identifier_reuse`, because a device can answer them in any order. But each of
+  them needs a response of its own that fits it and comes after it. No message of the group is paired by order if
+  that is not so, if a response does not fit its request, or if packet times of the flow reverse or are missing.
+- More than 32 requests with the same identifiers that overlap are not compared with their responses. The
+  pairs after them have the reason `matched_by_order_unverified_boundary`.
 - From a request on that never gets a response, a request and the next response are a pair with
   the reason `matched_by_order_unverified_boundary`, if no other message with their identifiers
   comes between them and no second response follows. The device can have left out one
@@ -348,7 +352,9 @@ rendered `transaction:unit:function` text.
   can have refusals and requests to one object with other causes than activation, such as a
   deactivation or a read. All requests to that object then share one key (`any`), and their order decides
   which one was refused. A request that is no command, such as a read, is `function_or_role_not_supported`
-  and competes with the others. Without such requests, a refusal belongs to an activation.
+  and competes with the others. A confirmation can be refused too, so it competes with the requests of its own
+  sender. Without such messages, a refusal belongs to an activation. Both stations can command the same
+  object, and the commands of one are never counted among those of the other.
 - An IEC 104 request to the common address 65535 goes to every station, and each confirms it with
   its own address. It and the confirmations of its type and object compete with each other, because nothing says
   which stations there are. So do those of them that do not decode. A confirmation from the address 65535
@@ -486,7 +492,7 @@ transactions.
 
 The stream engine has plugins the snapshot report lacks
 ([HTTP/1](HTTP.md), [TLS](TLS.md), [DNS](DNS.md),
-[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)); the snapshot decodes DNP3 and Modbus only. A stream selection of such a
+[QUIC, DHCP, DHCPv6, NTP](NETWORK_SERVICES.md) and [SMB2](SMB2.md)), and `pcap-product` adds more, such as IEC 104. The snapshot decodes DNP3 and Modbus only. A stream selection of such a
 plugin has no snapshot counterpart, and neither has a protocol issue it raises. The
 HTTP/1 detector accepts a status line or a request line that ends in `HTTP/1.0` or
 `HTTP/1.1`, so a SIP request (`OPTIONS sip:x SIP/2.0`) is not selected as HTTP. A

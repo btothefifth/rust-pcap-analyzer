@@ -99,7 +99,7 @@ def build(folder, source, engine, guard, publish_prefix=None):
         "--work-bytes",
         str(min(MAX_FILE, guard.disk_budget // 2)),
         "--max-sessions",
-        "16384",
+        str(MAX_SESSIONS),
         "--sort-memory",
         str(4 << 20),
         "--metadata-records",

@@ -330,16 +330,16 @@ fn each_cutoff_names_why_a_session_ended() {
     c.idle_timeout_ns = 10_000_000_000;
     c.idle_frames = 3;
     let u = |port| udp((A, port), (B, 9), b"x");
-    let capture = Pcap::new(1)
-        .packet(0, 0, &u(1))
-        .packet(100, 0, &u(1))
-        .packet(101, 0, &u(2))
-        .packet(102, 0, &u(3))
-        .packet(103, 0, &u(3))
-        .packet(104, 0, &u(3))
-        .packet(105, 0, &u(3))
-        .bytes();
-    let indexed = run(&root, "c", &capture, &c).unwrap();
+    let untimed = |capture: PcapNg, port| capture.simple_packet(u(port).len() as u32, &u(port));
+    let mut capture =
+        PcapNg::new()
+            .interface(1, 0)
+            .packet(0, 0, &u(1))
+            .packet(0, 100_000_000, &u(1));
+    for port in [2, 3, 3, 3, 3] {
+        capture = untimed(capture, port);
+    }
+    let indexed = run(&root, "c", &capture.bytes(), &c).unwrap();
     let ends: Vec<(Vec<u64>, &str)> = indexed
         .sessions
         .iter()
@@ -349,11 +349,111 @@ fn each_cutoff_names_why_a_session_ended() {
         ends,
         [
             (vec![1], "idle_time"),
-            (vec![2], "idle_frames"),
+            // Its time is known, and no later packet says that much time has passed.
+            (vec![2], "capture_end"),
             (vec![3], "idle_frames"),
             (vec![4, 5, 6, 7], "capture_end"),
         ]
     );
+}
+
+/// A device that is asked every ten seconds, while others send very many packets.
+#[test]
+fn a_busy_network_does_not_cut_a_quiet_connection() {
+    let root = scratch!("busy");
+    let mut c = config("v1");
+    c.idle_frames = 3;
+    c.idle_timeout_ns = 10_000_000_000;
+    let (request, reply) = (b"ask".as_slice(), b"tell".as_slice());
+    let mut capture = Pcap::new(1);
+    for (poll, seconds) in [0, 10, 20, 31].into_iter().enumerate() {
+        let (client, server) = (100 + 3 * poll as u32, 500 + 4 * poll as u32);
+        capture = capture
+            .packet(seconds, 0, &tcp(C, S, client, server, PSH_ACK, request))
+            .packet(seconds, 1, &tcp(S, C, server, client + 3, PSH_ACK, reply));
+        for n in 0..20 {
+            capture = capture.packet(seconds, 2 + n, &udp((A, 7), (B, 9), b"x"));
+        }
+    }
+    let indexed = run(&root, "c", &capture.bytes(), &c).unwrap();
+    let polls: Vec<(Vec<u64>, &str)> = indexed
+        .sessions
+        .iter()
+        .filter(|s| s.str_at("transport") == "tcp")
+        .map(|s| (indexed.frames_of(s), s.str_at("end.reason")))
+        .collect();
+    // Only the pause of eleven seconds is longer than allowed.
+    assert_eq!(
+        polls,
+        [
+            (vec![1, 2, 23, 24, 45, 46], "idle_time"),
+            (vec![67, 68], "capture_end"),
+        ]
+    );
+}
+
+/// Others have a wrong clock: for some packets, or always because they are on another interface.
+#[test]
+fn the_time_of_others_does_not_cut_a_connection() {
+    let ask = tcp(C, S, 100, 500, PSH_ACK, b"ask");
+    let tell = tcp(S, C, 500, 103, PSH_ACK, b"tell");
+    let other = udp((A, 7), (B, 9), b"x");
+    let second = |n: u64| n * 1_000_000;
+    for (interface, times) in [
+        (0, &[900][..]),
+        (0, &[900; 60]),
+        // Two recorders in one file.
+        (0, &[900, 500].repeat(70)),
+        (1, &[900; 200]),
+        (1, &[0, 0]),
+    ] {
+        let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
+        capture = capture.packet(0, second(500), &ask);
+        for time in times {
+            capture = capture.packet(interface, second(*time), &other);
+        }
+        let capture = capture.packet(0, second(501), &tell);
+        let root = scratch!("clocks");
+        let indexed = run(&root, "c", &capture.bytes(), &config("v1")).unwrap();
+        let tcp = indexed
+            .sessions
+            .iter()
+            .filter(|s| s.str_at("transport") == "tcp");
+        let frames: Vec<_> = tcp.map(|s| indexed.frames_of(s)).collect();
+        assert_eq!(
+            frames,
+            [[1, times.len() as u64 + 2]],
+            "{interface} {times:?}"
+        );
+    }
+}
+
+/// Nothing on that interface shows how the time goes on there.
+#[test]
+fn a_full_ledger_ends_what_was_silent_on_an_interface_without_any_more_packets() {
+    let root = scratch!("silent");
+    let mut c = config("v1");
+    c.max_sessions = 3;
+    for (start, fits) in [(1000, true), (100, false)] {
+        let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
+        for port in [1, 2] {
+            capture = capture.packet(0, 0, &udp((A, port), (B, 9), b"x"));
+        }
+        for n in 0..130 {
+            capture = capture.packet(1, (start + n) * 100_000, &udp((A, 3), (B, 9), b"x"));
+        }
+        let end = (start + 130) * 100_000;
+        let capture = capture.packet(1, end, &udp((A, 4), (B, 9), b"x"));
+        c.idle_timeout_ns = 60_000_000_000;
+        let built = run(&root, &start.to_string(), &capture.bytes(), &c);
+        match built {
+            Ok(built) => {
+                assert!(fits);
+                assert_eq!(built.sessions[0].str_at("end.reason"), "idle_time");
+            }
+            Err(error) => assert_eq!((error.field, fits), ("index_sessions", false)),
+        }
+    }
 }
 
 #[test]

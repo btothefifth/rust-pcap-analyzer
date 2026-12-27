@@ -254,8 +254,9 @@ dependency, or refresh to work under the new executable identity.
 The local profile allows 64 inputs, 1,024 files in a rotation, 1 GiB of new
 captures per import, and at most 100 results per page. An input can hold 65,536
 connections. In a rotation a
-connection counts once for each file that contains it. An import above that fails
-with `import_sessions`. An import reserves
+connection counts once for each file that contains it, and once more for the file in
+which its two minutes without a packet are over, if that is a later one. An import above
+that fails with `import_sessions`. An import reserves
 three times the size of its new captures, and at least 128 MiB. If its connections need
 more, it starts again with up to 1 GiB on top. It keeps a copy of the
 captures and their index, and frees the rest. Session extraction reserves 64 MiB
@@ -270,7 +271,9 @@ counts retained files and checks staged output during native operations and
 before publication. These are logical limits. Native allocation between
 checks can overshoot a reservation. Use a filesystem quota for a hard cap.
 A workspace may have 262,144 files and directories. One file of a rotation takes about 25
-of them. A workspace that is full by size or by number still lists and discards
+of them. An operation that finds too little room fails with `workspace_disk_budget`. If the number of files
+is the reason, the error has `"limit":"entries"`, and only removing something helps. An import that needs a 65th input fails with
+`input_limit`. A workspace that is full by size or by number still lists and discards
 [snapshots](#free-space-from-old-snapshots) and removes inputs.
 After a process crash, follow the [recovery steps](DEPLOYMENT.md#recover-from-an-interrupted-run).
 The next command after a killed one removes what an unfinished import left. So
@@ -331,7 +334,7 @@ uses for them. The sums are those of the whole workspace.
 The files that a recorder brings never take all of the space. A quarter of it stays free, at most
 400 MiB, and so do 2,048 files and directories. What goes by itself counts as free. So when a recording
 has filled the workspace, you can still search it and save a case. The follower then reports
-`workspace_disk_budget`, and goes on when there is room. This needs a workspace of at least 1 GiB. In a
+`workspace_disk_budget`, with `"limit":"entries"` if there are too many files, and goes on when there is room. This needs a workspace of at least 1 GiB. In a
 smaller one a recording can take all of the space, and saving a case can fail.
 
 ## Free space from old snapshots

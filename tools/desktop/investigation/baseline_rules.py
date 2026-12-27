@@ -12,6 +12,7 @@ from pathlib import Path
 
 from tools.schemas import Validator
 
+from . import unassigned
 from .baseline_inputs import Loss
 from .common import MAX_DOC, Problem, canonical, check_cancel, digest, need, read
 
@@ -137,12 +138,54 @@ def _relevant(loss, key, feature):
         return False
     if loss.scope is None or "server" not in key:
         return True
-    server = key["server"]
-    return (
-        loss.scope == canonical(key["scope"]).decode()
-        and (server["address"], server["port"]) in loss.ends
-        and ("client" not in key or key["client"] in (address for address, _ in loss.ends))
+    if loss.scope != canonical(key["scope"]).decode():
+        return False
+    server = key["server"]["address"], key["server"]["port"]
+    # Each end can be the server, and the other one is its client.
+    return any(
+        end == server and key.get("client", client) == client
+        for end, (client, _) in zip(loss.ends, reversed(loss.ends), strict=True)
     )
+
+
+class Outside:
+    """The bins with packets outside of all connections, by the server and the client that these can
+    be from. There can be as many of them as keys, so none of these looks at all others."""
+
+    def __init__(self, rule, point, budget):
+        # By the server, then by the VLANs, then by the client.
+        self.found = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
+        self.of_all = {}
+        width = rule["bin_ns"]
+        windows = [_bins(rule, name) for name in WINDOWS]
+        for (ends, vlans), times in point.lost():
+            budget.check()
+            starts = {None if time is None else time // width * width for time in times}
+            starts = {s for s in starts if s is None or any(s in bins for bins in windows)}
+            if not starts:
+                continue
+            # Each end can be the server, and the other one is its client.
+            for end, (client, _) in zip(ends, reversed(ends), strict=True):
+                self.found[end][vlans][client] |= starts
+
+    def of(self, key):
+        """The bins in which the packets of a key can be. None is one without a time."""
+        if "server" not in key:
+            rows = [clients for places in self.found.values() for clients in places.values()]
+            return set().union(*(bins for clients in rows for bins in clients.values()))
+        address, port = key["server"]["address"], key["server"]["port"]
+        vlans = tuple(key["scope"]["vlans"])
+        places = [
+            self.found.get(end, {}) for end in ((address, port), (address, None), (None,) * 2)
+        ]
+        rows = [place[own] for place in places for own in (vlans, None) if own in place]
+        if "client" in key:
+            names = key["client"], None
+            return set().union(*(row[name] for row in rows for name in names if name in row))
+        if (address, port, vlans) not in self.of_all:
+            bins = (bins for clients in rows for bins in clients.values())
+            self.of_all[address, port, vlans] = set().union(*bins)
+        return self.of_all[address, port, vlans]
 
 
 def overlaps(captures):
@@ -156,7 +199,7 @@ def overlaps(captures):
     ]
 
 
-def coverage(rule, key, point, losses, budget):
+def coverage(rule, key, point, losses, outside, budget):
     """A bin is covered when captures span it and nothing the key depends on may be missing."""
     width = rule["bin_ns"]
     captures = [
@@ -171,6 +214,7 @@ def coverage(rule, key, point, losses, budget):
         else:
             spans.append([first, last])
     found = {loss for loss in losses if _relevant(loss, key, rule["feature"])}
+    lost = outside.of(key)
     doubled = set()
     counts, states = {}, {}
     for name in WINDOWS:
@@ -198,6 +242,10 @@ def coverage(rule, key, point, losses, budget):
             for row in overlaps(captures):
                 hidden.append(("overlapping_files", row["first"], row["last"]))
                 doubled.update(_touched(bins, row["first"], row["last"]))
+        hidden.extend(
+            (unassigned.REASON, start, start)
+            for start in ([None] if None in lost else lost.intersection(bins))
+        )
         for reason, first, last in hidden:
             for start in _touched(bins, first, last):
                 if status[start] != "unknown":
@@ -361,9 +409,9 @@ def _proof(rule, rows, baseline, limit):
     )
 
 
-def _result(rule, key, rows, point, losses, unread, run_key, budget):
+def _result(rule, key, rows, point, losses, outside, unread, run_key, budget):
     feature, width = rule["feature"], rule["bin_ns"]
-    counts, states, doubled = coverage(rule, key, point, [*losses, *unread], budget)
+    counts, states, doubled = coverage(rule, key, point, [*losses, *unread], outside, budget)
     excluded = [
         dict(exclusion=e, baseline=0, held_out=0, unknown_time=0) for e in rule["exclusions"]
     ]
@@ -438,12 +486,13 @@ def evaluate(rules, points, run_key, budget):
             )
             for loss in (*point.losses, *doubts(rule, point))
         }
+        outside = Outside(rule, point, budget)
         groups, unread, skipped = _group(rule, point, budget)
         omitted.extend(dict(rule=rule["id"], reason=k, count=n) for k, n in sorted(skipped.items()))
         everything = [loss for rows in unread.values() for loss in rows]
         for key, rows in groups or [(dict(capture_point=rule["scope"]["capture_point"]), [])]:
             blind = unread.get(_register(key), []) if "address" in key else everything
-            result = _result(rule, key, rows, point, losses, blind, run_key, budget)
+            result = _result(rule, key, rows, point, losses, outside, blind, run_key, budget)
             budget.charge("output_bytes", len(canonical(result)))
             results.append(result)
     return results, omitted

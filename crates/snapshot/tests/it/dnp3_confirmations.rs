@@ -16,7 +16,7 @@ use pcap_evidence_core::{
 use pcap_evidence_protocols::dnp3::workflow;
 use pcap_evidence_protocols::dnp3::{self, Dnp3Result};
 use pcap_evidence_protocols::report as semantics;
-use pcap_evidence_testkit::{cli, hex, json, scratch};
+use pcap_evidence_testkit::{cli, dnp3::link_frame, hex, json, scratch};
 
 /// The synthetic applications have no reconstructed flows; their fixtures
 /// start at a verified boundary without transport loss.
@@ -1096,24 +1096,29 @@ fn binding_applications_to_their_flows_counts_against_the_correlation_checks() {
     assert_eq!(error.field, "correlation_checks");
 }
 
-/// A replay whose caller knows the state of the connection before its first packet.
-fn resumed(input: &[u8], sequences: [u32; 2]) -> engine::Analysis {
-    let frame = engine::ReplayFrame {
+/// A packet of a part of a connection that has others before it (`resumes`) or after it.
+fn replayed(resumes: bool, continues: bool) -> engine::ReplayFrame {
+    engine::ReplayFrame {
         section: 0,
         interface: 0,
         epoch: 0,
         pairing_epoch: 0,
-        resumes: true,
-        continues: false,
+        resumes,
+        continues,
+        cut: false,
         protocol: Some(pcap_evidence_protocols::ProtocolId::Dnp3),
-    };
+    }
+}
+
+/// A replay whose caller knows the state of the connection before its first packet.
+fn resumed(input: &[u8], sequences: [u32; 2]) -> engine::Analysis {
     let start = engine::Start {
         protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
         sequences,
         open: Default::default(),
     };
     let replay = engine::Replay {
-        frames: &[frame; 2],
+        frames: &[replayed(true, false); 2],
         start: Some(&start),
     };
     engine::analyze_observing(input, Config::default(), Some(replay), |_, _, _, _| Ok(())).unwrap()
@@ -1158,4 +1163,77 @@ fn damage_at_a_known_start_is_told() {
         .map(|a| data(a).unread().to_vec())
         .collect();
     assert_eq!(unread, [vec![], vec![(0, 4)]]);
+}
+
+/// The part of a connection lacks the end of a second request, and the answer can be to that one.
+/// One byte is enough, although a client that says that nothing follows counts it like one byte too.
+#[test]
+fn an_answer_can_be_to_a_request_without_its_last_byte() {
+    use pcap_evidence_testkit::tiny_capture as tiny;
+    let ask = link_frame(0xc4, 10, 1, &[0xc0, 0xc1, 1, 60, 2, 6]);
+    let tell = link_frame(
+        0x44,
+        1,
+        10,
+        &[0xc0, 0xc1, 129, 0, 0, 30, 2, 0, 0, 0, 1, 7, 0],
+    );
+    let reason = |second: &[u8], flags: u8, got: u32| {
+        let first = 101 + ask.len() as u32;
+        let input = tiny::capture(&[
+            tiny::tcp(false, 100, 0, 2, &[]),
+            tiny::tcp(true, 500, 101, 0x12, &[]),
+            tiny::tcp(false, 101, 501, 0x18, &ask),
+            tiny::tcp(false, first, 501, flags, second),
+            tiny::tcp(true, 501, first + got, 0x18, &tell),
+        ]);
+        let replay = engine::Replay {
+            frames: &[replayed(false, true); 5],
+            start: None,
+        };
+        let found =
+            engine::analyze_observing(&input, Config::default(), Some(replay), |_, _, _, _| Ok(()));
+        let found = found.unwrap();
+        assert_eq!(found.transactions.len(), 1);
+        found.transactions[0].verdict.reason()
+    };
+    let size = ask.len();
+    for lost in [1, 2] {
+        let cut = reason(&ask[..size - lost], 0x18, size as u32);
+        assert_eq!(cut, "candidate_unverified_boundary", "{lost}");
+    }
+    // Here the client has nothing more to say, and the capture shows that.
+    assert_eq!(reason(&[], 0x11, 1), "matching_identifiers_not_causality");
+}
+
+/// The network delivers the server's part of the handshake once more, long after it. By then the
+/// server has sent more than a stream can hold, and what it sends now does not fit to that place.
+#[test]
+fn an_old_handshake_does_not_set_the_place_of_its_sender() {
+    use pcap_evidence_testkit::tiny_capture as tiny;
+    let ask = link_frame(0xc4, 10, 1, &[0xc0, 0xc1, 1, 60, 2, 6]);
+    let answer = [0xc0, 0xc1, 129, 0, 0, 30, 2, 0, 0, 0, 1, 7, 0];
+    let tell = link_frame(0x44, 1, 10, &answer);
+    let now = 500 + 5_000_000;
+    let input = tiny::capture(&[
+        tiny::tcp(false, 7000, now, 0x18, &ask),
+        tiny::tcp(true, 499, 101, 0x12, &[]),
+        tiny::tcp(true, now, 7000 + ask.len() as u32, 0x18, &tell),
+    ]);
+    let start = engine::Start {
+        protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
+        sequences: [7000, now],
+        open: Default::default(),
+    };
+    let replay = engine::Replay {
+        frames: &[replayed(true, false); 3],
+        start: Some(&start),
+    };
+    let observe = |_, _, _, _: &_| Ok(());
+    let found =
+        engine::analyze_observing(&input, Config::default(), Some(replay), observe).unwrap();
+    let reasons = found.transactions.iter().map(|row| row.verdict.reason());
+    assert_eq!(
+        reasons.collect::<Vec<_>>(),
+        ["matching_identifiers_not_causality"]
+    );
 }

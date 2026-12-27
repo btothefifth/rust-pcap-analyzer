@@ -10,7 +10,7 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 
 from . import job_key, predicate, quality_evidence, row_outline
-from .common import HEX, MAX_REPLAY, Problem, canonical, checked, digest, parse
+from .common import HEX, MAX_REPLAY, Problem, canonical, checked, denied, digest, parse
 from .point_rows import SCHEMA as POINT
 from .transaction_rows import EXCHANGE
 from .transaction_rows import SCHEMA as ROW_SCHEMA
@@ -273,16 +273,20 @@ class Store:
                 # SQLITE_FULL may roll back the transaction, including its pruning.
                 # Preserve the current projection and clear other disposable views
                 # separately. The caller can retry without replaying committed jobs.
-                with closing(sqlite3.connect(self.path, isolation_level=None)) as cleanup:
-                    cleanup.execute("BEGIN IMMEDIATE")
-                    removable = cleanup.execute(
-                        "SELECT 1 FROM projections WHERE analysis_key NOT IN "
-                        "(SELECT analysis_key FROM coverage WHERE view_id=?)",
-                        (self.view,),
-                    ).fetchone()
-                    if removable:
-                        self._prune(cleanup, 0, everything=True)
-                    cleanup.commit()
+                try:
+                    with closing(sqlite3.connect(self.path, isolation_level=None)) as cleanup:
+                        cleanup.execute("BEGIN IMMEDIATE")
+                        removable = cleanup.execute(
+                            "SELECT 1 FROM projections WHERE analysis_key NOT IN "
+                            "(SELECT analysis_key FROM coverage WHERE view_id=?)",
+                            (self.view,),
+                        ).fetchone()
+                        if removable:
+                            self._prune(cleanup, 0, everything=True)
+                        cleanup.commit()
+                except sqlite3.Error:
+                    # Not even the empty tables fit, so it is the disk that is full.
+                    raise denied() from exc
                 raise Problem(
                     "view_limit", "search.v1", "retry" if removable else "reduce_input"
                 ) from exc
