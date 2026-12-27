@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.point-row.v1",
-  "title": "What a DNP3 or IEC 104 message says about one point, v1",
+  "$id": "urn:pcap-evidence.point-row.v2",
+  "title": "What a DNP3 or IEC 104 message says about one point, v2",
   "$comment": "A row says what a message carries, not what a station did. Every message has at least one row, except IEC 104 frames that only acknowledge others. Frames are decimal strings and first_frame refers to export order.",
   "type": "object",
   "additionalProperties": false,
@@ -40,6 +40,7 @@
     "device_time",
     "details",
     "outcome",
+    "reply",
     "association",
     "framing",
     "pairing_status",
@@ -62,7 +63,7 @@
   ],
   "properties": {
     "schema": {
-      "const": "pcap-evidence.point-row.v1"
+      "const": "pcap-evidence.point-row.v2"
     },
     "id": {
       "description": "Names the row. It follows from the packet and the place of the first byte of the message, and from the ordinal.",
@@ -111,7 +112,7 @@
         },
         "later": {
           "type": "string",
-          "pattern": "^(none|\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
+          "pattern": "^(none|closed|reset|((closed|reset),)?\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"
         }
       }
     },
@@ -474,10 +475,12 @@
       }
     },
     "outcome": {
-      "description": "reported: a message that needs no request. rejected: the reply refuses the request or this command. answered_later: a reply came so long after the request that the two were decoded apart. asked_earlier: the request of such a reply is not shown. unresolved: missing packets or an unclear reply leave it open.",
+      "description": "reported: a message that needs no request. rejected: the reply refuses the request or this command, or this row is that reply. candidate: a reply was seen that fits this message, but it can belong to another one; reply tells what it says. open: no reply until the end of what is recorded, nothing is missing, and the connection had not ended. unanswered: the same, but the connection ended afterwards. answered_later: a reply came so long after the request that the two were decoded apart. asked_earlier: the request of such a reply is not shown. unresolved: missing packets or an unclear reply leave it open.",
       "enum": [
         "answered",
         "rejected",
+        "candidate",
+        "open",
         "unanswered",
         "answered_later",
         "no_response_expected",
@@ -486,6 +489,15 @@
         "asked_earlier",
         "ambiguous",
         "unresolved"
+      ]
+    },
+    "reply": {
+      "description": "What the reply says, whichever request it belongs to. unclear: it names the point of the request not once. Null without a reply, and for what a station reports by itself.",
+      "enum": [
+        "accepted",
+        "rejected",
+        "unclear",
+        null
       ]
     },
     "association": {
@@ -716,9 +728,14 @@
       },
       "then": {
         "properties": {
-          "pairing_status": {
+          "reply": {
             "enum": [
-              "paired"
+              "accepted"
+            ]
+          },
+          "association": {
+            "enum": [
+              "verified"
             ]
           }
         }
@@ -729,7 +746,74 @@
         "properties": {
           "outcome": {
             "enum": [
-              "unanswered"
+              "rejected"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reply": {
+            "enum": [
+              "rejected"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "candidate"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "association": {
+            "enum": [
+              "candidate"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "role": {
+            "enum": [
+              "request"
+            ]
+          },
+          "association": {
+            "enum": [
+              "candidate"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "candidate"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "open",
+              "unanswered",
+              "answered_later"
             ]
           }
         }

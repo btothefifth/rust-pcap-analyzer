@@ -25,6 +25,7 @@ _BOTH = (
     "space",
     "source_function",
     "outcome",
+    "reply",
     "exception_code",
     "association",
     "framing",
@@ -36,7 +37,7 @@ _VALUES = ("value", "starting_address", *_TIMES)
 _POINT = (
     *("flow", "scope", "source", "destination", "protocol", "role", "item", "station", "partner"),
     *("function", "type", "kind", "operation", "value_type", "outcome", "association", "framing"),
-    *("pairing_status", "pairing_reason"),
+    *("pairing_status", "pairing_reason", "reply"),
 )
 _STATE = ("quality", "command_status", "iin")
 _POINT_VALUES = (

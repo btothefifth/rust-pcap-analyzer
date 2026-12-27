@@ -1,0 +1,155 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.investigation-answer.v2",
+  "title": "Answer to a question about register writes, v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "provider", "mode", "warning", "snapshot", "investigation", "question", "shutdown_ns", "unit_id", "limits", "device", "query", "coverage", "excluded", "partial", "reasons", "result_sha256", "context_sha256", "calls", "claims", "omitted", "evidence", "quality"],
+  "properties": {
+    "schema": {"const": "pcap-evidence.investigation-answer.v2"},
+    "provider": {"const": "builtin"},
+    "mode": {"const": "payload_bytes_omitted"},
+    "warning": {"type": "string", "minLength": 1},
+    "snapshot": {"$ref": "#/$defs/hash"},
+    "investigation": {"type": "object", "required": ["schema", "inputs", "analysis", "projections"], "properties": {"schema": {"const": "pcap-evidence.investigation-snapshot.v1"}}},
+    "question": {"type": "string", "minLength": 1, "maxLength": 512},
+    "shutdown_ns": {"$ref": "#/$defs/time"},
+    "unit_id": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
+    "limits": {"type": "object", "additionalProperties": false, "required": ["calls", "rows", "context_bytes", "output_bytes", "time_ms"], "properties": {"calls": {"type": "integer", "minimum": 0}, "rows": {"type": "integer", "minimum": 0}, "context_bytes": {"type": "integer", "minimum": 0}, "output_bytes": {"type": "integer", "minimum": 0}, "time_ms": {"type": "integer", "minimum": 0}}},
+    "device": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["endpoint", "address", "capture_point", "scope", "name", "valid_from_ns", "valid_until_ns"], "properties": {"endpoint": {"$ref": "#/$defs/hash"}, "address": {"type": "string", "minLength": 1}, "capture_point": {"anyOf": [{"type": "string"}, {"type": "object"}]}, "scope": {"type": "object", "required": ["section", "interface", "link_interface", "vlans", "tunnel_path"]}, "name": {"anyOf": [{"type": "string"}, {"type": "null"}]}, "valid_from_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}, "valid_until_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}}}, {"type": "null"}]},
+    "query": {"anyOf": [{"type": "object", "required": ["snapshot", "relation", "mode", "order", "selector", "where", "page_size", "include_quality", "limits"], "properties": {"relation": {"const": "exchanges"}, "mode": {"const": "available"}}}, {"type": "null"}]},
+    "coverage": {"anyOf": [{"$ref": "#/$defs/coverage"}, {"type": "null"}]},
+    "excluded": {"anyOf": [{"$ref": "#/$defs/excluded"}, {"type": "null"}]},
+    "partial": {"type": "boolean"},
+    "reasons": {"$ref": "#/$defs/reasons"},
+    "result_sha256": {"$ref": "#/$defs/optionalHash"},
+    "context_sha256": {"$ref": "#/$defs/optionalHash"},
+    "calls": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/call"}},
+    "claims": {"type": "array", "maxItems": 201, "items": {"$ref": "#/$defs/claim"}},
+    "omitted": {"type": "array", "maxItems": 0},
+    "evidence": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/evidence"}},
+    "quality": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["input", "view_sha256", "rows", "total"], "properties": {"input": {"$ref": "#/$defs/hash"}, "view_sha256": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]}, "limit": {"type": "string", "minLength": 1}, "rows": {"type": "integer", "minimum": 0}, "total": {"type": "integer", "minimum": 0}}}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "optionalHash": {"anyOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "time": {"type": "string", "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
+    "reasons": {"type": "array", "items": {"type": "string"}},
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["counts", "coverage", "reasons", "exhausted", "missing_members"],
+      "properties": {
+        "counts": {"type": "object", "required": ["candidates", "parts", "evaluated", "matched", "verified_pairs", "candidate_pairs", "ambiguous_pairs", "pending", "unavailable", "stale_excluded", "time_unknown", "evaluated_with_undecoded_regions", "unknown_predicate"], "additionalProperties": {"type": "integer", "minimum": 0}},
+        "coverage": {"enum": ["complete", "incomplete"]},
+        "reasons": {"$ref": "#/$defs/reasons"},
+        "exhausted": {"$ref": "#/$defs/reasons"},
+        "left_out": { "description": "What was sent and is in none of the searched sessions, as far as the capture shows. Results of earlier versions lack it.", "type": "object", "additionalProperties": false, "required": ["packets", "packet_reasons", "first_time_ns", "last_time_ns", "packets_not_examined", "files_not_examined", "udp_sessions", "not_recorded"], "properties": { "packets": {"description": "Packets with data that belong to no session and could be part of the answer.", "type": "integer", "minimum": 0}, "packet_reasons": {"description": "Why the index gave them to no session.", "type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}, "first_time_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]}, "last_time_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]}, "packets_not_examined": {"description": "Packets in no session, of which nobody looked whether they matter, because a file has too many or too large ones.", "type": "integer", "minimum": 0}, "files_not_examined": {"description": "Capture files of which nobody looked at the packets in no session: the time was over, or a file is not the one that was imported.", "type": "integer", "minimum": 0}, "udp_sessions": {"description": "Selected sessions over UDP that look like a protocol of this search, and tunnels that nobody could read. Only TCP is decoded.", "type": "integer", "minimum": 0}, "not_recorded": { "description": "The parts of the selected time of a minute or more, or all of it, that no selected capture covers. null is a period without a beginning or an end. Both are null if no time was selected and no imported file belongs to the selection. This is empty if a file was not examined or a capture has no times.", "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["from_ns", "until_ns"], "properties": { "from_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]}, "until_ns": {"anyOf": [{"type": "string", "pattern": "^(0|-?[1-9][0-9]*)$"}, {"type": "null"}]} } } } } },
+        "missing_members": {"description": "Files that the recorder wrote and the workspace lacks, as far as they concern this search: they lie in the chosen time or next to it, or a connection of the answer goes into them or comes out of them.", "type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["input", "member", "file", "number", "after_ns", "before_ns", "in_time", "sessions", "session_count"], "properties": {"input": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "member": {"description": "Its place in the input, which is not the number of the recorder.", "type": "integer", "minimum": 1}, "file": {"description": "The name that the recorder gave it, or would have given it.", "type": "string", "minLength": 1}, "number": {"description": "The number that the recorder gave it, if that is known.", "type": ["integer", "null"], "minimum": 0}, "after_ns": {"description": "The last packet before it. Null if there is none, or if nobody knows.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"}, "before_ns": {"description": "The first packet after it. Null if there is none, or if nobody knows.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"}, "in_time": {"description": "Whether it lies in the chosen time or next to it, or nobody can tell. Then the search can lack whole connections. Always false if the request names connections.", "type": "boolean"}, "sessions": {"description": "Connections of the answer that were not closed when it came, or of which nobody saw the beginning after it.", "type": "array", "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}, "maxItems": 16}, "session_count": {"description": "How many of these there are. Not all are named.", "type": "integer", "minimum": 0}}}, "maxItems": 4096}
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["units", "functions", "reply_without_request", "request_time_unknown", "outside_label_validity"],
+      "properties": {
+        "units": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "functions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}},
+        "reply_without_request": {"type": "integer", "minimum": 0},
+        "request_time_unknown": {"type": "integer", "minimum": 0},
+        "outside_label_validity": {"type": "integer", "minimum": 0}
+      }
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tool", "arguments_sha256", "status"],
+      "if": {"properties": {"status": {"const": "ok"}}},
+      "then": {"required": ["result_sha256"]},
+      "else": {"required": ["reason"]},
+      "properties": {
+        "tool": {"enum": [null, "resolve_device", "query_transactions", "get_evidence", "quality_context"]},
+        "arguments_sha256": {"$ref": "#/$defs/hash"},
+        "status": {"enum": ["ok", "refused"]},
+        "result_sha256": {"$ref": "#/$defs/hash"},
+        "reason": {"type": "string"}
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text", "citation", "asserted", "resolution", "outcome", "label", "statements"],
+      "properties": {
+        "kind": {"enum": ["write", "count"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "citation": {"type": "object", "required": ["snapshot"]},
+        "asserted": {"anyOf": [{"$ref": "#/$defs/write"}, {"type": "integer", "minimum": 0}]},
+        "resolution": {"const": "resolved"},
+        "outcome": {"description": "The evidence says what the provider asserted. How sure that is, each statement says.", "const": "supported"},
+        "label": {"const": "supported"},
+        "statements": {
+          "description": "What the evidence says, one thing at a time.",
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["about", "text", "outcome", "label"],
+            "properties": {
+              "about": {"description": "request: what was asked. reply: what became of that. count: how many requests the search found. search: whether there can be more.", "enum": ["request", "reply", "count", "search"]},
+              "text": {"type": "string", "minLength": 1, "maxLength": 4096},
+              "outcome": {"description": "verified: a second program made the evidence again, and it says this. candidate: something suggests it. unknown: nobody can tell.", "enum": ["verified", "candidate", "unknown"]},
+              "label": {"type": "string", "pattern": "^(verified|candidate|unknown) [(](stored_bundle|search_result)[)]$"}
+            }
+          }
+        }
+      }
+    },
+    "span": {"type": "object", "additionalProperties": false, "required": ["member", "frame", "record_sha256", "record_offset", "start", "length"], "properties": {"member": {"type": "integer", "minimum": 0}, "frame": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "record_sha256": {"$ref": "#/$defs/hash"}, "record_offset": {"type": "string", "pattern": "^[0-9]{1,20}$"}, "start": {"type": "integer", "minimum": 0}, "length": {"type": "integer", "minimum": 1}}},
+    "write": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["request_time_ns", "client", "server", "unit_id", "transaction_id", "source_function", "space", "span", "values", "masks", "readings", "outcome", "reply", "exception_code", "association", "framing", "no_reply"],
+      "properties": {
+        "request_time_ns": {"$ref": "#/$defs/time"},
+        "client": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}},
+        "server": {"type": "object", "additionalProperties": false, "required": ["address", "port"], "properties": {"address": {"type": "string", "minLength": 1}, "port": {"type": "integer", "minimum": 0, "maximum": 65535}}},
+        "unit_id": {"type": "integer", "minimum": 0, "maximum": 255},
+        "transaction_id": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "source_function": {"enum": [5, 6, 15, 16, 22, 23]},
+        "space": {"enum": ["holding_register", "coil"]},
+        "span": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["start", "quantity"], "properties": {"start": {"type": "integer", "minimum": 0, "maximum": 65535}, "quantity": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]},
+        "values": {"anyOf": [{"type": "array", "minItems": 1, "maxItems": 1968, "items": {"type": "integer", "minimum": 0, "maximum": 65535}}, {"type": "null"}]},
+        "masks": {"anyOf": [{"type": "object", "additionalProperties": false, "required": ["and", "or"], "properties": {"and": {"type": "integer", "minimum": 0, "maximum": 65535}, "or": {"type": "integer", "minimum": 0, "maximum": 65535}}}, {"type": "null"}]},
+        "readings": {"type": "array", "maxItems": 123, "items": {"type": "object", "additionalProperties": false, "required": ["address", "name", "value", "unit"], "properties": {"address": {"type": "integer", "minimum": 0, "maximum": 65535}, "name": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"}}}},
+        "outcome": {"enum": ["answered", "exception", "candidate", "open", "unanswered", "answered_later", "no_response_expected", "ambiguous", "unresolved"]},
+        "reply": {"enum": ["accepted", "exception", null]},
+        "no_reply": {"description": "Until when a reply could have been seen, if there is none.", "anyOf": [{"type": "object", "additionalProperties": false, "required": ["until_ns", "until", "waited_ns"], "properties": {"until_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}, "until": {"enum": ["connection_end", "recording_end", "not_followed"]}, "waited_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}}}, {"type": "null"}]},
+        "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
+        "association": {"enum": ["verified", "candidate", "ambiguous", "none"]},
+        "framing": {"enum": ["verified", "candidate"]}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row", "citation", "write", "session", "analysis_key", "bundle_sha256", "first_frame", "response_time_ns", "pairing_status", "pairing_reason", "references", "spans"],
+      "properties": {
+        "row": {"$ref": "#/$defs/hash"},
+        "citation": {"type": "object", "additionalProperties": false, "required": ["snapshot", "row"], "properties": {"snapshot": {"$ref": "#/$defs/hash"}, "row": {"$ref": "#/$defs/hash"}}},
+        "write": {"$ref": "#/$defs/write"},
+        "session": {"$ref": "#/$defs/hash"},
+        "analysis_key": {"$ref": "#/$defs/hash"},
+        "part": {"type": "object", "additionalProperties": false, "required": ["first", "last"], "properties": {"first": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "last": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"}, "start": {"type": "string", "pattern": "^((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdosu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}$"}, "later": {"type": "string", "pattern": "^(none|closed|reset|((closed|reset),)?\\??[0-9]{1,10}(,\\??[0-9]{1,10}){0,255})$"}}},
+        "bundle_sha256": {"$ref": "#/$defs/hash"},
+        "first_frame": {"type": "string", "pattern": "^[1-9][0-9]{0,19}$"},
+        "response_time_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+        "pairing_status": {"enum": ["paired", "unpaired", "ambiguous"]},
+        "pairing_reason": {"type": "string", "minLength": 1},
+        "references": {"type": "object", "additionalProperties": false, "required": ["request", "response", "unit", "function", "pairing"], "properties": {"request": {"$ref": "#/$defs/hash"}, "response": {"$ref": "#/$defs/optionalHash"}, "unit": {"$ref": "#/$defs/hash"}, "function": {"$ref": "#/$defs/hash"}, "pairing": {"$ref": "#/$defs/hash"}}},
+        "spans": {"type": "object", "additionalProperties": false, "required": ["address", "value"], "properties": {"address": {"type": "array", "items": {"$ref": "#/$defs/span"}}, "value": {"type": "array", "items": {"$ref": "#/$defs/span"}}}}
+      }
+    }
+  }
+}

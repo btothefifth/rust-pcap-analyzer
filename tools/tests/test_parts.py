@@ -237,7 +237,7 @@ class Parts(unittest.TestCase):
                         rows,
                         [(n, "verified", "answered") for n in range(40)]
                         + [(40, "ambiguous", "ambiguous")]
-                        + [(n, "candidate", "answered") for n in range(41, 200)],
+                        + [(n, "candidate", "candidate") for n in range(41, 200)],
                     )
                     where = dict(address=150, value=1150)
                     self.assertEqual(site.search(where=where)["counts"]["matched"], 1)
@@ -265,9 +265,10 @@ class Parts(unittest.TestCase):
             found.append({n: outcome for n, outcome in outcomes if outcome != "answered"})
         self.assertEqual(found[0], dict.fromkeys(range(3, 120, 20), "unanswered"))
         # The lost bytes can hold the reply to any request that waited then. The last part shows
-        # everything after its requests.
+        # everything after its requests, and the end of the connection.
         waited = dict.fromkeys((3, 23, 43, 63, 70, 83), "unresolved")
-        self.assertEqual(found[1], waited | {103: "unanswered"})
+        after = dict.fromkeys(range(71, 120), "candidate")
+        self.assertEqual(found[1], after | waited | {103: "unanswered"})
 
     def test_answers_captured_before_their_requests_are_paired_once(self):
         # A tap that merges both directions can swap a request with its quick answer.
@@ -443,7 +444,12 @@ class Parts(unittest.TestCase):
             self.assertEqual(result["coverage"], "incomplete")
             self.assertEqual(
                 Counter((row["outcome"], row["pairing_status"]) for row in result["rows"]),
-                {("answered", "paired"): 80, ("unresolved", "unpaired"): 120},
+                {
+                    ("answered", "paired"): 40,
+                    # A reply after the loss could belong to an earlier request.
+                    ("candidate", "paired"): 40,
+                    ("unresolved", "unpaired"): 120,
+                },
             )
 
     def test_every_part_is_read_as_the_protocol_of_its_connection(self):
@@ -993,15 +999,21 @@ class Rotated(unittest.TestCase):
             rows = pages(site, relation="exchanges")
             found = Counter((row["client"]["port"], row["role"], row["outcome"]) for row in rows)
             expected = {
-                (42000, "request", "answered"): 6 if missing else 8,
-                (42001, "request", "answered"): 6 if missing else 7,
+                (42000, "request", "answered"): 8,
+                (42001, "request", "answered"): 7,
+                (42001, "request", "open"): 1,
             }
             if missing:
-                expected[42000, "request", "unresolved"] = 1
-                expected[42000, "response", "unresolved"] = 1
-                expected[42001, "request", "unresolved"] = 1
-            else:
-                expected[42001, "request", "unanswered"] = 1
+                expected = {
+                    (42000, "request", "answered"): 3,
+                    (42000, "request", "unresolved"): 1,
+                    (42000, "response", "unresolved"): 1,
+                    # Nobody saw these go on after the missing file.
+                    (42000, "request", "candidate"): 3,
+                    (42001, "request", "answered"): 2,
+                    (42001, "request", "unresolved"): 1,
+                    (42001, "request", "candidate"): 4,
+                }
             with self.subTest(missing=missing):
                 self.assertEqual(found, expected)
 
@@ -1025,7 +1037,7 @@ class Rotated(unittest.TestCase):
                         site.pin = site.call("refresh", {})["snapshot"]
                         rows = pages(site, relation="exchanges")
                         found = Counter(row["outcome"] for row in rows)
-                        self.assertEqual(found, dict(answered=80, unanswered=1))
+                        self.assertEqual(found, dict(answered=80, open=1))
                     rotated(site, *files)
                     site.pin = site.call("refresh", {})["snapshot"]
                     rows = pages(site, relation="exchanges")

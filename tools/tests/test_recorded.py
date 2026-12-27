@@ -1,0 +1,188 @@
+"""What a search says about missing files, and until when somebody could have seen a reply."""
+
+import json
+import unittest
+
+from tools.desktop.investigation import recorder
+from tools.desktop.investigation.common import canonical
+from tools.schemas import Validator
+from tools.tests import ROOT
+from tools.tests.captures import RST, SECOND, START, Plant, Site
+
+SCHEMA = Validator(json.loads((ROOT / "docs/schemas/search-result.v1.schema.json").read_bytes()))
+# So many seconds are in one file.
+LONG = 10
+
+
+def files(plant):
+    """One capture as the files of a recorder that takes a new one every ten seconds."""
+    last = (plant.records[-1][0] - START) // (LONG * SECOND) + 1
+    found = {n: Plant() for n in range(1, last + 1)}
+    for record in plant.records:
+        found[(record[0] - START) // (LONG * SECOND) + 1].records.append(record)
+    return found
+
+
+class Recording(unittest.TestCase):
+    def follow(self, parts, *missing, each=100):
+        """A workspace with these files of a recorder, which begins to count at 7."""
+        self.site = Site(self, {})
+        folder = self.site.sources / "line4"
+        folder.mkdir()
+        about = dict(
+            schema=recorder.SCHEMA,
+            capture_point="tap",
+            recording="run-1",
+            files="trace_{n}.pcap",
+            sealed="renamed",
+            missing_after=1,
+            files_per_input=each,
+        )
+        (folder / "recorder.json").write_bytes(canonical(about))
+        for n, part in parts.items():
+            if n not in missing:
+                (folder / f"trace_{n + 6:05}.pcap").write_bytes(part.pcap())
+        for _ in range(20):
+            report = self.site.workspace.follow(dict(path="line4/recorder.json"))
+            if not report["more"]:
+                break
+        self.site.pin = report["snapshot"]
+        # Decode everything once. The questions below only read.
+        self.site.search()
+
+    def ask(self, *seconds, **request):
+        selector = request.pop("selector", {})
+        if seconds:
+            selector = selector | dict(time_ns=[str(START + round(n * SECOND)) for n in seconds])
+        request = dict(relation="exchanges", include_quality=False) | request
+        found = self.site.search("available", selector=selector, **request)
+        self.assertEqual(SCHEMA.errors(found), [])
+        return found
+
+    def gaps(self, *seconds, **request):
+        found = self.ask(*seconds, **request)
+        self.assertEqual("chain_member_missing" in found["reasons"], bool(found["missing_members"]))
+        return [
+            (gap["number"], gap["file"], gap["in_time"], gap["session_count"])
+            for gap in found["missing_members"]
+        ]
+
+
+def plant():
+    """`old` ends before the third file is lost. `long` goes on through it, and `new` begins when
+    it is over."""
+    built = Plant().connect("old").at(1).read("old").at(2).close("old")
+    built.at(3).connect("long")
+    for n in range(4, 58, 2):
+        built.at(n).read("long")
+    built.at(45).connect("new")
+    for n in (46, 48, 56):
+        built.at(n + 0.5).read("new")
+    return built
+
+
+class MissingFiles(Recording):
+    def test_only_a_file_that_concerns_the_question_is_named(self):
+        self.follow(files(plant()), 3)
+        lost = 9, "trace_00009.pcap"
+        self.assertEqual(self.gaps(), [(*lost, True, 2)])
+        # In the chosen time, and next to it.
+        self.assertEqual(self.gaps(21, 25), [(*lost, True, 0)])
+        # The connection that the file cuts is in both answers. Before the file it was open when
+        # the file came, and after it nobody saw it begin.
+        self.assertEqual(self.gaps(4, 12), [(*lost, False, 1)])
+        self.assertEqual(self.gaps(50, 55, where=dict(client_port=42001)), [(*lost, False, 1)])
+        # Neither a time long before it nor a connection that has nothing to do with it.
+        self.assertEqual(self.gaps(0, 2.5), [])
+        self.assertEqual(self.gaps(50, 55, where=dict(client_port=42002)), [])
+
+    def test_a_connection_that_is_named_has_only_its_own_missing_files(self):
+        self.follow(files(plant()), 3)
+        rows = self.ask()["rows"]
+        by_port = {}
+        for row in rows:
+            by_port.setdefault(row["client"]["port"], set()).add(row["session"])
+        for port, count in ((42000, 0), (42001, 1), (42002, 0)):
+            for session in by_port[port]:
+                with self.subTest(port):
+                    found = self.ask(selector=dict(sessions=[session]))
+                    gaps = found["missing_members"]
+                    self.assertEqual([g["session_count"] for g in gaps], [1] * count)
+                    self.assertEqual([g["sessions"] for g in gaps], [[session]] * count)
+
+    def test_the_number_is_that_of_the_recorder_also_in_a_later_group(self):
+        self.follow(files(plant()), 5, each=3)
+        self.assertEqual(len({row["epoch"] for row in self.ask()["rows"]}), 2)
+        ((number, file, inside, _),) = self.gaps()
+        self.assertEqual((number, file, inside), (11, "trace_00011.pcap", True))
+        (gap,) = self.ask()["missing_members"]
+        self.assertEqual(gap["member"], 2)
+        # The last packet before the file, and the first one after it.
+        self.assertLess(int(gap["after_ns"]), START + 40 * SECOND)
+        self.assertEqual(int(gap["before_ns"]), START + 50 * SECOND)
+
+    def test_a_file_counts_if_nobody_knows_its_time(self):
+        """The clock of the recorder was set back in the last file, so the file could be from any
+        time."""
+        parts = files(plant())
+        self.follow(parts, 3)
+        self.assertEqual(self.gaps(0, 2.5), [])
+        parts[4].records = [(t - 100 * SECOND, *rest) for t, *rest in parts[4].records]
+        self.follow(parts, 3)
+        ((number, _, inside, _),) = self.gaps(0, 2.5)
+        self.assertEqual((number, inside), (9, True))
+
+
+class NoReply(Recording):
+    def told(self, **request):
+        found = self.ask(**request)
+        rows = {row["id"]: row for row in found["rows"]}
+        return {
+            rows[item["row"]]["read"]["start"]: (
+                item["outcome"],
+                item["until"],
+                round((int(item["until_ns"]) - START) / SECOND, 1),
+                round(int(item["waited_ns"]) / SECOND, 1),
+            )
+            for item in found["no_reply"]
+        }
+
+    def asked(self, plant, name, at, address):
+        plant.at(at).exchange(name, f"03{address:04x}0001", None)
+
+    def test_a_search_says_until_when_nobody_replied(self):
+        built = Plant()
+        for n, name in enumerate(("closed", "reset", "silent", "busy")):
+            built.connect(name)
+            self.asked(built, name, 1 + n, n)
+        built.at(20).close("closed")
+        built.at(25).send("reset", 1, flags=RST)
+        built.at(38).read("busy", 100, 1)
+        self.follow(files(built))
+        self.assertEqual(
+            self.told(),
+            {
+                0: ("unanswered", "connection_end", 20.0, 19.0),
+                1: ("unanswered", "connection_end", 25.0, 23.0),
+                # Nothing more of it came, but the recorder still looked.
+                2: ("open", "recording_end", 38.0, 35.0),
+                3: ("open", "recording_end", 38.0, 34.0),
+            },
+        )
+        both = {"or": [dict(outcome="open"), dict(outcome="unanswered")]}
+        self.assertEqual(self.told(where=both), self.told())
+        self.assertEqual(set(self.told(where=dict(outcome="open"))), {2, 3})
+
+    def test_nobody_looked_for_a_reply_in_a_missing_file(self):
+        built = Plant().connect("a").at(1).read("a", 100, 1)
+        self.asked(built, "a", 5, 7)
+        built.at(12).connect("b").read("b", 100, 1).at(19).read("b", 100, 3)
+        built.at(35).read("b", 100, 2)
+        self.follow(files(built), 3)
+        (row,) = self.ask(where=dict(covers=7))["rows"]
+        self.assertEqual(row["outcome"], "unresolved")
+        self.assertEqual(self.told(), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

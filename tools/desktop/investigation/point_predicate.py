@@ -38,6 +38,7 @@ ENUM = {
     "quality": point_rows.QUALITY,
     "device_time_basis": point_rows.CLOCKS,
     "outcome": point_rows.OUTCOMES,
+    "reply": point_rows.REPLIES,
     "indication": tuple(INDICATIONS),
     **{k: predicate.ENUM[k] for k in ("association", "framing", "pairing_status")},
 }

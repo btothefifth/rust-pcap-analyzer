@@ -4,10 +4,11 @@ from pathlib import Path
 
 from tools.schemas import Validator
 
-from . import casefile, question, question_claims
+from . import casefile, earlier_answers, question, question_claims
 from .common import Problem, canonical, digest, read
 
-_SCHEMA = Path(__file__).resolve().parents[3] / "docs/schemas/investigation-answer.v1.schema.json"
+_SCHEMAS = Path(__file__).resolve().parents[3] / "docs/schemas"
+_VERSIONS = (question.SCHEMA, earlier_answers.SCHEMA)
 
 
 def _notes(answer):
@@ -23,14 +24,22 @@ def _notes(answer):
 
 def _consistent(snapshot, answer):
     """Check what the answer alone can show: its statements follow from its own evidence."""
+    version = answer.get("schema") if isinstance(answer, dict) else None
+    if version not in _VERSIONS:
+        return False
+    schema = _SCHEMAS / f"{version.removeprefix('pcap-evidence.')}.schema.json"
     if (
-        Validator(read(_SCHEMA)).errors(answer)
+        Validator(read(schema)).errors(answer)
         or answer["snapshot"] != snapshot
         or digest(answer["investigation"]) != snapshot
     ):
         return False
     if answer["context_sha256"] is None:
         return not answer["claims"] and not answer["omitted"]
+    if version == earlier_answers.SCHEMA:
+        return canonical([earlier_answers.claims(answer), []]) == canonical(
+            [answer["claims"], answer["omitted"]]
+        )
     completion = casefile.parse(question.Builtin.complete(canonical(answer)))
     claims, omitted = question_claims.check(answer, completion)
     return canonical([claims, omitted]) == canonical([answer["claims"], answer["omitted"]])

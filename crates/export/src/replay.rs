@@ -61,6 +61,10 @@ pub fn replay_session(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> 
         }
     }
     let boundaries = J::array(input.boundaries.into_iter().map(|b| b.row));
+    let ends = analysis.flows().iter().filter_map(|flow| {
+        let end = flow.end?.as_str().into();
+        Some(J::object([("flow", J::int(flow.id)), ("end", end)]))
+    });
     let doc = J::object([
         ("schema", "pcap-evidence.session-replay.v1".into()),
         ("analysis_scope", "session_replay".into()),
@@ -78,6 +82,7 @@ pub fn replay_session(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> 
             hex::encode(&candidates.finalize()).into(),
         ),
         ("applied_boundaries", boundaries),
+        ("connection_ends", J::array(ends)),
         ("analysis", tree),
     ]);
     doc.encoded_len_bounded(limits.max_document_bytes)?;

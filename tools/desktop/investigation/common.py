@@ -58,8 +58,9 @@ MEMORY = 4096 * MIB
 START = re.compile(
     r"((dnp3|iec104),)?[0-9]{1,10},[0-9]{1,10}(,[cdosu]?[0-9]{1,5}(:[0-9]{1,8}){1,4}){0,256}"
 )
-# What the packets after it say about its requests, by the sequence number of the first byte.
-LATER = re.compile(r"none|\??[0-9]{1,10}(,\??[0-9]{1,10}){0,255}")
+# What the packets after it say about its requests, by the sequence number of the first byte, and
+# how the connection ended if one still waited then.
+LATER = re.compile(r"none|closed|reset|((closed|reset),)?\??[0-9]{1,10}(,\??[0-9]{1,10}){0,255}")
 HEX = re.compile("[a-f0-9]{64}")
 # What a filesystem without hard links answers.
 _NO_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}

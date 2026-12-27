@@ -17,7 +17,9 @@ from collections import defaultdict
 from decimal import Decimal
 from functools import partial
 
-SCHEMA = "pcap-evidence.point-row.v1"
+SCHEMA = "pcap-evidence.point-row.v2"
+# What the identifiers are made of. It stays when a row says more or says it in other words.
+_NAME = "pcap-evidence.point-row.v1"
 PROTOCOLS = ("dnp3", "iec104")
 # The first record of the fields of each message.
 _BEGIN = ("primary_link_control", "secondary_link_control", "apci")
@@ -147,9 +149,12 @@ OPERATIONS = (
     *("report", "answer", "confirm", "other"),
 )
 OUTCOMES = (
-    *("answered", "rejected", "unanswered", "answered_later", "no_response_expected"),
-    *("reported", "no_request", "asked_earlier", "ambiguous", "unresolved"),
+    *("answered", "rejected", "candidate", "open", "unanswered", "answered_later"),
+    *("no_response_expected", "reported", "no_request", "asked_earlier", "ambiguous"),
+    "unresolved",
 )
+# What the reply says. It is not clear if the reply names a point another number of times.
+REPLIES = ("accepted", "rejected", "unclear")
 VALUE_TYPES = (
     *("boolean", "unsigned", "signed", "float32", "float64"),
     *("normalized", "control_code", "octets"),
@@ -568,10 +573,14 @@ class Reader:
                     item["command_status"], sure = echoes.get(ordinal, (None, True))
                 # The station answers a part of the request, and an error is about the rest of it.
                 refused = told and told[3].refused and item["operation"] != "report"
+                refused = bool(refused or item["command_status"])
+                how = association(pair)
+                outcome = _outcome(pair, how, role, refused, sure, alone)
+                reply = "rejected" if refused else "accepted" if sure else "unclear"
                 yield dict(
                     base,
                     schema=SCHEMA,
-                    id=name(SCHEMA, base, dict(role=role, place=place), ordinal),
+                    id=name(_NAME, base, dict(role=role, place=place), ordinal),
                     flow=int(bundle["flow"]),
                     transaction=int(bundle["transaction"]),
                     message=event,
@@ -582,8 +591,10 @@ class Reader:
                     destination=packet["destination"],
                     **said.common,
                     **item,
-                    outcome=_outcome(pair, role, refused, item["command_status"], sure, alone),
-                    association=association(pair),
+                    outcome=outcome,
+                    # What a station reports by itself is no reply.
+                    reply=reply if told and outcome != "reported" else None,
+                    association=how,
                     framing="verified" if data.get("boundary_verified", True) else "candidate",
                     pairing_status=pair["status"],
                     pairing_reason=pair["reason"],
@@ -609,7 +620,7 @@ class Reader:
     def _alone(self, reason, app, message, said):
         """What became of a message that belongs to no pair."""
         if reason == "response_not_observed":
-            return self.beside.reply_to(self._sequence(app, message))
+            return self.beside.reply_to(app["flow"], self._sequence(app, message))
         if reason == "request_not_observed":
             keys = _answers(message, said, 1 - int(app["direction"]))
             return self.beside.request_of(keys)
@@ -672,8 +683,12 @@ def _echoes(asked, told):
     return found
 
 
-def _outcome(pair, role, refused, status, sure, alone):
-    if refused or status:
+def _outcome(pair, association, role, refused, sure, alone):
+    """What became of the request that a row is about. A reply that can belong to another one says
+    nothing certain about it, but a row of that reply keeps what the reply itself says."""
+    if association == "candidate" and not (refused and role == "response"):
+        return "candidate"
+    if refused:
         return "rejected"
     if not sure:
         return "unresolved"

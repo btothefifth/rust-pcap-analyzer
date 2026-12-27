@@ -29,8 +29,12 @@ def _row(base, kind, time, references, *, reason=None, **extra):
     )
 
 
-_LATER = dict(
-    answered_later="response_in_a_later_part", unresolved="response_may_be_in_a_later_part"
+# What became of a write without a reply, if nothing in its own part of the connection says it.
+_WITHOUT_REPLY = dict(
+    open="no_response_before_the_recording_ends",
+    unanswered="no_response_before_the_connection_ended",
+    answered_later="response_in_a_later_part",
+    unresolved="response_may_be_missing",
 )
 
 
@@ -55,7 +59,7 @@ def _events(base, row, bundle, asked=True):
         reason = row["pairing_reason"]
         if reason == "response_not_observed":
             # This is what one part shows. The outcome counts the parts after it too.
-            reason = _LATER.get(row["outcome"], reason)
+            reason = _WITHOUT_REPLY[row["outcome"]]
         yield _row(base, "write_unconfirmed", _clock(row, "request"), references, reason=reason)
         return
     fields = [f for f in bundle["fields"] if f["role"] == "response"]

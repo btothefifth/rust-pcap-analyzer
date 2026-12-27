@@ -179,6 +179,31 @@
         ]
       }
     },
+    "connection_ends": {
+      "description": "The connections of which the packets show the end, by the number of the flow in the analysis. closed: both sides sent a FIN and nothing after it. reset: a RST stands exactly where the bytes of its sender end. reset_after_loss: a RST comes after bytes that are missing. A connection that is not here had not ended when the packets do.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "flow": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "end": {
+            "enum": [
+              "closed",
+              "reset",
+              "reset_after_loss"
+            ]
+          }
+        },
+        "required": [
+          "flow",
+          "end"
+        ],
+        "additionalProperties": false
+      }
+    },
     "analysis": {
       "type": "object",
       "properties": {
@@ -292,6 +317,7 @@
     "boundaries_sha256",
     "candidate_only_sha256",
     "applied_boundaries",
+    "connection_ends",
     "analysis"
   ],
   "additionalProperties": false

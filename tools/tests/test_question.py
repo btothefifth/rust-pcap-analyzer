@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from collections import Counter
 from unittest.mock import patch
 
 from scripts.timeline_fixture import NAME
-from tools.desktop.investigation import casefile, question, replay
+from tools.desktop.investigation import casefile, question, question_notes, replay
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
@@ -18,8 +19,9 @@ from tools.tests.captures import SECOND, SERVER, START, Plant, Site, open_all, r
 from tools.tests.native import binary
 from tools.tests.test_parts import late, small
 
-EXAMPLE = ROOT / "tools/tests/fixtures/schema_samples/investigation-answer.v1.json"
-SCHEMA = ROOT / "docs/schemas/investigation-answer.v1.schema.json"
+SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
+EXAMPLE = SAMPLES / "investigation-answer.v2.json"
+SCHEMA = ROOT / "docs/schemas/investigation-answer.v2.schema.json"
 CHAIN = ROOT / "fixtures/semantics"
 QUESTION = "Writes to the {} before the shutdown"
 CUTOFF = str(START + 60 * SECOND)
@@ -70,6 +72,15 @@ def writes(answer):
     return [claim["text"] for claim in answer["claims"] if claim["kind"] == "write"]
 
 
+def sure(answer):
+    """How sure each write is, and what became of it."""
+    return [
+        tuple(part["outcome"] for part in claim["statements"])
+        for claim in answer["claims"]
+        if claim["kind"] == "write"
+    ]
+
+
 def plant(*values, name="a", start=0, **options):
     """One connection which writes each value to register 100."""
     out = Plant().at(start).connect(name)
@@ -112,17 +123,20 @@ class Questions(unittest.TestCase):
                         "write 10 to holding register 7 (function 6). "
                         "The device rejected it with exception 2 (illegal data address).",
                         "write 10, 11 to holding registers 101 to 102 (function 23). " + accepted,
-                        "write 9 to holding register 8 (function 6). No reply was captured.",
+                        "write 9 to holding register 8 (function 6). No reply was recorded until "
+                        "2023-11-14 22:14:20.007 UTC, the end of the connection, 52 seconds later.",
                     ],
                     1,
                 )
             ],
         )
-        self.assertEqual(answer["claims"][-1]["text"], "The search matched 8 write requests.")
-        self.assertEqual(
-            {c["label"] for c in answer["claims"]},
-            {"verified (stored_bundle)", "verified (search_result)"},
-        )
+        self.assertEqual(sure(answer), [("verified", "verified")] * 8)
+        self.assertEqual({c["label"] for c in answer["claims"]}, {"supported"})
+        count, rest = answer["claims"][-1]["statements"]
+        self.assertEqual(count["text"], "The search found 8 write requests.")
+        # Each of them was read again, but nobody read the rest again.
+        self.assertEqual(count["label"], "verified (stored_bundle)")
+        self.assertEqual((rest["about"], rest["label"]), ("search", "candidate (search_result)"))
         self.assertEqual((answer["partial"], answer["omitted"]), (False, []))
         self.assertEqual(valid(answer), [])
         self.assertEqual(ask(found, "192.0.2.2")["claims"], answer["claims"])
@@ -172,12 +186,21 @@ class Questions(unittest.TestCase):
                 "A matching reply rejects it with exception 2 (illegal data address)" + unsure,
             ],
         )
-        claims = [claim for claim in answer["claims"] if claim["kind"] == "write"]
+        # The device got each of these requests, whatever became of them.
         self.assertEqual(
-            [claim["outcome"] for claim in claims],
-            ["verified", "verified", "candidate", "candidate"],
+            sure(answer),
+            [
+                ("verified", "verified"),
+                ("verified", "unknown"),
+                ("verified", "candidate"),
+                ("verified", "candidate"),
+            ],
         )
-        self.assertEqual(claims[-1]["label"], "candidate (stored_bundle)")
+        outcomes = [(i["write"]["outcome"], i["write"]["reply"]) for i in answer["evidence"]]
+        self.assertEqual(
+            outcomes[1:],
+            [("unresolved", None), ("candidate", "accepted"), ("candidate", "exception")],
+        )
         # A candidate was reported, so it is not among what the answer leaves out.
         self.assertEqual(answer["omitted"], [])
 
@@ -189,13 +212,15 @@ class Questions(unittest.TestCase):
         self.assertEqual(answer["coverage"]["counts"]["matched"], 30)
         self.assertEqual(answer["excluded"]["reply_without_request"], 0)
         self.assertEqual(valid(answer), [])
-        replies = Counter(text.partition("(function 6). ")[2] for text in writes(answer))
+        replies = Counter(
+            re.sub(" until .*", "", text.partition("(function 6). ")[2]) for text in writes(answer)
+        )
         self.assertEqual(
             replies,
             {
                 "The device replied that it accepted the request.": 20,
                 "The device rejected it with exception 2 (illegal data address).": 2,
-                "No reply was captured.": 6,
+                "No reply was recorded": 6,
                 "The device replied, but so much later that a search lists that reply on "
                 "its own.": 2,
             },
@@ -206,8 +231,8 @@ class Questions(unittest.TestCase):
         built.records.clear()
         answer = ask(site(self, built.at(1).write("a", 100, 1).close("a")))
         (text,) = writes(answer)
-        self.assertTrue(text.endswith("It is also not certain where this message begins."))
-        self.assertEqual(answer["claims"][0]["outcome"], "candidate")
+        self.assertIn("It is not certain where this message begins.", text)
+        self.assertEqual(sure(answer), [("candidate", "candidate")])
 
     def test_what_the_answer_leaves_out_is_counted_and_named(self):
         mixed = Plant().connect("a").write("a", 100, 1)
@@ -240,7 +265,9 @@ class Questions(unittest.TestCase):
         pending = ask(found)
         self.assertEqual(pending["coverage"]["reasons"], ["pending"])
         self.assertEqual(pending["reasons"], ["incomplete_coverage"])
-        self.assertEqual(pending["claims"][0]["text"], "The search matched 0 write requests.")
+        count, rest = pending["claims"][0]["statements"]
+        self.assertEqual(count["text"], "The search found 0 write requests.")
+        self.assertEqual((rest["about"], rest["outcome"]), ("search", "unknown"))
         self.assertEqual(valid(pending), [])
         with patch.object(
             replay.drilldown, "export", side_effect=Problem("limit_exceeded", "", "")
@@ -261,7 +288,9 @@ class Questions(unittest.TestCase):
         device = next(r["endpoint"] for r in rows if r["capture_point"] != "tap-0")
         label(found, dict(endpoint=device, name="rotated"))
         answer = ask(found, "rotated")
-        self.assertEqual(answer["coverage"]["missing_members"], [dict(input=name, member=2)])
+        (gap,) = answer["coverage"]["missing_members"]
+        self.assertEqual((gap["input"], gap["member"], gap["in_time"]), (name, 2, True))
+        self.assertEqual(valid(answer), [])
         self.assertIn("incomplete_coverage", answer["reasons"])
 
     def test_the_latest_writes_are_listed_and_earlier_ones_counted(self):
@@ -269,6 +298,12 @@ class Questions(unittest.TestCase):
         two = ask(found, limits=dict(rows=2))
         self.assertEqual([i["write"]["values"] for i in two["evidence"]], [[4], [5]])
         self.assertEqual(two["claims"][-1]["asserted"], 5)
+        self.assertEqual(
+            two["claims"][-1]["statements"][0]["text"],
+            "The search found 5 write requests. 2 of them are listed here and were checked. "
+            "The others were not.",
+        )
+        self.assertEqual(two["claims"][-1]["statements"][0]["outcome"], "candidate")
         self.assertEqual(two["reasons"], ["earlier_writes_not_listed"])
         size = len(canonical(ask(found)["evidence"][-1]))
         room = ask(found, limits=dict(output_bytes=2 * (2 * size + size // 2)))
@@ -375,6 +410,22 @@ class Questions(unittest.TestCase):
         )
         self.assertEqual(answer["excluded"]["request_time_unknown"], 2)
 
+    def test_an_answer_of_the_first_version_still_says_the_same(self):
+        """Cases have such answers, and what they say must still follow from their evidence."""
+        old = read(SAMPLES / "investigation-answer.v1.json")
+        pin = old["snapshot"]
+        self.assertTrue(question_notes._consistent(pin, old))
+        for change in (
+            lambda a: a["claims"][0].update(text="The pump stopped."),
+            lambda a: a["claims"][0].update(outcome="candidate"),
+            lambda a: a["claims"].pop(),
+            lambda a: a["evidence"][0]["write"].update(outcome="open"),
+            lambda a: a.update(schema="pcap-evidence.investigation-answer.v2"),
+        ):
+            other = copy.deepcopy(old)
+            change(other)
+            self.assertFalse(question_notes._consistent(pin, other))
+
 
 class SavedAnswers(unittest.TestCase):
     def case(self):
@@ -406,7 +457,7 @@ class SavedAnswers(unittest.TestCase):
 
         for name, change in {
             "text": lambda a: a["claims"][0].update(text="The pump stopped."),
-            "label": lambda a: a["claims"][0].update(label="verified (search_result)"),
+            "label": lambda a: a["claims"][-1]["statements"][1].update(outcome="verified"),
             "count": lambda a: a["claims"][-1].update(asserted=3),
             "claim": lambda a: a["claims"].pop(0),
             "schema": lambda a: a.update(extra=1),
