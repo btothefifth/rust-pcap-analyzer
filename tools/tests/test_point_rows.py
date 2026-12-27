@@ -6,8 +6,6 @@ import random
 import struct
 import unittest
 from collections import Counter
-from datetime import UTC, datetime
-from fractions import Fraction
 from hashlib import sha256
 
 from scripts import tshark_points
@@ -40,45 +38,6 @@ def rows(site, **request):
     return found
 
 
-# TShark's words for the marks of DNP3. It also says when a point is online.
-MARKS = {
-    "Offline": "offline",
-    "Restart": "restart",
-    "Comm Fail": "comm_lost",
-    "Remote Force": "remote_forced",
-    "Local Force": "local_forced",
-    "Chatter Filter": "chatter_filter",
-    "Roll-over": "rollover",
-    "Discontinuity": "discontinuity",
-    "Over-Range": "over_range",
-    "Reference Check": "reference_error",
-}
-
-
-def same_number(row, told):
-    """Whether TShark's text stands for the value. It writes 9 digits of a short float."""
-    form, value = row["value_type"], row["value"]
-    if form in ("float32", "float64"):
-        size = ">f" if form == "float32" else ">d"
-        return struct.pack(size, float(value)) == struct.pack(size, float(told))
-    if form == "normalized":
-        return abs(Fraction(value) - Fraction(told)) < Fraction(1, 10**8)
-    if form == "boolean":
-        return value == {"True": "1", "False": "0"}.get(told, told)
-    if told.startswith("0x"):
-        # The bytes of a bit string, of which the first one has the lowest bits.
-        return int(value) == int.from_bytes(bytes.fromhex(told[2:]), "little")
-    if row["type"] in ("g34v1", "g34v2"):
-        # This number has no sign, but TShark reads one.
-        return int(value) == int(told) % 2 ** (16 * int(row["type"][-1]))
-    return value == told
-
-
-def milliseconds(text):
-    moment = datetime.fromisoformat(text) - datetime(1970, 1, 1, tzinfo=UTC)
-    return str(round(moment.total_seconds() * 1000))
-
-
 class Reference(unittest.TestCase):
     """TShark read the same captures. `scripts.tshark_points` made the record of that."""
 
@@ -102,39 +61,10 @@ class Reference(unittest.TestCase):
                 if told["type"] in ("g50v1", "g51v1") and told["point"] == 0:
                     # A time without a number of its own, for which TShark shows 0.
                     told = dict(told, point=None)
+                if told["type"] == "g51v1":
+                    base = tshark_points.milliseconds(told["time"])
                 row = found.pop((told["frame"], told["type"], told["point"]))
-                if row["kind"] == "time" and told["value"] is not None:
-                    delay = dict(name="time_delay", value=int(told["value"]))
-                    self.assertEqual((row["value"], row["details"]), (None, [delay]))
-                elif row["type"] == "g80v1":
-                    pass  # TShark shows one bit of an octet for all eight.
-                elif told["value"] is not None:
-                    self.assertTrue(same_number(row, told["value"]), row["value"])
-                else:
-                    self.assertIn(row["kind"], ("time", "octets"))
-                marks = told["quality"] and [MARKS[m] for m in told["quality"] if m != "Online"]
-                quality = row["quality"]
-                if row["kind"] == "analog_output":
-                    # TShark has no name for these two marks of an output.
-                    quality = [m for m in quality if m not in ("over_range", "reference_error")]
-                self.assertEqual(quality, marks)
-                if row["role"] == "response":
-                    # TShark leaves out the highest bit, which has no meaning.
-                    status = row["command_status"]
-                    self.assertEqual(None if status is None else str(status & 127), told["status"])
-                when, basis = row["device_time"], None
-                if told["time"]:
-                    basis = "utc_ms"
-                    self.assertEqual(when["value"], milliseconds(told["time"]))
-                    if row["type"] == "g51v1":
-                        base = int(when["value"])
-                elif told["after"]:
-                    basis = "common_time_ms"
-                    after = Fraction(told["after"]) * 1000
-                    self.assertEqual(int(when["value"]), base + after)
-                elif told["type"] == "g50v4":
-                    basis = when["basis"]  # TShark does not know this object.
-                self.assertEqual(when and when["basis"], basis)
+                self.assertEqual(tshark_points.differences(row, told, base), [])
         self.assertEqual(list(found), [])
 
     def test_every_kind_of_iec_104(self):
@@ -142,37 +72,28 @@ class Reference(unittest.TestCase):
         for told in RECORD["iec104"]:
             with self.subTest(told=told):
                 row = found.pop((told["frame"], told["type"], told["point"]))
-                if told["value"] is None:
-                    self.assertIsNone(row["value"])
-                else:
-                    self.assertTrue(same_number(row, told["value"]), row["value"])
-                self.assertEqual(
-                    [row[k] for k in ("function", "station", "partner")],
-                    [told[k] for k in ("cause", "station", "partner")],
-                )
-                self.assertEqual(row["quality"], told["quality"])
-                select = dict(name="select", value=True) in row["details"]
-                self.assertEqual(select or row["operation"] == "select", bool(told["select"]))
-                self.assertEqual(select, bool(told["select"]) and row["role"] == "response")
-                self.clock(row["device_time"], told)
+                self.assertEqual(tshark_points.differences(row, told), [])
         # TShark shows these types as bytes, or not at all.
-        self.assertEqual(
-            sorted({kind for _, kind, _ in found}, key=int),
-            ["17", "18", "19", "20", "38", "39", "40", "102", "104", "106", "113"],
-        )
+        self.assertEqual({kind for _, kind, _ in found} | {"g43v1"}, tshark_points.UNSHOWN)
 
-    def clock(self, time, told):
-        if told["time"] is None:
-            return self.assertIsNone(time)
-        ms, minute, *date = told["time"]
-        text = f"{minute:02}:{ms // 1000:02}.{ms % 1000:03}"
-        if date:
-            hour, day, month, year = date
-            text = f"20{year}-{month:02}-{day:02}T{hour:02}:{text}"
-        basis = "station_clock" if date else "minute_of_hour"
-        self.assertEqual((time["basis"], time["invalid"]), (basis, told["invalid"]))
-        # Random bytes are not always a time.
-        self.assertEqual(time["value"], text if ms < 60000 and minute < 60 else None)
+    def test_each_difference_has_its_name(self):
+        """The same function compares the traffic of a recorder, so it must not miss one."""
+        for protocol, others in (
+            ("dnp3", dict(value="7", quality=["Local Force"], time="2001-01-01T00:00:00+0000")),
+            (
+                "iec104",
+                dict(value="7", quality=["nonsense"], cause=99, station=999, partner=99)
+                | dict(select=True, time=[1, 2, 3, 4, 5, 6]),
+            ),
+        ):
+            rows = self.read(protocol)
+            told = next(t for t in RECORD[protocol] if t["type"] in ("g30v1", "36"))
+            row = rows[told["frame"], told["type"], told["point"]]
+            names = dict(time="device_time", cause="function", select="operation")
+            for name, value in others.items():
+                with self.subTest(protocol=protocol, name=name):
+                    said = tshark_points.differences(row, dict(told, **{name: value}))
+                    self.assertIn(names.get(name, name), said)
 
 
 def talk(service, *messages, **options):

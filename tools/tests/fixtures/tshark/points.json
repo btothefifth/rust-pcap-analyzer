@@ -1,5 +1,5 @@
 {
-"reader": "TShark",
+"reader": "TShark 4.6.4",
 "dnp3_capture_sha256": "5c151db2d73ad9fb943b5907804d031a7724575b9b85cc915929243c8c5d5302",
 "dnp3": [
 {"frame": 5, "type": "g1v2", "point": 5, "value": "0", "quality": ["Offline", "Restart", "Chatter Filter"], "status": null, "time": null, "after": null},
