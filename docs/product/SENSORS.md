@@ -216,8 +216,9 @@ A session without a Modbus exchange cannot be cited, because a case needs one.
 - Within a file, coverage runs from the first packet to the last. A sensor that
   stalled in between looks covered. Between the files of a chain nothing is
   claimed.
-- One lost TCP segment leaves the Modbus requests and responses of that
-  connection unpaired. Messages are still compared, each with its own `pairing`.
+- After a lost TCP segment the pairs of requests and responses in that connection
+  are [not certain any more](../search/TRANSACTIONS.md#how-sure-a-reply-is). Messages are still compared, each
+  with its own `pairing`.
 - A device which rewrites sequence numbers prevents matches by segment.
   Compare by message.
 - Packets in tunnels are not compared one by one. Sessions and Modbus messages
