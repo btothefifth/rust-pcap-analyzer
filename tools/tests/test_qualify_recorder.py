@@ -720,6 +720,51 @@ class Words(unittest.TestCase):
             self.assertEqual(str(caught.exception), expected)
 
 
+class Lists(unittest.TestCase):
+    """The lists of what was written are part of the disk budget."""
+
+    profile = dict(
+        file_seconds=2,
+        traffic=[
+            dict(kind="modbus-varied", connections=2, per_second=20),
+            dict(kind="iec104-varied", connections=1, per_second=10),
+            dict(kind="short", connections=5, per_second=5),
+        ],
+    )
+
+    def test_their_size_is_known_before_the_start(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "files").mkdir()
+            with (
+                patch.object(recorder_traffic.time, "monotonic", return_value=0.0),
+                patch.object(recorder_traffic.time, "sleep"),
+            ):
+                recorder_traffic.write(root / "files", root / "w.jsonl", self.profile, 1, 20)
+            size = sum(path.stat().st_size for path in (root / "book").iterdir())
+        told = recorder_traffic.size_of_lists(self.profile, 1, 20)
+        self.assertTrue(0.8 * size < told < 1.5 * size, (told, size))
+
+    def test_a_run_whose_lists_have_no_room_does_not_start(self):
+        need = recorder_traffic.size_of_lists(self.profile, 2, 500)
+        room = qualify_recorder.room_for_lists(self.profile, 2, 500, 2 * need)
+        self.assertEqual(room, need)
+        with self.assertRaisesRegex(SystemExit, "disk-budget"):
+            qualify_recorder.room_for_lists(self.profile, 2, 500, 2 * need - 2)
+        args = Namespace(factor=2, seconds=500, disk_budget=need)
+        place = Namespace(profile=self.profile)
+        with (
+            patch.object(qualify_recorder, "prepare", return_value=place),
+            patch.object(qualify_recorder, "Server") as server,
+            self.assertRaises(SystemExit),
+        ):
+            qualify_recorder.run(args, dict(headroom=2), Path("nowhere"))
+        server.assert_not_called()
+
+    def test_the_lists_of_a_real_recorder_get_a_part(self):
+        self.assertEqual(qualify_recorder.room_for_lists(None, 1, 60, 1000), 100)
+
+
 class Run(unittest.TestCase):
     # A slow computer may be late, and only that.
     TIMING = {"the_writer_kept_time", "importing_keeps_up", "decoding_keeps_up"}
@@ -975,6 +1020,7 @@ class Run(unittest.TestCase):
         self.assertEqual((compared["pieces"], compared["seed"]), (compared["of_pieces"], 1))
         for pairs in receipt["compared"]["certain_pairs"].values():
             self.assertGreaterEqual(pairs["found"], pairs["at_least"])
+        self.assertLess(receipt["offered"]["bytes_of_the_lists"], args.disk_budget // 2)
         sessions = receipt["compared"]["sessions"]
         self.assertEqual(sessions["written"], sessions["right"])
         packets = receipt["compared"]["packets"]

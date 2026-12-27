@@ -193,6 +193,22 @@ class Folder(unittest.TestCase):
                 self.assertEqual((there.keys(), later), (places, set()))
                 self.assertEqual({found.survey.packets for found in there.values()}, {3})
 
+    def test_the_lists_do_not_outgrow_their_room(self):
+        """What has no list any more is not compared, and nobody says that it is right."""
+        lists = self.root / "lists"
+        lists.mkdir()
+        (self.root / "tap.json").write_text(described())
+        self.write("1.pcap", "2.pcap", "3.pcap")
+        size = 3 * RECORD.size
+        found = recorder_ledger.Inventory(
+            self.root, recorders.load(self.root, "tap.json"), lists, size + 1
+        )
+        found.start()
+        there, _ = found.files(time.monotonic() + 1)
+        self.assertEqual({file.survey.packets for file in there.values()}, {3})
+        self.assertEqual([found.records(n) is None for n in (1, 2, 3)], [False, False, True])
+        self.assertEqual(sum(path.stat().st_size for path in lists.iterdir()), 2 * size)
+
     def test_gaps_and_files_after_the_end(self):
         found = self.inventory("1.pcap", "4.pcap")
         found.look()

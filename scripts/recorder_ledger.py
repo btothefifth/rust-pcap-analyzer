@@ -10,6 +10,7 @@ name. The sessions and the messages have modules of their own, `recorder_session
 import collections
 import hashlib
 import json
+import math
 import os
 import queue
 import struct
@@ -214,11 +215,12 @@ def finished(folder, recorder):
 class Inventory(threading.Thread):
     """The files of a real recorder, as this check sees and reads them itself."""
 
-    def __init__(self, root, recorder, lists=None):
+    def __init__(self, root, recorder, lists=None, room=math.inf):
         super().__init__(name="inventory", daemon=True)
         self.folder, self.recorder = root / recorder.folder, recorder
-        # Where the records of each file are noted, because the recorder can remove it.
-        self.lists, self.noted = lists, {}
+        # Where the records of each file are noted, because the recorder can remove it, and how
+        # many bytes there may be of them. Files after that are read, but not noted.
+        self.lists, self.noted, self.room = lists, {}, room
         self.before = time.monotonic()
         self.since, self.seen, self.surveys = {}, {}, {}
         self.names = queue.SimpleQueue()
@@ -248,11 +250,13 @@ class Inventory(threading.Thread):
                 self.surveys[place] = None  # The recorder removed it, or nobody may read it.
 
     def _read(self, place, path):
-        if self.lists is None:
+        if self.lists is None or self.room <= 0:
             return survey(path)
-        self.noted[place] = self.lists / f"{len(self.noted)}.records"
-        with self.noted[place].open("wb") as out:
-            return survey(path, out.write)
+        noted = self.noted[place] = self.lists / f"{len(self.noted)}.records"
+        with noted.open("wb") as out:
+            found = survey(path, out.write)
+        self.room -= noted.stat().st_size
+        return found
 
     def records(self, place):
         """What was read of a file, record by record."""
