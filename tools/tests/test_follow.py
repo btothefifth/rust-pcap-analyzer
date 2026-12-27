@@ -64,6 +64,13 @@ def described(**changed):
     )
 
 
+def unsigned(path):
+    """Notes as an earlier version wrote them: without a digest, so that a test can change them."""
+    notes = json.loads(path.read_bytes())
+    del notes["sha256"]
+    return notes
+
+
 class Following(unittest.TestCase):
     count = 6
     decoders = 1
@@ -439,7 +446,7 @@ class Silence(Following):
         self.write(1, 2, 3, ago=1500)
         self.step()
         (path,) = (self.repo.path / follow.FOLDER).iterdir()
-        good = json.loads(path.read_bytes())
+        good = unsigned(path)
         for field, value in (
             ("at", "now"),
             ("at", True),
@@ -1280,7 +1287,7 @@ class Expired(Following):
         self.write(*range(1, 7))
         self.drain()
         self.drain()
-        good = json.loads(self.notes().read_bytes())
+        good = unsigned(self.notes())
         expired = good["expired"]
         row = next(iter(expired["left"].values()))
         broken = (
@@ -1530,7 +1537,7 @@ class Expired(Following):
         first = self.drain()[0]["snapshot"]
         self.drain()
         path = self.notes()
-        state = json.loads(path.read_bytes())
+        state = unsigned(path)
         state["round"] = dict(snapshot=first)
         other = path.with_name(f"{'a' * 64}.json")
         other.write_bytes(canonical(state))
@@ -2093,7 +2100,7 @@ class History(Following):
         self.step()
         # Other programs try it again, and somebody touches the other one.
         (path,) = (self.repo.path / follow.FOLDER).iterdir()
-        state = json.loads(path.read_bytes())
+        state = unsigned(path)
         state["refused"]["trace_00002.pcap"]["programs"] = "earlier"
         path.write_bytes(canonical(state))
         os.utime(self.folder / "trace_00001.pcap", (1, 1))
