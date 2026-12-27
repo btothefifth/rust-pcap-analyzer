@@ -2,6 +2,12 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A device that connects again from the same port keeps all its messages. Before, a new connection whose byte numbers
+  started within about 4 million of the old ones was left out as a whole, if the old one had not been closed. Now
+  [the numbers tell](docs/index/CONTRACT.md#two-connections-with-near-numbers) which connection a packet is of, and only one that both can
+  have sent is left out. The first packets of a connection that are captured a second time hide nothing any more, and one byte that a
+  client sends to see if the server is still there, before its first question, no longer makes a search `incomplete`. What was imported
+  before stays as it was.
 - A pause no longer ends a TCP connection. A station that is asked every five minutes has one session, and a reply is paired
   with its request also after hours, in a later file and after a restart, if the numbers of its bytes
   [go on where the connection was](docs/index/CONTRACT.md#silence-of-a-tcp-connection). Before, each pause of more than two minutes began

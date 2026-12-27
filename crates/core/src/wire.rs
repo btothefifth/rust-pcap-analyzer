@@ -149,6 +149,15 @@ impl TcpSegment {
     pub fn contributes_stream_extent(&self) -> bool {
         !self.payload.is_empty() || self.fin()
     }
+    /// Whether the segment only asks if the other side is still there (a keep-alive), before
+    /// its sender has sent any data. It then has one byte at the number of the SYN, which is no
+    /// byte of the stream. `first` is the number of the first byte.
+    pub fn only_asks(&self, first: u32) -> bool {
+        self.payload.len() == 1
+            && !self.syn()
+            && !self.fin()
+            && self.sequence.wrapping_add(1) == first
+    }
     pub fn data_sequence(&self) -> u32 {
         self.sequence.wrapping_add(u32::from(self.syn()))
     }

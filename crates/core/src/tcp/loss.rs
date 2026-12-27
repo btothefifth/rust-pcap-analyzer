@@ -309,11 +309,12 @@ impl TcpTracker {
             }
             return Ok(header);
         }
+        let lasting = self.lasting(ids).first().copied();
         for &id in ids {
             let flow = &self.flows[id];
             // Both the sequence origin and the peer SYN's observed data extent
             // can change. Apply the sequence tests once, at finalization.
-            let goes_on = || Some(&id) == ids.last() && header.goes_on(flow, max_span);
+            let goes_on = || Some(id) >= lasting && header.goes_on(flow, max_span);
             if self.active_at(flow, admission_time) || goes_on() {
                 header.existing.push(id);
             }

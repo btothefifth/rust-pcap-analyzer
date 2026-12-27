@@ -144,8 +144,7 @@ fn search(indexed: &Indexed, session: &Value) -> u64 {
 fn an_ambiguous_packet_names_every_candidate_and_belongs_to_none() {
     let root = scratch!("members-ambiguous");
     let (c, s) = ((A, 40_000), (B, 80));
-    let mut frames = connection(c, s, 1_000, 3);
-    frames.extend(connection(c, s, 1_001, 2));
+    let frames = reused(c, s);
     let indexed = run(&root, "n", &pcap(&frames), &config("v1")).unwrap();
     let ambiguous: Vec<_> = indexed
         .unassigned
@@ -204,8 +203,8 @@ fn an_ambiguous_fragment_before_a_candidates_birth_is_found_from_it() {
     );
     frames.push(head);
     let head_frame = frames.len() as u64;
-    let reuse = connection(c, s, 1_001, 0);
-    frames.extend(reuse[..3].iter().cloned());
+    let reuse = connection(c, s, 1_001, 2);
+    frames.extend(reuse[..5].iter().cloned());
     frames.push(tail);
     let tail_frame = frames.len() as u64;
     let indexed = run(&root, "n", &pcap(&frames), &config("v1")).unwrap();

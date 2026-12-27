@@ -135,30 +135,25 @@ fn tuple_reuse_after_fin_is_a_new_session_as_the_tracker_decides() {
     assert_reuse(&indexed, 10);
 }
 
-/// A reused tuple whose new sequence numbers fall inside the old
-/// connection's streams is ambiguous to the tracker after its handshake, and so
-/// to the index: those frames are unassigned with the tracker's reason.
+/// A packet that can be a late one of the old connection, or one that was sent before what
+/// the new one is known to have sent.
 #[test]
-fn reuse_inside_the_old_streams_is_ambiguous_as_the_tracker_decides() {
-    let mut frames = connection(C, S, 1_000, 3);
-    frames.extend(connection(C, S, 1_001, 2));
-    let indexed = same_as_tracker("reuse-inside", frames);
-    // Only the last ACK is past the end of the old connection.
+fn a_late_packet_after_reuse_is_ambiguous_as_the_tracker_decides() {
+    let indexed = same_as_tracker("reuse-late", reused(C, S));
+    let second: Vec<u64> = (10..=18).filter(|f| *f != 15).collect();
+    assert_eq!(indexed.partition(), [(1..=9).collect(), second]);
     assert_eq!(
-        indexed.partition(),
-        [(1..=9).collect::<Vec<_>>(), vec![10, 11, 17]]
+        indexed.reasons(),
+        [(15, "ambiguous_tcp_generation".to_owned())]
     );
-    assert!(indexed
-        .reasons()
-        .iter()
-        .all(|(_, reason)| reason == "ambiguous_tcp_generation"));
 }
 
 /// A client that uses a port again takes a number after its last one (RFC 9293, section
-/// 3.4.1). Nothing of the old connection can lie there, however near it is.
+/// 3.4.1). Nothing of the old connection can lie there, however near it is. One that takes a
+/// number within the old connection goes on exactly where its own packets had come to.
 #[test]
 fn reuse_after_the_end_of_the_old_streams_is_a_session_of_its_own() {
-    for isn in [1_005, 900_000] {
+    for isn in [1_001, 1_005, 900_000] {
         let mut frames = connection(C, S, 1_000, 3);
         frames.extend(connection(C, S, isn, 2));
         let indexed = same_as_tracker("reuse-after", frames);
@@ -167,6 +162,37 @@ fn reuse_after_the_end_of_the_old_streams_is_a_session_of_its_own() {
             [(1..=9).collect::<Vec<_>>(), (10..=17).collect()],
             "{isn}"
         );
+    }
+}
+
+/// Before its first question a client can ask if the server is still there. That packet has one
+/// byte at the number of the SYN, which is no byte of the stream.
+#[test]
+fn a_sign_of_life_before_the_first_byte_is_of_the_connection() {
+    let mut frames = vec![
+        tcp(C, S, 1_000, 0, SYN, b""),
+        tcp(S, C, 5_000, 1_001, SYN_ACK, b""),
+        tcp(
+            C,
+            S,
+            1_001,
+            5_001,
+            PSH_ACK,
+            b"\0\x01\0\0\0\x06\x01\x03\0\0\0\x01",
+        ),
+    ];
+    let without = same_as_tracker("no-sign", frames.clone());
+    let probe = without.sessions[0].at("application_probe");
+    assert_eq!(probe.str_at("status"), "candidate");
+    frames.insert(2, tcp(C, S, 1_000, 5_001, ACK, b"\0"));
+    let indexed = same_as_tracker("sign", frames.clone());
+    assert_eq!(indexed.partition(), [(1..=4).collect::<Vec<_>>()]);
+    assert_eq!(indexed.sessions[0].at("application_probe"), probe);
+    // Two bytes there are none, and so is one further back.
+    for (sequence, bytes) in [(1_000, &b"\0\0"[..]), (999, b"\0")] {
+        frames[2] = tcp(C, S, sequence, 5_001, ACK, bytes);
+        let indexed = same_as_tracker("no-sign-of-life", frames.clone());
+        assert_eq!(indexed.reasons().len(), 1);
     }
 }
 
@@ -304,6 +330,8 @@ fn retained_tcp_generations_obey_the_clock_at_each_arrival() {
     }
 }
 
+const RST_ACK: u8 = RST | ACK;
+
 /// One packet of a talk: its side, its two numbers, its flags and its bytes.
 type Said = (bool, u32, u32, u8, &'static [u8]);
 
@@ -312,7 +340,6 @@ type Said = (bool, u32, u32, u8, &'static [u8]);
 #[test]
 fn silence_ends_no_connection_that_is_open() {
     const FAR: u32 = 1 << 24;
-    const RST_ACK: u8 = RST | ACK;
     let open: &[Said] = &[
         (true, 1000, 0, SYN, b""),
         (false, 5000, 1001, SYN_ACK, b""),
@@ -329,6 +356,7 @@ fn silence_ends_no_connection_that_is_open() {
         (true, FAR, 0, SYN, b""),
         (false, 3 * FAR, FAR + 1, SYN_ACK, b""),
     ];
+    let talked: &[Said] = &[(true, FAR + 1, 3 * FAR + 1, PSH_ACK, b"ask")];
     // Less than the largest distance from the first number, but more from the last one.
     let moved: &[Said] = &[
         (true, FAR, 5001, PSH_ACK, b"ask"),
@@ -402,7 +430,15 @@ fn silence_ends_no_connection_that_is_open() {
         ("only-an-acknowledgment", &[&open[2..]], asked[0], false),
         ("far-behind", &[moved], behind, false),
         ("goes-on-after-another", &[open, asked, again], next, true),
-        ("another-since", &[open, asked, again], reply, false),
+        (
+            "goes-on-after-its-data",
+            &[open, asked, again, talked],
+            next,
+            true,
+        ),
+        // The opening packets of the other one can be copies, but not its data.
+        ("another-opened", &[open, asked, again], reply, true),
+        ("another-since", &[open, asked, again, talked], reply, false),
     ];
     for (label, before, after, same) in cases {
         let before = before.concat();
@@ -439,11 +475,141 @@ fn silence_ends_no_connection_that_is_open() {
                 let indexed = run(&root, &label, &capture, &cfg).unwrap();
                 assert_eq!(indexed.partition(), flows, "{label} {policy:?}");
                 assert!(indexed.reasons().is_empty());
-                // All before the last connection have ended.
+                // All before the last connection have ended. An opening packet alone can be a
+                // copy of an old one, which ends nothing.
                 let ends = indexed.sessions.iter().map(|s| s.str_at("end.reason"));
                 let idle = ends.filter(|&end| end == "idle_time").count();
-                let expected = usize::from(policy == TcpPolicy::Frontier) * (flows.len() - 1);
+                let ends = policy == TcpPolicy::Frontier && after.3 & SYN == 0;
+                let owner = flows.iter().position(|f| f.contains(&frame)).unwrap();
+                let expected = usize::from(ends) * owner;
                 assert_eq!(idle, expected, "{label} {policy:?}");
+            }
+        }
+    }
+}
+
+/// The opening packets of a new connection can be copies of old ones. Its data cannot.
+#[test]
+fn a_new_connection_ends_the_silent_one_before_it_with_its_first_data() {
+    let root = scratch!("superseded");
+    let old = connection(C, S, 1_000, 2);
+    let new = connection(C, S, 1 << 24, 2);
+    for (packets, ends) in [
+        (1, ["capture_end", "capture_end"]),
+        (3, ["capture_end", "capture_end"]),
+        (4, ["idle_time", "capture_end"]),
+    ] {
+        // Without the packets that close it, the old one is only silent.
+        let frames = [&old[..5], &new[..packets]].concat();
+        let time = |i| (if i < 5 { 0 } else { 7200 }, i as u32);
+        let capture = Pcap::new(1).packets(&frames, time).bytes();
+        let indexed = run(&root, &packets.to_string(), &capture, &config("v1")).unwrap();
+        let found: Vec<_> = (indexed.sessions.iter())
+            .map(|s| s.str_at("end.reason"))
+            .collect();
+        assert_eq!(found, ends, "{packets}");
+    }
+}
+
+/// Which connection a packet is of if its numbers are near those of two. The old one had
+/// 1001 to 1100 and 5001 to 5200, and the new one starts within that.
+#[test]
+fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
+    let old: &[Said] = &[
+        (true, 1000, 0, SYN, b""),
+        (false, 5000, 1001, SYN_ACK, b""),
+        (true, 1001, 5001, PSH_ACK, &[1; 100]),
+        (false, 5001, 1101, PSH_ACK, &[2; 200]),
+    ];
+    let reset: &[Said] = &[(false, 5201, 1101, RST_ACK, b"")];
+    let syn: &[Said] = &[(true, 1050, 0, SYN, b"")];
+    let answered: &[Said] = &[syn[0], (false, 5100, 1051, SYN_ACK, b"")];
+    let begun: &[Said] = &[
+        answered[0],
+        answered[1],
+        (true, 1051, 5101, PSH_ACK, &[3; 10]),
+    ];
+    // The connection was captured from its middle on, and its first packets come again.
+    let copied: &[Said] = &[old[0], old[1]];
+    let far: &[Said] = &[(true, 9_000_000, 0, SYN, b"")];
+    let next_of_old: Said = (true, 1101, 5201, PSH_ACK, &[4; 10]);
+    let next_of_new: Said = (true, 1051, 5101, PSH_ACK, &[4; 10]);
+    let first = 1;
+    let root = scratch!("two");
+    // Each case ends with the packet that is asked about. Its owner is told by the frame that
+    // began it, and 0 is none of the two.
+    let cases: &[(&str, &[&[Said]], Said, usize)] = &[
+        ("new-next", &[old, answered], next_of_new, 5),
+        ("new-next-reset", &[old, reset, answered], next_of_new, 6),
+        // The answer to the new one was not captured, but its next packet has its number.
+        (
+            "new-one-side",
+            &[&old[..3], &[old[3]], syn],
+            (true, 1051, 9_000, ACK, b""),
+            5,
+        ),
+        (
+            "new-lost-some",
+            &[old, reset, begun],
+            (true, 1300, 5300, PSH_ACK, b"x"),
+            6,
+        ),
+        ("old-next", &[old, syn], next_of_old, first),
+        ("old-next-answered", &[old, answered], next_of_old, first),
+        ("old-next-copied", &[&old[2..], copied], next_of_old, first),
+        ("old-next-far", &[old, far], next_of_old, first),
+        // Nobody answered the new one, and the old one lost packets.
+        (
+            "old-lost-some",
+            &[old, syn],
+            (true, 1300, 5300, PSH_ACK, b"x"),
+            first,
+        ),
+        // One that is over takes nothing, and the new one can have lost packets.
+        ("old-over", &[old, reset, begun], next_of_old, 0),
+        ("old-again", &[old, begun], (true, 1005, 5001, ACK, b""), 0),
+        (
+            "both-had-it",
+            &[old, begun],
+            (true, 1055, 5101, ACK, b""),
+            0,
+        ),
+        (
+            "both-can-have",
+            &[old, reset, syn],
+            (true, 1060, 5150, ACK, b""),
+            0,
+        ),
+    ];
+    for (label, before, asked, owner) in cases {
+        let before = before.concat();
+        for shift in [0, u32::MAX - 1052, u32::MAX - 5150] {
+            let number = |n: u32| if n == 0 { 0 } else { n.wrapping_add(shift) };
+            let frames: Vec<_> = before
+                .iter()
+                .chain([asked])
+                .map(|&(client, sequence, acknowledgment, flags, bytes)| {
+                    let (from, to) = if client { (C, S) } else { (S, C) };
+                    let numbers = [sequence, acknowledgment].map(number);
+                    tcp(from, to, numbers[0], numbers[1], flags, bytes)
+                })
+                .collect();
+            let capture = pcap(&frames);
+            let mut cfg = config("v1");
+            let (flows, rejected) = tracker(&capture, cfg.idle_timeout_ns);
+            let label = format!("{label}-{shift}");
+            let last = frames.len() as u64;
+            assert_eq!(rejected == [last], *owner == 0, "{label}: {rejected:?}");
+            let found = flows.iter().find(|flow| flow.contains(&last));
+            let birth = found.map_or(0, |flow| flow[0] as usize);
+            assert_eq!(birth, *owner, "{label}: {flows:?}");
+            for policy in [TcpPolicy::Frontier, TcpPolicy::Tracker] {
+                cfg.tcp_policy = policy;
+                let indexed = run(&root, &label, &capture, &cfg).unwrap();
+                assert_eq!(indexed.partition(), flows, "{label} {policy:?}");
+                let reasons = indexed.reasons().into_iter();
+                assert!(reasons
+                    .eq((rejected.iter()).map(|&f| (f, "ambiguous_tcp_generation".to_owned()))));
             }
         }
     }
@@ -470,7 +636,7 @@ fn late_syn_displacement_refuses_publication_in_tracker_mode() {
                 bad,
                 101,
                 flags,
-                if flags == FIN_ACK { b"" } else { b"x" },
+                if flags == FIN_ACK { b"" } else { b"xx" },
             ),
             tcp(S, C, start.wrapping_sub(1), 101, SYN_ACK, b""),
         ]);

@@ -125,37 +125,41 @@ fn a_delayed_retransmission_after_reuse_is_never_the_later_sessions() {
     frames.truncate(103);
     frames.push(tcp(C, S, 11_001, 77_001, RST, b""));
     let reset = frames.len() as u64;
-    frames.extend(bulk(1_989, 3, 10));
-    frames.push(tcp(C, S, 2_001, 77_001, PSH_ACK, &[0x5a; 100]));
-    let late = frames.len() as u64;
+    let mut later = bulk(1_989, 3, 10);
+    later.insert(6, tcp(C, S, 2_001, 77_001, PSH_ACK, &[0x5a; 100]));
+    let late = reset + 7;
+    frames.extend(later);
     let indexed = run(&root, "reset", &pcap(&frames), &config).unwrap();
     assert_eq!(indexed.sessions.len(), 2);
     let first: Vec<u64> = (1..=reset).collect();
     assert_eq!(indexed.frames_of(&indexed.sessions[0]), first);
-    assert!(!indexed.frames_of(&indexed.sessions[1]).contains(&late));
-    let reasons = indexed.reasons();
-    assert!(
-        reasons.contains(&(late, "ambiguous_tcp_generation".to_owned())),
-        "{reasons:?}"
+    // Both sides of the new one start again within the numbers of the old one. Only the late
+    // packet can be of either.
+    let second: Vec<u64> = (reset + 1..=frames.len() as u64)
+        .filter(|f| *f != late)
+        .collect();
+    assert_eq!(indexed.frames_of(&indexed.sessions[1]), second);
+    assert_eq!(
+        indexed.reasons(),
+        [(late, "ambiguous_tcp_generation".to_owned())]
     );
 }
 
 /// A tuple reused after a long first generation: a far ISN is a separate
 /// session. So is one near the first generation's frontier, because nothing of that
-/// generation comes after its FIN, and one in the middle of its extent if the numbers
-/// of the server lie after the FIN of the server. If both sides start again within the
-/// old numbers, the packets are ambiguous between the two and never merged into it.
+/// generation comes after its FIN, and one in the middle or at the start of its extent,
+/// because its packets go on exactly where the ones before had come to.
 #[test]
 fn an_advanced_frontier_never_merges_a_reused_tuple() {
     let mut config = config("v1");
     config.max_stream_span = 4_096;
     let first = bulk(1_000, 100, 100);
     let frontier = 1_001 + 100 * 100;
-    for (label, isn, ambiguous) in [
-        ("far", frontier + 100_000, false),
-        ("near", frontier + 500, false),
-        ("middle", 6_000, false),
-        ("start", 1_001, true),
+    for (label, isn) in [
+        ("far", frontier + 100_000),
+        ("near", frontier + 500),
+        ("middle", 6_000),
+        ("start", 1_001),
     ] {
         let root = scratch!("long-reuse");
         let mut frames = first.clone();
@@ -171,15 +175,7 @@ fn an_advanced_frontier_never_merges_a_reused_tuple() {
         let second = indexed.frames_of(&indexed.sessions[1]);
         assert!(second.iter().all(|f| *f > first.len() as u64), "{label}");
         let reasons = indexed.reasons();
-        if ambiguous {
-            assert!(!reasons.is_empty(), "{label}");
-            assert!(
-                reasons.iter().all(|(_, r)| r == "ambiguous_tcp_generation"),
-                "{label}"
-            );
-        } else {
-            assert!(reasons.is_empty(), "{label}: {reasons:?}");
-        }
+        assert!(reasons.is_empty(), "{label}: {reasons:?}");
         assert_ne!(
             indexed.sessions[0].str_at("identity"),
             indexed.sessions[1].str_at("identity")

@@ -217,7 +217,9 @@ fn only_bytes_can_answer_what_their_sender_had_got() {
 #[test]
 fn a_keep_alive_is_no_other_version_of_the_last_byte() {
     let mut s = StreamAssembler::new(Some(1000), Limits::default()).unwrap();
-    assert!(!s.is_keep_alive(1000, b"x", Some(1001)));
+    // Before the first byte it has the number of the SYN, which no byte of the stream has.
+    assert!(s.is_keep_alive(1000, b"x", Some(1001)) && s.is_keep_alive(1000, b"x", None));
+    assert!(!s.is_keep_alive(1000, b"xy", Some(1002)) && !s.is_keep_alive(1001, b"x", Some(1002)));
     s.push(1001, evidence(b"abc", 1)).unwrap();
     s.push(1002, evidence(b"b", 2)).unwrap();
     assert!(s.is_keep_alive(1003, b"x", Some(1004)));
