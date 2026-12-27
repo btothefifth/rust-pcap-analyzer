@@ -19,7 +19,9 @@ from . import (
     decoding,
     discard,
     expiry,
+    health,
     recorder_counts,
+    renewal,
     repository,
     rotation,
     service_ports,
@@ -81,6 +83,8 @@ class Input(NamedTuple):
     key: str
     data: dict
     places: list
+    # The report on its health, if it is damaged.
+    damaged: dict | None = None
 
 
 class Item(NamedTuple):
@@ -201,9 +205,11 @@ class Follower:
         found = []
         recorder = self.recorder
         for key, version in versions.items():
-            data = self.repo.dataset(version)
-            declared = data.get("declared")
+            data, report = self.repo.examined(key, version)
+            declared = data and data.get("declared")
             if declared is None:
+                if data is None or "step" in data:
+                    self._unread(key, version, report)
                 continue
             if declared["members"][0]["object"]["version"] != recorder.version:
                 continue
@@ -214,8 +220,16 @@ class Follower:
             if here != same:
                 raise Problem("recorder_changed", "recorder", "name_new_recording", input=key)
             if here:
-                found.append(Input(key, data, places))
+                broken = report["state"] != health.INTACT
+                found.append(Input(key, data, places, report if broken else None))
         return sorted(found, key=lambda one: one.places[0])
+
+    def _unread(self, key, version, report):
+        """An input whose record is damaged. If it can be one of this recorder, nobody knows
+        which files the workspace has."""
+        entry = self.repo.cited(self.manifest, key, version)
+        if entry is None or entry["capture_point"] == self.recorder.point:
+            raise health.refusal([report])
 
     def _claims(self):
         """The places that two files claim, also if one of them is only in the workspace now.
@@ -270,7 +284,11 @@ class Follower:
         """The late files that can be tried now."""
         if self._mixed():
             return []
-        return [place for place in self.late if not self._refused(self.files.sealed[place])]
+        return [
+            place
+            for place in self.late
+            if not self.gaps[place][0].damaged and not self._refused(self.files.sealed[place])
+        ]
 
     def _signature(self, name):
         return recorders.signature(self.files.folder, name, self.recorder.sealed)
@@ -330,7 +348,9 @@ class Follower:
             return True
         last = self.inputs[-1]
         return (
-            len(last.places) >= self.recorder.files_per_input
+            # Nothing can be added to it. The next files do not wait for its repair.
+            last.damaged is not None
+            or len(last.places) >= self.recorder.files_per_input
             or len(canonical(last.data["declared"])) > DECLARED
         )
 
@@ -559,10 +579,9 @@ class Follower:
         files go on from there, because both have the same store."""
         if key in self.manifest["inputs"]:
             return False
-        version = self.repo.latest(self.manifest, key)
-        if version is None:
+        data = self.repo.newest(self.manifest, key)
+        if data is None:
             return False
-        data = self.repo.dataset(version)
         for old, new in zip(data["objects"], objects, strict=False):
             # A gap in either of them is no contradiction, and neither is the name that was
             # made up for one.
@@ -679,7 +698,7 @@ class Follower:
         """Find imported files that the recorder has written again. The workspace keeps what it
         has, because its evidence names those bytes."""
         changed = self.state["changed"]
-        for one in self.inputs:
+        for one in self._sound():
             _, seen = rotation.imported(self.repo, self.manifest, one.key)
             fresh = {}
             for n, (place, row) in enumerate(zip(one.places, one.data["objects"], strict=True), 1):
@@ -713,7 +732,9 @@ class Follower:
     def _current(self):
         """Whether the current snapshot has every imported file and suits the programs."""
         pin = self.manifest["current_snapshot"]
-        if not self._suits(pin) or self.manifest["snapshots"][pin] != self.manifest["inputs"]:
+        if not self._suits(pin):
+            return False
+        if self.manifest["snapshots"][pin] != self.repo.citable(self.manifest):
             return False
         return self._ports()[0] == self.repo.ports(self.manifest)
 
@@ -790,7 +811,11 @@ class Follower:
 
     def _undecoded(self):
         record = self._record()
-        return decoding.left(self.inputs, record["inputs"] if record else {})
+        return decoding.left(self._sound(), record["inputs"] if record else {})
+
+    def _sound(self):
+        """A damaged input is decoded once it is repaired."""
+        return [one for one in self.inputs if not one.damaged]
 
     def _round(self):
         """The round to go on with. It keeps its snapshot, or it would never end."""
@@ -811,7 +836,7 @@ class Follower:
                 snapshot=self.manifest["current_snapshot"],
                 through=self._through(self.inputs),
                 results=results,
-                inputs=decoding.covered(self.inputs),
+                inputs=decoding.covered(self._sound()),
                 files=files,
                 jobs=jobs,
                 failed=record["failed"] if record else {},
@@ -831,16 +856,25 @@ class Follower:
             if self.took["decode"] > DECODE_MS / 1000 or self.took["decode"] and self._awaited():
                 return
             job, before = now["jobs"][0], self.state["decoded"]
+            if any(one.damaged and one.key == job["input"] for one in self.inputs):
+                now["jobs"].pop(0)
+                now["inputs"].pop(job["input"], None)
+                continue
             self.workspace.fruitless += 1
-            with self.workspace.decoding(*decoding.peak()):
-                found = decoding.advance(
-                    self.workspace,
-                    now,
-                    before and before["id"],
-                    self.recorder.ports,
-                    GLANCE_MS,
-                    self.path.name,
-                )
+            try:
+                with self.workspace.decoding(*decoding.peak()):
+                    found = decoding.advance(
+                        self.workspace,
+                        now,
+                        before and before["id"],
+                        self.recorder.ports,
+                        GLANCE_MS,
+                        self.path.name,
+                    )
+            except Problem as problem:
+                if renewal.renewed(self.workspace, problem):
+                    return  # The next step makes the results again.
+                raise
             if found.made or found.finished:
                 self.workspace.fruitless = 0
                 self.progress = True
@@ -1131,6 +1165,7 @@ class Follower:
             history=_past(self.state["history"]),
             expired=expired,
             inputs=[one.key for one in self.inputs],
+            damaged_inputs=[one.damaged for one in self.inputs if one.damaged],
             snapshot=pin,
             # A search of this one finds everything decoded. Later ones can have connections
             # that went on.

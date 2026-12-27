@@ -633,11 +633,9 @@ class Exports(unittest.TestCase):
         before = self.export(site, kinds=kinds)
         catalog = site.workspace.repo.path / "search.v1"
         catalog.write_bytes(catalog.read_bytes()[: 1 << 14])
-        with self.assertRaises(Problem) as problem:
-            self.export(site, kinds=kinds)
-        self.assertEqual(problem.exception.code, "invalid_projection")
-        catalog.unlink()
+        # The damaged file goes, and the results have the same rows.
         self.assertEqual(self.export(site, kinds=kinds), before)
+        self.assertFalse(catalog.exists())
 
 
 if __name__ == "__main__":

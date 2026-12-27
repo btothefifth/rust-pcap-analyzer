@@ -896,7 +896,9 @@ class Sensors(unittest.TestCase):
         path = next(self.repo.path.glob("work/*/sources/0.pcap"))
         data = path.read_bytes()
         path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
-        self.refused("identity_mismatch", "sensor_record")
+        with self.assertRaises(Problem) as failure:
+            self.compare()
+        self.assertEqual(failure.exception.code, "input_damaged")
         self.assertEqual(self.call("sensor-correlations", {})["total"], 0)
 
     def test_every_status_with_its_explanation(self):

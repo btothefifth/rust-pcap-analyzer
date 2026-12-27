@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from ..investigation import archive, case_writer, retention, snapshots, views
+from ..investigation import archive, case_writer, health, retention, snapshots, views
 from ..investigation.common import MIB, Problem, check_cancel, confined, digest
 from ..investigation.repository import file_hash
 from ..storage import census
@@ -57,6 +57,8 @@ def inventory(ws, *, rebuild=False, schema=SCHEMA):
     for path, size in sorted(files.files.items(), key=lambda item: item[0].as_posix()):
         name = path.relative_to(repo.path)
         if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
+            continue
+        if name.parts[0] in (health.FOLDER, health.STAGE):
             continue
         if not unfinished.isdisjoint((path, *path.parents)):
             continue

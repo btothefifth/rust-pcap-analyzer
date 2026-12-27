@@ -12,6 +12,7 @@ from . import (
     derivations,
     diff,
     drilldown,
+    health,
     helpers,
     job_key,
     job_store,
@@ -104,8 +105,8 @@ def _mismatch(job):
 def _request(snapshot, datasets, request):
     link = request["link"]
     snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
-    data = datasets.get(checked(link["input"]))
-    if not data or link.keys() - {"part"} != {"snapshot", "session", "input"}:
+    data = health.chosen(datasets, link["input"])
+    if link.keys() - {"part"} != {"snapshot", "session", "input"}:
         raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     options = {k: v for k, v in request.items() if k not in ("link", "snapshot")}
     if options.keys() - set(job_key.FLAGS) - {"limits"}:
@@ -128,7 +129,7 @@ class Replay:
 
     def selection(self, job):
         job_key.validate(job)
-        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
+        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"], partial=True)
         options = job["inputs"]
         for data in inputs.values():
             if data["entry"]["header_sha256"] != options["header_sha256"]:
@@ -143,7 +144,8 @@ class Replay:
             )
             if current == job:
                 return snapshot, data
-        raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+        problem = Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+        raise health.otherwise(inputs, problem)
 
     @contextmanager
     def exported(self, job, stage, checkpoint):
@@ -311,7 +313,7 @@ class Replay:
     def some(self, pin, most):
         """The jobs of some of the results that the searches of a snapshot keep the rows of, chosen
         at random. There are none if the rows are of another version of this program."""
-        snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin)
+        snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin, partial=True)
         if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
             return []
         with self._rows(snapshot, dict.fromkeys(job_key.FLAGS, False)) as rows:
@@ -416,7 +418,7 @@ class Replay:
         if not result["bundles"]:
             raise Problem("invalid_request", "bundle_sha256", "restart_query")
         _, chosen = self.selection(job)
-        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"])
+        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"], partial=True)
         (name,) = [k for k, data in inputs.items() if data["entry"] == chosen["entry"]]
         link = dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"])
         if "part" in job["inputs"]:
@@ -448,7 +450,7 @@ class Replay:
             if problem.code == "job_missing":
                 if "session" in request:
                     return self._rewrite(key, pin, checked(request["session"]), request.get("part"))
-                snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin)
+                snapshot, _ = self.repo.open_snapshot(self.repo.load(), pin, partial=True)
                 with self._rows(snapshot, dict.fromkeys(job_key.FLAGS, False)) as rows:
                     place = rows and rows.place(key)
                 if place:
@@ -460,7 +462,7 @@ class Replay:
         return job
 
     def _rewrite(self, key, pin, session, part):
-        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), pin)
+        snapshot, inputs = self.repo.open_snapshot(self.repo.load(), pin, partial=True)
         for data in inputs.values():
             try:
                 job = job_key.envelope(snapshot, data, session, part=part)
@@ -471,7 +473,8 @@ class Replay:
             if job["key"] == key:
                 parts.vouch(self.workspace, data, job)
                 return job
-        raise Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+        problem = Problem("snapshot_mismatch", "replay-job", "reopen_under_snapshot")
+        raise health.otherwise(inputs, problem)
 
     def operate(self, op, request):
         if op == "job-status":
@@ -485,7 +488,8 @@ class Replay:
         if op == "diff-jobs":
             return diff.compare(*(self.reopen(self.envelope(request[k])) for k in ("old", "new")))
         if op in ("run-job", "submit-job"):
-            current = self.repo.open_snapshot(self.repo.load(), request["snapshot"])
+            manifest = self.repo.load()
+            current = self.repo.open_snapshot(manifest, request["snapshot"], partial=True)
             job = _request(*current, request)
             parts.vouch(self.workspace, current[1][request["link"]["input"]], job)
             result = self.run(job) if op == "run-job" else self.jobs.submit(job)

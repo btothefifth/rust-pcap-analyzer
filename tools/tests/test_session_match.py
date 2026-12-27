@@ -33,7 +33,7 @@ def milliseconds(result):
 def outcomes(site, system, *records, point="tap", tolerance=0, pin=None):
     """Status, reason and the fields which differ, for every record in order."""
     repository = site.workspace.repo
-    _, inputs = repository.open_snapshot(repository.load(), pin or site.pin)
+    _, inputs = repository.open_snapshot(repository.load(), pin or site.pin, partial=True)
     raw = json_log(records) if system == "zeek" else answer(*records)
     rows = list(saved_logs.read(system, raw)[1])
     results = session_match.match(
@@ -417,6 +417,22 @@ class Misses(unittest.TestCase):
         (found,) = outcomes(self.site, "zeek", whole, point="local")
         self.assertEqual(brief([found]), [("different", missing, ["packets"])])
         self.assertEqual(len(found.sessions), 2)
+
+    def test_nothing_is_called_missing_while_a_capture_is_damaged(self):
+        known = self.site.workspace.call("status", {})["inputs"]
+        (version,) = (
+            self.site.workspace.repo.load()["inputs"][row["input"]]
+            for row in known
+            if row["capture_point"] == "tap"
+        )
+        data = self.site.workspace.repo.dataset(version)
+        (data["directory"] / "sources/0.pcap").unlink()
+        for port in (41000, 49999):
+            self.assertEqual(self.reason(port, 0), ("not_comparable", "input_damaged"))
+        self.assertEqual(self.reason(41002, 500, point="other")[0], "different")
+        self.assertEqual(
+            self.reason(49999, 500, point="other"), ("not_found", "endpoints_not_found")
+        )
 
     def test_without_a_capture_point_sessions_are_offered_and_nothing_is_decided(self):
         rows = [conn("C1", 41002, 0, "0.001"), conn("C2", 49999, 0, "0.001")]

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import NamedTuple
 
 from . import (
+    health,
     helpers,
     job_key,
     left_out,
@@ -15,6 +16,7 @@ from . import (
     point_predicate,
     predicate,
     recorded,
+    renewal,
     replay,
     row_outline,
     transaction_rows,
@@ -47,6 +49,8 @@ _LIMITED = (
 _BUDGETS = ("job_time_budget", "job_byte_budget")
 # These say something about the disk and nothing about the session.
 PASSING = ("workspace_disk_budget", "workspace_io", "transient_io")
+# Perhaps the files of the input are damaged.
+DOUBTFUL = ("replay_failed", "source_quarantined", "member_missing")
 OPTIONS = dict.fromkeys(job_key.FLAGS, False)
 REQUEST = {
     "snapshot",
@@ -108,8 +112,8 @@ def _need_selector(selector):
 def candidates(inputs, selector, check=lambda: None, seen=None):
     """The selected TCP sessions. `seen` gets every session of the selected captures."""
     _need_selector(selector)
-    if "input" in selector and checked(selector["input"]) not in inputs:
-        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+    if "input" in selector:
+        health.chosen(inputs, selector["input"])
     chosen = set(selector["sessions"]) if "sessions" in selector else None
     port = selector.get("port")
     address = str(ip_address(selector["address"])) if "address" in selector else None
@@ -531,7 +535,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         )
     )
     repo = workspace.repo
-    snapshot, inputs = repo.open_snapshot(repo.load(), pin)
+    snapshot, inputs = repo.open_snapshot(repo.load(), pin, partial=True)
     if snapshot["projections"]["derived"].get("transaction") != transaction_rows.identity():
         raise Problem("projection_mismatch", "transaction", "refresh")
     _need_selector(selector)
@@ -543,6 +547,11 @@ def search(workspace, request, *, read_only=False, observe=None):
         times.session(*told)
 
     selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag), session)
+    damaged = health.missed(inputs, selector)
+    if set(selector.get("sessions", ())) and not {*selector["sessions"]} - {
+        c.session for c in selected
+    }:
+        damaged = []  # The others have all that was asked for.
     if read_only:
         workspace = SimpleNamespace(
             repo=repo,
@@ -555,7 +564,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         workspace.replays = replay.Replay(workspace)
     manifests = []
     store = transaction_store.Store(repo.path, snapshot, OPTIONS)
-    details, outcomes = [], []
+    details, outcomes, doubtful = [], [], set()
     detail_bytes = 0
     summary = predicate.Summary()
     hits, keep = [], budget.left["rows"]
@@ -618,12 +627,16 @@ def search(workspace, request, *, read_only=False, observe=None):
             )
             summary.add(covered)
             outcomes.append((job["key"], status, reason))
+            if reason in DOUBTFUL:
+                doubtful.add(unit.input)
             if listed:
                 details.append(covered)
                 detail_bytes += len(canonical(covered))
                 if detail_bytes > MAX_DOC:
                     raise Problem("view_limit", "coverage", "narrow_selection")
         _first(hits, keep, _ORDERS[order])
+        if doubtful:
+            repo.doubt(doubtful, workspace.native.flag)
 
         def in_time():
             check_cancel(workspace.native.flag)
@@ -636,7 +649,10 @@ def search(workspace, request, *, read_only=False, observe=None):
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
-        page_manifest = digest([manifest, outcomes, exhausted])
+        page_manifest = [manifest, outcomes, exhausted]
+        if damaged:
+            page_manifest.append([row["input"] for row in damaged])
+        page_manifest = digest(page_manifest)
         page = _page(hits, limit, pin, page_manifest, query, request.get("cursor"))
         result = dict(
             schema="pcap-evidence.search-result.v3",
@@ -651,11 +667,16 @@ def search(workspace, request, *, read_only=False, observe=None):
             missing_members=gaps,
             left_out=beside,
             **summary.result(
-                exhausted=bool(exhausted), gaps=bool(gaps), beside=left_out.reasons(beside)
+                exhausted=bool(exhausted),
+                gaps=bool(gaps),
+                damaged=bool(damaged),
+                beside=left_out.reasons(beside),
             ),
             no_reply=times.waited(chosen, page["rows"]),
             **page,
         )
+        if damaged:
+            result["damaged_inputs"] = damaged
         from . import quality
 
         with_quality = request.get(
@@ -671,4 +692,5 @@ def search(workspace, request, *, read_only=False, observe=None):
             raise Problem("view_limit", "search-result", "reduce_input")
         workspace.native.check_space()
         check_cancel(workspace.native.flag)
+    renewal.replaced(repo, store)
     return result

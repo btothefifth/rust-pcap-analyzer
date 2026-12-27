@@ -115,10 +115,14 @@ class Investigation(unittest.TestCase):
         self.assertTrue(lost)
         for path in lost:
             path.unlink()
-        missing = self.fails(
-            "snapshot_dependency_missing", "query", dict(snapshot=last["snapshot"])
-        )
-        self.assertTrue(any(x.endswith("receipt.json") for x in missing["missing"]))
+        found = again("query", dict(snapshot=last["snapshot"]))
+        self.assertEqual(found["sessions"], [])
+        (damaged,) = found["damaged_inputs"]
+        self.assertEqual(damaged["state"], "missing")
+        self.assertTrue(any(row["file"].endswith("receipt.json") for row in damaged["files"]))
+        link = page["sessions"][0]["link"]
+        missing = self.fails("input_damaged", "open", dict(snapshot=link["snapshot"], link=link))
+        self.assertEqual(missing["damaged_inputs"][0]["input"], link["input"])
 
     def test_lone_capture_distinct_points_and_unassigned(self):
         call = self.service.call

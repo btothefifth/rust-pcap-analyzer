@@ -350,13 +350,16 @@ class Failure(Rotation):
                             self.site.root / "copy",
                             fresh.native.paths["pcap-index"].parent,
                         )
-                    if path.suffix != ".pcap" or bad is None:
-                        with self.assertRaises(Problem):
-                            fresh.call("query", dict(snapshot=pin))
-                    if path.parent.name == "steps" or bad is None:
-                        self.declare(3)
-                        with self.assertRaises(Problem):
-                            fresh.call("import", dict(path="chain.json"))
+                    found = fresh.call("query", dict(snapshot=pin))
+                    self.assertEqual(found["sessions"], [])
+                    (damaged,) = found["damaged_inputs"]
+                    self.assertEqual(damaged["capture_point"], "tap")
+                    self.assertEqual(damaged["state"], "missing" if bad is None else "corrupt")
+                    self.assertTrue(damaged["files"][0]["file"].endswith(path.name))
+                    self.declare(3)
+                    with self.assertRaises(Problem) as caught:
+                        fresh.call("import", dict(path="chain.json"))
+                    self.assertEqual(caught.exception.code, "input_damaged")
                     self.assertEqual(self.durable(), left)
                 path.write_bytes(good)
         self.assertEqual(len(self.answers(self.add(3), self.reopened().call)[1]), 60)
@@ -505,12 +508,20 @@ class Damage(Rotation):
                         self.assertEqual(
                             [row["error"] for row in found["items"]], ["projection_pending"]
                         )
-                        # No answer is taken from the damaged ones.
-                        self.assertNotEqual(call("query", dict(snapshot=pin))["pending"], [])
+                        # No answer is taken from the damaged ones. A search makes them again,
+                        # and so does an import.
+                        if searched := path != document:
+                            self.assertEqual(self.answers(pin, call), expected)
+                            (made,) = call("status", {})["made_again"]
+                            self.assertEqual(
+                                (made["what"], made["state"]), ("search_documents", "intact")
+                            )
                         self.declare(count)
                         done = call("import", dict(path="chain.json"))
                         self.assertEqual(done["changed"], count == 3)
                         self.assertEqual(self.answers(pin, call), expected)
+                        made = call("status", {})["made_again"]
+                        self.assertEqual(bool(made), searched)
                         self.assertTrue(call("verify-workspace", {})["intact"])
                     shutil.rmtree(root)
                     shutil.copytree(base, root)
@@ -525,19 +536,17 @@ class Damage(Rotation):
         kept = lost.read_bytes()
         lost.unlink()
         before = census(self.repo.path).files, self.repo.pointer.read_bytes()
-        missing = dict(
-            error="snapshot_dependency_missing",
-            artifact="receipts",
-            action="restore_dependency",
-            missing=["sources/1.pcap"],
-        )
         for chosen in ([], [first]):
             with self.assertRaises(Problem) as caught:
                 self.reopened().call("discard-snapshots", dict(snapshots=chosen))
-            self.assertEqual(caught.exception.as_dict(), missing)
+            missing = caught.exception.as_dict()
+            self.assertEqual(missing["error"], "input_damaged")
+            (damaged,) = missing["damaged_inputs"]
+            self.assertEqual((damaged["state"], damaged["file_count"]), ("missing", 1))
+            self.assertEqual(damaged["files"][0]["file"], "sources/1.pcap")
         rows = self.site.call("snapshots", {})["snapshots"]
         self.assertEqual(
-            {row["snapshot"]: row["damage"] for row in rows}, {first: [missing], second: [missing]}
+            {row["snapshot"]: row["damage"] for row in rows}, {first: [damaged], second: [damaged]}
         )
         found = recovery.recover(self.repo, 1)
         self.assertEqual((found["refused"], found["removed"]), (missing, 0))
@@ -867,7 +876,7 @@ class EarlierLayout(Rotation):
         source = next((self.repo.path / "work").glob("*/sources/1.pcap"))
         good = source.read_bytes()
         source.write_bytes(good[:-1] + b"?")
-        self.refused("source_mismatch")
+        self.refused("input_damaged")
         source.write_bytes(good)
         self.assertEqual(self.durable(), before)
         self.assertEqual(self.answers(pin), answers)

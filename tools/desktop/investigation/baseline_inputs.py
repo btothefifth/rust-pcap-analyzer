@@ -49,6 +49,13 @@ class Point:
         self.outside = defaultdict(set)
         self.ports, self.ends = set(), set()
 
+    def damaged(self, rows):
+        """These inputs can have had anything at any time."""
+        for row in rows:
+            self.losses.add(Loss("input_damaged", None, None))
+            name = row["files"][0]["file"]
+            self.missing.append(dict(input=row["input"], file=name, reason="input_damaged"))
+
     def lost(self):
         """Those of :attr:`outside` that can have a message of Modbus."""
         for packet, times in self.outside.items():

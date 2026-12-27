@@ -62,9 +62,16 @@ def _load(directory, count, head):
     """Read the steps up to one version. Each names the digest of the step before it."""
     found = []
     for n in range(count, 0, -1):
-        step = read(directory / _name(n))
-        if digest(step) != head or step["schema"] != STEP:
+        try:
+            step = read(directory / _name(n))
+        except Problem as problem:
+            raise Problem(problem.code, _name(n), "restore_dependency") from problem
+        except ValueError:
+            step = None  # Cut short or overwritten.
+        if digest(step) != head:
             raise Problem("identity_mismatch", _name(n), "restore_dependency")
+        if step["schema"] != STEP:
+            raise Problem("unknown_record", _name(n), "update_program")
         found.append((head, step))
         head = step["previous"]
     if head is not None:
@@ -112,6 +119,13 @@ def expand(data, known):
     )
 
 
+def history(data, known):
+    """Each version up to this one, from the steps that are kept in `known`."""
+    steps = known[data["directory"].name]
+    for n, (sha, step) in enumerate(steps[: data["step"]], 1):
+        yield expand(dict(data, step=n, step_sha256=sha), known), step
+
+
 def _run(entry):
     return "ledger/prepared/" + checked(entry["receipt_sha256"])
 
@@ -136,7 +150,14 @@ def declare(data):
         except (Problem, ValueError, KeyError, TypeError):
             pass
     path.parent.mkdir(exist_ok=True)
+    _vacate(path)
     publish_state(path, declared, maximum=_DECLARATION)
+
+
+def _vacate(path):
+    """Remove a directory from the place of a file of the catalog. All in there is made again."""
+    if path.is_dir():
+        shutil.rmtree(path)
 
 
 def _mine(directory):
@@ -182,7 +203,7 @@ def rewind(data, extra=None):
     size = sum(path.stat().st_size for path in extra)
     if extra:
         # First, because only the leftovers show that this is still to be done.
-        _forget(data)
+        forget(data)
     for path in extra:
         path.unlink()
     for top in directory.iterdir():
@@ -196,7 +217,7 @@ def rewind(data, extra=None):
     return len(extra), size
 
 
-def _forget(data):
+def forget(data):
     """Take out of the catalog what it holds of files that do not belong to this version."""
     directory = data["directory"]
     known = set()
@@ -208,6 +229,7 @@ def _forget(data):
     catalog = directory / CATALOG
     # These two name captures. A refused one may come back corrected under the same name.
     shutil.rmtree(catalog / "sources", ignore_errors=True)
+    _vacate(catalog / "chain.json")
     (catalog / "chain.json").unlink(missing_ok=True)
     for path in catalog.glob("indices/*"):
         if path.name not in known:
@@ -234,10 +256,9 @@ def numbers(info):
 
 def imported(repo, manifest, rotation):
     """The stored members, and how the files of the recorder looked when they were read."""
-    version = repo.latest(manifest, rotation)
-    if version is None:
+    data = repo.newest(manifest, rotation)
+    if data is None:
         return [], {}
-    data = repo.dataset(version)
     try:
         seen = read(data["directory"] / CATALOG / "recorder.json", _DECLARATION)
     except (Problem, ValueError):
@@ -256,8 +277,10 @@ def unchanged(path, seen):
 def remember(repo, rotation, seen):
     """Note how the files of the recorder looked. Without this note the next import reads them
     again, so a failure here is none of the import."""
+    path = place(repo, rotation) / CATALOG / "recorder.json"
     with suppress(OSError):
-        publish_state(place(repo, rotation) / CATALOG / "recorder.json", seen, maximum=_DECLARATION)
+        _vacate(path)
+        publish_state(path, seen, maximum=_DECLARATION)
 
 
 def _copy(source, target, native, expected):
@@ -394,6 +417,7 @@ def extend(repo, found, previous, native, call):
         snapshots.chain_entry(header, result["manifest"]),
         [None, checked(result["projection_manifest_sha256"])],
     )
+    _vacate(directory / CATALOG / "chain.json")
     os.replace(proposed, directory / CATALOG / "chain.json")
     for folder in (directory / CATALOG, directory, directory.parent):
         sync(folder)

@@ -10,6 +10,7 @@ from . import (
     casefile,
     closure,
     drilldown,
+    health,
     job_key,
     parts,
     records,
@@ -409,11 +410,10 @@ def create(workspace, snapshot, inputs, request, *, preview=False):
         link = item["link"]
         snapshots.require_snapshot(pin, link["snapshot"], "link")
         snapshots.require_snapshot(pin, item.get("query", link)["snapshot"], "query")
-        if (
-            link.keys() - {"part"} != {"snapshot", "session", "input"}
-            or checked(link["input"]) not in inputs
-        ):
+        if link.keys() - {"part"} != {"snapshot", "session", "input"}:
             raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+        data = health.chosen(inputs, link["input"])
+        workspace.repo.vouch(link["input"], data, workspace.native.flag)
     notes = casefile.note_bytes(request.get("note", ""))
     files = {"snapshot.json": canonical(snapshot)}
     claims, contents = [], []

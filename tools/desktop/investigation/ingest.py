@@ -29,9 +29,12 @@ SEARCH_FLAGS = (
 )
 
 
-def unreadable(error):
-    """Whether a search command failed on damaged search documents. They are made from the rest
-    of the store, so it is enough to make them again."""
+def unreadable(error, directory):
+    """Whether a search command failed on the damaged search documents of a store. They are made
+    from the rest of it, so it is enough to make them again."""
+    if error.code == "io":
+        # Something else can say that too, unless a directory has the place of a file.
+        return any(path.is_dir() for path in directory.glob(rotation.CATALOG + "/indices/*/*"))
     return error.code in ("invalid_index", "output_exists") and error.details.get("field") in (
         "generation_seal",
         "projection_content",
@@ -39,6 +42,7 @@ def unreadable(error):
         "projection_receipt",
         "run_receipt",
         "object_conflict",
+        "object_entry",
     )
 
 
@@ -127,18 +131,21 @@ def single(call, directory, objects, point):
     )
 
 
-def advance(call, directory, declaration, objects, previous):
+def advance(call, directory, declaration, objects, previous, *, search=True):
     """Repair existing gaps before extending the head. No file implies no commitment.
-    Return the projection of the history that is committed in the end."""
+    Return the projection of the history that is committed in the end. Without `search` only the
+    ledger is made, which has the same files."""
     chain = (declaration, directory / "ledger")
     sources = directory / "sources"
     ingest = ("pcap-search", "ingest", *chain, directory / "catalog", sources, "--committed")
 
     def commit():
+        if not search:
+            return call("pcap-index", "chain", *chain, sources, *INDEX_FLAGS)
         try:
             return call(*ingest, *SEARCH_FLAGS, limit=MAX_LINES)
         except Problem as error:
-            if not unreadable(error):
+            if not unreadable(error, directory):
                 raise
         # This makes the search documents of the earlier files again too.
         rotation.empty(directory)

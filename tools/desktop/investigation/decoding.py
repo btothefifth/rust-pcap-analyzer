@@ -15,6 +15,7 @@ from . import (
     basis,
     helpers,
     parts,
+    renewal,
     replay,
     semantic_search,
     service_ports,
@@ -192,7 +193,7 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
     one. `finished` is the last round that did."""
     repo = workspace.repo
     manifest = repo.load()
-    snapshot, inputs = repo.open_snapshot(manifest, now["snapshot"])
+    snapshot, inputs = repo.open_snapshot(manifest, now["snapshot"], partial=True)
     job, failed = now["jobs"][0], now["failed"]
     if workspace.replays is None:
         workspace.replays = replay.Replay(workspace)
@@ -201,7 +202,7 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
     work = _Round(workspace, snapshot, data, job, ports, failed)
     budget = semantic_search.Budget(_LIMITS | dict(time_ms=milliseconds), patient=True)
     store = transaction_store.Store(repo.path, snapshot, semantic_search.OPTIONS)
-    done, problem, made = False, None, 0
+    done, problem, made, doubtful = False, None, 0, False
     # Another recorder can have inputs that came after this round began, and one that was
     # removed can come back as long as a snapshot has it.
     known = set(manifest["inputs"]).union(*manifest["snapshots"].values())
@@ -233,6 +234,7 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
                 if status == "pending":
                     break
                 session = unit.job["inputs"]["session"]
+                doubtful |= reason in semantic_search.DOUBTFUL
                 if status == "unavailable" and (session in failed or len(failed) < NAMED):
                     failed[session] = reason
                 after = [session, unit.part and unit.part.first]
@@ -250,5 +252,8 @@ def advance(workspace, now, finished, ports, milliseconds, recorder):
                 if not tx.full():
                     semantic_search.keep(tx, ready, data, source, rows)
                     made += 1
+    renewal.replaced(repo, store)
+    if doubtful:
+        repo.doubt({job["input"]}, workspace.native.flag)
     full = "projection_bytes" in budget.exhausted
     return Progress(after, failed, done and problem is None, full, made, problem)

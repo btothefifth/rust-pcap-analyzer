@@ -11,7 +11,7 @@ from collections import Counter
 from unittest.mock import patch
 
 from scripts.timeline_fixture import NAME
-from tools.desktop.investigation import casefile, question, question_notes, replay
+from tools.desktop.investigation import casefile, health, question, question_notes, replay
 from tools.desktop.investigation.common import Problem, canonical, digest, read
 from tools.schemas import Validator
 from tools.tests import ROOT
@@ -356,7 +356,10 @@ class Questions(unittest.TestCase):
         open_all(found.call, found.search())
 
         def files():
-            return {p: p.read_bytes() for p in found.workspace.repo.path.rglob("*") if p.is_file()}
+            # But the notes about when the captures were last read in full.
+            repo = found.workspace.repo
+            paths = (p for p in repo.path.rglob("*") if p.parent.name != health.FOLDER)
+            return {p: p.read_bytes() for p in paths if p.is_file()}
 
         before = files()
         with patch("socket.socket.connect", side_effect=AssertionError):

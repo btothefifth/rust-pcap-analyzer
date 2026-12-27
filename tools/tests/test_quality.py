@@ -172,21 +172,21 @@ class Quality(unittest.TestCase):
         path.unlink()
         self.assertEqual(quality(), view)
 
-        def refused():
-            with self.assertRaises(Problem) as problem:
-                quality()
-            self.assertEqual(problem.exception.code, "invalid_projection")
+        def renewed(count):
+            self.assertEqual(quality(), view)
+            (row,) = self.call("status", {})["made_again"]
+            self.assertEqual((row["what"], row["count"], row["state"]), ("rows", count, "intact"))
 
-        # With a damaged file nobody can tell what was decoded.
+        # With a damaged file nobody can tell what was decoded. The results do.
         with closing(sqlite3.connect(path)) as db:
             db.execute("CREATE TABLE manifests(view_id TEXT PRIMARY KEY, document BLOB)")
-        refused()
+        renewed(1)
         path.write_bytes(b"not a database, and long enough to be read as one" * 200)
-        refused()
+        renewed(2)
         path.write_bytes(kept)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("UPDATE findings SET document=x'00'")
-        refused()
+        renewed(3)
         path.write_bytes(kept)
         self.call("evict-job", dict(key=keys[0]))
         self.assertEqual(quality(), view)
