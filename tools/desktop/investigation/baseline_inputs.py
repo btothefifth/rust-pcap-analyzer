@@ -4,7 +4,7 @@ import math
 from collections import Counter, defaultdict
 from typing import NamedTuple
 
-from . import quality_frames, semantic_search, service_ports
+from . import quality_frames, semantic_search, service_ports, unassigned
 from .common import MAX_SOURCE, canonical, confined
 from .quality_headers import Pass
 
@@ -30,6 +30,17 @@ class Point:
         self.requests, self.readings = [], []
         self.skipped = []  # A reason and a time for each request nobody captured.
         self.losses = set()
+        # The times of the packets outside of all connections, by where they are from. The end of
+        # a server is a port of Modbus, or was one in any of the files.
+        self.outside = defaultdict(set)
+        self.ports, self.ends = set(), set()
+
+    def lost(self):
+        """Those of :attr:`outside` that can have a message of Modbus."""
+        for packet, times in self.outside.items():
+            ports = {port for _, port in packet.ends}
+            if None in ports or ports & self.ports or not self.ends.isdisjoint(packet.ends):
+                yield packet, times
 
 
 def scope_key(scope):
@@ -50,16 +61,25 @@ def _known_role(row):
     return any(port in service_ports.of(row)["modbus"] for _, port in _ends(row))
 
 
+def _unknown_role(row):
+    """It reads as Modbus, but on another port."""
+    return not _known_role(row) and "modbus" in row["application_probe"]["candidates"]
+
+
 def _lose(point, reason, start, end, row, **options):
     scope = canonical(scope_key(row["scope"])).decode()
     names = ("client", "server") if "client" in row else ("initiator", "responder")
     point.losses.add(Loss(reason, start, end, scope, _ends(row, names), **options))
 
 
-def _captures(data, name, sessions, point):
+def _captures(data, name, sessions, point, check):
     """One entry per file, or per run of rotated files without a missing one."""
     interfaces = sorted({row["scope"]["interface"] for row in sessions.values()})
     scan = Pass(MAX_SOURCE)
+    point.ports.update(service_ports.of(data)["modbus"])
+    # Nobody knows which side is the server of these. Its port is no usual one.
+    others = (row for row in sessions.values() if _unknown_role(row))
+    point.ends.update(end for row in others for end in _ends(row))
     current = None
     for obj in data["objects"]:
         key = obj["object"]["key"]
@@ -72,10 +92,14 @@ def _captures(data, name, sessions, point):
             continue
         _, receipt, files = quality_frames._artifacts(data, obj)
         source = {k: v if k == "sha256" else int(v) for k, v in receipt["source"].items()}
-        unassigned = {
+        outside = {
             int(row["frame"]): row
             for row in quality_frames._lines(files["unassigned-frames.ndjson"], "unassigned-frame")
         }
+        packets = unassigned.packets(data, obj["member"], outside, check)
+        if packets is None:
+            point.losses.add(Loss(unassigned.REASON, None, None))
+            packets = {}
         path = confined(data["directory"], f"sources/{obj['member']}.pcap")
         first = last = None
         for frame, _, time, cut, _ in scan.frames(
@@ -84,14 +108,18 @@ def _captures(data, name, sessions, point):
             if time is not None:
                 first = time if first is None else min(first, time)
                 last = time if last is None else max(last, time)
-            if frame in unassigned:
+            if frame in outside:
                 at = None if time is None else math.floor(time)
                 if cut:
                     # Its bytes ended before a connection could be named: it may be anyone's.
                     point.losses.add(Loss("cut_frame", at, at))
-                for session in unassigned[frame]["candidate_sessions"]:
-                    if _known_role(sessions[session]):
-                        _lose(point, "unassigned_frame", at, at, sessions[session])
+                elif frame in packets:
+                    possible = [sessions[name] for name in outside[frame]["candidate_sessions"]]
+                    likely = [s for s in possible if _known_role(s) or _unknown_role(s)]
+                    for session in likely:
+                        _lose(point, unassigned.REASON, at, at, session)
+                    if not likely:
+                        point.outside[packets[frame]].add(at)
         if first is None:
             point.missing.append(dict(input=name, file=key, reason="no_packet_time"))
             continue
@@ -108,7 +136,7 @@ def _captures(data, name, sessions, point):
             point.captures.append(current)
         current["files"].append(key)
         counts = Counter(current["unassigned"])
-        counts.update(row["reason"] for row in unassigned.values())
+        counts.update(row["reason"] for row in outside.values())
         current["unassigned"] = dict(counts)
         current.update(first=min(current["first"], first), last=max(current["last"], last))
     drops = data.get("live", {}).get("statistics", {})
@@ -129,7 +157,7 @@ def _selected(sessions, window):
             # A connection without payload carries no request.
             if any(map(int, row["payload_bytes"].values())):
                 readable[key] = row
-        elif "modbus" in row["application_probe"]["candidates"]:
+        elif _unknown_role(row):
             unknown_role[key] = row
     return readable, unknown_role
 
@@ -312,7 +340,7 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
     for name, data in sorted(inputs.items()):
         budget.check()
         sessions = semantic_search.sessions(data)
-        _captures(data, name, sessions, point)
+        _captures(data, name, sessions, point, budget.check)
         readable, unknown_role = _selected(sessions, window)
         for row in unknown_role.values():
             skipped.add(name, row, "message_role_unknown")

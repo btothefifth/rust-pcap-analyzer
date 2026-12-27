@@ -7,6 +7,7 @@ import threading
 from array import array
 from bisect import bisect_left
 from collections import OrderedDict
+from contextlib import contextmanager
 from ipaddress import ip_address
 from typing import NamedTuple
 
@@ -30,9 +31,12 @@ _SEGMENTS = (
     "conflicting_syn_for_generation",
     "sequence_outside_known_generations",
 )
+REASON = "unassigned_frame"
 _VLANS = 0x8100, 0x88A8, 0x9100
 _MPLS = 0x8847, 0x8848
-_SNAP = b"\xaa\xaa\x03\0\0\0"  # The type of a frame that has its length there follows this.
+# The type of a frame that has its length there follows one of these. After the last it is IPv4.
+_SNAP = b"\xaa\xaa\x03\0\0\0", b"\xaa\xaa\x03\0\0\xf8"
+_LLC_IP = b"\x06\x06\x03"
 # PPPoE and ERSPAN hold whole packets that no part of this program reads.
 _UNREAD = 0x8864, 0x88BE, 0x22EB
 _WIRELESS = 105, 127
@@ -45,8 +49,9 @@ _HIDING = 4, 17, 41, 47, 51, *_EXTENSIONS
 PACKETS, BYTES, FLOWS = 200_000, 256 << 20, 65536
 # So many of the foreign packets say what the others are.
 FOREIGN = 20_000
-# So many divided packets are remembered while a file is read.
-_FIRSTS = 4096
+# So many divided packets are remembered while a file is read, and for so long. Then their numbers
+# come again, and no station waits longer for the rest of one.
+_FIRSTS, _TOGETHER = 4096, 60 * 10**9
 # So many packets stay in memory for the next search. A conversation counts like some of them.
 _KEPT, _FLOW = 4 << 20, 40
 
@@ -71,22 +76,66 @@ class Flow(NamedTuple):
         return last - first + self.untimed, self.times[first:last]
 
 
+class Firsts(dict):
+    """What the first fragment of a divided packet told, for the other ones. This is no proof: the
+    next packet can have the same number. It also has the place of the packet that is read: where
+    and when it was recorded, its VLANs, and how many addresses it has around those of the message,
+    which is none if it is in no tunnel."""
+
+    def __init__(self):
+        self.interface = self.time = 0
+        self.vlans, self.around = (), -1
+
+    def tell(self, whole, ends):
+        if len(self) >= _FIRSTS:
+            self.clear()
+        self[self.interface, whole] = self.time, ends
+
+    def told(self, whole):
+        """The ends of this packet in a list, if its first fragment is known."""
+        time, ends = self.get((self.interface, whole), (None, None))
+        near = None not in (time, self.time) and abs(self.time - time) <= _TOGETHER
+        return [ends] if near else None
+
+
+class Outside(NamedTuple):
+    """A packet that can have a message, by its two ends. Everything that the packet does not tell
+    is None."""
+
+    ends: tuple
+    vlans: tuple | None
+
+
+def _cut(head):
+    """Whether these bytes can go on as the head of an IP packet."""
+    return len(head) < 6 and any(known.startswith(head) for known in (*_SNAP, _LLC_IP))
+
+
 def _ethernet(kind, raw, at, end, depth, firsts):
     """What follows the type of an Ethernet frame."""
     if depth > DEPTH:
         raise ValueError
-    if kind < 0x0600 and raw[at : at + 6] == _SNAP:
-        (kind,) = struct.unpack_from("!H", raw, at + 6)
-        at += 8
-    while kind in _VLANS:
-        (kind,) = struct.unpack_from("!H", raw, at + 2)
-        at += 4
+    while True:
+        if kind in _VLANS and len(firsts.vlans) < DEPTH:
+            tag, kind = struct.unpack_from("!HH", raw, at)
+            firsts.vlans += (tag & 0xFFF,)
+            at += 4
+        elif kind < 0x0600 and raw[at : at + 6] in _SNAP:
+            (kind,) = struct.unpack_from("!H", raw, at + 6)
+            at += 8
+        elif kind < 0x0600 and raw[at : at + 3] == _LLC_IP:
+            kind, at = 0x0800, at + 3
+        elif kind in _VLANS or kind < 0x0600 and _cut(raw[at : at + 6]):
+            raise ValueError
+        else:
+            break
     if kind in _MPLS:
         while not raw[at + 2] & 1:
             at += 4
         at += 4
         if raw[at] >> 4 not in (4, 6):
             raise ValueError
+        firsts.around += 1
         return _ip(raw, at, end, depth + 1, firsts)
     if kind in (0x0800, 0x86DD):
         return _ip(raw, at, end, depth + 1, firsts)
@@ -124,15 +173,17 @@ def _ip(raw, at, end, depth, firsts):
     else:
         raise ValueError
     ends = str(ip_address(source)), str(ip_address(target))
+    firsts.around += 1
+    whole = firsts.vlans, ends, whose
     if not begin:
+        # What follows only fills the frame.
+        raw = raw[:end] if len(raw) > end else raw
         found = _transport(protocol, raw, at, end, ends, more, depth, firsts)
         if more:
-            if len(firsts) >= _FIRSTS:
-                firsts.clear()
-            firsts[ends, whose] = found
+            firsts.tell(whole, found)
         return found
-    if (ends, whose) in firsts:
-        return firsts[ends, whose]
+    if known := firsts.told(whole):
+        return known[0]
     if protocol == 6:
         return ends[0], None, ends[1], None
     if protocol in _HIDING:
@@ -196,11 +247,36 @@ def _gre(raw, at, end, depth, firsts):
     return kind and _ethernet(kind, raw, at + size, end, depth + 1, firsts)
 
 
+def _over_the_air(link, raw):
+    """Where the data of a Wi-Fi frame begins. None if it has none, or if it is encrypted."""
+    (at,) = struct.unpack_from("<H", raw, 2) if link == 127 else (0,)
+    (control,) = struct.unpack_from("<H", raw, at)
+    if control & 0x4F != 0x08 or control & 0x4000:
+        return None
+    begin = at + (30 if control & 0x0300 == 0x0300 else 24)
+    divided = control & 0x0400 or raw[at + 22] & 15
+    several = control & 0x80 and raw[begin] & 0x80
+    if divided or several:
+        raise ValueError
+    mesh = control & 0x80 and control & 0x0200 and raw[begin + 1] & 1
+    if control & 0x80:
+        begin += 6 if control & 0x8000 else 2
+    heads = _SNAP[0][:3], _LLC_IP
+    if raw[begin : begin + 3] in heads:
+        return begin
+    if mesh:
+        raise ValueError  # More addresses can follow.
+    # Some devices fill the header up to a multiple of four bytes.
+    filled = (begin - at) % 4 and raw[begin + 2 : begin + 5] in heads
+    return begin + 2 if filled else begin
+
+
 def conversation(link, raw, size, firsts):
     """The ends of a packet with data over TCP or UDP, inside of all tunnels. Nothing if it has no
     data, and None if it is something else. A ValueError, an IndexError or a struct.error says
     that too little of it is there to tell. Of a divided packet only the first fragment says what
     it is. `firsts` keeps that for the others."""
+    firsts.vlans, firsts.around = (), -1
     if link in (1, 113, 276):
         at = {1: 14, 113: 16, 276: 20}[link]
         (kind,) = struct.unpack_from("!H", raw, 0 if link == 276 else at - 2)
@@ -209,6 +285,9 @@ def conversation(link, raw, size, firsts):
         return _ip(raw, 4, size, 0, firsts)
     if link in (12, 14, 101, 228, 229):
         return _ip(raw, 0, size, 0, firsts)
+    if link in _WIRELESS:
+        at = _over_the_air(link, raw)
+        return None if at is None else _ethernet(0, raw, at, size, 0, firsts)
     raise ValueError
 
 
@@ -272,7 +351,7 @@ class _Capture:
         captured = struct.unpack_from(order + "I", raw, data - 8)[0]
         if data == 12:
             captured = min(info[7] or size, size)
-        return info[6], raw[data : data + captured], time, size
+        return info[6], raw[data : data + captured], time, size, block
 
 
 def _listed(path, expected, check):
@@ -307,14 +386,22 @@ def _checksum(stream, check):
     return value.hexdigest()
 
 
-def _whose(link, raw, size, reason, foreign, firsts):
-    if link in _WIRELESS and (foreign or reason == "link_frame"):
-        return None  # It is encrypted, or has no message.
+def _whose(packet, reason, firsts):
+    link, raw, firsts.time, size, firsts.interface = packet
     try:
         ends = conversation(link, raw, size, firsts)
     except (ValueError, IndexError, struct.error):
         return (None,) * 4
     return (None,) * 4 if ends is None and reason in _SEGMENTS else ends
+
+
+@contextmanager
+def _opened(run, source, index, check):
+    with source.open("rb") as stream, (run / "range-index.bin").open("rb") as sealed:
+        if _checksum(sealed, check) != index:
+            raise ValueError
+        with mmap.mmap(sealed.fileno(), 0, access=mmap.ACCESS_READ) as entries:
+            yield _Capture(entries, stream, check)
 
 
 def _flows(run, source, lines, index, check):
@@ -324,30 +411,26 @@ def _flows(run, source, lines, index, check):
     listed += foreign
     if not listed:
         return (), unread
-    found, firsts, room = {}, {}, BYTES
-    with source.open("rb") as stream, (run / "range-index.bin").open("rb") as sealed:
-        if _checksum(sealed, check) != index:
-            raise ValueError
-        with mmap.mmap(sealed.fileno(), 0, access=mmap.ACCESS_READ) as entries:
-            capture = _Capture(entries, stream, check)
-            for n, (frame, reason) in enumerate(listed):
-                if not n % 256:
-                    check()
-                room -= capture.length(frame)
-                if room < 0:
-                    unread += len(listed) - n
-                    break
-                link, raw, time, size = capture.packet(frame)
-                if not (ends := _whose(link, raw, size, reason, n >= usual, firsts)):
-                    continue
-                if n >= usual:
-                    unread, others = unread + others, 0
-                key = *ends, reason
-                if key not in found and len(found) >= FLOWS:
-                    unread += 1
-                    continue
-                times, untimed = found.setdefault(key, (array("q"), []))
-                (untimed if time is None else times).append(0 if time is None else time)
+    found, firsts, room = {}, Firsts(), BYTES
+    with _opened(run, source, index, check) as capture:
+        for n, (frame, reason) in enumerate(listed):
+            if not n % 256:
+                check()
+            room -= capture.length(frame)
+            if room < 0:
+                unread += len(listed) - n
+                break
+            if not (ends := _whose(capture.packet(frame), reason, firsts)):
+                continue
+            time = firsts.time
+            if n >= usual:
+                unread, others = unread + others, 0
+            key = *ends, reason
+            if key not in found and len(found) >= FLOWS:
+                unread += 1
+                continue
+            times, untimed = found.setdefault(key, (array("q"), []))
+            (untimed if time is None else times).append(0 if time is None else time)
     return (
         tuple(
             Flow(*key, array("q", sorted(times)), len(untimed))
@@ -385,31 +468,84 @@ class _Kept:
 kept = _Kept()
 
 
+def _places(data, member):
+    """Where the packets of a file are, and the checksums of what lists them. Nothing if every
+    packet of it has a session."""
+    run = data["runs"][str(member)]
+    names = "unassigned-frames.ndjson", "range-index.bin"
+    lines, index = (data["dependencies"][f"{run}/{name}"] for name in names)
+    if lines == _NOTHING:
+        return None
+    source = confined(data["directory"], f"sources/{member}.pcap")
+    return confined(data["directory"], run), source, lines, index
+
+
+@contextmanager
+def _damaged(check):
+    """Go on after this if a file is not the one that was imported. Whoever opens its packets
+    hears what is wrong. Here it only matters that nobody knows what is in them. What `check`
+    raises has nothing to do with the file."""
+    raised = []
+
+    def checked():
+        try:
+            check()
+        except Problem as problem:
+            raised.append(problem)
+            raise
+
+    try:
+        yield checked
+    except (Problem, KeyError, ValueError, IndexError, OSError, struct.error) as problem:
+        if problem in raised:
+            raise
+
+
+def _signs(run, source, *_):
+    """What changes with a file that somebody writes to."""
+    files = source, *(run / name for name in ("unassigned-frames.ndjson", "range-index.bin"))
+    return tuple(tuple(rotation.signature(path)) for path in files)
+
+
 def of(data, member, check=lambda: None):
     """The conversations outside of the sessions of one file of an input, and how many packets
     nobody read. None if the file cannot be read as it was imported."""
-    run = data["runs"][str(member)]
-    names = "unassigned-frames.ndjson", "range-index.bin"
-    try:
-        lines, index = (data["dependencies"][f"{run}/{name}"] for name in names)
-        if lines == _NOTHING:
+    with _damaged(check) as checked:
+        if not (places := _places(data, member)):
             return (), 0
-        source = confined(data["directory"], f"sources/{member}.pcap")
-        places = confined(data["directory"], run), source, lines, index
         # A file that somebody changed since is not the one of the answer.
-        files = source, *(places[0] / name for name in names)
-        key = *places, *(tuple(rotation.signature(path)) for path in files)
+        key = places, _signs(*places)
         answer = kept.get(key)
         if answer is None:
-            answer = _flows(*places, check)
-            if key[4:] != tuple(tuple(rotation.signature(path)) for path in files):
+            answer = _flows(*places, checked)
+            if key[1] != _signs(*places):
                 raise ValueError
             kept.put(key, answer)
         return answer
-    except Problem as problem:
-        if problem.code == "import_cancelled":
-            raise
-    except (KeyError, ValueError, IndexError, OSError, struct.error):
-        pass
-    # Whoever opens the packets hears what is wrong. A search only says that it does not know.
+    return None
+
+
+def packets(data, member, rows, check):
+    """Which packets outside of the sessions of a file can have a message, by their number. `rows`
+    are all of them, as the index lists them. This looks at each one, so it takes longer than a
+    search may. None if the file cannot be read as it was imported."""
+    with _damaged(check) as checked:
+        if not rows:
+            return {}
+        run, source, _, index = _places(data, member)
+        found, same, firsts = {}, {}, Firsts()
+        with _opened(run, source, index, checked) as capture:
+            for n, (frame, row) in enumerate(rows.items()):
+                if not n % 256:
+                    checked()
+                if row["detail"] == "arp":
+                    continue
+                # A fragment speaks for itself here, whatever others of the same number say.
+                firsts.clear()
+                if ends := _whose(capture.packet(frame), row["reason"], firsts):
+                    # Without the addresses it can be in a tunnel.
+                    place = None if firsts.around or ends[0] is None else firsts.vlans
+                    packet = Outside((ends[:2], ends[2:]), place)
+                    found[frame] = same.setdefault(packet, packet)
+        return found
     return None

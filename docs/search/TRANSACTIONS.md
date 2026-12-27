@@ -216,15 +216,17 @@ A packet counts if a port or an address is one of this search: the usual port of
 [was given to it](../product/INVESTIGATOR.md#devices-on-other-ports), the chosen `port`, or an end of a session
 that looks like the protocol. Its ends are those inside of GRE, PPP in GRE, VXLAN, Geneve, MPLS, IP in IP and
 authentication headers. It also counts if too little of it is there to see its ends, or if it is in a tunnel this
-program cannot read, such as PPPoE and ERSPAN. A later fragment of a packet has the ends of the first one, and counts
-if that is not in the file. ARP, ICMP and encrypted packets do not count. A packet that was sent again after
-the end of its connection does, though nothing is missing then.
+program cannot read, such as PPPoE and ERSPAN. A later fragment of a packet does not say what is in it. It gets the
+ends of the last first fragment with its addresses and number, from the same interface and VLAN and within a minute,
+and counts if there is none. Numbers repeat, so these can be those of another packet. ARP, ICMP and encrypted packets
+do not count. A packet that was sent again after the end of its connection does, though nothing is missing then.
 
 The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recorded`. What the recorder itself did
 not get, for example because it was too slow, is in no file and so is not here. The files of one
 [rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
-quiet hour in it was recorded. A timeline, a baseline and the quality view do not have `left_out`. The `scope` of
-the selector is not applied to packets without a session.
+quiet hour in it was recorded. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)
+does not cover the times of those that can have a message of its server, and has each later fragment of that server
+among them. The `scope` of the selector is not applied to packets without a session.
 
 ## Long connections
 

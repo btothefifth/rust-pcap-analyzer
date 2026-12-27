@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
+  Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
+  happened although it was in the file (`unassigned_frame`).
 - The desktop and the status of a recorder say when [no file has come for much longer than
   usual](docs/product/RECORDER.md#when-no-file-comes-any-more) (`silent`), how old the newest file is
   (`newest_file_seconds`) and which one is still being written. Before, a recorder that had stopped was only **Up to date**.
