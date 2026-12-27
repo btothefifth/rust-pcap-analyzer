@@ -109,6 +109,7 @@ A few words used below:
 | D14 | **A repeated first packet can hide messages.** | Some recordings show the opening of a connection again much later. If the connection was cut before, or its real opening was not recorded, the messages after the repeat are missing. | Compare the repeat with the byte numbers of the connection as it was before the cut. | Code |
 | D15 | **The comparison with normal behavior does not tell all networks apart.** | Two tunnels, or two network ports of one recorder, can use the same addresses for different devices. A packet that could not be read then makes the time of both devices count as not covered. | Keep the tunnel and the port as part of the address. | Code |
 | D16 | **A search can say "incomplete" although nothing is missing.** | If a client connects, waits, and sends a sign of life of one byte before its first question, that packet counts as one without a connection. All pairs are still found. | Accept one byte just before the first one of a connection, as it is accepted later. | Code |
+| D17 | **A wrong time can still cut a connection.** | If a packet of the connection itself has a time that is more than two minutes late, or if files are imported in the wrong order, the connection is cut there. A request just before the cut can count as unanswered although its reply is in the recording. | Go on with the connection if its byte numbers go on (as in B3). | Code |
 
 ## E. Limits while searching
 
