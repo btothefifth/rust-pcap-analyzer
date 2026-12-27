@@ -106,6 +106,7 @@ test('everything that holds up a recorder is named', async () => {
       decode_error: {error: 'invalid_projection', artifact: 'search.v1', action: 'rebuild'},
       not_decoded: {count: 1500, first: []},
       stopped_by: {reason: 'missing_file', place: 7, later_files: 2, goes_on_after: 3},
+      damaged_inputs: [{input: 'c'.repeat(64), capture_point: 'line-4'}],
       missing: {count: 1, first: [4]}, too_late: {count: 1, first: ['t2']},
       refused: {count: 1, first: [{file: 't5', error: 'truncated', action: 'replace_member'}]},
       changed_after_import: {count: 1, first: ['t1']}})},
@@ -115,7 +116,7 @@ test('everything that holds up a recorder is named', async () => {
       error: {error: 'recorder_missing', artifact: 'folder', action: 'supply_folder'}}}
   ]);
   for (const part of ['Stopped at 7: a file is missing. It goes on after 3 later files. 2 came.',
-    'Given up: 1 (4)', 'Refused: t5 · truncated · replace_member', 'Written again after the import: t1',
+    'line-4 is damaged. New files go on in another input.', 'Given up: 1 (4)', 'Refused: t5 · truncated · replace_member', 'Written again after the import: t1',
     'Not imported: t2. They come before files that are in the workspace already, or before the first one of the ' +
       'description. If the recorder was started again',
     'describe the new run as a new recording', 'There is no space for more decoded results.',

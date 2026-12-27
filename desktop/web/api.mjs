@@ -32,6 +32,7 @@ export async function api(path, data = {}, post = false, blob = false) {
     if (err.artifact != null) error.artifact = err.artifact;
     if (err.action != null) error.action = err.action;
     if (typeof err.provider === 'string') error.provider = err.provider;
+    if (Array.isArray(err.damaged_inputs)) error.damagedInputs = err.damaged_inputs;
     throw error;
   }
   return blob ? response.blob() : response.json();
