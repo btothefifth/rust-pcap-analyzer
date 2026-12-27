@@ -19,7 +19,9 @@ edge=$(python3 -c 'import json,sys;g=json.load(open(sys.argv[1]));print(json.dum
 
 The authenticated workspace route accepts the same request at
 `/api/workspace/topology`. The [export](../schemas/topology-export.v1.schema.json)
-names the snapshot, builder, annotation revision and quality digests.
+names the snapshot, builder, annotation revision and quality digests. If a [damaged or
+unchecked capture](DEPLOYMENT.md#when-a-stored-file-is-damaged) is concerned, it has the layout
+[`v2`](../schemas/topology-export.v2.schema.json), which says so and is otherwise the same.
 Use the edge link unchanged. It binds the filters and contributing session
 and replay identities. A new replay can invalidate a link even under the
 same snapshot. Reopen the graph if contributions change. Pass a returned

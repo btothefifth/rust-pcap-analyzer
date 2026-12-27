@@ -258,15 +258,24 @@ captures can be imported and recorders go on. In `status` each input has:
 | `files`, `file_count` | Up to 20 of these files, each with its `state`, `reason` and the `member` of the rotation. |
 | `first_timestamp_ns`, `last_timestamp_ns` | The time that these files cover, or `null` if the index cannot tell. |
 | `action` | `repair_input`, `restore_backup`, `check_disk` or `update_program`. |
-| `checked` | When all captures of the input were last read in full, in seconds since 1970. `null` if some were not since the workspace was copied or restored. |
+| `checked` | When all captures of the input were last read in full, in seconds since 1970. `null` if some were not, or not since they changed. |
+| `unchecked` | How many of its captures changed and were not read since. Nobody knows yet whether these are sound. |
+
+`damaged_earlier` in `status` has the same report on each damaged input that only earlier snapshots have.
 
 Every answer that should have looked at a damaged input has the same report in `damaged_inputs`. A
 search is then `incomplete` with the reason `input_damaged`. A request that names the input, or evidence
 from it, is refused with `input_damaged`. The period of a request does not matter, because nobody can tell
-when the lost connections were. A pin keeps its identity and says what is damaged.
+when the lost connections were. A pin keeps its identity and says what is damaged. A new one is refused if the record of an
+input is damaged, because it could not name the files of that input.
 
 Opening a snapshot compares names and sizes, and the digests of the index. It reads a capture again only if
-the system says that the file changed since. If the system does not, for example because the disk returns
+the system says that the file changed since. After a copy or a restore of the workspace that is so for all of them. One request
+reads at most 256 MiB of them, or one larger capture, and the next request goes on. Until then an answer that rests on
+such a capture names its input in `unchecked_inputs`, and the desktop shows **Captures not checked since they changed**. Run
+`verify-workspace` to have all read at once.
+
+If the system does not report a change, for example because the disk returns
 other bytes, the damage is found when somebody opens evidence with these bytes, by `verify-workspace` or
 by a repair.
 
@@ -283,7 +292,9 @@ python3 -B -m tools.desktop.workspace --workspace /data/workspace --capture-root
 ```
 
 - **A capture** is copied again from its original in the capture root. If the original was moved, name it
-  with `path`. For a rotation or a recording this is the path that you would import. Nothing is written there.
+  with `path`: the file itself, or the folder that has it under its old name. For a rotation or a recording it can be the path that
+  you would import, and for a recorder its `recorder.json` or the folder with it. Then the file can also have another name
+  with the same number. Only the digest decides whether it is the right one. Nothing is written there.
 - **The index** is made again from the copies in the workspace. This takes about as long as the import did.
   It needs the programs that made it, or later ones that make the same bytes.
 
@@ -293,30 +304,53 @@ not, with the reason in `why`:
 
 | `why` | What to do |
 | --- | --- |
-| `original_missing`, `original_unreadable` | Put the original into the capture root, or name it with `path`. |
+| `original_missing`, `original_unreadable` and other reasons that name the original | Put the original into the capture root, or name it with `path`. |
 | `original_changed` | The original has other bytes now. Look for a copy, or restore a backup. |
 | `needs_capture` | Its capture is damaged too. Repair that first. |
 | `other_bytes` | The installed programs make another index. Use the version that imported it. |
 | `restore_backup`, `earlier_layout` | A record is damaged that says what belongs to the input, or the rotation was imported by a version before the common store. Only a backup has it. |
-| `check_permissions` | The file may not be read. |
+| `check_permissions` | The file may not be read. Correct the permissions. Nothing else is wrong with it as far as anybody can tell. |
+| `check_disk` | The disk cannot read the file. |
+| `update_program` | Another version of the program made the record. Use that one. |
+| `folder_moved` | A folder of the input is a link, perhaps because somebody moved the files to another disk. `led_to` says where. Put the folder back in its place. The files may be fine. |
+
+If the disk of the workspace is full, the repair stops with `workspace_disk_budget`. What it brought back until then stays.
 
 A repair that was interrupted can be started again. Until it ends, other requests wait or are refused
-with `workspace_busy`. If nothing helps, [remove
-the input](INVESTIGATOR.md#free-space-from-old-snapshots), refresh, and discard the snapshots that have it.
-Then the capture can be imported again.
+with `workspace_busy`.
+
+If nothing helps, give the damaged input up and import the capture again:
+
+1. `remove-inputs` with the input.
+2. `refresh`. If it was the only input, leave this out. There is nothing to refresh.
+3. `release` each [pin](INVESTIGATOR.md#free-space-from-old-snapshots) of a snapshot that has the input. A saved case stays,
+   but it can no longer be compared with the workspace.
+4. `discard-snapshots` with all snapshots that have the input. The current one can go too if the workspace has no input left.
+5. Import the capture.
 
 ### What needs no repair
 
-The decoded rows, the division of long connections, the search catalog and the record of object names are made
-from the rest. Who finds one damaged makes it again and goes on. `made_again` in `status` says which, how
+The decoded rows, the division of long connections, the search catalog, the record of object names, the results of replays with
+their records, and most records of snapshots are made
+from the rest. Who finds one damaged makes it again and goes on. A record of a snapshot, a result and the names come back only if they are
+exactly what they were. The notes of the program on what it read, repaired and followed count as absent if they are damaged. `made_again` in `status` says which, how
 often and why. If one is damaged more than six times within an hour, its `state` is `rebuildable` and it is no longer
 made again by itself. Then check the disk.
 
 ### What still stops the workspace
 
-If the current state (`investigation/current` and its file in `manifests/`) is damaged, every command is refused and
-nothing is changed. A damaged record of a snapshot stops that snapshot, and everything that removes. Restore the
-workspace from a backup, or import the captures into a new one.
+| Damaged | What stops | What to do |
+| --- | --- | --- |
+| The current state: `investigation/current`, or its file in `manifests/` | Every command. Nothing is changed. | Restore a backup, or import the captures into a new workspace. |
+| The record of a snapshot, if nothing else tells what it said. For example only this snapshot has its ports or its register map. | This snapshot, and everything that removes. If it is the current one, also `refresh` and the recorders. | Restore the file in `snapshots/` from a backup. |
+| A register map in `maps/` | Evidence of Modbus under the snapshots that use it, and cases with it. | Refresh with the same map again. The file then comes back. Or refresh without a map (`{"register_map":null}`). |
+| A label set in `annotations/` | Whatever shows labels under this snapshot, `refresh` and the recorders. | Restore the file from a backup. |
+| A pin in `retention/` | Everything that removes, new pins, new cases and the list of saved cases. | Restore the file from a backup. |
+| A saved case in `cases/` | This case. | Import the case again if you sent it to somebody. |
+
+A link is never followed. In `manifests/`, in `annotations/`, as `current` or as a file that the program does not know it stops
+every command with the words `link in the workspace`. Elsewhere it is damage of the file in whose place it is. One in the place of
+something that is made again is put aside, and a file in `investigation/quarantine` says where it led.
 
 ## Back up or restore an offline investigation
 
