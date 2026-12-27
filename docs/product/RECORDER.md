@@ -375,6 +375,11 @@ then decode what they need.
   connections so make two pairs, and an input holds about 32,000 of them.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
   of a recorder takes about 25 of them. That is about 10,000 files.
+- Both directions of a line must arrive on one interface. A tap, a small box that copies a line, often gives
+  them out on two plugs. If the recorder writes them as two interfaces, as `dumpcap -i eth1 -i eth2`
+  does, no request is paired with its reply. Use a tap or a mirror port of a switch that puts both on one
+  plug, or let the system join the two into one interface, on Linux for example with a bond. Neither
+  was tried with this program.
 - A new input also starts when the interfaces of a file differ from those before.
 - Only Modbus over TCP, DNP3 over TCP and IEC 104 can be decoded in advance.
 - The follower needs a local workspace. A [shared one](SHARED.md) has its own workers.
