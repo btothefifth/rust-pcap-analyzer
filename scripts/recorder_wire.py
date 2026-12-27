@@ -6,7 +6,7 @@ from itertools import count
 
 from scripts import fixture_builder as build
 from scripts.recorder_book import Book, Packet
-from tools.tests.captures import CLIENT, SERVER, Plant
+from tools.tests.captures import CLIENT, DATA, SERVER, Plant
 
 GRE = 47
 # A longer message goes into several segments.
@@ -58,22 +58,32 @@ class Wire(Plant):
         step = self._step() or inner + 1
         return inner // step, 14 + head + _OUTER + inner % step
 
-    def connect(self, name, client=CLIENT, server=SERVER, *, port=None, service=502, **options):
+    @property
+    def scope(self):
+        """How the workspace has to name the place of all packets."""
+        path = ["gre:None@198.51.100.1,198.51.100.2"] if self.tunnel else []
+        numbers = dict(section=0, interface=0, link_interface=None)
+        return numbers | dict(vlans=list(self.vlans), tunnel_path=path)
+
+    def connect(
+        self, name, client=CLIENT, server=SERVER, *, port=None, service=502, speaks=None, **options
+    ):
         port = port or 42000 + len(self.connections)
-        self.known[name] = self.book.connect("tcp", (client, port), (server, service), self.now)
+        ends = (client, port), (server, service)
+        self.known[name] = self.book.connect("tcp", *ends, self.now, speaks)
         return super().connect(name, client, server, port=port, service=service, **options)
 
-    def send(self, name, side, data=b"", **options):
+    def send(self, name, side, data=b"", *, flags=DATA, **options):
         self.sent = []
-        super().send(name, side, data, **options)
-        self._of(name, data)
+        super().send(name, side, data, flags=flags, **options)
+        self._of(name, side, data, flags)
 
-    def _of(self, name, data):
+    def _of(self, name, side, data, flags=0):
         """Note whose packets were just sent."""
         for packet in self.sent:
-            packet.connection = self.known[name]
+            packet.connection, packet.side = self.known[name], side
         if self.sent:
-            self.sent[0].payload = len(data)
+            self.sent[0].payload, self.sent[0].flags = len(data), flags
 
     def say(self, name, side, protocol, *messages):
         """Send messages one after the other, as many in one segment as there is room for. Each is
@@ -113,7 +123,7 @@ class Wire(Plant):
             kind = 0x8100
         self.sent = []
         self.frame(build.ethernet(packet, kind))
-        self._of(name, data)
+        self._of(name, side, data)
 
     def close(self, name):
         if name in self.connections:
@@ -142,7 +152,10 @@ class Stream:
     def open(self, port):
         for n in range(self.connections):
             self.wire.connect(
-                (self.index, n), address(self.client, n), address(self.server, n), service=port
+                (self.index, n),
+                *(address(self.client, n), address(self.server, n)),
+                service=port,
+                speaks=self.protocol,
             )
 
     def name(self, n):

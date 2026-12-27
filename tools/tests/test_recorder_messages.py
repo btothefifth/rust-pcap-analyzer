@@ -4,15 +4,25 @@ each thing that can be wrong. A real workspace gives the answers, and each test 
 import collections
 import copy
 import json
+import random
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import qualify_recorder, recorder_book, recorder_ledger, recorder_messages
-from scripts.recorder_book import Connection, Message, Point
-from scripts.recorder_messages import FAULTS, Said, Seen, SeenPoint
+from scripts import (
+    qualify_recorder,
+    recorder_book,
+    recorder_claims,
+    recorder_ledger,
+    recorder_messages,
+    recorder_rows,
+    recorder_sessions,
+)
+from scripts.recorder_book import Connection, Message, Partner
+from scripts.recorder_claims import FAULTS, Lost, Pair, judge, lost
 from scripts.recorder_stations import PORTS
 from scripts.recorder_traffic import Traffic
+from scripts.recorder_wire import Wire
 from tools.desktop.investigation import recorder as recorders
 from tools.tests.captures import SECOND, Site
 from tools.tests.test_recorder_ledger import described, follow
@@ -32,18 +42,18 @@ KINDS = dict(
 )
 # A place, a value and a time that nobody sent.
 OTHER = str(BEGIN + 7)
-NOTHING = recorder_messages.Lost()
+NOTHING = Lost()
 
 
 def booked(folder, traffic, files, seconds):
     """Write some files of traffic, and the lists of the writer next to them."""
     folder.mkdir()
     rows, raw = [], {}
-    with (folder / "messages").open("w") as said, (folder / "connections").open("w") as ends:
+    with (folder / "connections").open("w") as ends:
         for n in range(1, files + 1):
             until = BEGIN + n * seconds * SECOND
             raw[n], _ = traffic.until(until, last=n == files)
-            said.writelines(map(recorder_book.line, traffic.messages))
+            recorder_book.note(folder, traffic.messages)
             ends.writelines(json.dumps(one) + "\n" for one in traffic.ended)
             (folder / f"{n}.records").write_bytes(traffic.records)
             rows.append(dict(file=n, until_ns=until, fault=None))
@@ -58,11 +68,14 @@ class Answers:
         # The rows that come in the place of one.
         self.changed = {}
 
-    def __call__(self, operation, request):
+    def call_as_known(self, operation, request):
         key = operation, json.dumps(request, sort_keys=True)
         if key not in self.known:
             self.known[key] = self.call(operation, request)
-        page = self.known[key]
+        return self.known[key]
+
+    def __call__(self, operation, request):
+        page = self.call_as_known(operation, request)
         if operation != "search-transactions" or not self.changed:
             return page
         rows = [new for row in page["rows"] for new in self.changed.get(row["id"], [row])]
@@ -98,7 +111,7 @@ class Recorded(unittest.TestCase):
                 (site.sources / f"{n}.pcap").write_bytes(data)
             else:
                 rows[n - 1]["fault"] = "missing"
-        cls.gone = recorder_messages.lost(rows)
+        cls.gone, cls.times = lost(rows), recorder_messages.periods(rows)
         report = follow(site)
         cls.snapshot = report["decoded_snapshot"]
         repo = site.workspace.repo
@@ -106,11 +119,12 @@ class Recorded(unittest.TestCase):
         recorder = recorders.load(site.sources, "tap.json")
         cls.numbers = recorder_ledger.places(inputs, recorder)
         cls.answers = Answers(site.call)
+        cls.site = recorder_sessions.Site(cls.snapshot, "tap", Wire().scope)
+        cls.sessions = qualify_recorder.every_session(site.call, cls.snapshot)
+        cls.count = sum(1 + len(m.points) for m in cls.every_message())
         cls.tally, cls.search = cls.compare()
         cls.rows = cls.answers.rows()
-        cls.messages = [
-            message for one in cls.book.connections for message in cls.book.messages(one.number)
-        ]
+        cls.messages = sorted(cls.every_message(), key=lambda one: (one.connection, one.number))
         cls.ends = {one.number: one.ends for one in cls.book.connections}
         cls.by_time = collections.defaultdict(list)
         for row in cls.rows.values():
@@ -131,11 +145,20 @@ class Recorded(unittest.TestCase):
         return found
 
     @classmethod
-    def compare(cls):
-        return recorder_messages.compare(
-            *(cls.answers, cls.snapshot, SERVICES, cls.book, cls.gone),
-            lambda row: (cls.numbers[row["epoch"], row["member"]], int(row["frame"])),
+    def every_message(cls):
+        for file in cls.times:
+            for messages in cls.book.messages(file).values():
+                yield from messages
+
+    @classmethod
+    def compare(cls, call=None, **options):
+        search = recorder_messages.Search(call or cls.answers, cls.snapshot)
+        tally = recorder_messages.compare(
+            *(search, cls.sessions, cls.site, cls.book, cls.times, cls.gone),
+            lambda row: qualify_recorder.located(cls.numbers, row),
+            **options,
         )
+        return tally, search
 
     def of(self, message):
         """The rows of a message."""
@@ -398,7 +421,7 @@ class Workspace(Recorded):
         for protocol in KINDS:
             for message in self.messages:
                 rows = self.of(message)
-                if (message.protocol, message.ambiguous) == (protocol, True) and rows:
+                if message.protocol == protocol and message.ambiguous and rows:
                     break
             partner = next(m for m in self.messages if m.time > message.time)
             sure = dict(outcome="answered", association="verified", framing="verified")
@@ -447,109 +470,541 @@ class Workspace(Recorded):
         self.assertEqual(search.counted, search.given + 1)
 
 
-class Outcomes(unittest.TestCase):
-    """What each word of the program may be said of. These need no workspace."""
+class Members(Recorded):
+    """Each member of each row, and whether a wrong one is noticed."""
 
-    ENDS = ("192.0.2.1", 42000), ("192.0.2.2", 502)
+    SCHEMAS = dict(
+        points="point-row.v2", items="transaction-row.v2", exchanges="modbus-exchange.v2"
+    )
 
-    def compare(self, messages, said, *, gone=NOTHING):
-        """`said` has a row for each message that has one."""
-        tally = recorder_messages.Tally()
-        seen = {}
-        for message, row in zip(messages, said, strict=True):
-            if row is not None:
-                one = seen[self.ENDS[message.side], message.time, 0] = Seen("dnp3", message.head)
-                one.points[0].append(SeenPoint(message.points[0], message.packets[0], row))
-        connection = Connection(1, "tcp", self.ENDS, 0, 99, {})
-        recorder_messages.Comparison(connection, messages, seen, gone, tally).run()
-        total = sum(tally.messages.values(), collections.Counter())
-        return {name: n for name, n in total.items() if n}
+    def of_relation(self, relation):
+        return [row for row in self.rows.values() if recorder_rows.relation(row) == relation]
 
-    def message(self, number, side, time, file=1, **more):
-        point = Point("message", None, "other", None, None, None, None, None, None, None, {})
-        common = dict(asks=False, answers=None, refuses=False, follows=None, ambiguous=False)
-        return Message(
-            *(number, 1, "dnp3", "read", side, time, 0, [(file, number)], {}, [point]),
-            **common | more,
+    def test_every_member_is_compared_or_has_a_reason(self):
+        """A member that is new in a schema makes this fail, until somebody decides."""
+        folder = Path(__file__).resolve().parents[2] / "docs/schemas"
+        for relation, name in self.SCHEMAS.items():
+            schema = json.loads((folder / f"{name}.schema.json").read_text())
+            compared = {*recorder_rows.MEMBERS[relation], *recorder_rows.PAIRING}
+            compared |= {*recorder_rows.LOOKED}
+            if relation != "exchanges":
+                compared |= {*recorder_rows.PLACE}
+            with self.subTest(relation):
+                self.assertFalse(compared & recorder_rows.UNCHECKED.keys())
+                members = schema["properties"].keys()
+                self.assertEqual(members, compared | members & recorder_rows.UNCHECKED.keys())
+                for row in self.of_relation(relation):
+                    self.assertLessEqual(row.keys(), members)
+        everywhere = {name for one in self.SCHEMAS for row in self.of_relation(one) for name in row}
+        self.assertLessEqual(recorder_rows.UNCHECKED.keys(), everywhere)
+        self.assertTrue(all(recorder_rows.UNCHECKED.values()))
+
+    def test_every_word_of_the_program_is_known(self):
+        words = {*recorder_claims.FORMS, *(word for word, _, _ in recorder_claims.ALONE.values())}
+        folder = Path(__file__).resolve().parents[2] / "docs/schemas"
+        for name in self.SCHEMAS.values():
+            schema = json.loads((folder / f"{name}.schema.json").read_text())
+            self.assertLessEqual({*schema["properties"]["outcome"]["enum"]}, words)
+
+    def test_a_member_that_is_wrong_in_every_row(self):
+        """One row that differs from the others is easier to notice than all of them. The digests
+        only have to be the same in the rows of one message."""
+        for relation in self.SCHEMAS:
+            rows = self.of_relation(relation)
+            for name in rows[0].keys() - recorder_rows.UNCHECKED.keys():
+                with self.subTest(relation, name=name):
+                    changed = {row["id"]: [row | {name: another(row[name], name)}] for row in rows}
+                    faults, _, _ = self.faults(changed)
+                    self.assertTrue(faults)
+
+    def test_a_member_that_is_wrong_in_one_row(self):
+        chance = random.Random(1)
+        for relation in self.SCHEMAS:
+            rows = self.of_relation(relation)
+            for name in rows[0].keys() - recorder_rows.UNCHECKED.keys():
+                row = chance.choice(rows)
+                with self.subTest(relation, name=name, row=row):
+                    changed = {row["id"]: [row | {name: another(row[name], name)}]}
+                    faults, _, _ = self.faults(changed)
+                    self.assertTrue(faults)
+
+    def test_a_number_or_digest_that_the_rows_of_a_message_do_not_share(self):
+        _, rows = self.certain("dnp3", "events", lambda one, rows: one.answers and len(rows) > 2)
+        for name in recorder_rows.SAME:
+            if name in rows[1]:
+                with self.subTest(name):
+                    changed = {rows[1]["id"]: [rows[1] | {name: another(rows[1][name], name)}]}
+                    self.assertEqual(self.faults(changed)[0], {("dnp3", "events"): {"wrong_value"}})
+        # A name that two rows have, and digests that are there although they cannot be.
+        changed = {rows[1]["id"]: [rows[1] | dict(id=rows[0]["id"])]}
+        self.assertEqual(self.faults(changed)[0], {("dnp3", "events"): {"wrong_value"}})
+        for name in ("request_reference", "response_reference"):
+            changed = {row["id"]: [row | {name: None}] for row in rows}
+            self.assertEqual(self.faults(changed)[0], {("dnp3", "events"): {"wrong_value"}})
+
+    def test_words_that_are_not_the_same(self):
+        """All rows of a kind get another word that once counted as equal, or as an excuse."""
+
+        def of(**wanted):
+            return lambda row: all(row.get(name) == value for name, value in wanted.items())
+
+        for wanted, new in (
+            (of(outcome="unanswered"), dict(outcome="open")),
+            (of(outcome="unanswered"), dict(association="verified")),
+            (of(outcome="answered", role="request"), dict(outcome="answered_later")),
+            (of(outcome="answered", role="response"), dict(outcome="asked_earlier")),
+            (of(outcome="exception"), dict(outcome="rejected")),
+            (of(outcome="rejected"), dict(outcome="exception")),
+            (of(outcome="ambiguous"), dict(outcome="unresolved")),
+            (of(outcome="reported"), dict(outcome="no_response_expected")),
+            (of(outcome="no_response_expected"), dict(outcome="reported")),
+            (of(outcome="reported"), dict(association="verified")),
+            (of(outcome="reported"), dict(reply="accepted")),
+            (of(outcome="candidate"), dict(outcome="unresolved", association="none")),
+        ):
+            with self.subTest(new, wanted=wanted):
+                rows = [row for row in self.rows.values() if wanted(row)]
+                self.assertTrue(rows)
+                faults, _, _ = self.faults({row["id"]: [row | new] for row in rows})
+                self.assertTrue(faults)
+
+    def test_a_program_that_is_less_certain_than_now(self):
+        """After a loss nobody can be certain, but the two halves of a pair are there."""
+        less = dict(outcome="unresolved", association="none", pairing_status="unpaired")
+        less |= dict(pairing_reason="unverified_message")
+        for side in ("request", "response"):
+            mine = [
+                row
+                for message in self.messages
+                if message.protocol != "modbus" and message.partner and not message.ambiguous
+                if message.asks == (side == "request")
+                if all(row["outcome"] == "candidate" for row in self.of(message))
+                for row in self.of(message)
+            ]
+            other = "response" if side == "request" else "request"
+            gone = {f"{other}_time_ns": None, f"{other}_reference": None}
+            gone |= dict(command_status=None, reply=None) if side == "request" else {}
+            faults, _, wrong = self.faults({row["id"]: [row | less | gone] for row in mine})
+            self.assertEqual(set().union(*faults.values()), {"uncertain_without_a_reason"})
+            self.assertEqual(wrong, {"every_doubt_has_a_reason"})
+
+    def test_a_message_on_a_connection_that_speaks_something_else(self):
+        """The search is asked for all of them, and not only for those on the three ports."""
+        for protocol, relation in (
+            ("dnp3", "points"),
+            ("modbus", "items"),
+            ("modbus", "exchanges"),
+        ):
+            other = next(
+                one["session"]
+                for one in self.sessions
+                if one["transport"] == "tcp" and SERVICES.get(one["responder_port"]) != protocol
+            )
+            row = self.of_relation(relation)[0] | dict(session=other)
+
+            def invent(operation, request, row=row, relation=relation, other=other):
+                page = self.answers.call_as_known(operation, request)
+                if request["relation"] == relation and other in request["selector"]["sessions"]:
+                    return page | dict(rows=[*page["rows"], row])
+                return page
+
+            with self.subTest(relation):
+                tally, search = self.compare(call=invent)
+                self.assertEqual(tally.count("unexpected"), 1)
+                self.assertEqual(search.given, search.counted + 1)
+
+
+def another(value, name=""):
+    """Something else of the same form."""
+    if name.endswith("_ns") and value is None:
+        return "1"
+    if name == "details":
+        return [*value, dict(name="nonsense", value=1)]
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value + 1
+    if isinstance(value, str):
+        return str(int(value) + 1) if value.isdigit() else value[:-1] + chr(ord(value[-1]) ^ 1)
+    if isinstance(value, list):
+        return value[:-1] if value else ["nonsense"]
+    if isinstance(value, dict):
+        name = max(value)
+        return value | {name: another(value[name])}
+    return "nonsense"
+
+
+class Mutations(Recorded):
+    """Random faults in the answers of a workspace. Whatever is not noticed is a blind spot of the
+    comparison."""
+
+    ROUNDS = 150
+
+    def change(self, chance):
+        """A fault, and the rows that come in the place of others."""
+        rows = [*self.rows.values()]
+        row = chance.choice(rows)
+        like = [one for one in rows if one.keys() == row.keys()]
+        name = chance.choice(sorted(row.keys() - recorder_rows.UNCHECKED.keys()))
+        kind = chance.choice(("one", "all", "missing", "double", "swap", "value"))
+        if kind == "one":
+            return (kind, name), {row["id"]: [row | {name: another(row[name], name)}]}
+        if kind == "all":
+            some = [one for one in like if one["outcome"] == row["outcome"]]
+            return (kind, name), {
+                one["id"]: [one | {name: another(one[name], name)}] for one in some
+            }
+        if kind == "missing":
+            return (kind,), {row["id"]: []}
+        if kind == "double":
+            return (kind,), {row["id"]: [row, row]}
+        if kind == "value":
+            # What another row says there.
+            others = [one[name] for one in like if one[name] != row[name]]
+            if others:
+                return (kind, name), {row["id"]: [row | {name: chance.choice(others)}]}
+        other = chance.choice([one for one in like if one["id"] != row["id"]])
+        # Each has the names of the other one, and all the rest of its own.
+        names = {name: row[name] for name in ("id", "session", "time_ns") if name in row}
+        theirs = {name: other[name] for name in names}
+        if {**names, "id": 0} == {**theirs, "id": 0}:
+            return (kind,), {row["id"]: []}
+        return (kind,), {row["id"]: [row | theirs], other["id"]: [other | names]}
+
+    def test_each_random_fault_is_noticed(self):
+        for seed in range(self.ROUNDS):
+            chance = random.Random(seed)
+            what, changed = self.change(chance)
+            if self.allowed(what, changed):
+                continue
+            with self.subTest(seed=seed, what=what):
+                self.assertTrue(self.faults(changed)[0])
+
+    def allowed(self, what, changed):
+        """The one thing that may be either way: how the program proved the pair."""
+        if what[-1] != "pairing_reason":
+            return False
+        forms = [recorder_claims.FORMS.get(row["outcome"]) for row in self.rows.values()]
+        proofs = [form.reasons for form in forms if form and form.reasons]
+        return all(
+            any(
+                {self.rows[old]["pairing_reason"], new["pairing_reason"]} <= each for each in proofs
+            )
+            for old, (new,) in changed.items()
         )
 
-    def test_a_reply_that_was_decoded_apart(self):
-        asked = self.message(1, 0, 10, asks=True)
-        reply = self.message(2, 1, 20, answers=1)
-        later = Said("answered_later", True, True, None)
-        knows = Said("answered", True, True, 10)
-        lacks = Said("asked_earlier", False, True, None)
-        self.assertEqual(self.compare([asked, reply], [later, knows]), dict(right=2))
-        # The part with the reply lacks the request. Then nobody holds them together.
-        found = self.compare([asked, reply], [later, lacks])
-        self.assertEqual(found, dict(uncertain_without_a_reason=2))
-        found = self.compare([asked, reply], [later, knows._replace(partner=11)])
-        self.assertEqual(found, dict(uncertain_without_a_reason=1, falsely_certain=1))
 
-    def test_words_that_are_to_come(self):
-        """A reply that is only possible, and a request whose connection is still open."""
-        asked = self.message(1, 0, 10, asks=True)
-        reply = self.message(2, 1, 20, answers=1)
-        maybe = Said("candidate", False, True, 20), Said("answered", False, True, 10)
-        found = self.compare([asked, reply], maybe)
-        self.assertEqual(found, dict(uncertain_without_a_reason=2))
-        # The word itself says that it is open, whatever stands beside it.
-        maybe = Said("candidate", True, True, 20), Said("answered", True, True, 10)
-        found = self.compare([asked, reply], maybe)
-        self.assertEqual(found, dict(uncertain_without_a_reason=1, right=1))
-        waits = Said("open", False, True, None)
-        self.assertEqual(self.compare([asked], [waits]), dict(right=1))
-        self.assertEqual(self.compare([asked, reply], [waits, None])["falsely_certain"], 1)
+class Pieces(Recorded):
+    """A long recording is compared piece by piece, or a part of it."""
 
-    def test_a_loss_excuses_only_what_comes_after_it(self):
-        asked = self.message(1, 0, 10, asks=True)
-        reply = self.message(2, 1, 20, answers=1)
-        doubt = Said("answered", False, True, 20), Said("answered", False, True, 10)
-        for periods, expected in (
-            (((15, 18),), dict(uncertain=2)),
-            (((30, 40),), dict(uncertain_without_a_reason=2)),
-            # Before this connection began, and after it was closed.
-            (((-20, -10),), dict(uncertain_without_a_reason=2)),
-            (((100, 110),), dict(uncertain_without_a_reason=2)),
+    def test_small_pieces_say_the_same_as_large_ones(self):
+        whole = self.compare()[0].told()
+        with mock.patch.object(recorder_messages, "WINDOW", 5):
+            tally, search = self.compare()
+        self.assertEqual(tally.told(), whole)
+        self.assertGreater(len(self.answers.known), 100)
+        self.assertGreaterEqual(search.given, self.search.given)
+
+    def test_no_more_than_one_file_is_in_the_memory(self):
+        """The lists of a file are read once, and the search is never asked for more rows than a
+        piece has."""
+        asked = []
+
+        def call(operation, request):
+            asked.append(request)
+            return self.answers.call_as_known(operation, request)
+
+        with (
+            mock.patch.object(recorder_messages, "WINDOW", 50),
+            mock.patch.object(self.book, "messages", side_effect=self.book.messages) as read,
         ):
-            with self.subTest(periods):
-                gone = recorder_messages.Lost(frozenset({9}), periods)
-                self.assertEqual(self.compare([asked, reply], doubt, gone=gone), expected)
+            self.compare(call=call)
+        self.assertEqual([one.args for one in read.call_args_list], [(1,), (2,), (3,)])
+        # Each looks at one connection, because the search reads each one again for every page.
+        ours = [one for one in asked if one["where"]]
+        self.assertTrue(ours)
+        for one in ours:
+            of = {self.owner[name] for name in one["selector"]["sessions"]}
+            self.assertEqual(len(of), 1)
 
-    def test_half_a_pair_at_the_edge_of_a_lost_file(self):
-        gone = recorder_messages.Lost(frozenset({1}), ((0, 15),))
-        asked = self.message(1, 0, 10, asks=True)
-        reply = self.message(2, 1, 20, file=2, answers=1)
-        for said, expected in (
-            (Said("unresolved", False, True, None), "uncertain"),
-            (Said("asked_earlier", False, True, None), "uncertain"),
-            (Said("answered", True, True, 10), "falsely_certain"),
-            (Said("answered", False, True, 10), "wrong_partner"),
+    @property
+    def owner(self):
+        held, _, _ = recorder_sessions.match(self.book.connections, self.sessions, self.gone.files)
+        return {one.row["session"]: one.connection.number for one in held}
+
+    def test_a_sample_says_that_it_is_one(self):
+        with mock.patch.multiple(recorder_messages, AT_LEAST=1000, PER_SECOND=0):
+            some = {seed: self.compare(seed=seed, rows=self.count)[0] for seed in (1, 2, 1)}
+            again = self.compare(seed=1, rows=self.count)[0]
+        for tally in some.values():
+            told = tally.told()["messages_compared"]
+            self.assertIs(told["sample"], True)
+            self.assertLess(told["share"], 1)
+            self.assertLess(0, told["pieces"])
+            self.assertLess(told["pieces"], told["of_pieces"])
+            self.assertEqual(tally.count(*FAULTS), 0)
+            self.assertLess(tally.count("right"), self.tally.count("right"))
+            checks = qualify_recorder.understood(
+                mock.Mock(silent=False, ports=SERVICES),
+                mock.Mock(book=self.book),
+                dict(tally=tally, search=self.search, why=[]),
+            )
+            self.assertFalse([name for name in checks if name.startswith("every_message")])
+            self.assertEqual({*checks.values()}, {True, "not_applicable"})
+        self.assertEqual(some[1].told(), again.told())
+        self.assertNotEqual(some[1].told(), some[2].told())
+        # A fault in the sample is one.
+        self.answers.changed = {row["id"]: [] for row in self.rows.values()}
+        try:
+            with mock.patch.multiple(recorder_messages, AT_LEAST=1000, PER_SECOND=0):
+                self.assertTrue(self.compare(seed=1, rows=self.count)[0].count("missing"))
+        finally:
+            self.answers.changed = {}
+
+    def test_how_much_is_compared(self):
+        """All of a short run, and of a long one no more than its time allows."""
+        for rows, pieces, seconds, whole in (
+            (100_000, 100, 60, True),
+            (5000 * 86400, 432_000, 86400, False),
+            (500 * 86400, 86400, 86400, True),
         ):
-            with self.subTest(said):
-                found = self.compare([asked, reply], [None, said], gone=gone)
-                self.assertEqual(found, {"lost_on_purpose": 1, expected: 1})
-        # What is in the lost file cannot be there.
-        found = self.compare([asked], [Said("unanswered", True, True, None)], gone=gone)
-        self.assertEqual(found, dict(lost_on_purpose=1, unexpected=1))
+            sample = recorder_messages.Sample(1, rows, pieces, seconds)
+            self.assertEqual(sample.whole, whole)
+            cost = sample.share * (rows + recorder_messages.PIECE * pieces)
+            most = max(recorder_messages.AT_LEAST, recorder_messages.PER_SECOND * seconds)
+            self.assertLessEqual(cost, most + 1)
+        chosen = [n for n in range(10_000) if sample.number(n, 1) < 0.25]
+        self.assertAlmostEqual(len(chosen) / 10_000, 0.25, delta=0.02)
+
+
+class Claims(unittest.TestCase):
+    """What each word of the program may be said of. These need no workspace."""
+
+    ENDS = ("192.0.2.1", 42000), ("192.0.2.2", 20000)
+    # For a word, what stands beside it.
+    SURE = dict(association="verified", pairing_status="paired", pairing_reason="matched_by_order")
+    MAYBE = dict(
+        association="candidate",
+        pairing_status="paired",
+        pairing_reason="matched_by_order_unverified_boundary",
+    )
+    NONE = dict(association="none", pairing_status="unpaired")
+
+    def pair(self, *, reply=True, closed=99, refuses=False, files=(1, 1), **more):
+        """A request at 10 and its reply at 20."""
+        head = dict(function=1)
+        common = dict(offset=0, head=head, nth=1)
+        ask = Partner(1, 0, 10, 0, 1, [(files[0], 1)], head, False)
+        tell = Partner(2, 1, 20, 0, 2, [(files[1], 2)], head, refuses)
+        asked, told = (
+            Message(
+                *(one.number, 1, "dnp3", "read", one.side, one.time),
+                **common | dict(packets=one.packets, points=[], nth=one.nth),
+                **dict(asks=one is ask, partner=other, refuses=one.refuses) | more,
+            )
+            for one, other in ((ask, tell if reply else None), (tell, ask))
+        )
+        return Connection(1, "tcp", self.ENDS, 0, closed, {}), asked, told
+
+    def judge(self, message, connection, word, *, gone=NOTHING, other=None, position=None, **row):
+        asking = message.asks
+        beside = {
+            **dict.fromkeys(("answered", "rejected"), self.SURE),
+            "candidate": self.MAYBE,
+            "ambiguous": dict(
+                association="ambiguous",
+                pairing_status="ambiguous",
+                pairing_reason="identifier_reuse",
+            ),
+            **dict.fromkeys(
+                ("unanswered", "open", "answered_later"),
+                self.NONE | dict(pairing_reason="response_not_observed"),
+            ),
+            **dict.fromkeys(
+                ("asked_earlier", "no_request"),
+                self.NONE | dict(pairing_reason="request_not_observed"),
+            ),
+            "unresolved": self.NONE | dict(pairing_reason="unverified_message"),
+        }[word]
+        paired = beside["pairing_status"] == "paired"
+        told = dict(
+            protocol="dnp3",
+            role="request" if asking else "response",
+            outcome=word,
+            framing="verified",
+            request_time_ns="10" if asking or paired else None,
+            response_time_ns="20" if not asking or paired else None,
+            reply="accepted" if not asking or paired else None,
+        )
+        if word == "rejected":
+            told["reply"] = "rejected"
+        pair = Pair(message, connection, gone, False, other, position)
+        return judge(pair, told | beside | row)
+
+    def test_a_pair(self):
+        connection, asked, told = self.pair()
+        for message in (asked, told):
+            name = "response_time_ns" if message.asks else "request_time_ns"
+            for word, row, expected in (
+                ("answered", {}, "right"),
+                ("candidate", {}, "uncertain_without_a_reason"),
+                ("answered", dict(association="candidate"), "uncertain_without_a_reason"),
+                ("answered", dict(framing="candidate"), "uncertain_without_a_reason"),
+                ("ambiguous", {}, "uncertain_without_a_reason"),
+                ("unresolved", {}, "uncertain_without_a_reason"),
+                ("answered", {name: "11"}, "falsely_certain"),
+                ("candidate", {name: "11"}, "wrong_partner"),
+                ("rejected", {}, "wrong_value"),
+                ("answered", dict(reply="rejected"), "wrong_value"),
+                ("answered", dict(reply=None), "wrong_value"),
+                ("answered", dict(pairing_status="unpaired"), "wrong_value"),
+                ("answered", dict(pairing_reason="identifier_reuse"), "wrong_value"),
+                ("unanswered", {}, "falsely_certain"),
+                ("open", {}, "falsely_certain"),
+                ("no_request", {}, "falsely_certain"),
+                # Both halves are in one part, or there are no parts at all.
+                ("answered_later", {}, "falsely_certain"),
+                ("asked_earlier", {}, "falsely_certain"),
+            ):
+                with self.subTest(word, asks=message.asks, row=row):
+                    self.assertEqual(self.judge(message, connection, word, **row)[0], expected)
 
     def test_a_reply_that_accepts_or_refuses(self):
-        asked = self.message(1, 0, 10, asks=True)
-        reply = self.message(2, 1, 20, answers=1, refuses=True)
-        for word, expected in (
-            ("rejected", "right"),
-            ("exception", "right"),
-            ("answered", "wrong_value"),
-        ):
-            said = Said(word, True, True, 20), Said(word, True, True, 10)
-            self.assertEqual(self.compare([asked, reply], said), {expected: 2})
+        connection, *both = self.pair(refuses=True)
+        for message in both:
+            self.assertEqual(self.judge(message, connection, "rejected")[0], "right")
+            for word in ("answered",):
+                self.assertEqual(self.judge(message, connection, word)[0], "wrong_value")
+        after = Lost(frozenset({9}), ((5, 8),))
+        # A reply that is only possible keeps its own word, and the request does not get it.
+        asked, told = both
+        doubt = dict(self.MAYBE, gone=after)
+        self.assertEqual(self.judge(told, connection, "rejected", **doubt)[0], "uncertain")
+        found = self.judge(asked, connection, "candidate", gone=after, reply="rejected")
+        self.assertEqual(found[0], "uncertain")
 
-    def test_every_word_of_the_program_has_a_meaning(self):
-        schemas = Path(__file__).resolve().parents[2] / "docs/schemas"
-        for name in ("point-row", "transaction-row"):
-            schema = json.loads((schemas / f"{name}.v1.schema.json").read_text())
-            words = set(schema["properties"]["outcome"]["enum"])
-            self.assertLessEqual(words, recorder_messages.MEANING.keys())
+    def test_a_reply_that_was_decoded_apart(self):
+        """The two rows are in two parts of a long connection."""
+        connection, asked, told = self.pair()
+        first, second = dict(first="1", last="1"), dict(first="2", last="9")
+        knows = self.SURE | dict(outcome="answered", framing="verified")
+        knows |= dict(request_time_ns="10", response_time_ns="20")
+        lacks = self.NONE | dict(outcome="asked_earlier", framing="verified")
+        lacks |= dict(request_time_ns=None, response_time_ns="20")
+        for part, position, other, expected in (
+            (first, 2, knows, "right"),
+            # The part with the reply lacks the request. Then nobody holds them together.
+            (first, 2, lacks, "uncertain_without_a_reason"),
+            (first, 2, None, "uncertain_without_a_reason"),
+            (first, 2, knows | dict(request_time_ns="11"), "uncertain_without_a_reason"),
+            # The reply is in this part.
+            (dict(first="1", last="2"), 2, knows, "falsely_certain"),
+        ):
+            with self.subTest(part=part, other=other):
+                more = dict(part=part, position=position, other=other)
+                found = self.judge(asked, connection, "answered_later", **more)
+                self.assertEqual(found[0], expected)
+        more = dict(part=second, position=1, other=knows)
+        self.assertEqual(self.judge(told, connection, "asked_earlier", **more)[0], "right")
+        self.assertEqual(
+            self.judge(told, connection, "answered_later", **more)[0], "falsely_certain"
+        )
+
+    def test_a_loss_excuses_only_what_comes_after_it(self):
+        connection, *both = self.pair()
+        for periods, expected in (
+            (((15, 18),), "uncertain"),
+            (((5, 8),), "uncertain"),
+            (((30, 40),), "uncertain_without_a_reason"),
+            # Before this connection began, and after it was closed.
+            (((-20, -10),), "uncertain_without_a_reason"),
+            (((100, 110),), "uncertain_without_a_reason"),
+        ):
+            for message in both:
+                with self.subTest(periods, asks=message.asks):
+                    gone = Lost(frozenset({9}), periods)
+                    found = self.judge(message, connection, "candidate", gone=gone)
+                    self.assertEqual(found[0], expected)
+                    # A proof can make it certain again, and a wrong pair is never excused.
+                    found = self.judge(message, connection, "answered", gone=gone)
+                    self.assertEqual(found[0], "right")
+                    name = "response_time_ns" if message.asks else "request_time_ns"
+                    found = self.judge(message, connection, "answered", gone=gone, **{name: "9"})
+                    self.assertEqual(found[0], "falsely_certain")
+
+    def test_the_least_that_has_to_be_said_after_a_loss(self):
+        """Both halves are there. Only a loss between them hides that they can belong together."""
+        connection, *both = self.pair()
+        for message in both:
+            for periods, expected in (
+                (((5, 8),), "uncertain_without_a_reason"),
+                (((12, 18),), "uncertain"),
+            ):
+                gone = Lost(frozenset({9}), periods)
+                found = self.judge(message, connection, "unresolved", gone=gone)
+                self.assertEqual(found[0], expected)
+            gone = Lost(frozenset({9}), ((5, 8),))
+            row = dict(framing="candidate", gone=gone)
+            # A DNP3 frame says itself where it begins.
+            found = self.judge(message, connection, "candidate", **row)
+            self.assertEqual(found[0], "uncertain_without_a_reason")
+
+    def test_nobody_answers(self):
+        """Only the end of the connection says that no reply comes any more, and only if nothing
+        is missing until then."""
+        for closed, periods, word, expected in (
+            (99, (), "unanswered", "right"),
+            (99, (), "open", "wrong_value"),
+            (99, (), "unresolved", "uncertain_without_a_reason"),
+            (None, (), "open", "right"),
+            (None, (), "unanswered", "wrong_value"),
+            # The request, the lost file, and then the end of the connection.
+            (99, ((30, 40),), "unresolved", "uncertain"),
+            (99, ((30, 40),), "unanswered", "falsely_certain"),
+            (99, ((30, 40),), "open", "falsely_certain"),
+            (None, ((30, 40),), "unresolved", "uncertain"),
+            (None, ((30, 40),), "open", "falsely_certain"),
+            # Lost before the request, or after the end.
+            (99, ((1, 9),), "unanswered", "right"),
+            (99, ((1, 9),), "unresolved", "uncertain_without_a_reason"),
+            (99, ((100, 120),), "unanswered", "right"),
+            (99, (), "answered", "falsely_certain"),
+            (99, (), "candidate", "wrong_partner"),
+            (99, (), "answered_later", "falsely_certain"),
+        ):
+            with self.subTest(word, closed=closed, periods=periods):
+                connection, asked, _ = self.pair(reply=False, closed=closed)
+                gone = Lost(frozenset({9}), periods)
+                found = self.judge(asked, connection, word, gone=gone)
+                self.assertEqual(found[0], expected)
+
+    def test_half_a_pair_at_the_edge_of_a_lost_file(self):
+        gone = Lost(frozenset({1}), ((0, 15),))
+        connection, _, told = self.pair(files=(1, 2))
+        for word, expected in (
+            ("unresolved", "uncertain"),
+            ("asked_earlier", "falsely_certain"),
+            ("no_request", "falsely_certain"),
+            ("answered", "falsely_certain"),
+            ("candidate", "wrong_partner"),
+        ):
+            with self.subTest(word):
+                self.assertEqual(self.judge(told, connection, word, gone=gone)[0], expected)
+
+    def test_what_nobody_can_tell_apart(self):
+        connection, asked, _ = self.pair(ambiguous=[20, 30])
+        for word, row, expected in (
+            ("ambiguous", {}, "ambiguous"),
+            ("ambiguous", dict(association="none"), "wrong_value"),
+            ("candidate", {}, "ambiguous"),
+            ("candidate", dict(response_time_ns="30"), "ambiguous"),
+            ("candidate", dict(response_time_ns="31"), "falsely_certain"),
+            ("answered", {}, "falsely_certain"),
+            ("unanswered", {}, "falsely_certain"),
+            ("unresolved", {}, "uncertain_without_a_reason"),
+        ):
+            with self.subTest(word, row=row):
+                self.assertEqual(self.judge(asked, connection, word, **row)[0], expected)
 
 
 if __name__ == "__main__":

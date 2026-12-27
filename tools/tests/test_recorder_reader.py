@@ -5,7 +5,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from scripts import recorder_ledger, recorder_messages, recorder_reader, tshark_points
+from scripts import (
+    qualify_recorder,
+    recorder_ledger,
+    recorder_messages,
+    recorder_reader,
+    tshark_points,
+)
 from scripts.recorder_reader import Agreement, Message, Rows, Second, Way
 from scripts.recorder_stations import PORTS
 from scripts.recorder_traffic import Traffic
@@ -63,16 +69,21 @@ class Edges(unittest.TestCase):
 
     WAY = Way("iec104", ("192.0.2.2", 2404), ("192.0.2.1", 42000))
 
-    def verdicts(self, told, ours, *, first=None, gaps=()):
-        """`told` are the times of messages that TShark has, and `ours` those of the rows."""
+    def verdicts(self, told, ours, *, gaps=(), again=()):
+        """`told` are the times of messages that TShark has, and `ours` those of the rows. Each
+        packet has its time for its number."""
         second = Second([1], SERVICES, mock.Mock())
         rows = Rows(None, {}, None, 0, 0)
         head = dict(function=3)
         for time in ours:
-            rows.messages["iec104", self.WAY.source, time].append((head, []))
+            rows.messages["iec104", self.WAY.source, time].append(([head], []))
         messages = [Message(self.WAY, time, (time,), head, [], True) for time in told]
-        first = {} if first is None else {self.WAY: first}
-        packets = mock.Mock(messages=messages, first=first, gaps=set(gaps))
+        packets = mock.Mock(
+            messages=messages,
+            gaps={self.WAY: [*gaps]},
+            again={*again},
+            times={n: n for n in range(20)},
+        )
         second._compare(packets, rows, 1, 0, 99)
         return dict(second.agreement.counts["iec104", "messages"])
 
@@ -80,16 +91,28 @@ class Edges(unittest.TestCase):
         self.assertEqual(self.verdicts([1, 2], [1, 2, 3]), dict(agree=2, not_compared=1))
         self.assertEqual(self.verdicts([1, 3], [1, 2, 3]), dict(agree=2, only_workspace=1))
 
-    def test_a_connection_that_did_not_begin_here(self):
-        self.assertEqual(self.verdicts([1, 2, 3], [2, 3]), dict(agree=2, only_tshark=1))
-        # Its first packet is not the beginning of a message. TShark takes it for one.
-        self.assertEqual(self.verdicts([1, 2, 3], [2, 3], first=1), dict(agree=2, not_compared=1))
-        # Something later has no such excuse.
-        self.assertEqual(self.verdicts([1, 2, 3], [1, 3], first=1), dict(agree=2, only_tshark=1))
+    def test_a_gap_excuses_until_both_say_the_same_again(self):
+        """A connection that did not begin in this file has one at its first packet."""
+        for told, ours, name in (
+            ([1, 2, 3, 4, 5, 6], [1, 2, 4, 5, 6], "only_tshark"),
+            ([1, 2, 4, 5, 6], [1, 2, 3, 4, 5, 6], "only_workspace"),
+        ):
+            for gap, excused in ((3, True), (2, False), (1, False), (4, False), (5, False)):
+                with self.subTest(name, gap=gap):
+                    expected = dict(agree=5) | {"not_compared" if excused else name: 1}
+                    self.assertEqual(self.verdicts(told, ours, gaps=[gap]), expected)
+        found = self.verdicts([1, 2, 5], [1, 2, 3, 4, 5], gaps=[3])
+        self.assertEqual(found, dict(agree=3, not_compared=2))
 
-    def test_a_gap(self):
-        found = self.verdicts([1, 3], [1, 2, 3], gaps=[self.WAY])
-        self.assertEqual(found, dict(agree=2, not_compared=1))
+    def test_a_packet_that_was_sent_again_excuses_only_itself(self):
+        for told, ours, name in (
+            ([1, 2, 3, 4], [1, 2, 4], "only_tshark"),
+            ([1, 2, 4], [1, 2, 3, 4], "only_workspace"),
+        ):
+            for again, verdict in ((3, "not_compared"), (1, name), (4, name)):
+                with self.subTest(name, again=again):
+                    found = self.verdicts(told, ours, again=[again])
+                    self.assertEqual(found, dict(agree=3) | {verdict: 1})
 
 
 @unittest.skipUnless(recorder_reader.installed(), "there is no TShark here")
@@ -130,7 +153,7 @@ class Compared(unittest.TestCase):
             second.file(
                 recorder_messages.Search(self.ask, self.snapshot),
                 self.held[2],
-                lambda row: (self.numbers[row["epoch"], row["member"]], int(row["frame"])),
+                lambda row: qualify_recorder.located(self.numbers, row),
             )
         return second
 
@@ -154,6 +177,7 @@ class Compared(unittest.TestCase):
         within = range(BEGIN + 6 * SECOND, BEGIN + 9 * SECOND)
 
         def changed(protocol, wanted, **new):
+            """Change the first row that is wanted."""
             done = []
 
             def change(row):
@@ -170,6 +194,10 @@ class Compared(unittest.TestCase):
         def point(row):
             return row["item"] == "point" and row["value"] and row["role"] == "response"
 
+        def later(row):
+            """Not the first row of its message."""
+            return point(row) and row["ordinal"] == 2
+
         def marked(row):
             return point(row) and row["quality"] is not None
 
@@ -182,6 +210,11 @@ class Compared(unittest.TestCase):
         for protocol, wanted, field, value in (
             ("dnp3", point, "value", lambda text: str(float(text) + 1)),
             ("dnp3", marked, "quality", lambda marks: [*marks, "nonsense"]),
+            ("dnp3", later, "station", lambda n: n + 1),
+            ("dnp3", later, "sequence", lambda n: n + 1),
+            ("iec104", later, "partner", lambda n: n + 1),
+            ("modbus", register, "unit_id", lambda n: n + 1),
+            ("modbus", register, "transaction_id", lambda n: n + 1),
             ("dnp3", point, "device_time", lambda _: dict(basis="utc_ms", value="1")),
             ("iec104", point, "value", lambda text: str(float(text) + 1)),
             ("iec104", marked, "quality", lambda marks: [*marks, "nonsense"]),
@@ -192,7 +225,7 @@ class Compared(unittest.TestCase):
             ("modbus", register, "value", lambda n: n + 1),
         ):
             with self.subTest(protocol, field=field):
-                names = dict(unit_id="unit", read="span")
+                names = dict(unit_id="unit", read="span", transaction_id="transaction")
                 agreement = self.compare(changed(protocol, wanted, **{field: value})).agreement
                 self.assertIs(agreement.verdict(), False)
                 fields = {name for each in agreement.differences for name in each["fields"]}

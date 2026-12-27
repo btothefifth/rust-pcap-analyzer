@@ -23,6 +23,7 @@ import os
 import platform
 import re
 import resource
+import secrets
 import shutil
 import signal
 import subprocess
@@ -36,10 +37,12 @@ from typing import NamedTuple
 
 from scripts import (
     recorder_book,
+    recorder_claims,
     recorder_contract,
     recorder_ledger,
     recorder_messages,
     recorder_reader,
+    recorder_sessions,
     recorder_stations,
     recorder_traffic,
     tshark_points,
@@ -614,8 +617,11 @@ class Written(NamedTuple):
     records: object
     # The connections and messages, or None if nobody has a list of them.
     book: object = None
-    # What is missing of them on purpose.
-    gone: recorder_messages.Lost = recorder_messages.Lost()
+    # What is missing of them on purpose, and the time of each file.
+    gone: recorder_claims.Lost = recorder_claims.Lost()
+    times: dict = {}
+    # How many messages and points there are.
+    rows: int = 0
 
     @property
     def ends(self):
@@ -636,7 +642,10 @@ def of_writer(receipt, rows):
     lost = {row["file"] for row in rows if row["fault"] == "missing"}
     book = recorder_book.Written(recorder_traffic.book_of(receipt))
     came = {n: file for n, file in files.items() if n not in lost}
-    return Written(came, lost, set(), book.records, book, recorder_messages.lost(rows))
+    return Written(
+        *(came, lost, set(), book.records, book, recorder_claims.lost(rows)),
+        *(recorder_messages.periods(rows), sum(row["messages"] + row["points"] for row in rows)),
+    )
 
 
 def every_session(call, snapshot):
@@ -649,8 +658,9 @@ def every_session(call, snapshot):
     return rows
 
 
-def audit(root, site, binaries, watch, written):
-    """Read the workspace after the server has stopped, and compare."""
+def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
+    """Read the workspace after the server has stopped, and compare. `seconds` is how long the run
+    took."""
     begin = time.monotonic()
     pin, decoded = watch.report["snapshot"], watch.report["decoded_snapshot"]
     workspace = Workspace(root / "workspace", site.captures, binaries)
@@ -681,6 +691,7 @@ def audit(root, site, binaries, watch, written):
             )
             told = second and second.told()
         rows = every_session(call, pin)
+        asked = time.monotonic()
         compared = dict(
             files=files,
             packets=packets,
@@ -689,6 +700,7 @@ def audit(root, site, binaries, watch, written):
                 call, pin, rows, numbers, written.records, ends
             ),
         )
+        seconds_of = dict(packets_given_back=time.monotonic() - asked, messages=0)
         found = dict(compared=compared, stored=stored, waits={}, tally=None, search=None)
         found["second"] = second and second.agreement.verdict()
         found["second_reader"] = told
@@ -696,27 +708,36 @@ def audit(root, site, binaries, watch, written):
             arrived = recorder_ledger.arrivals(repo, manifest, recorder, seen)
             found["waits"][name] = recorder_ledger.waits(written.files, arrived)
         if written.book:
-            compared["sessions"] = recorder_ledger.compare_sessions(
-                *(written.book.connections, rows, written.lost),
-                lambda one: written.gone.since(one) < math.inf,
+            wire = recorder_traffic.wire(site.profile)
+            place = recorder_sessions.Site(pin, recorder.point, wire.scope)
+            compared["sessions"] = recorder_sessions.compare(
+                written.book.connections, rows, place, written.lost
             )
         if written.book and site.ports and decoded:
-            tally, search = recorder_messages.compare(
-                *(call, decoded, site.ports, written.book, written.gone),
+            if decoded != pin:
+                rows = every_session(call, decoded)
+            asked = time.monotonic()
+            search = recorder_messages.Search(call, decoded)
+            tally = recorder_messages.compare(
+                *(search, rows, place, written.book, written.times, written.gone),
                 lambda row: located(numbers, row),
+                **dict(seed=seed, seconds=seconds, rows=written.rows),
             )
+            seconds_of["messages"] = time.monotonic() - asked
             found |= dict(tally=tally, search=search)
             compared |= tally.told()
             lost = LOST if written.lost else ()
             found["why"] = sorted(reason(why) for why in search.reasons if why not in lost)
         workspace.close()
-    found["seconds"] = round(time.monotonic() - begin, 1)
+    seconds_of["all"] = time.monotonic() - begin
+    found["seconds"] = {name: round(took, 1) for name, took in seconds_of.items()}
     return found
 
 
 def located(numbers, row):
-    """The file and the number of the packet of a row."""
-    return numbers[row["epoch"], row["member"]], int(row["frame"])
+    """The file and the number of the packet of a row, or None if there is no such file."""
+    file = numbers.get((row["epoch"], row["member"]))
+    return None if file is None else (file, int(row["frame"]))
 
 
 @contextlib.contextmanager
@@ -809,9 +830,10 @@ def complete(site, written, found, imported):
         checks["every_packet_is_in_its_own_session"] = untouched(
             records, "other_session"
         ) and untouched(back, "other_session")
-        names = "missing", "divided", "other_packets", "other_bytes", "unexpected"
         sessions = compared.get("sessions")
-        checks["every_session_is_as_it_was_sent"] = bool(sessions and only(sessions, *names))
+        checks["every_session_is_as_it_was_sent"] = bool(
+            sessions and only(sessions, *recorder_sessions.FAULTS)
+        )
     return checks | understood(site, written, found)
 
 
@@ -822,12 +844,21 @@ def untouched(counts, *names):
     return None if counts["not_compared"] else True
 
 
+# What is asked of the messages. If only a sample was compared, nothing is said of the others.
+ALL = (
+    *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
+    *("every_doubt_has_a_reason", "the_search_counts_the_same"),
+)
+SAMPLE = (
+    *("the_sample_of_messages_is_found", "the_sample_of_messages_is_right"),
+    *("nothing_in_the_sample_is_falsely_certain", "every_doubt_in_the_sample_has_a_reason"),
+    "the_search_counts_the_same",
+)
+
+
 def understood(site, written, found):
     """The same for the messages."""
-    names = (
-        *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
-        *("every_doubt_has_a_reason", "the_search_counts_the_same"),
-    )
+    names = ALL
     second = "the_second_reader_agrees"
     if site.silent:
         return dict.fromkeys((*names, second), NOT_APPLICABLE)
@@ -838,6 +869,8 @@ def understood(site, written, found):
     tally, search = ((found or {}).get(name) for name in ("tally", "search"))
     if tally is None:
         return dict.fromkeys(names, False) | checks
+    if tally.compared["sample"]:
+        names = SAMPLE
     each = (
         not tally.count("missing", "duplicated", "unexpected") and not found["why"],
         not tally.count("wrong_value", "wrong_quality", "wrong_time", "wrong_partner"),
@@ -846,7 +879,7 @@ def understood(site, written, found):
         search.counted == search.given,
     )
     # Traffic without a message shows nothing.
-    known = bool(tally.count(*recorder_messages.VERDICTS)) or None
+    known = bool(tally.count(*recorder_claims.VERDICTS)) or None
     return dict(zip(names, (each_one and known for each_one in each), strict=True)) | checks
 
 
@@ -972,6 +1005,7 @@ def run(args, contract, root):
         offered |= dict(
             files=len(rows),
             messages=sum(row["messages"] for row in rows),
+            points=sum(row["points"] for row in rows),
             packets_per_second=round(offered["packets"] / seconds),
             megabits_per_second=round(8 * on_the_wire / seconds / 1e6, 2),
             factor=factor,
@@ -994,7 +1028,11 @@ def run(args, contract, root):
         gaps, dropped = inventory.gaps(), recorder_ledger.dropped(there)
     correct["the_workspace_is_intact"] = intact(args, root, site)
     try:
-        found = audit(root, site, args.bin.resolve(), watch, written)
+        found = audit(
+            *(root, site, args.bin.resolve(), watch, written),
+            seed=secrets.randbelow(2**32) if args.seed is None else args.seed,
+            seconds=seconds,
+        )
     except (Problem, OSError, ValueError, KeyError, TypeError) as error:
         watch.errors[reason(getattr(error, "code", "internal_error"))] += 1
         found = None
@@ -1127,6 +1165,7 @@ def main():
     p.add_argument("--readers", type=int, default=1, help="people, with --recorder")
     p.add_argument("--seconds", type=float, default=120)
     p.add_argument("--disk-budget", type=int, default=20 << 30)
+    p.add_argument("--seed", type=int, help="chooses the sample of messages of a long run")
     p.add_argument("--receipt", type=Path)
     helpers.option(p)
     args = p.parse_args()

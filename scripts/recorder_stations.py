@@ -37,9 +37,10 @@ class Plain(Stream):
         return asked
 
 
-def _modbus(tid, unit, function, body, kind, told=(), *, span=None, exception=None, **more):
+def _modbus(tid, unit, function, body, kind, told=(), *, spans=None, exception=None, **more):
+    """`spans` are the registers that a request names: those to read, and those to write."""
     pdu = bytes((function | 0x80 if exception else function,)) + body
-    head = dict(unit=unit, transaction=tid, function=function, span=span, exception=exception)
+    head = dict(unit=unit, transaction=tid, function=function, spans=spans, exception=exception)
     return build.modbus_adu(pdu, tid, unit), kind, head, list(told), more
 
 
@@ -53,9 +54,9 @@ def modbus_read(tid, first, values, *, function=3, unit=1, kind="read", **more):
     space = "input_register" if function == 4 else "holding_register"
     ask = struct.pack("!HH", first, len(values))
     tell = struct.pack(f"!B{len(values)}H", 2 * len(values), *values)
-    span = [first, len(values)]
+    spans = [[first, len(values)], None]
     return (
-        _modbus(tid, unit, function, ask, kind, span=span, asks=True, **more),
+        _modbus(tid, unit, function, ask, kind, spans=spans, asks=True, **more),
         _modbus(
             *(tid, unit, function, tell, kind, _registers(space, "read", first, values)), **more
         ),
@@ -77,11 +78,11 @@ def modbus_write(tid, function, first, values, *, unit=1, exception=None):
         ask = body = struct.pack("!HH", first, 0xFF00 * value if function == 5 else value)
     space = "coil" if function in (5, 15) else "holding_register"
     told = _registers(space, "write", first, values)
-    span = [first, len(values)]
+    spans = [None, [first, len(values)]]
     answer = bytes((exception,)) if exception else body
     refuses = dict(exception=exception, refuses=True) if exception else {}
     return (
-        _modbus(tid, unit, function, ask, kind, told, span=span, asks=True),
+        _modbus(tid, unit, function, ask, kind, told, spans=spans, asks=True),
         _modbus(tid, unit, function, answer, kind, **refuses),
     )
 
@@ -92,10 +93,10 @@ def modbus_exchange(tid, first, values, second, written, *, unit=1):
     ask = struct.pack("!HHHHB", first, len(values), second, len(written), size)
     ask += struct.pack(f"!{len(written)}H", *written)
     tell = struct.pack(f"!B{len(values)}H", 2 * len(values), *values)
-    space, span = "holding_register", [first, len(values)]
+    space, spans = "holding_register", [[first, len(values)], [second, len(written)]]
     told = _registers(space, "write", second, written)
     return (
-        _modbus(tid, unit, 23, ask, "exchange", told, span=span, asks=True),
+        _modbus(tid, unit, 23, ask, "exchange", told, spans=spans, asks=True),
         _modbus(tid, unit, 23, tell, "exchange", _registers(space, "read", first, values)),
     )
 
@@ -130,7 +131,9 @@ class Varied(Plain):
         """A new connection from another port."""
         port = 42000 + self.lives[c] % 20000
         ends = address(self.client, c), address(self.server, c)
-        self.wire.connect(self.life(c), *ends, port=port, service=PORTS[self.protocol])
+        self.wire.connect(
+            self.life(c), *ends, port=port, service=PORTS[self.protocol], speaks=self.protocol
+        )
 
     def take(self, n):
         c = n % self.connections
@@ -140,8 +143,9 @@ class Varied(Plain):
             steps[turn % len(steps)](name, c, turn)
             self.turns[c] += 1
             return
-        odd = self.odd()
+        odd, first = self.odd(), self.wire.book.told
         odd[(self.lives[c] + c) % len(odd)](name, c, turn)
+        self.wire.book.unclear(first)
         self.wire.close(name)
         self.turns[c] = 0
         self.lives[c] += 1

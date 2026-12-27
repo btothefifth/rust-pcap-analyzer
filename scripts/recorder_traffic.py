@@ -136,11 +136,13 @@ def services(profile):
     return {PORTS[protocol]: protocol for protocol in sorted(protocols)}
 
 
+def wire(profile):
+    return Wire(**{k: profile[k] for k in ("vlans", "tunnel", "split_bytes") if k in profile})
+
+
 class Traffic:
     def __init__(self, profile, factor, begin):
-        self.wire = Wire(
-            **{k: profile[k] for k in ("vlans", "tunnel", "split_bytes") if k in profile}
-        )
+        self.wire = wire(profile)
         self.begin = self.wire.now = begin
         self.streams = [
             KINDS[spec["kind"]](self.wire, i, spec["connections"], factor * spec["per_second"])
@@ -181,7 +183,7 @@ class Traffic:
         self.files += 1
         # What this file adds to the lists: its records, and what is complete with it.
         self.records = wire.book.file(self.files, wire.records)
-        self.messages = list(wire.book.messages())
+        self.messages = list(wire.book.messages(last))
         self.ended = list(wire.book.ended(None if last else end))
         wire.records = records[cut:]
         return raw, cut
@@ -228,7 +230,6 @@ def write(folder, receipt, profile, factor, seconds):
     lists.mkdir()
     with (
         receipt.open("w") as out,
-        (lists / "messages").open("w") as messages,
         (lists / "connections").open("w") as connections,
     ):
 
@@ -252,7 +253,7 @@ def write(folder, receipt, profile, factor, seconds):
             before = traffic.taken[:]
             raw, packets = traffic.until(end, last=n == files)
             (lists / f"{n}.records").write_bytes(traffic.records)
-            messages.writelines(map(book.line, traffic.messages))
+            book.note(lists, traffic.messages)
             connections.writelines(json.dumps(one) + "\n" for one in traffic.ended)
             behind = time.monotonic() - start - n * length
             time.sleep(max(0, -behind))
@@ -280,6 +281,7 @@ def write(folder, receipt, profile, factor, seconds):
                 behind=max(0, behind),
                 taken=taken,
                 messages=len(traffic.messages),
+                points=sum(len(message.points) for _, message in traffic.messages),
             )
             for item in [item for item in waiting if item[0] <= n or n == files]:
                 waiting.remove(item)

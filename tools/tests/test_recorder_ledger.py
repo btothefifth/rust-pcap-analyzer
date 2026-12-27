@@ -14,9 +14,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts import fixture_builder as build
-from scripts import qualify_recorder, recorder_ledger, recorder_traffic
-from scripts.recorder_book import RECORD, UNTIMED, Connection, Record
+from scripts import qualify_recorder, recorder_ledger, recorder_sessions, recorder_traffic
+from scripts.recorder_book import RECORD, UNTIMED, Record
 from scripts.recorder_ledger import File, Held, Survey
+from scripts.recorder_wire import Wire
 from tools.desktop.investigation import recorder as recorders
 from tools.tests.captures import SECOND, Plant, Site
 
@@ -361,50 +362,6 @@ class Lists(unittest.TestCase):
             _, packets = recorder_ledger.compare_files({1: File(survey("sha 1", 4), 0.0)}, [held])
             self.assertEqual(packets["without_a_reason"], count)
 
-    def session(self, number, packets, size):
-        row = dict(transport="tcp", frame_count=str(packets), payload_bytes=str(size))
-        row |= dict(initiator_ip="192.0.2.1", initiator_port=42000 + number)
-        return row | dict(responder_ip="192.0.2.2", responder_port=502)
-
-    def sessions(self, *rows, lost=(), cut=lambda one: False):
-        connections = [
-            Connection(
-                *(n, "tcp", (("192.0.2.1", 42000 + n), ("192.0.2.2", 502)), 0, 9),
-                {1: (3, 30), 2: (4, 40)},
-            )
-            for n in (1, 2)
-        ]
-        found = recorder_ledger.compare_sessions(connections, rows, lost, cut)
-        return {name: n for name, n in found.items() if n and name != "held"}
-
-    def test_every_session_as_it_was_sent(self):
-        one, two = self.session(1, 7, 70), self.session(2, 7, 70)
-        right = dict(written=2, right=2)
-        self.assertEqual(self.sessions(one, two), right)
-        for name, rows, wrong in (
-            ("missing", [one], dict(right=1, missing=1, other_packets=1, other_bytes=1)),
-            ("packets", [one, self.session(2, 6, 70)], dict(right=1, other_packets=1)),
-            ("bytes", [one, self.session(2, 7, 69)], dict(right=1, other_bytes=1)),
-            ("unexpected", [one, two, self.session(3, 1, 0)], right | dict(unexpected=1)),
-            (
-                "divided",
-                [one, self.session(2, 3, 30), self.session(2, 4, 40)],
-                dict(right=1, divided=1),
-            ),
-            # The totals are right.
-            (
-                "one twice",
-                [one, one],
-                dict(divided=1, other_packets=2, other_bytes=2, missing=1),
-            ),
-        ):
-            with self.subTest(name):
-                self.assertEqual(self.sessions(*rows), dict(written=2) | wrong)
-        # What a lost file had of it is missing on purpose, and only that.
-        rows = self.session(1, 4, 40), self.session(2, 3, 30), self.session(2, 1, 10)
-        self.assertEqual(self.sessions(*rows, lost={1}, cut=lambda one: True), right)
-        self.assertEqual(self.sessions(*rows, lost={1})["divided"], 1)
-
 
 class Followed(unittest.TestCase):
     """A real workspace that follows files, and the list of what was written."""
@@ -487,8 +444,9 @@ class Followed(unittest.TestCase):
         self.assertEqual({k: n for k, n in records.counts.items() if n}, dict(compared=total))
 
         rows = qualify_recorder.every_session(self.site.call, report["snapshot"])
-        found = recorder_ledger.compare_sessions(self.connections, rows)
-        self.assertEqual(found["right"], len(self.connections))
+        site = recorder_sessions.Site(report["snapshot"], "tap", Wire(vlans=[7]).scope)
+        found = recorder_sessions.compare(self.connections, rows, site)
+        self.assertEqual((found["right"], found["held"]), (len(self.connections),) * 2)
         repo = self.site.workspace.repo
         _, inputs = repo.open_snapshot(repo.load(), report["snapshot"])
         places = recorder_ledger.places(inputs, self.recorder)
