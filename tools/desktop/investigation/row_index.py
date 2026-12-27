@@ -6,7 +6,7 @@ result, although nobody has written that. It is an index and no evidence: whoeve
 gets the evidence, made by the other programs and checked against the packets, and then
 `Replay` compares both."""
 
-from . import case_writer, job_store, opening, semantic_search
+from . import case_writer, job_store, opening, session_rows
 from .common import Problem, digest
 
 SCHEMA = "pcap-evidence.transaction-rows.v1"
@@ -35,6 +35,6 @@ def make(service, job, stage, checkpoint):
         if findings is not None:
             row = None
             if "part" not in inputs:
-                row = semantic_search.sessions(made.data)[inputs["session"]]
+                row = session_rows.session(made.data, inputs["session"])
             findings["opening"] = opening.examine(service, made.snapshot, stage, made.manifest, row)
     return digest(manifest), (found["projection"], findings, found["outline"])

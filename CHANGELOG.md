@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A long recording slows the desktop down less. After a new file, the list of sessions and a search read only the sessions
+  of that file, and not those of all files again. To see whether there is space for a request, the server counts the files
+  of the workspace twice and not seven times.
 - The evidence of a DNP3 or IEC 104 value opens again if the point reported both `0` and `-0`. Before, it failed with
   `reproduction_mismatch`, because two programs did not agree which of the two is the lower one.
 - Fewer replies are called `verified` that may belong to another request. These are now candidates or `ambiguous`: replies

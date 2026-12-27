@@ -16,7 +16,6 @@ from . import (
     predicate,
     replay,
     row_outline,
-    service_ports,
     transaction_rows,
     transaction_store,
     views,
@@ -31,6 +30,7 @@ from .common import (
     digest,
 )
 from .common import need as _need
+from .session_rows import sessions
 
 DEFAULTS = dict(candidates=512, rows=4096, replay_jobs=64, time_ms=60000)
 MAXIMUM = dict(candidates=4096, rows=16384, replay_jobs=512, time_ms=120000)
@@ -79,22 +79,6 @@ class Unit(NamedTuple):
     part: parts.Part | None = None
     # Set for a session that is not replayed at all.
     reason: str | None = None
-
-
-def sessions(data):
-    """The last segment carries cumulative counters. A gap can only close a session."""
-    result = {}
-    chain = data["entry"]["header_sha256"] is not None
-    schema = "pcap-evidence.session-segment.v1" if chain else "pcap-evidence.session-record.v1"
-    ports = service_ports.member(data.get("ports"))
-    for member in sorted(map(int, data["runs"])):
-        if chain and data["projection"]["members"][member - 1]["status"] == "gap":
-            continue
-        for row in views._read_rows(data, member, "sessions", schema):
-            result[row["identity"]] = row | ports
-            if len(result) > views.MAX_ROWS:
-                raise Problem("view_limit", "sessions", "reduce_input")
-    return result
 
 
 def _selected(inputs, selector):

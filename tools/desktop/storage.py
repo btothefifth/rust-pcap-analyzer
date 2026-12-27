@@ -310,6 +310,25 @@ def census(directory, max_entries=MAX_ENTRIES, note=None):
     return Census(files, entries)
 
 
+class Look:
+    """What the workspace holds, counted once for several questions on the way to a reservation,
+    because counting takes longer with every file. Whoever removes something has it counted again,
+    and so does the reservation itself."""
+
+    def __init__(self, budget):
+        self.budget = budget
+        self._found = None
+
+    @property
+    def found(self):
+        if self._found is None:
+            self._found = self.budget.count()
+        return self._found
+
+    def again(self):
+        self._found = None
+
+
 @dataclass(eq=False)
 class Reservation:
     owner: object
@@ -352,9 +371,13 @@ class WorkspaceBudget:
         for keys in self.research.values():
             keys.sort()
 
-    def _usage(self):
+    def count(self):
         current = census(self.root, self.max_entries)
         self.highest = max(self.highest, current.bytes)
+        return current
+
+    def _usage(self, look=None):
+        current = look.found if look else self.count()
         charged = current.bytes
         entries = current.entries
         for claim in self.reservations:
@@ -368,11 +391,11 @@ class WorkspaceBudget:
             _, charged, _ = self._usage()
             return max(0, self.limit - charged)
 
-    def short(self, peak, entries, *, alone=False):
+    def short(self, peak, entries, *, alone=False, look=None):
         """How many bytes and entries a reservation lacks. Neither is above zero if it fits.
         `alone` is without what others have reserved and may never use."""
         with self.lock:
-            current, charged, count = self._usage()
+            current, charged, count = self._usage(look)
             if alone:
                 charged, count = current.bytes, current.entries
             return charged + peak - self.limit, count + entries - self.max_entries

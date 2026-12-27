@@ -51,6 +51,7 @@ from .investigation.ingest import SEARCH_FLAGS
 from .investigation.question_provider import QuestionProvider
 from .storage import (
     DISK_BUDGET,
+    Look,
     StorageDenied,
     TooManyEntries,
     WorkspaceBudget,
@@ -158,11 +159,12 @@ class Workspace:
         self.pending = None
         self.named = frozenset()
 
-    def short(self, peak, entries):
+    def short(self, peak, entries, look=None):
         """How many bytes and entries are missing for an operation. None if neither is above 0."""
-        size, entries = self.budget.short(peak, entries)
+        look = look or Look(self.budget)
+        size, entries = self.budget.short(peak, entries, look=look)
         # The investigation may have only a share of the budget.
-        return max(size, census(self.repo.path).bytes + peak - self.limit), entries
+        return max(size, look.found.inside(self.repo.path) + peak - self.limit), entries
 
     def _droppable(self, rows):
         """What drops replay results, and the files with the `rows` of searches and with plans."""
@@ -185,13 +187,14 @@ class Workspace:
         reclaim, stores = self._droppable(rows)
         return not reclaim(0, entries - len(stores), dry=True)
 
-    def _make_room(self, peak, entries, rows=True, spare=(0, 0)):
+    def _make_room(self, peak, entries, rows=True, spare=(0, 0), look=None):
         """Drop old replay results rather than refuse the operation, and the `rows` of searches
         if even that is not enough. All of it can be made again, so what is left of it counts
         as room to `spare`. Drop nothing if that is not enough, and return whether it is."""
         if not self.repo.path.is_dir():
             return True
-        size, entries = self.short(peak, entries)
+        look = look or Look(self.budget)
+        size, entries = self.short(peak, entries, look)
         more, further = size + spare[0], entries + spare[1]
         if max(more, further) <= 0:
             return True
@@ -204,6 +207,7 @@ class Workspace:
                 return False
             if max(size, entries) <= 0:
                 return True
+        look.again()
         dropped = []
         while not reclaim(size, entries):
             if not stores:
@@ -215,27 +219,40 @@ class Workspace:
             path.unlink()
         return True
 
-    def _with_helpers(self, peak, entries, spare=(0, 0)):
+    def _with_helpers(self, peak, entries, spare=(0, 0), look=None):
         """Add the space for what helpers still make of the decoding that stopped for this. They
         stop too if there is no room for both, with what is to `spare`."""
         going = self.helpers.unfinished() if self.helpers is not None else 0
         if not going:
             return peak, entries
+        look = look or Look(self.budget)
         both = peak + going * RESULT_PEAK, entries + going * 16
-        if max(self.short(both[0] + spare[0], both[1] + spare[1])) <= 0:
+        if max(self.short(both[0] + spare[0], both[1] + spare[1], look)) <= 0:
             return both
         self.helpers.forget()
+        look.again()
         return peak, entries
 
     @contextmanager
-    def reserve(self, peak, entries=2048, *, frees=False, rows=True, spare=(0, 0), resumes=False):
+    def reserve(
+        self,
+        peak,
+        entries=2048,
+        *,
+        frees=False,
+        rows=True,
+        spare=(0, 0),
+        resumes=False,
+        look=None,
+    ):
         """Admit a writer. One that frees space is admitted even where there is none left. One
         with bytes and entries to `spare` is admitted only if they stay free, or can be freed.
         One that `resumes` has the space for what the helpers make already."""
+        look = look or Look(self.budget)
         if not resumes:
-            peak, entries = self._with_helpers(peak, entries, spare)
+            peak, entries = self._with_helpers(peak, entries, spare, look)
         try:
-            if not frees and not self._make_room(peak, entries, rows, spare) and any(spare):
+            if not frees and not self._make_room(peak, entries, rows, spare, look) and any(spare):
                 raise StorageDenied("spare")
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
@@ -263,19 +280,20 @@ class Workspace:
     def searching(self, peak, entries, *, rows=True, resumes=False):
         """Admit an operation that may replay. Without the space for several results at a time
         it makes one after the other. One that `resumes` goes on with what helpers make already."""
-        ahead = 0
+        ahead, look = 0, Look(self.budget)
         if self.helpers is not None and self.repo.path.is_dir():
             most = self.helpers.ahead
             space = peak + most * RESULT_PEAK, entries + most * 16
-            self._make_room(*space, rows=False)
+            self._make_room(*space, rows=False, look=look)
             # What goes on for the decoding does not count here. If there is no room for it beside
             # all of this, `reserve` stops it.
-            short, crowded = self.short(peak, space[1])
+            short, crowded = self.short(peak, space[1], look)
             ahead = max(0, min(most, -short // RESULT_PEAK)) if crowded <= 0 else 0
             if resumes and self.helpers.unfinished() > ahead:
                 self.helpers.forget()
+                look.again()
         space = peak + ahead * RESULT_PEAK, entries + ahead * 16
-        with self.reserve(*space, rows=rows, resumes=resumes):
+        with self.reserve(*space, rows=rows, resumes=resumes, look=look):
             self.ahead = ahead
             try:
                 yield

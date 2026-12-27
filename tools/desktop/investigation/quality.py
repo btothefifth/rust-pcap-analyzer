@@ -12,6 +12,7 @@ from . import (
     quality_frames,
     quality_headers,
     quality_replay,
+    session_rows,
 )
 from .common import MAX_DOC, MAX_SOURCE, Problem, canonical, check_cancel, checked, confined, digest
 from .repository import file_hash, inspect_file
@@ -504,9 +505,7 @@ def citation(workspace, snapshot, data, session, selection):
     chosen = selection["rows"]
     _require(isinstance(chosen, list) and 1 <= len(chosen) <= 200, "quality")
     requested = {checked(k) for k in chosen}
-    from . import semantic_search
-
-    scope = semantic_search.sessions(data)[session]["scope"]
+    scope = session_rows.session(data, session)["scope"]
     rows = [
         r
         for r in view["rows"]
