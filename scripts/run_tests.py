@@ -13,6 +13,7 @@ import argparse
 import faulthandler
 import json
 import os
+import re
 import select
 import signal
 import subprocess
@@ -151,8 +152,10 @@ def _title(outcome):
 
 
 def _end(output, room):
-    """The last of the output. If that is where the module was, the innermost place comes first."""
+    """The last of the output. If that is where the module was, the innermost place comes first,
+    without the folders. Those of an installation can be so long that nothing else has room."""
     _, found, place = output.rpartition("(most recent call first):\n")
+    place = re.sub(r'(?m)^(  File ").*/', r"\1", place)
     return place[:room] if found else output[-room:]
 
 
