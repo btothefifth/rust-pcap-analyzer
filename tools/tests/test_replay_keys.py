@@ -146,11 +146,10 @@ class Keys(Growing):
 
     def test_a_late_file_leaves_a_connection_that_had_ended(self):
         """The version of the rotation is not a part of what identifies a row."""
-        plant = Plant().connect("a").read("a", 100, 7)
+        plant = Plant().connect("a").read("a", 100, 7).close("a")
         self.raw = [plant.pcap()]
         for n in range(1, 4):
             plant.records = []
-            # The last packet of a connection is hours old, so it is no longer followed.
             plant.at(10_000 * n).connect(str(n), client=f"192.0.2.2{n}").read(str(n), 100, n)
             self.raw.append(plant.pcap())
         self.supply(1, 2, 4)
