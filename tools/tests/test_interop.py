@@ -1,5 +1,6 @@
 """Saved observations, evidence links and typed exports of one workspace."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -27,8 +28,8 @@ FIELDS = ROOT / "tools/tests/fixtures/interop/fields.json"
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
 
 
-def sample(name):
-    return (SAMPLES / f"{name}.v1.json").read_bytes()
+def sample(schema):
+    return (SAMPLES / (schema.removeprefix("pcap-evidence.") + ".json")).read_bytes()
 
 
 def three(prefix=""):
@@ -262,6 +263,41 @@ class Evidence(unittest.TestCase):
         with self.assertRaisesRegex(Problem, "nested_csv_field"):
             self.export("csv", **selection, kinds=["transaction"], fields=["scope"])
 
+    def test_an_export_of_an_earlier_program_keeps_its_words(self):
+        selection = dict(input=self.key, sessions=[self.link["session"]], kinds=["transaction"])
+        target = {k: self.link[k] for k in ("snapshot", "input", "session")}
+        self.call("run-job", dict(snapshot=self.site.pin, link=target))
+        now = self.export(**selection)
+
+        def saved(schema, fmt, change):
+            header = {k: v for k, v in now.items() if k != "rows"}
+            fields = ["schema", "id", "outcome"] if fmt == "csv" else None
+            rows = [change(dict(row, record=dict(row["record"]))) for row in now["rows"]]
+            rows = [{k: row["record"][k] for k in fields} for row in rows] if fields else rows
+            header |= dict(schema=schema, rows_sha256=digest(rows))
+            header["query"] = dict(header["query"], fields=fields)
+            raw = interop_export.encode(header, rows, fmt)
+            sha = hashlib.sha256(raw).hexdigest()
+            folder = self.site.workspace.repo.path / "evidence-exports"
+            (folder / f"{sha}.{fmt}").write_bytes(raw)
+            return self.call("read-evidence-export", dict(sha256=sha, format=fmt)), rows
+
+        def earlier(row):
+            row["record"] |= dict(schema="pcap-evidence.transaction-row.v1", outcome="unanswered")
+            del row["record"]["reply"], row["no_reply"]
+            return row
+
+        first = "pcap-evidence.evidence-export.v1"
+        for fmt in interop_export.FORMATS:
+            with self.subTest(format=fmt):
+                read, rows = saved(first, fmt, earlier)
+                self.assertEqual((read["schema"], read["rows"]), (first, rows))
+        # The number of the export says which words its rows use, so no export has both.
+        for schema, change in ((first, dict), (now["schema"], earlier)):
+            with self.subTest(schema=schema), self.assertRaises(Problem) as refused:
+                saved(schema, "json", change)
+            self.assertEqual(refused.exception.artifact, "record")
+
     def test_a_link_opens_only_what_it_was_made_for(self):
         (self.site.sources / "b.pcap").write_bytes(three().pcap())
         self.call("import", dict(path="b.pcap", capture_point="second"))
@@ -359,7 +395,7 @@ class Evidence(unittest.TestCase):
 
     def test_reader_stops_before_decoding_excess_rows(self):
         for fmt in ("ndjson", "csv"):
-            header = dict(query=dict(fields=["id"]))
+            header = dict(schema=interop_export.SCHEMA, query=dict(fields=["id"]))
             raw = interop_export.encode(header, [dict(id=1)], fmt) + b"invalid\n"
             limits = interop.Limits(dict(limits=dict(rows=1)), self.site.workspace.native.flag)
             with self.subTest(fmt=fmt), self.assertRaisesRegex(Problem, "interop_limit") as err:
@@ -376,14 +412,10 @@ class Evidence(unittest.TestCase):
 
     def test_pinned_samples_are_real_output(self):
         selection = dict(input=self.key, sessions=[self.link["session"]], kinds=["session"])
-        for name, document in {
-            "external-observation": self.page,
-            "evidence-link": self.link,
-            "evidence-export": self.export(**selection),
-        }.items():
-            with self.subTest(name=name):
+        for document in (self.page, self.link, self.export(**selection)):
+            with self.subTest(schema=document["schema"]):
                 validate(self, document)
-                self.assertEqual(stable(document) + b"\n", sample(name))
+                self.assertEqual(stable(document) + b"\n", sample(document["schema"]))
 
 
 if __name__ == "__main__":

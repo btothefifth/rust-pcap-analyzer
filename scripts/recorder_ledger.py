@@ -396,6 +396,10 @@ def asked(path, ends, lost):
     return found
 
 
+# A reply that was found for a request. The second one could belong to another request.
+REPLIED = ("answered", "candidate")
+
+
 class Found(NamedTuple):
     """One exchange as a search gives it."""
 
@@ -457,7 +461,11 @@ def _search(workspace, snapshot, port, start, end):
         include_sessions=False,
         limits=semantic_search.MAXIMUM,
         selector=dict(port=port, time_ns=[start_ns, end_ns]),
-        where=dict(request_time_ns_ge=start_ns, request_time_ns_lt=end_ns, outcome="answered"),
+        where={
+            "request_time_ns_ge": start_ns,
+            "request_time_ns_lt": end_ns,
+            "or": [dict(outcome=outcome) for outcome in REPLIED],
+        },
     )
     with workspace.repo.held():
         page = semantic_search.search(workspace, request, read_only=True, observe=observe)
@@ -490,7 +498,7 @@ def _verdict(poll, one):
         return "missing"
     if one.response != poll.response:
         return "wrong_pair"
-    if one.outcome != "answered" or one.values != poll.values:
+    if one.outcome not in REPLIED or one.values != poll.values:
         return "wrong_value"
     return "right" if one.sure else "uncertain"
 
@@ -524,7 +532,7 @@ def compare_polls(asked, found):
             if response:
                 alone.add((*poll[2:6], poll.transaction, poll.response))
             counts["missing"] += request and not rows
-            counts["wrong_pair"] += any(one.outcome == "answered" for one in rows)
+            counts["wrong_pair"] += any(one.outcome in REPLIED for one in rows)
             continue
         found_as = _verdict(poll, rows[0]) if rows else "missing"
         counts[found_as] += 1
@@ -534,5 +542,5 @@ def compare_polls(asked, found):
         for one in rows:
             stands_alone = key[-1] is None and (*key[:4], key[5], one.response) in alone
             counts["unexpected"] += not stands_alone
-    answered = sum(one.outcome == "answered" for one in found)
+    answered = sum(one.outcome in REPLIED for one in found)
     return dict(asked=len(asked), answered=answered) | counts

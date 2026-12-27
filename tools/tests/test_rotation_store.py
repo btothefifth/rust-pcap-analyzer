@@ -417,7 +417,7 @@ class Failure(Rotation):
         self.assertEqual((problem.code, problem.artifact), ("quality_limit", "source_bytes"))
         self.assertEqual(found["rows"], expected["rows"])
         self.assertEqual([view["limit"] for view in found["quality"]], ["source_bytes"])
-        schema = Validator(read(ROOT / "docs/schemas/search-result.v2.schema.json"))
+        schema = Validator(read(ROOT / "docs/schemas/search-result.v4.schema.json"))
         self.assertEqual(schema.errors(found), [])
 
     def test_schemas_allow_every_file_of_a_long_rotation(self):

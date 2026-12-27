@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:pcap-evidence.search-result.v2",
-  "title": "Register search with capture quality, v2",
+  "$id": "urn:pcap-evidence.search-result.v3",
+  "title": "One page of register observations and query-wide coverage, v1",
   "$comment": "Rows and sessions have their own versioned schemas. The projection digest binds this page to its SQLite view.",
   "type": "object",
   "required": [
@@ -22,12 +22,11 @@
     "reasons",
     "rows",
     "maps",
-    "next_cursor",
-    "quality"
+    "next_cursor"
   ],
   "properties": {
     "schema": {
-      "const": "pcap-evidence.search-result.v2"
+      "const": "pcap-evidence.search-result.v3"
     },
     "snapshot": {
       "type": "string",
@@ -320,44 +319,6 @@
           "additionalProperties": false
         }
       ]
-    },
-    "quality": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": [
-          "input",
-          "view_sha256",
-          "rows"
-        ],
-        "properties": {
-          "input": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "view_sha256": {
-            "description": "Null if the capture exceeds a limit of the view. Then `limit` names it.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "limit": {
-            "type": "string",
-            "minLength": 1
-          },
-          "rows": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            },
-            "maxItems": 65536
-          }
-        },
-        "additionalProperties": false
-      },
-      "maxItems": 64
     }
   },
   "additionalProperties": false
