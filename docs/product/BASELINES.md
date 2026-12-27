@@ -127,7 +127,8 @@ things uncover a bin:
 - for the two novelty rules, an excluded interval of the baseline.
 
 Lost bytes in other services do not matter. Neither does a Modbus connection
-without a recorded end. Each result lists its uncovered intervals and the reasons.
+without a recorded end. A [damaged capture](DEPLOYMENT.md#when-a-stored-file-is-damaged) may have had anything at any
+time (`input_damaged`). Each result lists its uncovered intervals and the reasons.
 
 ## Read a result
 

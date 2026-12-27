@@ -556,13 +556,20 @@
     "code"
    ],
    "offline_goal": "Isolate bad member/artifact, unaffected reads/import, staged repair, no pin mutation/false complete, damaged cache auto rebuild.",
-   "implemented": false,
-   "tested": false,
-   "measured": false,
+   "implemented": true,
+   "tested": true,
+   "measured": true,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_damage and tools.tests.test_damage_follow",
+     "fixture": "Every kind of stored file cut short, changed at equal size, removed, and replaced by a directory or a link; repairs killed at every step."
+    }
+   ],
    "left": null
   },
   {

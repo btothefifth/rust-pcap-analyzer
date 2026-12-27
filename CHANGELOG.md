@@ -5,6 +5,18 @@
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.
+- One damaged file no longer stops the whole workspace. The [other captures](docs/product/DEPLOYMENT.md#when-a-stored-file-is-damaged)
+  can be searched, new ones can be imported and recorders go on. `status` and the desktop say which capture is damaged, which
+  files and times, and what to do. Each answer that lacks it names it in `damaged_inputs`, and a search is then incomplete with
+  the reason `input_damaged`. Nothing can be removed as long as something is damaged.
+- `repair-input`, or **Repair** in the desktop, brings a damaged capture back from its original and makes its index again. A
+  file takes its place only if it has exactly the bytes from the import.
+- Damaged decoded rows, search catalogs, divisions of long connections and names of captures are made again without help.
+  Before, somebody had to delete them. `made_again` in `status` counts how often that was needed.
+- After this update, refresh the workspace once. Searches, the quality view, the topology, sensor comparisons and baselines of
+  earlier snapshots ask for that (`projection_mismatch`). Pins and saved cases stay as they are.
+- The schemas of search results, answers to questions, evidence exports, timelines and topology exports have the optional member
+  `damaged_inputs`. The earlier schemas refuse a document that has it.
 - "No reply" now says until when. A request without a reply is `open` if the connection had not ended when the recording
   did, and `unanswered` only if both sides closed the connection after it or one broke it off, with nothing missing. A search
   gives until when nobody replied, and how long that was (`no_reply`). This also holds in the parts of a long connection:
