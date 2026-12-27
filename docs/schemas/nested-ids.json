@@ -9,6 +9,9 @@
   "pcap-evidence.anomaly-run.v1": [
     "pcap-evidence.baseline-rules.v1"
   ],
+  "pcap-evidence.anomaly-run.v2": [
+    "pcap-evidence.baseline-rules.v1"
+  ],
   "pcap-evidence.arkime-comparison.v1": [],
   "pcap-evidence.asset-annotations.v1": [],
   "pcap-evidence.association-input.v3": [

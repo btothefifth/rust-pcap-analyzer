@@ -32,6 +32,16 @@ const UNKNOWN = {
   points: 'its time is unknown or its value is not a number'
 };
 
+// A file that is not there, the times beside it, and what was found that goes on in it.
+function missingNote({file, number, after_ns: after, before_ns: before, in_time: chosen, session_count: sessions}, things) {
+  const when = after && before ? `It was recorded between ${utcText(after)} and ${utcText(before)}.`
+    : after ? `It was recorded after ${utcText(after)}.` : before ? `It was recorded before ${utcText(before)}.` : 'Nobody knows its time.';
+  return `Capture file ${file} is missing${number === null ? '' : `, number ${number} of its recorder`}. ${when} ` +
+    (chosen ? `Any ${things} in it are not here. ` : '') +
+    (sessions ? `${quantity(sessions, 'connection')} found here ${sessions === 1 ? 'goes' : 'go'} on in it, so some of what ${sessions === 1 ? 'it' : 'they'} sent is missing. ` : '') +
+    'Import the chain again once you have the file.';
+}
+
 const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 
 // What was sent and is in no connection that a search can decode.
@@ -88,10 +98,7 @@ export function coverageNotes({counts, reasons, exhausted, missing_members: miss
   if (reasons.includes('source_quarantined') || reasons.includes('member_missing')) {
     notes.push(`Of ${unread} left out, some lost their capture file. Restore it and refresh.`);
   }
-  for (const {input, member} of missing) {
-    notes.push(`Capture file ${member} of input ${input.slice(0, 8)} is missing, so its traffic is not here. ` +
-      'Import the chain again once you have the file.');
-  }
+  notes.push(...missing.map(gap => missingNote(gap, things)));
   if (beside) notes.push(...besideNotes(beside, things));
   if (counts.evaluated_with_undecoded_regions) {
     notes.push(`${quantity(counts.evaluated_with_undecoded_regions, unit)} ` + LOST[things]);
@@ -230,6 +237,7 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
       const data = await send('search-transactions', {snapshot, mode: 'available', ...query, ...page});
       const {counts} = data;
       const readings = new Map(data.maps.map(item => [item.row_id, item]));
+      const waited = new Map(data.no_reply.map(item => [item.row, item]));
       const notes = [...coverageNotes(data, things), ...periodNotes(read, counts)];
       const first = cursors.length * PAGE;
       const more = action('Decode and search again', async () =>
@@ -246,10 +254,11 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
             [[counts.verified_pairs, 'with a verified reply'], [counts.candidate_pairs, 'with a reply that is not verified'],
               [counts.ambiguous_pairs, 'with several possible replies']]
               .filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(', ') + '.') : null,
+          data.rows.length ? el('small', {}, 'One program made this list. A second one reads the packets again when you show the evidence of a result.') : null,
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
         ...data.rows.map(row => show(row, readings.get(row.id), () =>
-          context.openTransaction(row, {operation: 'search-transactions', snapshot, ...query}))),
+          context.openTransaction(row, {operation: 'search-transactions', snapshot, ...query}), waited.get(row.id))),
         taskLine(cursors.length ? action('Previous page', () => results(read, query, cursors.slice(0, -1))) : null,
           data.next_cursor ? action('Next page', () => results(read, query, [...cursors, data.next_cursor])) : null),
         taskDetails('Search as sent', query));

@@ -15,6 +15,7 @@ from tools.desktop.investigation import (
     quality,
     timeline,
     timeline_cases,
+    timeline_observations,
 )
 from tools.desktop.investigation.common import Problem, canonical, digest
 from tools.desktop.workspace import Workspace
@@ -39,25 +40,48 @@ def _report(ws, pin):
     return snapshot, inputs, timeline.build(snapshot, inputs, results, views), views
 
 
+def _exported():
+    """The snapshot, the report and the case of a sender that is gone."""
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        source = root / "capture"
+        source.mkdir()
+        for suffix in (".pcap", ".map.json"):
+            path = ROOT / "fixtures/semantics" / (_FIXTURE + suffix)
+            shutil.copyfile(path, source / path.name)
+        ws = Workspace(root / "sender", source, binary().parent)
+        ws.call("import", dict(path=_FIXTURE + ".pcap"))
+        pin = ws.call("refresh", dict(register_map=_FIXTURE + ".map.json"))["snapshot"]
+        snapshot, inputs, report, views = _report(ws, pin)
+        receipt = timeline_cases.export(ws, snapshot, inputs, report, views)
+        raw = (root / "sender" / receipt["file"]).read_bytes()
+    if root.exists():
+        raise AssertionError("temporary sender still exists")
+    return pin, report, raw, receipt["manifest_sha256"]
+
+
+def _resealed(raw, report):
+    """The case with another report, and all digests of it made again."""
+    _, manifest, files = casefile.unpack(raw)
+    files["timeline.json"] = canonical(report)
+
+    def repoint(claim):
+        claim["query"]["timeline"]["sha256"] = digest(report)
+        claim["query_sha256"] = digest(claim["query"])
+        return claim
+
+    for claim in manifest["findings"]:
+        repoint(claim)
+    for path, item in list(files.items()):
+        if path.endswith("/claim.json"):
+            files[path] = canonical(repoint(json.loads(item)))
+    return casefile.encode(manifest, files)[1]
+
+
 class TimelineCases(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            source = root / "capture"
-            source.mkdir()
-            for suffix in (".pcap", ".map.json"):
-                path = ROOT / "fixtures/semantics" / (_FIXTURE + suffix)
-                shutil.copyfile(path, source / path.name)
-            ws = Workspace(root / "sender", source, binary().parent)
-            ws.call("import", dict(path=_FIXTURE + ".pcap"))
-            cls.pin = ws.call("refresh", dict(register_map=_FIXTURE + ".map.json"))["snapshot"]
-            snapshot, inputs, cls.report, views = _report(ws, cls.pin)
-            receipt = timeline_cases.export(ws, snapshot, inputs, cls.report, views)
-            cls.raw = (root / "sender" / receipt["file"]).read_bytes()
-            cls.identity = receipt["manifest_sha256"]
-        if root.exists():
-            raise AssertionError("temporary sender still exists")
+        cls.pin, cls.report, cls.raw, cls.identity = _exported()
 
     def test_receiver_rebuilds_every_transaction(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -114,6 +138,7 @@ class TimelineCases(unittest.TestCase):
         with patch("subprocess.Popen", side_effect=AssertionError("optional native check")):
             offline = case_reader.verify(self.raw, self.identity)
         self.assertEqual(offline["timeline"], self.report)
+        self.assertIs(offline["timeline_rebuilt"], True)
         self.assertTrue(
             all(f["reproduction"] == "reproduction_unavailable" for f in offline["findings"])
         )
@@ -164,26 +189,36 @@ class TimelineCases(unittest.TestCase):
                 self.assertIn(category, ctx.exception.details["categories"])
 
     def test_resealed_point_is_rebuilt_not_just_digest_checked(self):
-        _, manifest, files = casefile.unpack(self.raw)
-        report = json.loads(files["timeline.json"])
+        report = json.loads(canonical(self.report))
         report["rows"][0]["physical_effect_verified"] = True
-        files["timeline.json"] = canonical(report)
-
-        def repoint(claim):
-            claim["query"]["timeline"]["sha256"] = digest(report)
-            claim["query_sha256"] = digest(claim["query"])
-            return claim
-
-        for claim in manifest["findings"]:
-            repoint(claim)
-        for path, raw in list(files.items()):
-            if path.endswith("/claim.json"):
-                files[path] = canonical(repoint(json.loads(raw)))
-        _, forged = casefile.encode(manifest, files)
         with self.assertRaisesRegex(Problem, "case_mismatch") as ctx:
-            case_reader.verify(forged)
+            case_reader.verify(_resealed(self.raw, report))
         self.assertEqual(ctx.exception.artifact, "timeline.json")
         self.assertEqual(ctx.exception.details["layer"], "derived")
+
+    def test_a_case_of_another_version_keeps_its_words_and_its_evidence_is_checked(self):
+        """The other version had another word for a write without a reply."""
+        identity = dict(timeline.identity(), builder_sha256=digest("another version"))
+        words = {**timeline_observations._WITHOUT_REPLY, "unanswered": "response_not_observed"}
+        with (
+            patch.object(timeline, "identity", return_value=identity),
+            patch.object(timeline_observations, "_WITHOUT_REPLY", words),
+        ):
+            _, report, raw, name = _exported()
+        found = case_reader.verify(raw, name)
+        self.assertEqual((found["timeline"], found["timeline_rebuilt"]), (report, False))
+        self.assertEqual({f["derived"] for f in found["findings"]}, {"recomputed"})
+        # What it says of itself has to agree, and its rows have to be of results in the case.
+        for change in (
+            dict(key=digest("another report")),
+            dict(projection=timeline.identity()),
+            dict(rows=[dict(report["rows"][0], analysis_key=digest("another result"))]),
+        ):
+            with (
+                self.subTest([*change]),
+                self.assertRaisesRegex(Problem, "case_mismatch|closure_claim_unsupported"),
+            ):
+                case_reader.verify(_resealed(raw, dict(report, **change)))
 
     def test_rotated_selection_pins_chain_cursor_and_cross_member_frames(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

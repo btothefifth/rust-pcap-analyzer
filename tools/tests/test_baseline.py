@@ -4,10 +4,13 @@ import hashlib
 import json
 import re
 import struct
+import tempfile
 import threading
 import unittest
 from copy import deepcopy
 from ipaddress import ip_address
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts import baseline_fixture as guide
@@ -17,6 +20,8 @@ from tools.desktop.investigation import (
     baseline_inputs,
     case_reader,
     casefile,
+    helpers,
+    replay,
     retention,
     semantic_search,
     unassigned,
@@ -95,7 +100,7 @@ def in_order(plant):
 
 
 class Case(unittest.TestCase):
-    validator = Validator(read(rules.SCHEMAS / "anomaly-run.v1.schema.json"))
+    validator = Validator(read(rules.SCHEMAS / "anomaly-run.v2.schema.json"))
 
     def compare(self, site, document=None, **options):
         document = document or rule_set()
@@ -756,6 +761,80 @@ class Coverage(Case):
             self.assertEqual({loss.reason for loss in point.losses}, reasons)
 
 
+class Checked(Case):
+    """Whether what an alert rests on was read from the packets a second time."""
+
+    def site(self):
+        plant = polling(polling(), name="other", client=OTHER)
+        plant.at(1.2).connect("else", server="192.0.2.7").read("else", 1, 1)
+        plant.at(4.5).connect("new", client=INTRUDER).read("new", 100, 9000)
+        return Site(self, {("a.pcap", "local"): in_order(plant)}, model=register_map())
+
+    def alerts(self, run):
+        return {
+            row["rule"]["feature"]: (row["outcome"], *row["checked"].values())
+            for row in rules.comparisons(run)
+            if "alert" in row
+        }
+
+    def test_an_alert_was_read_a_second_time_with_all_that_could_contradict_it(self):
+        site = self.site()
+        again = replay.Replay.agree
+        with patch.object(replay.Replay, "agree", autospec=True, side_effect=again) as read_again:
+            run = self.compare(site)
+        # Nobody but the new client itself can show that it was there before.
+        expected = dict(new_peer=("alert", 1, 1), process_range=("alert", 3, 3))
+        self.assertEqual(self.alerts(run), expected)
+        # Each connection once, and none of another device.
+        self.assertEqual((read_again.call_count, run["checked"]), (3, dict(connections=3, of=3)))
+
+    def test_what_nobody_read_a_second_time_gives_candidates(self):
+        site = self.site()
+        for most, new, value in ((0, 0, 0), (1, 1, 1), (2, 1, 1), (3, 1, 3)):
+            run = self.compare(site, limits=dict(checks=most))
+            expected = dict(
+                new_peer=("alert" if new else "candidate_alert", new, 1),
+                process_range=("alert" if value == 3 else "candidate_alert", value, 3),
+            )
+            with self.subTest(most):
+                self.assertEqual(self.alerts(run), expected)
+                self.assertEqual(run["checked"], dict(connections=max(new, value), of=3))
+        # Neither does a rule that asks for candidates.
+        run = self.compare(site, rule_set("new_peer", certainty="candidate"))
+        self.assertEqual(self.alerts(run), dict(new_peer=("candidate_alert", 1, 1)))
+
+    def test_a_row_that_does_not_come_out_of_its_packets_again_gives_no_run(self):
+        site = self.site()
+        build = helpers.rows
+
+        def other(*args):
+            made, *others = build(*args)
+            made["exchanges"][0]["client"]["address"] = "192.0.2.77"
+            return made, *others
+
+        self.compare(site)
+        with (
+            patch.object(helpers, "rows", other),
+            self.assertRaisesRegex(Problem, "reproduction_mismatch"),
+        ):
+            self.compare(site)
+
+    def test_a_run_from_before_nobody_checked_it_still_opens(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        repo = SimpleNamespace(path=Path(folder))
+        (repo.path / "baselines").mkdir()
+        earlier = read(SAMPLES / "anomaly-run.v1.json")
+        schema = Validator(read(rules.SCHEMAS / "anomaly-run.v1.schema.json"))
+        self.assertEqual(schema.errors(earlier), [])
+        (repo.path / "baselines" / earlier["run"]).write_bytes(canonical(earlier))
+        self.assertEqual(baseline._load(repo, earlier["run"]), earlier)
+        # Nobody can give it the name of a newer one.
+        forged = dict(earlier, schema=rules.RUN)
+        forged["run"] = digest({k: v for k, v in forged.items() if k != "run"})
+        with self.assertRaises((Problem, KeyError)):
+            baseline._check(forged, forged["run"])
+
+
 class Files(Case):
     def test_two_days_from_one_point_compare_as_the_guide_shows(self):
         captures = {
@@ -790,7 +869,7 @@ class Files(Case):
         self.assertEqual(others, {"no_alert"})
         self.assertEqual([c["files"] for c in run["captures"]], [[n] for n, _ in captures])
         # The checked-in example is this run. Only its digests depend on the build.
-        golden = read(SAMPLES / "anomaly-run.v1.json")
+        golden = read(SAMPLES / "anomaly-run.v2.json")
         self.assertEqual(anonymous(golden), anonymous(run))
         self.assertEqual(self.validator.errors(golden), [])
         baseline._check(golden, golden["run"])
@@ -1069,12 +1148,15 @@ class Runs(Case):
         def finding(run):
             next(b for r in run["results"] for b in r["bins"] if "alert" in b)["alert"] = "0" * 64
 
+        def unread(run):
+            next(b for r in run["results"] for b in r["bins"] if "alert" in b)["checked"]["of"] += 1
+
         def outcome(run):
             for row in run["results"]:
                 for item in row["bins"]:
                     item["outcome"] = "no_alert"
 
-        for change in (sources, rule_text, finding, outcome):
+        for change in (sources, rule_text, finding, unread, outcome):
             forged = deepcopy(self.run1)
             change(forged)
             forged["run"] = digest({k: v for k, v in forged.items() if k != "run"})
@@ -1135,7 +1217,7 @@ class Rules(unittest.TestCase):
             )
         document = dict(rules=[rule(feature, **changes)])
         budget = rules.Budget({}, threading.Event())
-        (result,), _ = rules.evaluate(document, dict(local=point), digest(0), budget)
+        (result,), _ = rules.evaluate(document, dict(local=point), budget)
         return result, [item["outcome"] for item in result["bins"]]
 
     def test_windows_include_their_start_and_exclude_their_end(self):

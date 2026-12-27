@@ -65,9 +65,18 @@ function processValue(model) {
     ? [model.value, model.unit].join(' ') : model?.reason;
 }
 
+// Why a write has no reply here.
+const REPLY_WORDS = {
+  no_response_before_the_recording_ends: 'No reply up to the end of the recording. The connection had not ended',
+  no_response_before_the_connection_ended: 'No reply before the connection ended',
+  response_in_a_later_part: 'Replied much later, in another part of the connection',
+  response_may_be_missing: 'Reply unknown, it can be in packets that are missing'
+};
+const processReason = reason => REPLY_WORDS[reason] ?? reason;
+
 function processLabel(row, model) {
   const place = row.address == null ? '' : row.space + ' ' + row.address;
-  const reading = processValue(model) ?? row.reason ?? row.raw_words.join(', ');
+  const reading = processValue(model) ?? processReason(row.reason) ?? row.raw_words.join(', ');
   return [row.kind, place, reading, timestamp(row.time.unix_ns)].filter(Boolean).join(' · ');
 }
 
@@ -211,7 +220,7 @@ function processDetail(row, model, ctx) {
   const location = {Device: processLocation(row.device), 'Packet scope': JSON.stringify(row.scope),
     'Wire words': (model?.raw_words ?? row.raw_words).join(' · ') || 'Undecoded',
     Function: row.source_function, Pairing: row.pairing_status, 'Reply match': row.association,
-    'Start of message': row.framing, 'Pairing reason': row.pairing_reason, Reason: row.reason ?? 'None',
+    'Start of message': row.framing, 'Pairing reason': row.pairing_reason, Reason: processReason(row.reason) ?? 'None',
     'Response basis': row.basis, 'Exception code': row.exception_code,
     'Time basis': row.time.basis, 'Unix ns': row.time.unix_ns,
     Ticks: clock?.ticks, 'Resolution code': clock?.resolution_code, 'Offset seconds': clock?.offset_seconds};

@@ -1,6 +1,7 @@
 // Transaction evidence is a separate, deterministic selection over the bound source.
 // Indexed event paging remains available independently in the same view.
 import {jobApi} from './api.mjs';
+import {association} from './pairs.mjs';
 import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
 import {$, button, el, facts, jsonPreview, panel, safe} from './ui.mjs';
 import {evidenceState, referenceChecks, transactionPages, witnessIndex} from './witnesses.mjs';
@@ -10,10 +11,9 @@ function transactionLabel(bundle) {
 }
 
 // A pair is a candidate if part of the connection was not captured, or if other messages with its
-// identifier have no partner. The names end alike for every protocol, see
-// docs/streaming/CONTRACT.md.
-function pairState({status, reason}) {
-  return status === 'paired' && reason.endsWith('unverified_boundary') ? 'candidate' : status;
+// identifier have no partner.
+function pairState(pair) {
+  return association(pair) === 'candidate' ? 'candidate' : pair.status;
 }
 
 // What a reply has in common with its request. An IEC 104 command has no number of its own.

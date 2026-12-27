@@ -1,5 +1,6 @@
 // Find what DNP3 and IEC 104 stations report about their points, and the commands to them.
 import {utcText} from './model.mjs';
+import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -52,7 +53,8 @@ const POINT_OUTCOMES = {
   reported: 'Reported',
   answered: 'Answered',
   rejected: 'Rejected',
-  unanswered: 'No reply captured',
+  ...NO_REPLY,
+  candidate: 'Possibly answered or rejected',
   answered_later: 'Replied much later',
   no_response_expected: 'No reply expected',
   no_request: 'Request not captured',
@@ -112,15 +114,17 @@ function stationTime({basis, value, invalid, summer}) {
   return text + (summer ? ', summer time' : '') + (invalid ? ', marked as invalid' : '');
 }
 
-function pointRow(row, _reading, open) {
+function pointRow(row, _reading, open, waited) {
   const candidate = row.association === 'candidate';
-  const paired = row.outcome === 'answered' || row.outcome === 'rejected';
-  const acted = row.outcome === 'answered' && (ACTIONS.includes(row.operation) || row.operation === 'answer');
-  const outcome = acted ? 'Accepted' : POINT_OUTCOMES[row.outcome];
+  const possible = row.outcome === 'candidate';
+  // What the reply says. If it could belong to another request, that is all that is known.
+  const said = possible ? {accepted: 'answered', rejected: 'rejected', unclear: 'answered'}[row.reply] : row.outcome;
+  const acted = said === 'answered' && row.reply !== 'unclear' && (ACTIONS.includes(row.operation) || row.operation === 'answer');
+  const outcome = acted ? 'Accepted' : POINT_OUTCOMES[said];
   const colour = candidate ? 'candidate' : row.outcome === 'rejected' ? 'rejected'
     : ['answered', 'reported'].includes(row.outcome) ? 'observed' : 'incomplete';
   const iec = row.protocol === 'iec104';
-  const said = [PROTOCOL_WORDS[row.protocol], row.station === null ? null : 'Station ' + row.station,
+  const message = [PROTOCOL_WORDS[row.protocol], row.station === null ? null : 'Station ' + row.station,
     row.type === null || row.type === 'U' ? null : 'Type ' + row.type,
     row.function === null || row.type === 'U' ? null : (iec ? 'Cause ' : 'Function ') + row.function];
   const status = row.command_status;
@@ -128,7 +132,7 @@ function pointRow(row, _reading, open) {
     rowTime(row, row.time_ns),
     el('div', {}, el('strong', {}, pointAction(row)),
       row.quality?.length ? el('span', {class: 'point-flags'}, row.quality.join(', ').replaceAll('_', ' ')) : null,
-      el('small', {}, row.source.address, ' → ', row.destination.address, ' · ', said.filter(Boolean).join(' · '),
+      el('small', {}, row.source.address, ' → ', row.destination.address, ' · ', message.filter(Boolean).join(' · '),
         status ? ` · Status ${status}` + (STATUS_WORDS[status] ? ': ' + STATUS_WORDS[status] : '') : '',
         row.pairing_reason.startsWith('matched_by_order') ? el('span',
           {title: 'Several messages have the same number. The reply is the next one after the request.'}, ' · Matched by order') : '',
@@ -136,8 +140,9 @@ function pointRow(row, _reading, open) {
           ' · Reply not verified') : '',
         row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
           ' · Start of message not verified') : ''),
-      row.device_time ? el('small', {}, stationTime(row.device_time)) : null),
-    el('span', {class: 'badge ' + colour}, candidate && paired ? 'Possibly ' + outcome.toLowerCase() : outcome),
+      row.device_time ? el('small', {}, stationTime(row.device_time)) : null,
+      waited ? el('small', {}, noReplyText(waited)) : null),
+    el('span', {class: 'badge ' + colour}, possible ? 'Possibly ' + outcome.toLowerCase() : outcome),
     button('Show evidence', () => open(row)));
 }
 
@@ -162,7 +167,7 @@ function pointQuery(read, directory) {
   if (read.point) terms.push({covers: wholeNumber(read.point, 'Point number', 4294967295)});
   if (read.value) terms.push({['value_' + read.compare]: pointNumber(read.value)});
   if (read.quality) terms.push({flagged: read.quality === 'flagged'});
-  if (read.outcome) terms.push({outcome: read.outcome});
+  if (read.outcome) terms.push(outcomeTerm(read.outcome));
   if (read.match) terms.push({association: read.match});
   const period = periodTerms(read);
   terms.push(...period.terms);
@@ -192,7 +197,8 @@ export function pointPanel(context) {
       value: input('value', 'Value', {placeholder: 'Any'}),
       quality: input('quality', 'Quality', {choices: [['', 'Any'], ['flagged', 'With a warning flag'],
         ['good', 'Without a warning flag']]}),
-      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(POINT_OUTCOMES)]}),
+      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...NO_REPLY_CHOICES,
+        ...Object.entries(POINT_OUTCOMES).filter(([key]) => !(key in NO_REPLY))]}),
       match: input('match', 'Reply match', {choices: MATCH_CHOICES}),
       ...periodInputs(input)
     }),

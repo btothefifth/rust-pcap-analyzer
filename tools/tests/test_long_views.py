@@ -127,9 +127,10 @@ class Findings(unittest.TestCase):
         late = reused.records[103:107]
         reused.connect("again", port=42000, sequence=(1500, 5500)).read("again", 100, 7)
         reused.records.extend((reused.now, *packet[1:]) for packet in late)
+        # A fragment can have a message of its connection, so it is a loss.
         for reason, built, count, outcomes in (
             ("ambiguous_excluded", reused, 8, dict(answered=61)),
-            ("fragment_unassigned", broken, 8, dict(answered=60)),
+            ("fragment_unassigned", broken, 8, dict(answered=4, candidate=56)),
         ):
             site = Site(self, {("x.pcap", "local"): built})
             ws = site.workspace

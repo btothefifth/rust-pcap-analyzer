@@ -1,0 +1,13 @@
+{
+  "paired": {
+    "candidate_unverified_boundary": "candidate",
+    "matched_by_order": "verified",
+    "matched_by_order_unverified_boundary": "candidate",
+    "matching_identifiers_not_causality": "verified"
+  },
+  "ambiguous": [
+    "competing_observation",
+    "identifier_reuse",
+    "request_response_capture_directions_not_opposite"
+  ]
+}
