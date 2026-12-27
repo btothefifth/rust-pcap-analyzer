@@ -2,6 +2,11 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A search is no longer called complete if the files have packets it could not read. It now counts [what is in no
+  session](docs/search/TRANSACTIONS.md#what-is-in-no-session): packets that went on after a reset or were cut by the
+  recorder, and messages over UDP. It also names the times without a recording. A search has `left_out` for it, also
+  in the `coverage` of an answer, and `completeness` has `capture`. A process timeline names the connections of DNP3
+  and IEC 104, of which it has no values. Before, both were silent about all of this.
 - A connection that is quiet for some seconds is no longer cut because others sent 100,000 packets meanwhile.
   It ends after [two minutes without a packet](docs/index/CONTRACT.md#what-ends-a-session), and the number of packets
   only counts where they have no time. Before, a device in a busy capture fell into many sessions, and only the

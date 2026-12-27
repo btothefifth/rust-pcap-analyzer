@@ -341,7 +341,8 @@ class Questions(unittest.TestCase):
 
     def test_each_budget_stops_the_answer_one_step_beyond_it(self):
         found = site(self, plant(1))
-        request = asking(found, shutdown_ns=str(START))
+        # The capture has only its first packet before that.
+        request = asking(found, shutdown_ns=str(START + 1))
         session = question.Session(found.workspace, request)
         session.run()
         plan = question.Builtin.plan(canonical(session.prompt))

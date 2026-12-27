@@ -188,6 +188,44 @@ service. Provide a snapshot and optionally these inputs.
 The cursor binds the available sessions, including changes after eviction.
 Pass the cursor through unchanged.
 
+## What is in no session
+
+A search reads the TCP sessions of a snapshot. The files can have more, and the chosen time can have
+less. `left_out` says so for the same selection, and makes the answer incomplete if there is any of it:
+
+- `packets` with data that belong to no session, though they could have messages this search is about.
+  `packet_reasons` counts them by the [reason of the index](../index/CONTRACT.md), and `first_time_ns` and
+  `last_time_ns` say when they were sent. Most often a device went on after a reset, a port was used again and
+  the start of the new connection is not in the capture, or the recorder kept only the first bytes of each
+  packet.
+- `packets_not_examined`: a file has more than 200,000 packets or 256 MiB without a session, or they are of more
+  than 65,536 conversations. Packets of protocols that never have such messages, for example PROFINET, GOOSE and IGMP, do not
+  count towards this. If there are more than 20,000 of them, the first ones say what the others are.
+- `files_not_examined`: the time of the search was over before it came to these files, or a file is not the one
+  that was imported.
+- `udp_sessions` that look like the protocol, by their port or their first bytes. If you chose their `port`,
+  those that could be Modbus count too. If the other end has the port of a known service, such as DNS, a session does
+  not count. A VXLAN or Geneve tunnel that this program could not read always does. Only TCP is decoded.
+- `not_recorded`: stretches of at least one minute of `time_ns` in which none of the selected captures has a
+  packet of a session or with data, or all of `time_ns` if it lies in such a stretch. An end that `time_ns`
+  leaves open, by a number far outside of all captures, says nothing. If no capture belongs to the selection, this
+  is all of `time_ns`, and both ends are `null` without one. If a capture has no times at all, or a file is one of
+  `files_not_examined`, this is empty.
+
+A packet counts if a port or an address is one of this search: the usual port of the protocol, one that
+[was given to it](../product/INVESTIGATOR.md#devices-on-other-ports), the chosen `port`, or an end of a session
+that looks like the protocol. Its ends are those inside of GRE, PPP in GRE, VXLAN, Geneve, MPLS, IP in IP and
+authentication headers. It also counts if too little of it is there to see its ends, or if it is in a tunnel this
+program cannot read, such as PPPoE and ERSPAN. A later fragment of a packet has the ends of the first one, and counts
+if that is not in the file. ARP, ICMP and encrypted packets do not count. A packet that was sent again after
+the end of its connection does, though nothing is missing then.
+
+The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recorded`. What the recorder itself did
+not get, for example because it was too slow, is in no file and so is not here. The files of one
+[rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
+quiet hour in it was recorded. A timeline, a baseline and the quality view do not have `left_out`. The `scope` of
+the selector is not applied to packets without a session.
+
 ## Long connections
 
 One replay holds about 2,000 polls of one register. A longer connection is divided

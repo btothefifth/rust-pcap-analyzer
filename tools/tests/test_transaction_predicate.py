@@ -323,6 +323,7 @@ class Coverage(unittest.TestCase):
                     decoding="complete",
                     predicate="complete",
                     association="complete",
+                    capture="complete",
                 ),
                 coverage="incomplete",
                 reasons=["pending"],

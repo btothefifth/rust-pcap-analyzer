@@ -94,7 +94,7 @@ The answer follows the [answer schema](../schemas/investigation-answer.v1.schema
 | `claims` | The statements, each with its citation and whether the evidence supports it |
 | `evidence` | Every listed write with its request, reply, values, references and packet positions |
 | `query` | The search behind the answer. Run it again with `search-transactions` |
-| `coverage` | Which sessions the search read, in the [search's own terms](../search/TRANSACTIONS.md#candidates-and-coverage) |
+| `coverage` | Which sessions the search read and what is in no session, in the [search's own terms](../search/TRANSACTIONS.md#candidates-and-coverage) |
 | `excluded` | Requests that the query passes over although they might be writes |
 | `partial`, `reasons` | Whether anything is missing, and what |
 | `omitted` | Listed writes which the provider did not report |

@@ -6,6 +6,7 @@ from collections import defaultdict
 from . import (
     helpers,
     job_store,
+    parts,
     quality,
     replay,
     semantic_search,
@@ -18,18 +19,32 @@ from .common import MAX_DOC, MAX_RESULT, Problem, canonical, check_cancel, check
 
 MAX_REPLAYS = 64
 REPLAY_MS = 60000
+OTHERS = "dnp3", "iec104"
 MAX_PAGE = 200
 
 
+def _other(row):
+    """Whether a connection has DNP3 or IEC 104. Its first message says more than its ports."""
+    likely = {"modbus", *OTHERS}.intersection(row["application_probe"]["candidates"])
+    if likely:
+        return "modbus" not in likely
+    return parts.suggests(row, OTHERS) and not parts.modbus(row)
+
+
 def _jobs(workspace, snapshot, inputs, selector):
-    """The replays of the selected connections, and the long connections that are not Modbus as
-    far as anybody can tell. A long one is divided, and only the parts that overlap the selected
-    time are replayed."""
+    """The replays of the selected connections, and those without a value for a timeline: the ones
+    of another protocol, and long ones that are not Modbus as far as anybody can tell. A long one is
+    divided, and only the parts that overlap the selected time are replayed."""
     # Every row of a device lies in a connection to its address and port.
     source = {k: selector[k] for k in ("input", "scope", "time_ns") if k in selector}
     if "server" in selector:
         source.update(selector["server"])
-    selected = semantic_search.candidates(inputs, source)
+    selected, omitted = [], []
+    for c in semantic_search.candidates(inputs, source):
+        if _other(c.row):
+            omitted.append(dict(input=c.input, session=c.session, reason="not_modbus"))
+        else:
+            selected.append(c)
     if len(selected) > MAX_REPLAYS:
         timeline._limit("sessions", MAX_REPLAYS)
     service = workspace.replays
@@ -37,7 +52,7 @@ def _jobs(workspace, snapshot, inputs, selector):
         dict(candidates=MAX_REPLAYS, replay_jobs=MAX_REPLAYS, time_ms=REPLAY_MS)
     )
     remaining = MAX_RESULT
-    jobs, omitted = [], []
+    jobs = []
 
     def absent(unit):
         return not unit.reason and not (service.jobs.results / unit.job["key"]).exists()
