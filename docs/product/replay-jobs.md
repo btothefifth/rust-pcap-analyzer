@@ -30,7 +30,7 @@ The service owns these directories under the investigation root.
 | Location | Purpose |
 | --- | --- |
 | `replay-jobs/<key>/<envelope-sha256>.json` | Immutable request, including its originating snapshot |
-| `replay-jobs/<key>/state.json` | Atomically replaced state, attempt count and issue codes |
+| `replay-jobs/<key>/state.json` | Atomically replaced state, attempt count and issue codes, with the digest of all these. While a result is made again, `expected_sha256` has the digest that it had |
 | `replay-jobs/<key>/analysis-sha256` | Expected digest of the canonical analysis manifest, retained across cache eviction |
 | `replay-work/` | Private staging directories for individual attempts |
 | `results/<key>/` | One published result per key |
@@ -53,6 +53,9 @@ directory into place. The manifest uses compact, sorted UTF-8 JSON without a
 final newline. It excludes attempt times, staging paths and job IDs. Two
 workers racing to publish must use separate staging directories. The loser
 verifies the winner and removes its own work.
+
+A damaged file in `replay-jobs/<key>` goes to `quarantine/`, and the next run writes it again. The expected digest is in
+the state too, so another result cannot take the place of the earlier one unless both records are damaged.
 
 ## Running, cancelling and recovering
 
