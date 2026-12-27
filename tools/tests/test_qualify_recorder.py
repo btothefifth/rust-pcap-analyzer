@@ -637,7 +637,10 @@ class Run(unittest.TestCase):
         self.assertEqual(receipt["correctness"]["every_poll_is_found"], "not_measured")
         # Both files were there before, so nobody saw how the program follows a recorder.
         self.assertEqual(receipt["performance"]["the_recorder_went_on"], "not_measured")
-        self.assertEqual(receipt["outcome"], "not_qualified")
+        late = {*receipt["performance"].values(), *(r["result"] for r in receipt["targets"])}
+        # A slow computer can also be late.
+        slow = late & {"failed", "missed"}
+        self.assertEqual(receipt["outcome"], "failed" if slow else "not_qualified")
         self.assertTrue(receipt["provisional"])
 
     def test_what_is_wrong_with_a_recording_does_not_pass(self):

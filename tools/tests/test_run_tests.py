@@ -21,7 +21,9 @@ class T(unittest.TestCase):
 class RunTests(unittest.TestCase):
     def run_with(self, jobs=4, seconds=None, **modules):
         """Run small modules that are written for this, and return the answer and the text."""
-        with tempfile.TemporaryDirectory() as root, patch.object(run_tests, "ROOT", Path(root)):
+        # Long names of folders must not take the room of what matters.
+        folder = tempfile.TemporaryDirectory(prefix="long-" * 40)
+        with folder as root, patch.object(run_tests, "ROOT", Path(root)):
             for name, text in modules.items():
                 (Path(root) / f"{name}.py").write_text(text, encoding="utf-8")
             with contextlib.redirect_stdout(io.StringIO()) as shown:

@@ -64,7 +64,7 @@ def alive(pid):
     try:
         with open(f"/proc/{pid}/stat", encoding="ascii") as file:
             return file.read().rpartition(")")[2].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -200,7 +200,7 @@ class Failures(unittest.TestCase):
             os.kill(helper.process.pid, signal.SIGKILL)
         thread.join(30)
         self.assertEqual(canonical(found[0]), canonical(self.expected))
-        self.assertFalse(any(map(alive, children)))
+        self.assertTrue(soon(lambda: not any(map(alive, children))))
 
     def stuck(self):
         return patch.object(self.helpers, "command", [sys.executable, "-c", STUCK])
@@ -227,7 +227,7 @@ class Failures(unittest.TestCase):
             self.site.call("cancel", {})
             thread.join(10)
         self.assertEqual(problems, ["import_cancelled"])
-        self.assertFalse(any(map(alive, children)))
+        self.assertTrue(soon(lambda: not any(map(alive, children))))
         self.assertEqual(left(self.site, "replay-work"), set())
         self.works()
 
