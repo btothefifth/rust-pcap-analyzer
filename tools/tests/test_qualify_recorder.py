@@ -13,10 +13,12 @@ from unittest.mock import Mock, patch
 
 from scripts import (
     qualify_recorder,
+    recorder_claims,
     recorder_contract,
     recorder_ledger,
     recorder_messages,
     recorder_reader,
+    recorder_sessions,
     recorder_traffic,
 )
 from tools.desktop.investigation.common import Problem
@@ -67,7 +69,7 @@ class Contract(unittest.TestCase):
                 self.assertNotEqual(raw, more)
                 # Every protocol of the profile has messages in the list of the writer.
                 spoken = set(recorder_traffic.services(profile).values())
-                self.assertEqual({one.protocol for one in traffic.messages}, spoken)
+                self.assertEqual({one.protocol for _, one in traffic.messages}, spoken)
 
     def test_the_profiles_of_the_three_protocols(self):
         spoken = {
@@ -262,7 +264,7 @@ class Judgement(unittest.TestCase):
                 *("missing", "repeated", "other_bytes", "other_time", "other_length"),
                 *("other_session", "not_compared"),
             ),
-            "sessions": ("missing", "divided", "other_packets", "other_bytes", "unexpected"),
+            "sessions": recorder_sessions.FAULTS,
         }
         self.assertLessEqual(changed.keys(), zero.keys() | {"stored"})
         found = dict(
@@ -333,16 +335,15 @@ class Judgement(unittest.TestCase):
             ("packets_given_back", "repeated", "packets_are_given_back_as_they_were"),
             ("packets_given_back", "other_bytes", "packets_are_given_back_as_they_were"),
             ("packets_given_back", "other_session", "every_packet_is_in_its_own_session"),
-            ("sessions", "missing", "every_session_is_as_it_was_sent"),
-            ("sessions", "divided", "every_session_is_as_it_was_sent"),
-            ("sessions", "other_packets", "every_session_is_as_it_was_sent"),
-            ("sessions", "other_bytes", "every_session_is_as_it_was_sent"),
-            ("sessions", "unexpected", "every_session_is_as_it_was_sent"),
+            *(
+                ("sessions", fault, "every_session_is_as_it_was_sent")
+                for fault in recorder_sessions.FAULTS
+            ),
         ):
             with self.subTest(part, count=count):
                 found = self.complete(book=self, tally=right, **{part: {count: 1}})
                 self.assertEqual(found, always | {check: False})
-        for verdict in recorder_messages.VERDICTS:
+        for verdict in recorder_claims.VERDICTS:
             check = (
                 dict.fromkeys(("missing", "duplicated", "unexpected"), "every_message_is_found")
                 | dict.fromkeys(
@@ -360,6 +361,10 @@ class Judgement(unittest.TestCase):
                     self.assertEqual(found, always | ({check: False} if check else {}))
         found = self.complete(book=self, tally=right, why=["pending"])
         self.assertEqual(found, always | dict(every_message_is_found=False))
+        # Of a sample it says so in the name of each check.
+        right.compared["sample"] = True
+        found = self.complete(book=self, tally=right, why=["pending"])
+        self.assertEqual(found, always | dict(the_sample_of_messages_is_found=False))
         # Without a single message nobody knows anything.
         found = self.complete(book=self, tally=recorder_messages.Tally())
         self.assertEqual(found, always | dict.fromkeys(self.MESSAGES))
@@ -745,6 +750,7 @@ class Run(unittest.TestCase):
                 seconds=3,
                 disk_budget=1 << 30,
                 decoders=2,
+                seed=None,
             )
             start = qualify_recorder.Server.start
 
@@ -935,6 +941,7 @@ class Run(unittest.TestCase):
             factor=1,
             disk_budget=1 << 30,
             decoders=2,
+            seed=1,
         )
         # On a busy computer no file may be decoded in time for a search. The later tries have
         # files that come less often, and not only more of them.
@@ -960,6 +967,12 @@ class Run(unittest.TestCase):
         counts = [kind for kinds in messages.values() for kind in kinds.values()]
         self.assertLessEqual({name for each in counts for name in each}, {"right", "ambiguous"})
         self.assertEqual(sum(sum(e.values()) for e in counts), receipt["offered"]["messages"])
+        # A short run needs no sample, and the budget has room for the lists.
+        compared = receipt["compared"]["messages_compared"]
+        self.assertEqual((compared["sample"], compared["share"]), (False, 1))
+        self.assertEqual((compared["pieces"], compared["seed"]), (compared["of_pieces"], 1))
+        for pairs in receipt["compared"]["certain_pairs"].values():
+            self.assertGreaterEqual(pairs["found"], pairs["at_least"])
         sessions = receipt["compared"]["sessions"]
         self.assertEqual(sessions["written"], sessions["right"])
         packets = receipt["compared"]["packets"]

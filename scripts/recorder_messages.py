@@ -4,14 +4,18 @@ One side is the book of the writer. The other is what the public search gives, p
 Each message and each point is held against its own counterpart, so one that is left out and
 another one that is there twice are two faults, and not none.
 
-`MEANING` is the only place that knows the words of the program for what became of a message."""
+The recording is compared in pieces: one connection in the time of one file. So the memory that this
+takes does not grow with the length of a run. If there are too many pieces for the time of the
+run, a random part of them is compared, and the receipt says so."""
 
 import collections
-import math
-from itertools import pairwise
+import hashlib
+from itertools import chain
 from typing import NamedTuple
 
-from scripts.recorder_book import Connection, Point
+from scripts import recorder_rows, recorder_sessions
+from scripts.recorder_claims import FAULTS, RANK, VERDICTS, Pair, judge
+from scripts.recorder_rows import LOOKED, RELATIONS, Told, asking
 
 # A search takes no more expected rows than this at a time, and a page has at most `PAGE`.
 WINDOW, PAGE = 2000, 200
@@ -19,156 +23,11 @@ WINDOW, PAGE = 2000, 200
 OPEN = 2**110
 # How many differences a receipt describes.
 SHOWN = 20
-# What each word of the program claims.
-MEANING = dict(
-    # The reply is there, and it accepts or refuses.
-    answered="replied",
-    rejected="refused",
-    exception="refused",
-    # A reply is there, and perhaps it is not the one. See `association` too.
-    candidate="possible",
-    # It is open which one belongs to it, or something is missing.
-    ambiguous="unclear",
-    unresolved="unclear",
-    # Nothing came until the end of the connection, or of what was recorded.
-    unanswered="silent",
-    open="silent",
-    # It needs no other message.
-    no_response_expected="alone",
-    reported="alone",
-    # The other half was decoded apart from it, and has a row of its own.
-    answered_later="apart",
-    asked_earlier="apart",
-    # A reply without a request.
-    no_request="orphan",
-)
-VERDICTS = (
-    # From here on nothing is wrong.
-    *("right", "uncertain", "ambiguous", "lost_on_purpose"),
-    *("uncertain_without_a_reason", "wrong_quality", "wrong_time", "wrong_value"),
-    *("wrong_partner", "falsely_certain", "missing", "duplicated", "unexpected"),
-)
-_RANK = {name: n for n, name in enumerate(VERDICTS)}
-FAULTS = VERDICTS[4:]
-
-
-class Said(NamedTuple):
-    """What one row says of a message."""
-
-    outcome: str
-    sure: bool
-    # Whether it is certain that a message begins there.
-    framed: bool
-    # When the message on the other side of the pair was sent.
-    partner: int | None
-
-
-class Seen:
-    """One message as the search gives it, gathered from its rows."""
-
-    def __init__(self, protocol, head):
-        self.protocol, self.head = protocol, head
-        self.points = collections.defaultdict(list)
-        # A Modbus message has a row for itself, and none of its points need to have one.
-        self.rows = []
-
-    def copies(self):
-        if self.rows:
-            return len(self.rows)
-        return min(map(len, self.points.values()))
-
-
-class SeenPoint(NamedTuple):
-    point: Point
-    # The file and the number of the packet with the value.
-    place: tuple
-    said: Said
-
-
-def _number(text):
-    return None if text is None else int(text)
-
-
-def _end(end):
-    return end["address"], end["port"]
-
-
-def _said(row, partner):
-    sure, framed = row["association"] == "verified", row["framing"] == "verified"
-    return Said(row["outcome"], sure, framed, _number(row[partner]))
-
-
-def _of_points(rows, place, found):
-    for row in rows:
-        protocol = row["protocol"]
-        key = _end(row["source"]), int(row["time_ns"]), row["offset"]
-        head = {k: row[k] for k in ("station", "partner", "function", "sequence")}
-        if protocol == "dnp3":
-            head["iin"] = row["iin"]
-        one = found.setdefault(key, Seen(protocol, head))
-        time = row["device_time"]
-        point = Point(
-            *(row["item"], row["type"], row["operation"], row["point"], row["last_point"]),
-            *(row["value"], row["value_type"], row["quality"] and sorted(row["quality"])),
-            row["command_status"],
-            time and [time["basis"], time["value"], time["invalid"]],
-            {item["name"]: item["value"] for item in row["details"]},
-        )
-        if row["quality"] == []:
-            point = point._replace(quality=[])
-        partner = "response_time_ns" if row["role"] == "request" else "request_time_ns"
-        where = place(row)
-        one.points[row["ordinal"]].append(SeenPoint(point, where, _said(row, partner)))
-
-
-def _of_exchanges(rows, found):
-    """A row has a request and its reply, or one of them alone."""
-    for row in rows:
-        asking, told = row["role"] == "request", row["response_time_ns"] is not None
-        numbers = dict(
-            unit=row["unit_id"],
-            transaction=row["transaction_id"],
-            function=row["source_function"],
-        )
-        span = row["read"] or row["write"]
-        if asking:
-            head = numbers | dict(span=span and [span["start"], span["quantity"]], exception=None)
-            key = _end(row["client"]), int(row["request_time_ns"]), None
-            one = found.setdefault(key, Seen("modbus", head))
-            one.rows.append(_said(row, "response_time_ns"))
-        if told:
-            head = numbers | dict(span=None, exception=row["exception_code"])
-            key = _end(row["server"]), int(row["response_time_ns"]), None
-            one = found.setdefault(key, Seen("modbus", head))
-            one.rows.append(_said(row, "request_time_ns"))
-
-
-def _of_items(rows, client, place, found):
-    for row in rows:
-        reading = row["operation"] == "read"
-        sender = _end(row["server"]) if reading else client
-        own, partner = ("response", "request") if reading else ("request", "response")
-        key = sender, int(row[own + "_time_ns"]), None
-        one = found.setdefault(key, Seen("modbus", None))
-        form = "boolean" if row["space"] == "coil" else "unsigned"
-        point = Point(
-            *("point", row["space"], row["operation"], row["address"], row["address"]),
-            *(str(row["value"]), form),
-        )
-        said = _said(row, partner + "_time_ns")
-        one.points[row["ordinal"]].append(SeenPoint(point, place(row), said))
-
-
-def gather(protocol, rows, client, place):
-    """The messages of one connection, by who sent them, when and where in the packet. `rows` has
-    those of each relation, and `place` gives the file and the number of the packet of a row."""
-    found = {}
-    if protocol == "modbus":
-        _of_exchanges(rows["exchanges"], found)
-        _of_items(rows["items"], client, place, found)
-    else:
-        _of_points(rows["points"], place, found)
-    return found
+# How many rows a check looks up for each second of the run, and at least. Each piece takes as long
+# as some rows more. On a busy computer a search gives about 4,000 rows in a second.
+PER_SECOND, AT_LEAST, PIECE = 1500, 300_000, 300
+# How many sessions are looked at in which nobody sent such a message, and how many at once.
+OTHERS, TOGETHER = 5000, 200
 
 
 class Search:
@@ -179,25 +38,12 @@ class Search:
         # What the search itself counts, and what its pages have.
         self.counted = self.given = 0
         self.reasons = set()
+        # Which session, epoch and part it looked at, and by which name.
+        self.looked = []
 
-    def sessions(self, port):
-        """The connections on a port by their two ends, with the sessions of each."""
-        found, cursor = collections.defaultdict(list), {}
-        where = {"transport": "tcp", "or": [{"responder_port": port}, {"initiator_port": port}]}
-        while cursor is not None:
-            request = dict(snapshot=self.snapshot, where=where, limit=100, **cursor)
-            page = self.call("search-sessions", request)
-            for row in page["rows"]:
-                pair = ends(row)
-                # After a gap the first packet can be one of the server.
-                found[pair if pair[1][1] == port else pair[::-1]].append(row["session"])
-            cursor = page["next_cursor"] and dict(cursor=page["next_cursor"])
-        return found
-
-    def rows(self, relation, sessions, start, end, port=None):
-        """Every row of these sessions, or of a port, in a period. An open one has None for its
+    def rows(self, relation, start=None, end=None, **chosen):
+        """Every row of these `sessions`, or of a `port`, in a period. An open one has None for its
         end."""
-        chosen = dict(sessions=sessions) if port is None else dict(port=port)
         bounds = dict(time_ns_ge=start, time_ns_lt=end)
         where = {name: str(value) for name, value in bounds.items() if value is not None}
         found, cursor = [], {}
@@ -210,7 +56,7 @@ class Search:
                     relation=relation,
                     page_size=PAGE,
                     include_quality=False,
-                    include_sessions=False,
+                    include_sessions=True,
                     limits=dict(candidates=4096, rows=16384),
                     selector=dict(time_ns=[str(start or -OPEN), str(end or OPEN)], **chosen),
                     where=where,
@@ -218,55 +64,12 @@ class Search:
                 ),
             )
             found += page["rows"]
-            self.reasons.update(page["reasons"])
             cursor = page["next_cursor"] and dict(cursor=page["next_cursor"])
+        self.looked = [{name: one.get(name) for name in LOOKED} for one in page["sessions"]]
+        self.reasons.update(page["reasons"])
         self.counted += page["counts"]["matched"]
         self.given += len(found)
         return found
-
-
-def ends(row):
-    """The two ends of a session, the one that opened it first."""
-    return tuple((row[side + "_ip"], row[side + "_port"]) for side in ("initiator", "responder"))
-
-
-def compare(call, snapshot, ports, written, gone, place):
-    """Look up every message on these ports, and give the tally and the search. `written` is the
-    book, and `gone` says what is missing of it on purpose."""
-    search, tally = Search(call, snapshot), Tally()
-    for port, protocol in ports.items():
-        found = search.sessions(port)
-        sent = {
-            connection.ends: connection
-            for connection in written.connections
-            if connection.transport == "tcp" and connection.ends[1][1] == port
-        }
-        for pair in sorted(found.keys() | sent.keys()):
-            connection = sent.get(pair) or Connection(-1, "tcp", pair, 0, None, {})
-            messages = written.messages(connection.number)
-            sessions, seen = found.get(pair), {}
-            if sessions:
-                seen = look(search, protocol, pair[0], sessions, messages, place)
-            Comparison(connection, messages, seen, gone, tally).run()
-    return tally, search
-
-
-RELATIONS = dict(modbus=("exchanges", "items"), dnp3=("points",), iec104=("points",))
-
-
-def look(search, protocol, client, sessions, expected, place):
-    """Everything that the search has of one connection."""
-    edges, waiting = [None], 0
-    for message in expected:
-        waiting += 1 + len(message.points)
-        if waiting > WINDOW:
-            edges.append(message.time)
-            waiting = 0
-    rows = {name: [] for name in RELATIONS[protocol]}
-    for start, end in pairwise([*edges, None]):
-        for name, found in rows.items():
-            found += search.rows(name, sessions, start, end)
-    return gather(protocol, rows, client, place)
 
 
 class Tally:
@@ -277,6 +80,9 @@ class Tally:
             collections.defaultdict(collections.Counter) for _ in range(2)
         )
         self.differences = []
+        # The pairs that have to be certain by the book, and those that are.
+        self.certain = collections.defaultdict(lambda: dict(at_least=0, found=0))
+        self.compared = dict(sample=False)
 
     def add(self, counts, message, verdict, field=None, count=1, place=None):
         """`place` is the file and the number of the packet. A receipt with them has nothing of
@@ -303,232 +109,343 @@ class Tally:
             return dict(found)
 
         return dict(
+            messages_compared=self.compared,
             messages=table(self.messages),
             points=table(self.points),
+            certain_pairs=dict(sorted(self.certain.items())),
             differences=self.differences,
         )
 
 
-class Lost(NamedTuple):
-    """The files that never came on purpose, and the times that they cover."""
+class Piece(NamedTuple):
+    """What one connection said in the time of one file, or in a part of that."""
 
-    files: frozenset = frozenset()
-    periods: tuple = ()
+    connection: object
+    # Its sessions, as `recorder_sessions` found them.
+    held: list
+    messages: list
+    # Only what lies in this time is compared. None for an open end.
+    begin: int | None
+    end: int | None
 
-    def since(self, connection):
-        """From when on nobody can know everything of a connection."""
-        ended = math.inf if connection.closed is None else connection.closed
-        cuts = [a for a, b in self.periods if connection.opened < b and a <= ended]
-        return min(cuts, default=math.inf)
+    def window(self):
+        """The time in which the messages and their other halves are."""
+        times = [m.partner.time for m in self.messages if m.partner]
+        begin = None if self.begin is None else min([self.begin, *times])
+        return begin, None if self.end is None else max([self.end, *(t + 1 for t in times)])
 
-    def whole(self, message):
-        return not any(file in self.files for file, _ in message.packets)
+    def has(self, time):
+        return (self.begin is None or self.begin <= time) and (self.end is None or time < self.end)
 
-    def gone(self, message):
-        return all(file in self.files for file, _ in message.packets)
+    def before(self, file):
+        """The sessions with the packets of a file, and how many packets of the connection come
+        before each and are not in it."""
+        shares = self.connection.files.items()
+        return {
+            one.row["session"]: sum(
+                share.packets for n, share in shares if n < file and n not in one.files
+            )
+            for one in self.held
+            if file in one.files
+        }
 
 
-def lost(rows):
-    """What a list of files says about those that are missing on purpose."""
-    begin, periods, files = 0, [], set()
+def pieces(connection, held, messages, file, times):
+    """Divide what a connection said in the time of a file. Nobody sent anything before its first
+    file or after its last one, so these have open ends."""
+    files, (begin, end) = connection.files, times
+    begin, end = None if file == min(files) else begin, None if file == max(files) else end
+    now, rows = [], 0
+    for message in messages:
+        if rows > WINDOW and message.time > now[-1].time:
+            yield Piece(connection, held, now, begin, message.time)
+            begin, now, rows = message.time, [], 0
+        now.append(message)
+        rows += 1 + len(message.points)
+    yield Piece(connection, held, now, begin, end)
+
+
+class Sample:
+    """All pieces, or a random part of them that the seed decides. Whoever has the seed can choose
+    the same ones again."""
+
+    def __init__(self, seed, rows, count, seconds):
+        self.seed = seed
+        most = max(AT_LEAST, PER_SECOND * seconds)
+        self.share = min(1.0, most / max(1, rows + PIECE * count))
+
+    @property
+    def whole(self):
+        return self.share == 1
+
+    def number(self, *names):
+        """A number from 0 to 1 that is always the same for the same names."""
+        text = ":".join(map(str, (self.seed, *names)))
+        return int.from_bytes(hashlib.sha256(text.encode()).digest()[:8], "big") / 2**64
+
+    def has(self, *names):
+        return self.whole or self.number(*names) < self.share
+
+
+def periods(rows):
+    """The time that each file of the writer covers."""
+    found, begin = {}, 0
     for row in rows:
-        if row["fault"] == "missing":
-            files.add(row["file"])
-            periods.append((begin, row["until_ns"]))
+        found[row["file"]] = begin, row["until_ns"]
         begin = row["until_ns"]
-    return Lost(frozenset(files), tuple(periods))
+    return found
 
 
-class Side(NamedTuple):
-    """What is expected of one message."""
-
-    message: object
-    # The other half of the pair, or None.
-    partner: object
-    # Whether that is in the files that came.
-    there: bool
-    refused: bool
-
-
-def _claim(side, said, other):
-    """What a row says of the pair, held against what was sent. `other` is what the row of the
-    other half says, if the two were decoded apart."""
-    meaning = MEANING[said.outcome]
-    paired = meaning in ("replied", "refused", "possible")
-    sure = said.sure and said.framed and meaning != "possible"
-    if side.message.ambiguous:
-        definite = sure or meaning in ("silent", "alone", "orphan")
-        return "falsely_certain" if definite else "ambiguous"
-    if side.partner is None:
-        # Nothing answers it. Either it asks for no reply, or nobody gave one.
-        if meaning == ("silent" if side.message.asks else "alone"):
-            return "right" if said.framed else "uncertain"
-        return _wrong(meaning, sure)
-    if not side.there:
-        return _wrong(meaning, sure)
-    if paired:
-        if said.partner != side.partner.time:
-            return "falsely_certain" if sure else "wrong_partner"
-        if meaning != "possible" and (meaning == "refused") != side.refused:
-            return "wrong_value"
-        return "right" if sure else "uncertain"
-    if meaning == "apart" and other:
-        # The row of the reply says whether it knows this request.
-        sure = other.sure and other.framed and other.partner == side.message.time
-        return "right" if sure else "uncertain"
-    return "uncertain" if meaning in ("apart", "unclear") else "falsely_certain"
+def compare(search, sessions, site, written, times, gone, place, *, seed=0, seconds=0, rows=0):
+    """Look up every message, or a sample of them, and return the tally. `sessions` are all rows of
+    the search for sessions, `written` is the book, `times` has the time of each file, and `gone`
+    says what is missing on purpose. `rows` is how many messages and points there are."""
+    tally = Tally()
+    held, left, _ = recorder_sessions.match(written.connections, sessions, gone.files)
+    of = collections.defaultdict(list)
+    for one in held:
+        of[one.connection.number].append(one)
+    speaking = {one.number: one for one in written.connections if one.protocol in RELATIONS}
+    active = collections.defaultdict(list)
+    for connection in speaking.values():
+        for file in connection.files:
+            active[file].append(connection)
+    count = sum(map(len, active.values()))
+    sample = Sample(seed, rows, count, seconds)
+    compared = 0
+    for file, connections in sorted(active.items()):
+        chosen = [one for one in connections if sample.has(one.number, file)]
+        messages = written.messages(file) if chosen else {}
+        compared += len(chosen)
+        for one in chosen:
+            told = messages.get(one.number, ())
+            for piece in pieces(one, of[one.number], told, file, times[file]):
+                Comparison(search, piece, site, place, gone, tally).run()
+    looked = _elsewhere(search, [*held, *left], sample, tally)
+    tally.compared = dict(
+        sample=not sample.whole,
+        share=round(sample.share, 6),
+        pieces=compared,
+        of_pieces=count,
+        seed=seed,
+        **looked,
+    )
+    return tally
 
 
-def _wrong(meaning, sure):
-    """A statement about a message that has no other half in the files."""
-    if meaning in ("unclear", "apart"):
-        return "uncertain"
-    if meaning in ("replied", "refused", "possible") and not sure:
-        return "wrong_partner"
-    return "falsely_certain"
+def _elsewhere(search, sessions, sample, tally):
+    """Look for messages where nobody sent any: in all other connections, and of another protocol
+    in those of the three. Return how many sessions that were."""
+    asked = collections.defaultdict(list)
+    for one in sessions:
+        row, own = (one.row, one.connection.protocol) if hasattr(one, "row") else (one, None)
+        if row["transport"] == "tcp":
+            for name in dict.fromkeys(chain(*RELATIONS.values())):
+                if name not in RELATIONS.get(own, ()):
+                    asked[row["session"]].append(name)
+    chosen = sorted(asked, key=lambda name: sample.number("other", name))[:OTHERS]
+    # Nobody has decoded most of these, and the search says so.
+    apart = Search(search.call, search.snapshot)
+    for name in dict.fromkeys(chain(*RELATIONS.values())):
+        those = [session for session in chosen if name in asked[session]]
+        for at in range(0, len(those), TOGETHER):
+            found = apart.rows(name, sessions=those[at : at + TOGETHER])
+            for row in found:
+                nobody = row.get("protocol", "modbus"), "nobody_sent_it"
+                tally.add(tally.messages, nobody, "unexpected")
+    search.counted += apart.counted
+    search.given += apart.given
+    return dict(other_sessions=len(chosen), of_other_sessions=len(asked))
 
 
-def _differs(expected, found, said):
-    """The first thing that a point says otherwise than it was sent."""
-    paired = MEANING[said.outcome] in ("replied", "refused", "possible")
-    if not paired:
-        # Only the reply says what became of a command, and only the request says of which
-        # registers the values are.
-        if found.status is None:
-            expected = expected._replace(status=None)
-        if found.first is None and expected.type in ("holding_register", "input_register"):
-            expected = expected._replace(first=None, last=None)
-    for verdict, names in (
-        ("wrong_value", ("item", "type", "operation", "first", "last", "value", "form", "details")),
-        ("wrong_quality", ("quality", "status")),
-        ("wrong_time", ("time",)),
-    ):
-        for name in names:
-            if getattr(expected, name) != getattr(found, name):
-                return verdict, name
-    return None
+class Seen:
+    """The rows of one message."""
+
+    def __init__(self):
+        # Of a request with its reply, or of one of them alone. Only Modbus has them.
+        self.exchanges = []
+        # By the number of the point.
+        self.points = collections.defaultdict(list)
+
+    @property
+    def heads(self):
+        """The rows that speak of the message as a whole."""
+        return self.exchanges or [row for _, rows in sorted(self.points.items()) for row in rows]
+
+    def copies(self):
+        if self.exchanges:
+            return len(self.exchanges)
+        return min(map(len, self.points.values()))
+
+
+def _sender(end):
+    return end["address"], end["port"]
+
+
+def gather(protocol, rows, client):
+    """The rows of each message of a connection, by who sent it, when, and where it is in the
+    packet. `rows` has those of each relation. A row that lacks the time of its message is of none,
+    and has one that no message has."""
+    found = collections.defaultdict(Seen)
+    for row in rows.get("points", ()):
+        key = _sender(row["source"]), int(row["time_ns"] or -OPEN), row["offset"]
+        found[key].points[row["ordinal"]].append(row)
+    for row in rows.get("exchanges", ()):
+        for side, end in (("request", "client"), ("response", "server")):
+            if row[side + "_time_ns"] is not None:
+                key = _sender(row[end]), int(row[side + "_time_ns"]), None
+                found[key].exchanges.append(row)
+    for row in rows.get("items", ()):
+        # A row of one register does not name the client.
+        side = "response" if row["operation"] == "read" else "request"
+        sender = _sender(row["server"]) if side == "response" else client
+        found[sender, int(row[side + "_time_ns"] or -OPEN), None].points[row["ordinal"]].append(row)
+    return dict(found)
 
 
 class Comparison:
-    """The messages of one connection as they were sent, held against those that were found."""
+    """One piece as it was sent, held against what was found."""
 
-    def __init__(self, connection, messages, seen, lost, tally):
-        self.connection, self.messages, self.seen = connection, messages, seen
-        self.lost, self.tally = lost, tally
-        self.since = lost.since(connection)
-        numbered = {message.number: message for message in messages}
-        self.partners = {}
-        for message in messages:
-            if message.answers is not None:
-                self.partners[message.number] = numbered[message.answers]
-                self.partners[message.answers] = message
+    def __init__(self, search, piece, site, place, lost, tally):
+        self.search, self.piece, self.site = search, piece, site
+        self.place, self.lost, self.tally = place, lost, tally
+        self.connection = piece.connection
+        self.seen, self.looked = {}, {}
 
     def key(self, message):
-        offset = None if message.protocol == "modbus" else message.offset
+        """`message` can be the other half of one, too."""
+        offset = None if self.connection.protocol == "modbus" else message.offset
         return self.connection.ends[message.side], message.time, offset
 
     def run(self):
+        if self.piece.held:
+            sessions = [one.row["session"] for one in self.piece.held]
+            rows = {}
+            for name in RELATIONS[self.connection.protocol]:
+                rows[name] = self.search.rows(name, *self.piece.window(), sessions=sessions)
+                self.looked[name] = self.search.looked
+            self.seen = gather(self.connection.protocol, rows, self.connection.ends[0])
         left = dict(self.seen)
-        for message in self.messages:
-            name = message.protocol, message.kind
-            if self.lost.gone(message):
-                # Whatever is found of it is something that nobody sent.
-                self.tally.add(self.tally.messages, name, "lost_on_purpose")
-                if message.points:
-                    count = len(message.points)
-                    self.tally.add(self.tally.points, name, "lost_on_purpose", count=count)
-                continue
+        for message in self.piece.messages:
             one = left.pop(self.key(message), None)
-            if one is None:
+            if self.lost.gone(message):
+                self._none(message, "lost_on_purpose")
+                if one:
+                    # Whatever is found of it is something that nobody sent.
+                    self._unexpected(one)
+            elif one is None:
                 whole = self.lost.whole(message)
-                verdict = "missing" if whole else "lost_on_purpose"
-                places = message.packets[0]
-                self.tally.add(self.tally.messages, name, verdict, place=places)
-                if message.points:
-                    count = len(message.points)
-                    self.tally.add(self.tally.points, name, verdict, count=count, place=places)
-                continue
-            self._message(message, one, name)
-        for one in left.values():
-            self._unexpected(one)
+                self._none(message, "missing" if whole else "lost_on_purpose")
+            else:
+                self._message(message, one)
+        for (_, time, _), one in left.items():
+            if time == -OPEN or self.piece.has(time):
+                self._unexpected(one)
+
+    def _none(self, message, verdict):
+        name, place = (message.protocol, message.kind), message.packets[0]
+        self.tally.add(self.tally.messages, name, verdict, place=place)
+        if message.points:
+            count = len(message.points)
+            self.tally.add(self.tally.points, name, verdict, count=count, place=place)
+        self._certain(message, None)
 
     def _unexpected(self, one):
-        name = one.protocol, "nobody_sent_it"
-        places = [found.place for points in one.points.values() for found in points]
-        place = min(places, default=None)
+        name = self.connection.protocol, "nobody_sent_it"
+        places = [self.place(row) for rows in one.points.values() for row in rows]
+        place = min((place for place in places if place), default=None)
         self.tally.add(self.tally.messages, name, "unexpected", count=one.copies(), place=place)
         if places:
             self.tally.add(self.tally.points, name, "unexpected", count=len(places), place=place)
 
-    def _message(self, message, one, name):
-        found, place = [], message.packets[0]
-        if one.head is not None and one.head != message.head:
-            field = next((k for k in message.head if message.head[k] != one.head.get(k)), "head")
-            found.append(("wrong_value", field))
-        for said, status in self._statements(message, one):
-            found.append((self._claim(message, said, status), "outcome"))
-        if not found:
+    def _certain(self, message, verdict):
+        """Count the pairs that are certain, and those that have to be: both halves came, nothing
+        was missing before them, and nobody else can belong to them. It is a lower limit, because
+        a proof can make a pair certain after a loss."""
+        partner = message.partner
+        if partner is None or not message.asks or message.ambiguous:
+            return
+        counts = self.tally.certain[message.protocol]
+        latest = max(message.time, partner.time)
+        counts["at_least"] += not self.lost.before(self.connection, latest)
+        counts["found"] += verdict == "right"
+
+    def _message(self, message, one):
+        name, place = (message.protocol, message.kind), message.packets[0]
+        before = self.piece.before(place[0])
+        found, points = [("right", None)], {}
+        if not one.exchanges and self.connection.protocol == "modbus":
             # Its points have rows, and it has none itself.
             found.append(("missing", "exchange"))
-        verdict, field = max(found, key=lambda each: _RANK[each[0]])
+        for ordinal, row in [(None, row) for row in one.exchanges] + [
+            (ordinal, row) for ordinal, rows in one.points.items() for row in rows
+        ]:
+            whole, point = self._row(message, row, ordinal, before)
+            if ordinal is None or self.connection.protocol != "modbus":
+                found += whole
+            points.setdefault(ordinal, []).extend([*whole, *point])
+        heads, values = one.heads, [row for rows in one.points.values() for row in rows]
+        for rows in (heads, values if one.exchanges else ()):
+            found += [("wrong_value", field) for field in recorder_rows.disagree(rows)]
+        if len({row["id"] for row in values}) < len(one.points):
+            found.append(("wrong_value", "id"))
+        verdict, field = max(found, key=lambda each: RANK[each[0]])
         self.tally.add(self.tally.messages, name, verdict, field, place=place)
+        self._certain(message, verdict)
         if one.copies() > 1:
             more = one.copies() - 1
             self.tally.add(self.tally.messages, name, "duplicated", count=more, place=place)
-        self._points(message, one, name, "right" if verdict in FAULTS else verdict)
+        self._points(message, one, points, "right" if verdict in FAULTS else verdict)
 
-    def _claim(self, message, said, status):
-        """`status` is the state of the command that the row is about, if it is about one."""
-        partner = self.partners.get(message.number)
-        there = partner is not None and self.lost.whole(partner)
-        reply = partner if message.asks else message
-        beside = self.seen.get(self.key(partner)) if there else None
-        other = beside and next(iter(self._statements(partner, beside)), (None,))[0]
-        refused = bool(reply and reply.refuses) or bool(status)
-        verdict = _claim(Side(message, partner, there, refused), said, other)
-        latest = max(message.time, partner.time if partner else message.time)
-        # Only what is missing on purpose is a reason for doubt.
-        if verdict == "uncertain" and latest < self.since:
-            return "uncertain_without_a_reason"
-        return verdict
+    def _row(self, message, row, ordinal, before):
+        """What is wrong with one row: with what it says of the message, and of its point."""
+        partner = message.partner
+        time = row["response_time_ns" if asking(message) else "request_time_ns"]
+        known = time is None or partner is not None and time == str(partner.time)
+        point = None
+        if ordinal is not None and ordinal < len(message.points):
+            point = message.points[ordinal]
+        told = Told(
+            *(row, message, partner if known and time else None, self.connection.ends, before),
+            *(self.site, self.place(row) if "frame" in row else None),
+            *(self.looked[recorder_rows.relation(row)], point, ordinal),
+        )
+        verdict = self._claim(message, row, bool(point and point.status))
+        whole, of_point = [verdict], []
+        if ordinal is None or point:
+            for fault in recorder_rows.differences(told, pair=known):
+                mine = fault[1] in recorder_rows.OF_POINT and ordinal is not None
+                (of_point if mine else whole).append(fault)
+        return whole, of_point
 
-    def _statements(self, message, one):
-        """What each row says of the pair, and the state of the command that it is about."""
-        if message.protocol == "modbus":
-            return [(said, None) for said in one.rows]
-        return [
-            (found.said, _status(message, ordinal))
-            for ordinal, rows in sorted(one.points.items())
-            for found in rows
-        ]
+    def _claim(self, message, row, refused):
+        partner, other, position = message.partner, None, None
+        if partner and row.get("part"):
+            # The two halves of a pair can be in two parts of a long connection.
+            beside = self.seen.get(self.key(partner))
+            other = beside and beside.heads[0]
+            before = self.piece.before(partner.packets[0][0])
+            position = partner.nth - before.get(row["session"], 0)
+        pair = Pair(message, self.connection, self.lost, refused, other, position)
+        return judge(pair, row)
 
-    def _points(self, message, one, name, fine):
-        """Hold the points against those that were sent. One that is right is as certain as its
-        message, which `fine` says."""
+    def _points(self, message, one, verdicts, fine):
+        """Count the points. One that is right is as certain as its message, which `fine` says."""
+        name, place = (message.protocol, message.kind), message.packets[0]
         add, points = self.tally.add, self.tally.points
-        packets = {tuple(packet) for packet in message.packets}
         # A packet of a message in several can be missing. Then the rest of it is still true.
         absent = "missing" if self.lost.whole(message) else "lost_on_purpose"
-        for ordinal, expected in enumerate(message.points):
-            rows, place = one.points.get(ordinal, ()), message.packets[0]
+        for ordinal in range(len(message.points)):
+            rows = one.points.get(ordinal, ())
             if not rows:
                 add(points, name, absent, place=place)
                 continue
-            first = rows[0]
-            verdict, field = _differs(expected, first.point, first.said) or (fine, None)
-            if verdict == fine and first.place not in packets:
-                verdict, field = "wrong_value", "packet"
-            claims = [self._claim(message, found.said, expected.status) for found in rows]
-            claim = max(claims, key=_RANK.get)
-            if verdict == fine and claim in FAULTS:
-                verdict, field = claim, "outcome"
+            verdict, field = max(verdicts[ordinal], key=lambda each: RANK[each[0]])
+            if verdict not in FAULTS:
+                verdict, field = fine, None
             add(points, name, verdict, field, place=place)
             if len(rows) > 1:
                 add(points, name, "duplicated", count=len(rows) - 1, place=place)
         for ordinal, rows in one.points.items():
             if ordinal >= len(message.points):
-                add(points, name, "unexpected", count=len(rows), place=rows[0].place)
-
-
-def _status(message, ordinal):
-    return message.points[ordinal].status if ordinal < len(message.points) else None
+                add(points, name, "unexpected", count=len(rows), place=self.place(rows[0]))

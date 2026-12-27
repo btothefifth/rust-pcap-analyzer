@@ -4,7 +4,8 @@ One side of each comparison is the book of the writer of synthetic traffic, or w
 reads from the files of a real recorder itself. It never comes from the programs that are checked.
 Totals are not enough: one lost and one doubled record have the right sum. So everything here goes
 by the identity of a file, a packet or a connection. The results are counts, without address or
-name. The messages have a module of their own, `recorder_messages`."""
+name. The sessions and the messages have modules of their own, `recorder_sessions` and
+`recorder_messages`."""
 
 import collections
 import hashlib
@@ -527,40 +528,6 @@ def given_back(call, snapshot, rows, place, noted, ends=None):
             for name, fault in faults.items():
                 counts[name] += int(fault)
     return dict(pages=len(pages), all_pages=whole) | counts
-
-
-def compare_sessions(connections, rows, lost=(), cut=lambda connection: False):
-    """Hold each connection against the sessions that a search lists: how many there are, their
-    packets and the bytes of their payload. `cut` says whether something is missing of one on
-    purpose. Then it can be in several sessions, but nothing of it may be missing."""
-    names = "right", "missing", "divided", "other_packets", "other_bytes", "unexpected"
-    counts = dict(written=0, held=len(rows)) | dict.fromkeys(names, 0)
-    there = collections.defaultdict(list)
-    for row in rows:
-        two = frozenset((row[s + "_ip"], row[s + "_port"]) for s in ("initiator", "responder"))
-        there[row["transport"], two].append(row)
-    sent = collections.defaultdict(list)
-    for connection in connections:
-        came = [each for file, each in connection.files.items() if file not in lost]
-        if came:
-            totals = [sum(column) for column in zip(*came, strict=True)]
-            two = connection.transport, frozenset(connection.ends)
-            sent[two].append((totals, cut(connection)))
-    for two, each in sent.items():
-        counts["written"] += len(each)
-        found = there.pop(two, [])
-        packets, size = (sum(totals[n] for totals, _ in each) for n in range(2))
-        faults = dict(
-            missing=max(0, len(each) - len(found)),
-            divided=0 if any(gap for _, gap in each) else max(0, len(found) - len(each)),
-            other_packets=packets != sum(int(row["frame_count"]) for row in found),
-            other_bytes=size != sum(int(row["payload_bytes"]) for row in found),
-        )
-        for name, fault in faults.items():
-            counts[name] += int(fault)
-        counts["right"] += 0 if any(faults.values()) else len(each)
-    counts["unexpected"] = sum(map(len, there.values()))
-    return counts
 
 
 def arrivals(repo, manifest, recorder, seen):

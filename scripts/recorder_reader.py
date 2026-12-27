@@ -13,7 +13,8 @@ from typing import NamedTuple
 
 from scripts import tshark_points
 from scripts.recorder_book import UNTIMED
-from scripts.recorder_messages import RELATIONS, SHOWN, gather
+from scripts.recorder_messages import SHOWN, gather
+from scripts.recorder_rows import RELATIONS
 
 # How many files of a run, how many packets of each, and the most seconds for one.
 FILES, PACKETS, SECONDS = 5, 5000, 300
@@ -22,12 +23,11 @@ BEFORE = 10 * 10**9
 NAMES = dict(modbus="mbtcp", dnp3="dnp3", iec104="iec60870_104")
 LAYERS = "frame ip ipv6 tcp mbtcp modbus dnp3 iec60870_104 iec60870_asdu"
 # After one of these TShark can begin to read in the middle of a message.
-_GAPS = {
+_GAPS = {"tcp.analysis.lost_segment", "tcp.analysis.out_of_order"}
+# A packet that was sent again. TShark can show its messages twice, or not at all.
+_AGAIN = {
     "tcp.analysis." + name
-    for name in (
-        *("lost_segment", "out_of_order", "retransmission", "fast_retransmission"),
-        "spurious_retransmission",
-    )
+    for name in ("retransmission", "fast_retransmission", "spurious_retransmission")
 }
 
 
@@ -56,7 +56,7 @@ class Message(NamedTuple):
     # When its first packet was sent, and the numbers of all that it can be in.
     time: int
     frames: tuple
-    # What it says of itself, and of each point.
+    # What it says of itself, and of each point. A row of the workspace has these too.
     head: dict
     points: list
     # Whether TShark has the beginning of the message, or the request that a reply needs.
@@ -179,8 +179,11 @@ class Packets:
     def __init__(self, ports):
         self.ports = ports
         self.times, self.messages = {}, []
-        # The first packet with a payload in each direction that does not begin in this file.
-        self.first, self.begun, self.gaps = {}, set(), set()
+        # When TShark can have lost its place in each direction: at a gap, and at the first packet
+        # with a payload of one that does not begin in this file. The numbers of the packets that
+        # were sent again.
+        self.gaps, self.begun = collections.defaultdict(list), set()
+        self.again = set()
 
     def add(self, packet):
         ends = way = None
@@ -211,9 +214,12 @@ class Packets:
         if said.get("tcp.flags.syn") == "True":
             self.begun.add(way)
         elif said["tcp.len"] != "0" and way not in self.begun:
-            self.first.setdefault(way, frame)
+            self.begun.add(way)
+            self.gaps[way].append(self.times[frame])
         if _GAPS & said.keys():
-            self.gaps.add(way)
+            self.gaps[way].append(self.times[frame])
+        if _AGAIN & said.keys():
+            self.again.add(frame)
         # Only the first message of a packet can have begun before it.
         self.before = [n for n in _shown(packet, "tcp.segment") if n != frame]
         return way
@@ -248,7 +254,7 @@ class Rows:
         self.count = 0
         for port, protocol in ports.items():
             rows = {
-                name: search.rows(name, None, start - BEFORE, end, port=port)
+                name: search.rows(name, start - BEFORE, end, port=port)
                 for name in RELATIONS[protocol]
             }
             if protocol == "modbus":
@@ -266,21 +272,36 @@ class Rows:
                 continue
             row = each["exchanges"][0]
             client = row["client"]["address"], row["client"]["port"]
-            for (source, time, _), one in gather("modbus", each, client, place).items():
-                points = [found[0].point for _, found in sorted(one.points.items())]
-                self.messages["modbus", source, time].append((one.head, points))
+            for (source, time, _), one in gather("modbus", each, client).items():
+                points = [found[0] for _, found in sorted(one.points.items())]
+                asking = source == client
+                heads = [_modbus_head(row, asking) for row in (*one.exchanges, *points)]
+                self.messages["modbus", source, time].append((heads, points))
 
     def _points(self, protocol, rows, place):
-        seen = set()
+        seen = {}
         for row in rows:
             source = row["source"]["address"], row["source"]["port"]
             time = int(row["time_ns"])
             if (key := (source, time, row["offset"])) not in seen:
-                seen.add(key)
-                self.messages[protocol, source, time].append((row, []))
+                seen[key] = []
+                self.messages[protocol, source, time].append((seen[key], []))
+            seen[key].append(row)
             if row["item"] == "point":
                 key = protocol, source, place(row), row["type"], row["point"]
                 self.points[key].append(row)
+
+
+def _modbus_head(row, asking):
+    """What a row says of the request or of the reply, in the words of `_modbus`."""
+    head = dict(
+        unit=row["unit_id"], transaction=row["transaction_id"], function=row["source_function"]
+    )
+    head["exception"] = None if asking else row["exception_code"]
+    if asking and "client" in row:
+        span = row["read"] or row["write"]
+        head["span"] = span and [span["start"], span["quantity"]]
+    return head
 
 
 class Agreement:
@@ -319,16 +340,19 @@ class Agreement:
         return True if total["agree"] else None
 
 
-def _head_differs(told, head):
-    return [name for name in told if name in head and told[name] != head[name]]
+def _head_differs(told, heads):
+    """The fields in which one of the rows of a message says something else."""
+    return [
+        name for name in told if any(name in head and told[name] != head[name] for head in heads)
+    ]
 
 
 def _values_differ(told, points):
     """Whether the values of a Modbus message, or their registers, are others."""
-    if [value for _, value in told] != [point.value for point in points]:
+    if [value for _, value in told] != [str(point["value"]) for point in points]:
         return ["value"]
     # The registers of a reply are open as long as its request is, for each of the two.
-    both = [(number, point.first) for (number, _), point in zip(told, points, strict=True)]
+    both = [(number, point["address"]) for (number, _), point in zip(told, points, strict=True)]
     return ["point"] if any(a != b for a, b in both if None not in (a, b)) else []
 
 
@@ -369,18 +393,26 @@ class Second:
         self._compare(packets, rows, one.place, min(times), len(kept))
 
     def _compare(self, packets, rows, file, start, count):
-        add, left, spoiled = self.agreement.add, [], set(packets.gaps)
+        add, left = self.agreement.add, []
+        # When the two said the same of a message in each direction. After that TShark has its
+        # place again.
+        self.agreed = collections.defaultdict(list)
         for message in packets.messages:
-            missing = self._message(message, rows, file)
-            left += missing
-            if missing and packets.first.get(message.way) in message.frames:
-                # It began to read in the middle of a message, and then nothing after it counts.
-                spoiled.add(message.way)
+            left += self._message(message, rows, file)
+
+        def lost(way, time):
+            """Whether TShark can have lost its place, and has not found it again."""
+            return any(
+                gap <= time and not any(gap <= agreed < time for agreed in self.agreed[way])
+                for gap in packets.gaps.get(way, ())
+            )
+
         for message, what, place in left:
-            loose = message.way in spoiled or not message.whole
+            loose = not message.whole or packets.again & {*message.frames}
+            loose = loose or lost(message.way, message.time)
             verdict = "not_compared" if loose else "only_tshark"
             add(message.way.protocol, what, place, verdict)
-        self._others(packets, rows, file, start, count, spoiled)
+        self._others(packets, rows, file, start, count, lost)
 
     def _message(self, message, rows, file):
         """What the workspace lacks of one message."""
@@ -390,7 +422,7 @@ class Second:
         names = "function", "transaction", "sequence"
 
         def alike(one):
-            return not {*_head_differs(message.head, one[0])} & {*names}
+            return not {*_head_differs(message.head, one[0][:1])} & {*names}
 
         # A later fragment of a DNP3 message is a part of the row of the first one.
         part = protocol == "dnp3" and not message.whole
@@ -401,10 +433,12 @@ class Second:
             missing.append((message, "messages", place))
         else:
             there.remove(found)
-            head, points = found
-            fields = _head_differs(message.head, head)
+            heads, points = found
+            fields = _head_differs(message.head, heads)
             if protocol == "modbus":
                 fields += _values_differ(message.points, points)
+            if not fields:
+                self.agreed[message.way].append(message.time)
             add(protocol, "messages", place, "differ" if fields else "agree", fields)
         if protocol == "modbus":
             return missing
@@ -424,30 +458,35 @@ class Second:
             add(protocol, "points", place, "differ" if fields else "agree", fields)
         return missing
 
-    def _others(self, packets, rows, file, start, count, spoiled):
+    def _others(self, packets, rows, file, start, count, lost):
         """What only the workspace has."""
         add = self.agreement.add
-        latest, spoiled = {}, {(way.protocol, way.source) for way in spoiled}
+        latest, ways = {}, {(way.protocol, way.source): way for way in packets.gaps}
         for message in packets.messages:
             key = message.way.protocol, message.way.source
             latest[key] = max(latest.get(key, 0), message.time)
-        for (protocol, source, time), heads in rows.messages.items():
+        again = {packets.times[n] for n in packets.again}
+
+        def loose(protocol, source, time):
             # The last message in a direction can end in the next file.
             edge = time < start or time > latest.get((protocol, source), 0)
+            way = ways.get((protocol, source))
+            return edge or time in again or way is not None and lost(way, time)
+
+        for (protocol, source, time), heads in rows.messages.items():
             for _ in heads if time >= start else ():
-                loose = edge or (protocol, source) in spoiled
-                verdict = "not_compared" if loose else "only_workspace"
+                verdict = "not_compared" if loose(protocol, source, time) else "only_workspace"
                 add(protocol, "messages", (file, None), verdict)
         for (protocol, source, (there, n), kind, _), found in rows.points.items():
             if there != file or n > count:
                 continue
             for row in found:
-                time = int(row["time_ns"])
-                edge = time < start or time > latest.get((protocol, source), 0)
-                # TShark names no single point that a request asks for.
-                unshown = kind in tshark_points.UNSHOWN or row["operation"] == "read"
-                loose = edge or unshown or (protocol, source) in spoiled
-                verdict = "not_compared" if loose else "only_workspace"
+                verdict = "only_workspace"
+                if kind in tshark_points.UNSHOWN or row["operation"] == "read":
+                    # TShark names no single point that a request asks for.
+                    verdict = "not_compared"
+                elif loose(protocol, source, int(row["time_ns"])):
+                    verdict = "not_compared"
                 add(protocol, "points", (file, n), verdict)
 
     def told(self):

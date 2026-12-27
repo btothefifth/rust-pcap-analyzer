@@ -4,10 +4,10 @@ from a capture, and nothing comes from the programs that are checked.
 Three lists are kept: every record of every file, every connection, and every message of the three
 industrial protocols with its points and the request that it answers."""
 
+import gzip
 import hashlib
 import json
 import struct
-from array import array
 from typing import NamedTuple
 
 # Where a record is in its file and how long it is there, when it was captured, how much of it was
@@ -15,6 +15,8 @@ from typing import NamedTuple
 RECORD = struct.Struct("<QIqIII32s")
 # The number of a time that no whole nanosecond gives, and of a packet of no known connection.
 UNTIMED, NOBODY = -(2**63), 0xFFFFFFFF
+# The bits of a TCP segment that open and end a connection.
+FIN, SYN, RST = 1, 2, 4
 
 
 class Record(NamedTuple):
@@ -57,9 +59,25 @@ class Packet(tuple):
     writer knows of it."""
 
     connection = NOBODY
-    payload = 0
+    # Which side sent it, the bytes of its payload, and the bits of TCP.
+    side = payload = flags = 0
     # The number of the file, and that of the record in it.
     place = None
+    # The number of the packet in its connection.
+    nth = None
+
+
+class Partner(NamedTuple):
+    """The other half of a pair, as far as the rows of the one half speak of it."""
+
+    number: int
+    side: int
+    time: int
+    offset: int
+    nth: int
+    packets: list
+    head: dict
+    refuses: bool
 
 
 class Message(NamedTuple):
@@ -87,8 +105,12 @@ class Message(NamedTuple):
     refuses: bool = False
     # The request that caused it, where the protocol has no number for that.
     follows: int | None = None
-    # Whether nobody can tell from the packets which request and reply belong together.
-    ambiguous: bool = False
+    # When the messages were sent of which nobody can tell from the packets whether they belong
+    # to this one. True until that is known.
+    ambiguous: list | bool = False
+    # Of its first packet.
+    nth: int | None = None
+    partner: Partner | None = None
 
 
 class Connection(NamedTuple):
@@ -98,8 +120,30 @@ class Connection(NamedTuple):
     opened: int
     # None if it was open at the end.
     closed: int | None
-    # The number of packets and the bytes of their payload, by the number of the file.
+    # What it has in each file.
     files: dict
+    # What the devices speak, if the program knows signs of it.
+    protocol: str | None = None
+
+
+class Share(NamedTuple):
+    """The packets of a connection in one file."""
+
+    packets: int
+    payload: int
+    first: int
+    last: int
+    # Who sent the first one.
+    side: int
+    # The bits that open and end a connection, for each side.
+    flags: list
+
+    def __add__(self, other):
+        return Share(
+            *(self.packets + other.packets, self.payload + other.payload),
+            *(self.first, other.last, self.side),
+            [a | b for a, b in zip(self.flags, other.flags, strict=True)],
+        )
 
 
 class Book:
@@ -108,12 +152,16 @@ class Book:
     def __init__(self):
         self.connections = {}
         self.opened = self.told = 0
-        self.waiting = []
+        # The packets of each connection until now, and the messages that are not complete.
+        self.counts, self.waiting = {}, {}
 
-    def connect(self, transport, client, server, now):
+    def connect(self, transport, client, server, now, protocol=None):
         """A new connection and its number."""
         number, self.opened = self.opened, self.opened + 1
-        self.connections[number] = Connection(number, transport, (client, server), now, None, {})
+        self.connections[number] = Connection(
+            *(number, transport, (client, server), now, None, {}, protocol)
+        )
+        self.counts[number] = 0
         return number
 
     def close(self, number, now):
@@ -122,13 +170,18 @@ class Book:
     def tell(self, connection, protocol, kind, side, time, offset, packets, head, points, **more):
         """Note a message, and return its number."""
         number, self.told = self.told, self.told + 1
-        self.waiting.append(
-            Message(
-                *(number, connection, protocol, kind, side, time, offset, packets, head, points),
-                **more,
-            )
+        self.waiting[number] = Message(
+            *(number, connection, protocol, kind, side, time, offset, packets, head, points),
+            **more,
         )
         return number
+
+    def unclear(self, first):
+        """Of the messages from this one on that say so, nobody can tell which belong together."""
+        group = [m for n, m in self.waiting.items() if n >= first and m.ambiguous]
+        for one in group:
+            others = [m.time for m in group if m.side != one.side]
+            self.waiting[one.number] = one._replace(ambiguous=others)
 
     def file(self, number, packets):
         """The packets of a file in their order. Return its records."""
@@ -142,31 +195,65 @@ class Book:
             records += RECORD.pack(at, length, time, len(data), size, packet.connection, sha)
             at += length
             if packet.connection != NOBODY:
-                counts = self.connections[packet.connection].files.setdefault(number, [0, 0])
-                counts[0] += 1
-                counts[1] += packet.payload
+                self.counts[packet.connection] += 1
+                packet.nth = self.counts[packet.connection]
+                flags = [0, 0]
+                flags[packet.side] = packet.flags & (SYN | FIN | RST)
+                share = Share(1, packet.payload, time, time, packet.side, flags)
+                files = self.connections[packet.connection].files
+                files[number] = files[number] + share if number in files else share
         return bytes(records)
 
-    def messages(self):
-        """Those of which every packet is in a file now."""
-        waiting, self.waiting = self.waiting, []
-        for message in waiting:
-            if message.packets[-1].place is None:
-                self.waiting.append(message)
-            else:
-                yield message._replace(packets=[packet.place for packet in message.packets])
+    def messages(self, last=False):
+        """Those that are complete now, with the number of the file that they begin in: every packet
+        is in a file, also those of the other half, and a request has its reply, or gets none."""
+        half = {m.answers: n for n, m in self.waiting.items() if m.answers is not None}
+        half |= {n: asked for asked, n in half.items()}
+        for number, message in list(self.waiting.items()):
+            if number not in self.waiting or message.packets[-1].place is None:
+                continue
+            other = self.waiting.get(half.get(number))
+            if other and other.packets[-1].place is None:
+                continue
+            if not other and message.asks and not last:
+                if self.connections[message.connection].closed is None:
+                    continue
+            for one, two in ((message, other), (other, message)) if other else ((message, None),):
+                yield self._complete(one, two)
+                del self.waiting[one.number]
+
+    @staticmethod
+    def _complete(message, other):
+        def places(one):
+            return [packet.place for packet in one.packets]
+
+        partner = other and Partner(
+            *(other.number, other.side, other.time, other.offset, other.packets[0].nth),
+            *(places(other), other.head, other.refuses),
+        )
+        # The first byte need not be in the first piece of a split packet.
+        file = next(p.place[0] for p in message.packets if p[0] == message.time)
+        return file, message._replace(
+            packets=places(message), nth=message.packets[0].nth, partner=partner
+        )
 
     def ended(self, end):
         """The connections that say nothing after a moment, or all without one."""
         for number, connection in list(self.connections.items()):
             if end is None or connection.closed is not None and connection.closed < end:
+                del self.counts[number]
                 yield self.connections.pop(number)
 
 
-def line(message):
-    """One line for each, with the connection first, so that a reader can find its own."""
-    number, connection, *rest = message
-    return f"{connection}\t{json.dumps([number, *rest], separators=(',', ':'))}\n"
+def note(folder, messages):
+    """Add messages to the lists, one for each file of the recording. They repeat themselves so
+    much that a tenth of the room is enough for them."""
+    lines = {}
+    for file, message in messages:
+        lines.setdefault(file, []).append(json.dumps(message, separators=(",", ":")) + "\n")
+    for file, found in lines.items():
+        with gzip.open(folder / f"{file}.messages", "ab", 5) as stream:
+            stream.write("".join(found).encode())
 
 
 def records(path):
@@ -181,38 +268,36 @@ class Written:
 
     def __init__(self, folder):
         self.folder = folder
-        self.connections = [
-            _connection(json.loads(text)) for text in _text(folder / "connections").splitlines()
-        ]
-        self.connections.sort()
-        # Where the lines of each connection are, because all of them together can be too many.
-        self.lines, at = {}, 0
-        with (folder / "messages").open("rb") as stream:
-            for text in stream:
-                self.lines.setdefault(int(text.partition(b"\t")[0]), array("Q")).append(at)
-                at += len(text)
+        with (folder / "connections").open() as lines:
+            self.connections = sorted(_connection(json.loads(line)) for line in lines)
 
     def records(self, number):
         return records(self.folder / f"{number}.records")
 
-    def messages(self, connection):
-        """The messages of one connection in the order of their numbers."""
-        found = []
-        with (self.folder / "messages").open("rb") as stream:
-            for at in self.lines.get(connection, ()):
-                stream.seek(at)
-                number, *rest = json.loads(stream.readline().partition(b"\t")[2])
-                message = Message(number, connection, *rest)
-                points = [Point(*one) for one in message.points]
-                found.append(message._replace(points=points))
-        return sorted(found, key=lambda message: message.number)
+    def messages(self, file):
+        """The messages that begin in a file, by their connection and in the order of their
+        numbers. There can be too many of all files for the memory."""
+        path, found = self.folder / f"{file}.messages", {}
+        if path.is_file():
+            with gzip.open(path, "rt") as lines:
+                for message in sorted(_message(json.loads(line)) for line in lines):
+                    found.setdefault(message.connection, []).append(message)
+        return found
 
 
-def _text(path):
-    return path.read_text()
+def _message(row):
+    message = Message(*row)
+    partner = message.partner and _placed(Partner(*message.partner))
+    points = [Point(*one) for one in message.points]
+    return _placed(message)._replace(points=points, partner=partner)
+
+
+def _placed(one):
+    return one._replace(packets=[tuple(place) for place in one.packets])
 
 
 def _connection(row):
-    number, transport, ends, opened, closed, files = row
-    files = {int(n): counts for n, counts in files.items()}
-    return Connection(number, transport, tuple(map(tuple, ends)), opened, closed, files)
+    number, transport, ends, opened, closed, files, protocol = row
+    files = {int(n): Share(*share) for n, share in files.items()}
+    ends = tuple(map(tuple, ends))
+    return Connection(number, transport, ends, opened, closed, files, protocol)
