@@ -1,6 +1,6 @@
 # ADR 0007 — Decode a long recording once, and keep what was found small
 
-Proposed. The first four steps are built, see [the order](#order). This extends
+Proposed. The first four steps are built and a part of the sixth, see [the order](#order). This extends
 [ADR 0005](0005-query-storage.md) and [ADR 0006](0006-rotation-store.md) and keeps both.
 
 ## Problem
@@ -159,6 +159,11 @@ Each step is a change of its own, with a way back.
 | 4. A report for each kind, and room for the others | Their sum is what the disk says. Filling one kind does not stop another | Report only |
 | 5. Typed row files, for Modbus and then DNP3 and IEC 104 | The same answers as before, more than 65,536 connections, and measured times | Rows are made again |
 | 6. Removing old captures by a policy | Nothing that a pin, case or snapshot needs is ever removed, also after a kill at every step | Off by default |
+
+**Step 6 so far.** A recorder's description can say [how many files to keep](../product/RECORDER.md#give-up-old-files-by-a-rule).
+Whole inputs go, so the store has the same format as before. It counts files and not days, because a clock can jump. The status shows
+beforehand what will go, and afterwards what is still held and by what. Not built: a rule for single files
+of an input, for bytes, or for rows apart from captures, and a search that says `expired` for a time that is gone.
 
 **Moving over.** Steps 1, 2, 3 and 5 change only what can be made again. A workspace of today is opened as it
 is, and its rows are made again when they are first needed. Step 6 changes the store. It gets a new

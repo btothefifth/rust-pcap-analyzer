@@ -123,6 +123,14 @@
 - The [topology](docs/product/TOPOLOGY.md) knows who opened a connection also if the capture has its normal end. Before,
   `pcap-history` left the last acknowledgement of such a connection out, so the topology only named the first observed sender.
   The digests of a [history](docs/history/CONTRACT.md) with such a connection are different now. Build it again.
+- A recorder's description can say how many of the newest files the workspace [keeps](docs/product/RECORDER.md#give-up-old-files-by-a-rule),
+  with `keep_files`. Older inputs are then removed by themselves, but not if a case, a pin or a saved result cites
+  a snapshot with them. The folder of the recorder is never touched. Without the field nothing changes. An earlier
+  version refuses a description that has it.
+- An operation that writes to the workspace also needs its space on the disk and not only in the disk budget. Before, a
+  nearly full disk stopped it in the middle, and a search could note connections as `replay_failed` for good.
+- After 4,096 discarded snapshots a workspace refused to discard any more. Now it remembers only the last 1,000. A
+  follower also forgot its notes at each step if more than 4,096 files waited, for example since when they wait.
 - A session of Modbus, DNP3 or IEC 104 that is too long to open whole [opens in
   parts](docs/product/INVESTIGATOR.md#open-a-long-session). Before, the page only said that it is too long. The new
   command `session-parts` lists them.

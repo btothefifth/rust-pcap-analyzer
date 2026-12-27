@@ -25,7 +25,9 @@ from tools.desktop import workspace as workspace_module
 from tools.desktop.follow import Loop, Teller
 from tools.desktop.investigation import (
     decoding,
+    discard,
     drilldown,
+    expiry,
     follow,
     helpers,
     integrity,
@@ -40,7 +42,7 @@ from tools.desktop.investigation import (
     transaction_store,
 )
 from tools.desktop.investigation.common import Problem, canonical
-from tools.desktop.storage import StorageDenied
+from tools.desktop.storage import StorageDenied, census
 from tools.desktop.workspace import Workspace
 from tools.tests import ROOT, stations
 from tools.tests.captures import Plant, Site, register_map
@@ -1055,6 +1057,8 @@ class Trouble(Following):
             ("first", dict(files="*.pcap", first=1)),
             ("missing_after", dict(missing_after=0)),
             ("files_per_input", dict(files_per_input=2000)),
+            ("keep_files", dict(keep_files=0)),
+            ("keep_files", dict(keep_files="all")),
             ("decode", dict(decode=[0])),
             ("decode", dict(decode=dict(modbus=[0]))),
             ("decode", dict(decode=dict(modbus=[2404]))),
@@ -1070,6 +1074,12 @@ class Trouble(Following):
                 self.describe(**changed)
                 self.step()
             self.assertEqual(caught.exception.artifact, field)
+        self.describe(files_per_input=10, keep_files=320)
+        self.step()
+        with self.assertRaises(Problem) as caught:
+            self.describe(files_per_input=10, keep_files=321)
+            self.step()
+        self.assertEqual(caught.exception.details["limit"], 320)
         self.describe(folder="../..")
         with self.assertRaises(Problem) as caught:
             self.step()
@@ -1150,6 +1160,722 @@ class Removed(Following):
         report, done = self.drain()
         self.assertEqual((len(done), report["refused"]["count"]), (1, 0))
         self.assertEqual(self.through(report), (10, 10, 10))
+
+
+class Expired(Following):
+    """The description says how many files to keep."""
+
+    count = 9
+
+    def setUp(self):
+        super().setUp()
+        self.describe(files_per_input=2, keep_files=3)
+
+    def later(self, seconds=expiry.GRACE + 1):
+        """A step after so many seconds."""
+        real = expiry.clock
+        with patch.object(expiry, "clock", lambda: real() + seconds):
+            return self.step()
+
+    def stores(self):
+        return len(list((self.repo.path / "work").iterdir()))
+
+    def pins(self):
+        return [row["snapshot"] for row in self.site.call("snapshots", {})["snapshots"]]
+
+    def left(self, report):
+        return [(row["first"], row["last"]) for row in report["expired"]["still_there"]]
+
+    def test_only_whole_inputs_go_and_so_many_files_stay(self):
+        kept = {}
+        for n in range(1, 10):
+            self.write(n)
+            report = self.drain()[0]
+            kept[n] = report["files"]
+            self.assertEqual(self.through(report), (n, n, n))
+            self.assertEqual(report["too_late"]["count"], 0)
+        # A step looks at what is there before it takes in the next file.
+        self.assertEqual(kept, {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 4, 7: 5, 8: 4, 9: 5})
+        found = report["expired"]
+        self.assertEqual((found["inputs"], found["files"], found["through"]), (2, 4, 4))
+        self.assertEqual(self.left(report), [(1, 2), (3, 4)])
+        self.assertEqual(len(list(self.folder.glob("*.pcap"))), 9)
+
+    def test_the_space_is_free_some_time_later(self):
+        self.write(1, 2)
+        first = self.drain()[0]["snapshot"]
+        self.write(*range(3, 7))
+        self.drain()
+        report = self.drain()[0]
+        self.assertEqual((self.left(report), self.stores()), ([(1, 2)], 3))
+        # Somebody can still look at it.
+        self.assertEqual(len(self.sessions(first)["rows"]), 2)
+        self.assertEqual(self.later(expiry.GRACE - 10)["done"], [])
+        size = self.site.call("storage", {})["bytes"]
+        (done,) = self.later(expiry.GRACE + expiry.EVERY)["done"]
+        self.assertGreater(done["freed_bytes"], 0)
+        self.assertLess(self.site.call("storage", {})["bytes"], size)
+        self.assertEqual(done["discarded"], 3)
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 2))
+        self.assertEqual(len(self.pins()), 1)
+        with self.assertRaises(Problem) as caught:
+            self.sessions(first)
+        self.assertEqual(caught.exception.code, "snapshot_discarded")
+        self.assertEqual(len(list(self.folder.glob("*.pcap"))), 6)
+        self.assertEqual(self.through(self.drain()[0]), (6, 6, 6))
+        self.assertTrue(self.site.call("verify-workspace", {})["intact"])
+
+    def test_what_something_cites_stays(self):
+        self.write(1, 2)
+        first = self.drain()[0]["snapshot"]
+        pin = self.site.call("pin", dict(snapshot=first))["pin"]
+        self.write(*range(3, 7))
+        self.drain()
+        self.drain()
+        with patch.object(expiry.discard, "holders", wraps=expiry.discard.holders) as looked:
+            for _ in range(2):
+                self.later()
+                (row,) = self.status()["expired"]["still_there"]
+                self.assertEqual(row["held_by"], [dict(kind="pin", pin=pin)])
+                self.assertEqual(len(self.sessions(first)["rows"]), 2)
+        # Once to find out, and once to discard the others. The second step was too soon after it.
+        self.assertEqual(looked.call_count, 2)
+        self.site.call("release", dict(pin=pin))
+        self.assertEqual(self.later(2 * expiry.GRACE)["done"][0]["discarded"], 1)
+        self.assertEqual(self.left(self.status()), [])
+
+    def test_a_file_that_never_came_does_not_count(self):
+        self.describe(files_per_input=2, keep_files=4, missing_after=1)
+        self.write(1, 2, 3, 5, 6)
+        report = self.drain()[0]
+        self.assertEqual((report["missing"]["first"], self.through(report)), ([4], (6, 6, 6)))
+        # Four numbers are newer than the first input, but only three files.
+        self.assertEqual(self.drain()[0]["files"], 5)
+        self.describe(files_per_input=2, keep_files=3, missing_after=1)
+        # Whoever only looks sees what will go.
+        for _ in range(2):
+            (row,) = self.status()["expired"]["next"]
+            self.assertEqual((row["first"], row["last"], row["files"]), (1, 2, 2))
+        self.assertEqual(self.drain()[0]["files"], 3)
+
+    def test_without_room_it_does_not_wait(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.assertEqual(self.left(self.drain()[0]), [(1, 2)])
+        self.write(7)
+        denied = Problem(follow.FULL, "workspace", "free_space_or_raise_budget")
+        with patch.object(self.site.workspace, "admit", side_effect=denied):
+            report = self.step()
+        self.assertEqual((report["condition"], report["more"]), ("failing", True))
+        self.assertEqual((self.left(report), self.stores()), ([], 2))
+        self.assertEqual(self.through(self.drain()[0]), (7, 7, 7))
+
+    def notes(self):
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        return path
+
+    def test_the_notes_can_be_lost(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        good = json.loads(self.notes().read_bytes())
+        expired = good["expired"]
+        row = next(iter(expired["left"].values()))
+        broken = (
+            None,
+            None,
+            {},
+            dict(expired, through="b"),
+            dict(expired, left={"a": 1}),
+            dict(expired, left={"a": dict(row, mark="now")}),
+            dict(expired, seen=[["a"]]),
+            dict(expired, since=float("nan")),
+            dict(expired, left={"a": dict(row, mark=float("inf"))}),
+        )
+        for n, wrong in enumerate(broken):
+            with self.subTest(wrong):
+                if n:
+                    self.notes().write_text(json.dumps(dict(good, expired=wrong)))
+                else:
+                    self.notes().unlink()
+                self.assertEqual(self.status()["too_late"]["first"], self.names(1, 2))
+                # It finds the input in the snapshots that still have it, and knows its files.
+                report = self.step()
+                self.assertEqual((self.left(report), report["condition"]), ([(1, 2)], "current"))
+                self.assertEqual(report["too_late"]["count"], 0)
+        self.assertEqual(self.later()["done"][0]["discarded"], 3)
+        self.assertEqual(self.step()["too_late"]["count"], 0)
+
+    def test_the_notes_can_name_many_files(self):
+        """More than a document may have names."""
+        self.describe(first=1)
+        for n in range(2, 4200):
+            (self.folder / f"trace_{n}.pcap").write_bytes(b"")
+        with patch.object(follow, "WAITING", 5000):
+            self.assertEqual(self.step()["stopped_by"]["place"], 1)
+            before = json.loads(self.notes().read_bytes())["waiting"]
+            self.step()
+        self.assertEqual(json.loads(self.notes().read_bytes())["waiting"], before)
+        self.assertEqual(len(before), 4198)
+
+    def names(self, *numbers):
+        return [f"trace_{n:05}.pcap" for n in numbers]
+
+    def test_lost_notes_find_every_input_that_went(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.write(7, 8)
+        self.drain()
+        self.drain()
+        self.assertEqual(self.left(self.status()), [(1, 2), (3, 4)])
+        self.notes().unlink()
+        report = self.step()
+        self.assertEqual(sorted(self.left(report)), [(1, 2), (3, 4)])
+        self.assertEqual((report["expired"]["through"], report["too_late"]["count"]), (4, 0))
+
+    def test_the_notes_forget_files_that_left_the_folder(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        for name in self.names(1, 2):
+            (self.folder / name).unlink()
+        self.write(7, 8)
+        self.drain()
+        self.assertEqual(self.drain()[0]["expired"]["through"], 4)
+        self.assertEqual(len(json.loads(self.notes().read_bytes())["expired"]["seen"]), 2)
+
+    def ended(self, after):
+        """The status after a program that was killed just before or after the removal."""
+        self.write(*range(1, 7))
+        self.drain()
+        there, remove = [], discard.remove
+
+        def killed(*request):
+            if after:
+                remove(*request)
+            there.append(self.notes().read_bytes())
+            raise KeyboardInterrupt
+
+        stopped = patch.object(follow.discard, "remove", side_effect=killed)
+        with stopped, self.assertRaises(KeyboardInterrupt):
+            self.step()
+        # A program that is really killed writes no notes after that.
+        self.notes().write_bytes(*there)
+        return self.status()
+
+    def test_a_program_that_ends_after_the_removal_knows_of_it(self):
+        report = self.ended(True)
+        self.assertEqual((report["files"], report["too_late"]["count"]), (4, 0))
+        self.assertEqual(self.left(report), [(1, 2)])
+        self.assertEqual(self.through(self.drain()[0]), (6, 6, 6))
+
+    def test_a_program_that_ends_before_the_removal_does_it_again(self):
+        report = self.ended(False)
+        self.assertEqual((report["files"], report["too_late"]["count"]), (6, 0))
+        found = self.drain()[0]["expired"]
+        self.assertEqual((found["inputs"], found["files"], found["through"]), (1, 2, 2))
+        self.assertEqual(self.status()["files"], 4)
+
+    def test_the_files_of_a_recorder_that_was_started_again_are_named(self):
+        self.describe(files_per_input=2, keep_files=3, files="trace_{n}_*.pcap", missing_after=1)
+        self.write(1, 2, 3, 5, 6, 7, pattern="trace_{:05}_a.pcap")
+        (self.folder / "trace_00004_a.pcap").write_bytes(b"no capture")
+        self.drain()
+        self.write(8, pattern="trace_{:05}_a.pcap")
+        report = self.drain()[0]
+        self.assertEqual((report["expired"]["through"], report["refused"]["count"]), (4, 1))
+        self.assertEqual(report["too_late"]["count"], 0)
+        # One number comes a second time beside the old file, and one instead of it.
+        (self.folder / "trace_00002_a.pcap").unlink()
+        self.write(1, 2, pattern="trace_{:05}_b.pcap")
+        for report in (self.status(), self.drain()[0]):
+            self.assertEqual(
+                report["too_late"]["first"], ["trace_00001_b.pcap", "trace_00002_b.pcap"]
+            )
+        # That stays so when the next input goes.
+        self.write(9, pattern="trace_{:05}_a.pcap", raw=self.raw[0])
+        self.drain()
+        report = self.drain()[0]
+        self.assertEqual(report["expired"]["through"], 6)
+        self.assertEqual(report["too_late"]["count"], 2)
+
+    def test_a_file_that_was_written_again_after_its_time_is_named(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        self.write(1, raw=self.raw[6])
+        self.assertEqual(self.drain()[0]["too_late"]["first"], self.names(1))
+
+    def test_a_late_file_for_an_input_that_goes_now_is_named(self):
+        self.describe(files_per_input=2, keep_files=3, missing_after=1)
+        self.write(1, 3, 4, 5, 6)
+        self.assertEqual(self.drain()[0]["missing"]["first"], [2])
+        self.write(2)
+        report = self.drain()[0]
+        self.assertEqual((report["expired"]["through"], report["files"]), (2, 4))
+        self.assertEqual(report["too_late"]["first"], self.names(2))
+
+    def test_a_capture_that_only_an_old_snapshot_has_stays(self):
+        (self.site.sources / "other.pcap").write_bytes(self.raw[0])
+        other = self.site.call("import", dict(path="other.pcap", capture_point="roof"))["input"]
+        self.write(1)
+        self.drain()
+        self.write(2)
+        last = self.drain()[0]["snapshot"]
+        self.site.call("remove-inputs", dict(inputs=[other]))
+        self.write(*range(3, 7))
+        self.drain()
+        self.drain()
+        self.later()
+        # Of all that had it only the last one is left. It says why.
+        self.assertEqual(len(self.pins()), 2)
+        self.assertIn(last, self.pins())
+        (row,) = self.status()["expired"]["still_there"]
+        self.assertEqual(row["held_by"], [dict(kind="only_here", input=other)])
+        self.assertEqual(len(self.sessions(last)["rows"]), 4)
+        self.site.call("discard-snapshots", dict(snapshots=[last]))
+        self.later(2 * expiry.GRACE)
+        self.assertEqual(self.left(self.status()), [])
+
+    def other(self, *numbers, **changed):
+        """Another recorder, and files of it."""
+        folder = self.site.sources / "line5"
+        folder.mkdir(exist_ok=True)
+        found = canonical(described(recording="run-2", **changed))
+        (folder / "recorder.json").write_bytes(found)
+        for n in numbers:
+            (folder / f"trace_{n}.pcap").write_bytes(self.raw[n - 1])
+
+    def both(self, seconds=0):
+        real = expiry.clock
+        with patch.object(expiry, "clock", lambda: real() + seconds):
+            return [self.step(f"{path}/recorder.json") for path in ("line4", "line5")]
+
+    def test_two_recorders_do_not_hold_up_each_other(self):
+        for n in range(1, 6):
+            self.write(n)
+            self.other(n, files_per_input=2, keep_files=3)
+            self.both()
+        # Both go before there is a new snapshot, so the last one of each is that of the other.
+        failed = Problem("native_failure", "x", "retry")
+        with patch.object(self.site.workspace, "refresh", side_effect=failed):
+            self.both()
+        self.both()
+        self.both(expiry.GRACE + 1)
+        self.assertEqual([self.left(report) for report in self.both()], [[], []])
+        self.assertEqual(self.stores(), 4)
+
+    def test_what_another_recorder_no_longer_gives_up_stays(self):
+        for n in range(1, 6):
+            self.write(n)
+            self.other(n, files_per_input=2, keep_files=3)
+            self.both()
+        failed = Problem("native_failure", "x", "retry")
+        with patch.object(self.site.workspace, "refresh", side_effect=failed):
+            self.assertEqual(self.left(self.both()[1]), [(1, 2)])
+        self.other(files_per_input=2)
+        self.both()
+        self.both(expiry.GRACE + 1)
+        (row,) = self.status()["expired"]["still_there"]
+        self.assertEqual([held["kind"] for held in row["held_by"]], ["only_here"])
+        # Both first inputs are in it.
+        self.assertEqual(self.stores(), 6)
+
+    def test_the_rule_of_a_recorder_that_is_gone_does_not_count(self):
+        for n in range(1, 6):
+            self.write(n)
+            self.other(n, files_per_input=2, keep_files=3)
+            self.both()
+        failed = Problem("native_failure", "x", "retry")
+        with patch.object(self.site.workspace, "refresh", side_effect=failed):
+            self.both()
+        # The other one is not followed any more, so nobody knows what its description says.
+        old = time.time() - expiry.ABANDONED - 1
+        for path in (self.repo.path / follow.FOLDER).iterdir():
+            os.utime(path, (old, old))
+        self.drain()
+        self.later()
+        (row,) = self.status()["expired"]["still_there"]
+        self.assertEqual([held["kind"] for held in row["held_by"]], ["only_here"])
+        self.assertEqual(self.stores(), 6)
+
+    def test_an_earlier_snapshot_with_less_of_an_input_does_not_count(self):
+        self.other(1)
+        self.step("line5/recorder.json")
+        for n in range(1, 4):
+            self.write(n)
+            self.other(n + 1)
+            self.both()
+        found = self.repo.load()
+        (grown,) = self.step("line5/recorder.json")["inputs"]
+        whole = found["inputs"][grown]
+        self.site.call("remove-inputs", dict(inputs=[grown]))
+        self.write(*range(4, 7))
+        self.drain()
+        self.drain()
+        self.later()
+        left = self.repo.load()
+        self.assertNotIn(grown, left["inputs"])
+        self.assertIn(whole, [inputs.get(grown) for inputs in left["snapshots"].values()])
+        (row,) = self.status()["expired"]["still_there"]
+        self.assertEqual(row["held_by"], [dict(kind="only_here", input=grown)])
+        stay = [inputs for inputs in left["snapshots"].values() if row["input"] in inputs]
+        self.assertEqual(len(stay), 1)
+        self.assertTrue(self.site.call("verify-workspace", {})["intact"])
+
+    def test_the_decoding_of_a_recorder_that_is_gone_holds_nothing(self):
+        self.write(*range(1, 7))
+        first = self.drain()[0]["snapshot"]
+        self.drain()
+        path = self.notes()
+        state = json.loads(path.read_bytes())
+        state["round"] = dict(snapshot=first)
+        other = path.with_name(f"{'a' * 64}.json")
+        other.write_bytes(canonical(state))
+        self.later()
+        (row,) = self.status()["expired"]["still_there"]
+        self.assertEqual(row["held_by"], [dict(kind="decoding")])
+        self.assertIn(first, self.pins())
+        old = time.time() - expiry.ABANDONED - 1
+        os.utime(other, (old, old))
+        self.later(2 * expiry.GRACE)
+        self.assertNotIn(first, self.pins())
+
+    def test_the_status_also_names_what_a_person_had_removed(self):
+        self.describe(files_per_input=2)
+        self.write(*range(1, 9))
+        report = self.drain()[0]
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][:1]))
+        self.drain()
+        self.describe(files_per_input=2, keep_files=3)
+        found = self.status()["expired"]["next"]
+        self.assertEqual([(row["first"], row["last"]) for row in found], [(1, 2), (3, 4)])
+        # Also one that comes after an input which goes now.
+        self.describe(files_per_input=2)
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][2:3]))
+        self.drain()
+        self.write(9, raw=self.raw[0])
+        self.drain()
+        self.describe(files_per_input=2, keep_files=3)
+        found = self.status()["expired"]["next"]
+        self.assertEqual([(row["first"], row["last"]) for row in found], [(1, 2), (3, 4), (5, 6)])
+        self.assertEqual(sorted(self.left(self.step())), [(1, 2), (3, 4), (5, 6)])
+        self.assertEqual(self.status()["expired"]["next"], [])
+        # A person can be faster than the rule.
+        self.site.call("discard-snapshots", dict(snapshots=self.pins()[:-1]))
+        self.assertEqual(self.left(self.status()), [])
+
+    def test_an_error_does_not_outlive_its_reason(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        with patch.object(expiry.discard, "holders", side_effect=Problem("x", "y", "z")):
+            self.assertEqual(self.later()["condition"], "failing")
+        for pin in self.pins()[:-1]:
+            self.site.call("pin", dict(snapshot=pin))
+        self.assertEqual(self.later(2 * expiry.GRACE)["condition"], "current")
+
+    def test_an_input_that_a_person_removed_too_early_stays(self):
+        self.describe(files_per_input=2, keep_files=60)
+        self.write(*range(1, 7))
+        report = self.drain()[0]
+        # Between two others, so nothing says that its time is over.
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][1:2]))
+        self.drain()
+        self.assertEqual(self.later()["done"], [])
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 3))
+        # Also not if enough files are left, but not all of them are newer.
+        self.describe(files_per_input=2, keep_files=3)
+        self.assertEqual(self.later(2 * expiry.GRACE)["done"], [])
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 3))
+        # The oldest one has only two newer files now.
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][:1]))
+        self.drain()
+        self.assertEqual(self.later()["done"], [])
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 3))
+
+    def test_what_the_rule_would_keep_now_stays(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.assertEqual(self.left(self.drain()[0]), [(1, 2)])
+        self.describe(files_per_input=2, keep_files=5)
+        self.assertEqual(self.later()["done"], [])
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 3))
+        self.describe(files_per_input=2, keep_files=3)
+        self.assertEqual(self.left(self.later(2 * expiry.GRACE)), [(1, 2)])
+        # A person removes some that were newer.
+        self.site.call("remove-inputs", dict(inputs=self.status()["inputs"][:1]))
+        self.drain()
+        self.assertEqual(self.later(4 * expiry.GRACE)["done"], [])
+        self.assertEqual((self.left(self.status()), self.stores()), ([], 3))
+
+    def test_a_person_can_remove_all_of_it(self):
+        self.write(1, 2, 3)
+        report = self.drain()[0]
+        (self.site.sources / "other.pcap").write_bytes(self.raw[0])
+        self.site.call("import", dict(path="other.pcap", capture_point="roof"))
+        self.site.call("remove-inputs", dict(inputs=report["inputs"]))
+        self.site.call("refresh", {})
+        found = self.status()["expired"]
+        self.assertEqual((found["next"], found["still_there"]), ([], []))
+        # It comes back, as without the rule.
+        self.assertEqual(self.drain()[0]["files"], 3)
+
+    def test_other_recorders_and_captures_are_left_alone(self):
+        (self.site.sources / "other.pcap").write_bytes(self.raw[0])
+        self.site.call("import", dict(path="other.pcap", capture_point="roof"))
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        self.later()
+        inputs = self.site.call("status", {})["inputs"]
+        self.assertEqual(len(inputs), 3)
+        self.assertIn("roof", str(inputs))
+
+    def test_a_reader_holds_it_up_only_for_a_while(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        workspace = self.site.workspace
+        workspace.reading = 1
+        with patch.object(expiry, "PATIENCE", 0.1):
+            self.assertEqual(self.later()["done"], [])
+        self.assertEqual((self.left(self.status()), workspace.alone), ([(1, 2)], False))
+        workspace.reading = 0
+        self.assertEqual(self.later(2 * expiry.GRACE)["done"][0]["discarded"], 3)
+
+    def test_a_snapshot_that_is_being_decoded_stays(self):
+        self.describe(files_per_input=2, keep_files=3, decode=[502])
+        self.write(1, 2, 3)
+
+        def unready(workspace, now, *_):
+            return decoding.Progress(now["jobs"][0]["after"], now["failed"])
+
+        decoded = self.drain()[0]["decoded_snapshot"]
+        self.write(4)
+        with patch.object(follow, "DECODE_MS", 0), patch.object(decoding, "advance", unready):
+            self.step()
+            busy = self.step()["snapshot"]
+            for n in (5, 6):
+                self.write(n)
+                self.step()
+            self.assertEqual(self.left(self.step()), [(1, 2)])
+            self.assertEqual(self.later()["done"][0]["discarded"], 2)
+            self.assertLessEqual({busy, decoded}, set(self.pins()))
+            self.assertEqual(self.status()["decoded_snapshot"], decoded)
+            # They go too if there is no room for the next file.
+            before = self.pins()
+            self.write(7)
+            denied = Problem(follow.FULL, "workspace", "free_space_or_raise_budget")
+            with patch.object(self.site.workspace, "admit", side_effect=denied):
+                report = self.step()
+            self.assertTrue({busy, decoded}.isdisjoint(self.pins()), before)
+            self.assertIsNone(report["decoded_snapshot"])
+        self.assertEqual(self.drain()[0]["decoded_through"], 7)
+
+    def test_a_full_disk_is_noticed_whoever_says_so(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.write(7)
+        workspace, usage = self.site.workspace, shutil.disk_usage(self.site.root)
+        native = Problem("io", "output", "retry")
+        with patch.object(workspace, "admit", side_effect=native):
+            # The disk has room, so it is something else and the wait goes on.
+            self.assertEqual(self.step()["error"]["error"], "io")
+            self.assertEqual(self.left(self.status()), [(1, 2)])
+        for error in (native, OSError(errno.ENOSPC, "full")):
+            with (
+                self.subTest(error),
+                patch.object(workspace, "admit", side_effect=error),
+                patch.object(follow.shutil, "disk_usage", return_value=usage._replace(free=1000)),
+            ):
+                report = self.step()
+                self.assertEqual(report["error"]["error"], follow.FULL)
+                self.assertEqual((self.left(report), self.stores()), ([], 2))
+        with patch.object(workspace, "admit", side_effect=PermissionError):
+            with self.assertRaises(Problem) as caught:
+                self.step()
+        self.assertEqual(caught.exception.code, "workspace_io")
+        self.assertEqual(self.through(self.drain()[0]), (7, 7, 7))
+
+    def test_it_begins_nothing_that_the_disk_has_no_room_for(self):
+        self.describe(files_per_input=2, keep_files=3, decode=[502])
+        self.write(*range(1, 7))
+        self.drain()
+        self.write(7)
+        usage = shutil.disk_usage(self.site.root)._replace(free=100 << 20)
+        (self.site.sources / "other.pcap").write_bytes(self.raw[0])
+        with patch.object(follow.shutil, "disk_usage", return_value=usage):
+            report = self.step()
+            self.assertEqual((report["error"]["error"], report["files"]), (follow.FULL, 4))
+            self.assertEqual((self.left(report), self.stores()), ([], 2))
+            with self.assertRaises(Problem) as caught:
+                self.site.call("import", dict(path="other.pcap", capture_point="roof"))
+            self.assertEqual(caught.exception.code, follow.FULL)
+            # Stored results that can be made again go for it.
+            self.assertEqual(self.site.workspace.short(usage.free + 1000, 0)[0], 1000)
+        self.assertEqual(self.step()["indexed_through"], 7)
+        self.assertEqual(self.step()["expired"]["through"], 4)
+        with patch.object(follow.shutil, "disk_usage", return_value=usage):
+            self.assertTrue(self.step()["decode_storage_full"])
+        self.assertEqual(self.drain()[0]["decoded_through"], 7)
+
+    def test_the_disk_is_full_before_the_first_result(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.step()
+        # Not even the empty tables fit.
+        with patch.object(transaction_store, "MAX_BYTES", 8192):
+            report = self.step()
+        self.assertEqual((report["decode_storage_full"], report["decode_error"]), (True, None))
+        self.assertEqual(self.drain()[0]["decoded_through"], 1)
+
+    def test_old_files_go_although_decoding_fails(self):
+        self.describe(files_per_input=2, keep_files=3, decode=[502])
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        with patch.object(decoding, "advance", side_effect=OSError(errno.EIO, "broken")):
+            self.write(7)
+            self.step()
+            self.step()
+            self.assertEqual(self.step()["decode_error"]["error"], "workspace_io")
+            self.assertGreater(self.later()["done"][0]["discarded"], 2)
+        with patch.object(decoding, "advance", side_effect=OSError(errno.ENOSPC, "full")):
+            self.assertTrue(self.step()["decode_storage_full"])
+
+    def test_what_could_not_be_removed_is_not_counted(self):
+        self.write(*range(1, 7))
+        self.drain()
+        with patch.object(discard, "remove", side_effect=OSError(errno.ENOSPC, "full")):
+            for _ in range(2):
+                report = self.step()
+                self.assertEqual(report["error"]["error"], follow.FULL)
+                found = report["expired"]
+                self.assertEqual((found["inputs"], found["files"], found["through"]), (0, 0, None))
+        found = self.step()["expired"]
+        self.assertEqual((found["inputs"], found["files"], found["through"]), (1, 2, 2))
+
+    def test_old_files_go_although_importing_fails(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.write(7)
+        limit = Problem("input_limit", "workspace", "reduce_input")
+        # Without room on the disk another error is still what it is, and the first one counts.
+        failed = Problem("native_failure", "x", "retry")
+        usage = shutil.disk_usage(self.site.root)._replace(free=1000)
+        with (
+            patch.object(self.site.workspace, "admit", side_effect=limit),
+            patch.object(self.site.workspace, "refresh", side_effect=failed),
+            patch.object(follow.shutil, "disk_usage", return_value=usage),
+        ):
+            self.assertEqual(self.step()["error"]["error"], limit.code)
+        with patch.object(self.site.workspace, "admit", side_effect=limit):
+            report = self.step()
+            self.assertEqual((report["error"]["error"], report["files"]), (limit.code, 4))
+            self.assertEqual(len(self.sessions(report["snapshot"])["rows"]), 4)
+            self.assertEqual(self.left(report), [(1, 2)])
+            self.assertEqual(self.later()["done"][0]["discarded"], 3)
+        self.assertEqual(self.through(self.drain()[0]), (7, 7, 7))
+
+    def test_a_late_file_without_room_ends_no_wait(self):
+        self.describe(files_per_input=2, keep_files=3, missing_after=1)
+        self.write(1, 2, 3, 5, 6)
+        self.drain()
+        self.assertEqual(self.left(self.drain()[0]), [(1, 2)])
+        self.write(4)
+        denied = Problem(follow.FULL, "workspace", "free_space_or_raise_budget")
+        with patch.object(self.site.workspace, "admit", side_effect=denied):
+            report = self.step()
+        self.assertEqual(report["error"]["error"], follow.FULL)
+        self.assertEqual(self.left(report), [(1, 2)])
+
+    def test_only_a_snapshot_that_frees_something_goes_beyond_the_budget(self):
+        self.write(1)
+        denied = Problem(follow.FULL, "workspace", "free_space_or_raise_budget")
+        with patch.object(self.site.workspace, "refresh", side_effect=denied) as refresh:
+            self.assertEqual(self.step()["error"]["error"], follow.FULL)
+        self.assertEqual(refresh.call_count, 1)
+
+    def test_the_wait_begins_when_the_input_is_not_shown_any_more(self):
+        self.write(*range(1, 7))
+        self.drain()
+        shown = self.status()["snapshot"]
+        denied = Problem("native_failure", "x", "retry")
+        with patch.object(self.site.workspace, "refresh", side_effect=denied):
+            self.assertEqual(self.step()["snapshot"], shown)
+            self.later(expiry.GRACE)
+        later = expiry.GRACE + expiry.EVERY + 1
+        self.assertEqual(self.later(later)["snapshot"] == shown, False)
+        self.assertIn(shown, self.pins())
+        self.later(2 * expiry.GRACE)
+        self.assertIn(shown, self.pins())
+        # The computer was started again, so its clock begins at 0.
+        self.later(-expiry.clock())
+        self.assertIn(shown, self.pins())
+        self.assertEqual(self.later()["done"][0]["discarded"], 3)
+
+    def test_a_new_snapshot_has_room_if_old_ones_go_after_it(self):
+        self.write(*range(1, 7))
+        self.drain()
+        workspace = self.site.workspace
+        room = census(self.site.root / "workspace").bytes + (20 << 20)
+        self.write(7)
+        with patch.object(workspace.budget, "limit", room), patch.object(workspace, "limit", room):
+            report = self.step()
+            self.assertEqual(report["error"]["error"], follow.FULL)
+            self.assertEqual((self.left(report), self.stores()), ([], 2))
+            self.assertEqual(self.sessions(report["snapshot"])["coverage"]["sessions"], 4)
+            self.assertEqual(self.through(report), (7, 6, 6))
+        self.assertEqual(self.through(self.drain()[0]), (7, 7, 7))
+
+    def test_a_file_that_cannot_be_deleted_is_tried_again(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        with patch.object(discard.shutil, "rmtree", side_effect=PermissionError):
+            report = self.later()
+        self.assertEqual(report["expired"]["error"]["error"], "workspace_io")
+        self.assertEqual((report["condition"], self.stores()), ("failing", 3))
+        # Too soon to look again, so the error stays.
+        self.assertEqual(self.later(expiry.GRACE + 10)["condition"], "failing")
+        report = self.later(2 * expiry.GRACE)
+        self.assertEqual((report["condition"], self.stores()), ("current", 2))
+        self.assertGreater(report["done"][0]["freed_bytes"], 0)
+        self.assertEqual(self.later(3 * expiry.GRACE)["done"], [])
+
+    def test_without_the_rule_its_last_failure_does_not_count(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        with patch.object(discard, "discard", side_effect=PermissionError):
+            self.assertEqual(self.later()["condition"], "failing")
+        self.describe(files_per_input=2)
+        self.assertEqual(self.step()["condition"], "current")
+
+    def test_a_failure_is_told_and_holds_up_nothing(self):
+        self.write(*range(1, 7))
+        self.drain()
+        self.drain()
+        broken = Problem("snapshot_dependency_missing", "receipts", "restore_dependency")
+        with patch.object(expiry.discard, "discard", side_effect=broken):
+            report = self.later()
+        self.assertEqual(report["expired"]["error"]["error"], broken.code)
+        self.assertEqual((report["condition"], report["error"]), ("failing", None))
+        self.write(7)
+        self.assertEqual(self.through(self.step()), (7, 7, 7))
+        report = self.later(2 * expiry.GRACE)
+        self.assertEqual((report["condition"], report["expired"]["error"]), ("current", None))
+
+    def test_all_stays_without_a_word(self):
+        self.describe(files_per_input=2)
+        self.write(*range(1, 7))
+        report = self.drain()[0]
+        self.assertEqual((report["files"], self.later()["expired"]), (6, None))
+        self.site.call("remove-inputs", dict(inputs=report["inputs"][:1]))
+        self.drain()
+        self.later()
+        self.assertEqual((len(self.pins()), self.stores()), (4, 3))
 
 
 def counted(n, *reports, packets=1):
@@ -2556,13 +3282,53 @@ class Together(Following):
             thread.join(20)
         self.assertEqual(order, ["a", "b", "c"])
 
+    def test_nobody_reads_what_a_step_removes(self):
+        self.write(1)
+        pin = self.step()["snapshot"]
+        workspace, beside = self.site.workspace, self.site.workspace._beside()
+        inside, go = threading.Event(), threading.Event()
+
+        def read(*_):
+            inside.set()
+            go.wait(20)
+            return dict(rows=[])
+
+        def ask():
+            thread = threading.Thread(target=self.sessions, args=[pin])
+            thread.start()
+            return thread
+
+        # What a step that has the workspace looks like.
+        workspace.active = workspace.background = True
+        with patch.object(beside, "call", side_effect=read):
+            one = ask()
+            self.assertTrue(inside.wait(20))
+            with workspace.removing(0.05) as alone:
+                self.assertFalse(alone)
+            began = time.monotonic()
+            threading.Timer(0.2, go.set).start()
+            with workspace.removing(30) as alone:
+                self.assertTrue(alone)
+                self.assertLess(time.monotonic() - began, 15)
+                inside.clear()
+                other = ask()
+                self.assertFalse(inside.wait(0.3))
+            self.assertTrue(inside.wait(20))
+            for thread in (one, other):
+                thread.join(20)
+        self.assertEqual(workspace.reading, 0)
+        # It frees space, so it needs none.
+        with patch.object(workspace, "limit", 0), workspace.removing() as alone:
+            self.assertTrue(alone)
+        workspace.active = workspace.background = False
+
     def test_discarding_waits_for_a_reader(self):
         self.write(1)
         self.step()
         release = self.hold("_take")
-        beside = self.site.workspace._beside()
-        with beside.control:
-            beside.active = True
+        workspace = self.site.workspace
+        with workspace.control:
+            workspace.reading = 1
         release()
         done = threading.Event()
         thread = threading.Thread(
@@ -2570,9 +3336,9 @@ class Together(Following):
         )
         thread.start()
         self.assertFalse(done.wait(0.3))
-        with beside.control:
-            beside.active = False
-            beside.control.notify_all()
+        with workspace.control:
+            workspace.reading = 0
+            workspace.control.notify_all()
         self.assertTrue(done.wait(20))
 
     def test_closing_ends_the_wait_and_the_step(self):

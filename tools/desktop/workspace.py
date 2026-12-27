@@ -2,6 +2,7 @@
 
 import argparse
 import re
+import shutil
 import sys
 import threading
 import time
@@ -153,6 +154,9 @@ class Workspace:
         self.fruitless = 0
         self.resolute = False
         self.beside = None
+        # How many people read beside the step of a program, and whether nobody may for now.
+        self.reading = 0
+        self.alone = False
         self.closing = False
         self.replays = None
         self.session_index = None
@@ -163,8 +167,16 @@ class Workspace:
         """How many bytes and entries are missing for an operation. None if neither is above 0."""
         look = look or Look(self.budget)
         size, entries = self.budget.short(peak, entries, look=look)
-        # The investigation may have only a share of the budget.
-        return max(size, look.found.inside(self.repo.path) + peak - self.limit), entries
+        # The investigation may have only a share of the budget, and the disk less than that.
+        size = max(size, look.found.inside(self.repo.path) + peak - self.limit)
+        return max(size, peak - self._free()), entries
+
+    def _free(self):
+        """How much room the disk has."""
+        path = self.repo.path
+        while not path.exists():
+            path = path.parent
+        return shutil.disk_usage(path).free
 
     def _droppable(self, rows):
         """What drops replay results, and the files with the `rows` of searches and with plans."""
@@ -254,6 +266,8 @@ class Workspace:
         try:
             if not frees and not self._make_room(peak, entries, rows, spare, look) and any(spare):
                 raise StorageDenied("spare")
+            if not frees and self._free() < peak:
+                raise StorageDenied("disk")
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
         except StorageDenied as error:
             crowded = not frees and self._crowded(entries + spare[1], rows)
@@ -300,6 +314,28 @@ class Workspace:
             finally:
                 self.ahead = 0
 
+    @contextmanager
+    def removing(self, patience=None):
+        """Admit what removes snapshots, once nobody reads beside it any more. Yield whether
+        that was so within `patience` seconds. Nobody else begins to read meanwhile."""
+        with self.control:
+            self.alone = True
+        try:
+            with self.control:
+                alone = self.control.wait_for(lambda: not self.reading, patience)
+            if not alone:
+                yield False
+                return
+            if self.helpers is not None:
+                self.helpers.forget()
+            with self.reserve(2 * MAX_DOC, 0, frees=True):
+                self.repo.prepare()
+                yield True
+        finally:
+            with self.control:
+                self.alone = False
+                self.control.notify_all()
+
     def recover(self, owner):
         recovery.after(owner, self.repo)
 
@@ -344,9 +380,9 @@ class Workspace:
             made.get("ports"),
         )
 
-    def refresh(self, request=None):
-        """Make a snapshot of the current inputs."""
-        with self.reserve(2 * MAX_DOC):
+    def refresh(self, request=None, *, frees=False):
+        """Make a snapshot of the current inputs. `frees` says that others can go after it."""
+        with self.reserve(2 * MAX_DOC, frees=frees):
             self.repo.prepare()
             request = dict(request or {})
             # Without a word about them it keeps those of the snapshot before.
@@ -425,7 +461,7 @@ class Workspace:
         place, before = object(), self.withdrawn
 
         def ready():
-            if self.active and self.background and operation in BESIDE:
+            if self.active and self.background and not self.alone and operation in BESIDE:
                 return True
             if self.active and self.pending and self.pending[0] == ticket:
                 return True
@@ -528,6 +564,7 @@ class Workspace:
             beside = waiting = None
             if self.active and self.background:
                 beside = self._beside()
+                self.reading += 1
             elif self.active:
                 waiting = self.pending[1]
             else:
@@ -539,7 +576,12 @@ class Workspace:
                 # Who waits counts the time of a step apart.
                 self.control.notify_all()
         if beside is not None:
-            return beside.call(operation, request)
+            try:
+                return beside.call(operation, request)
+            finally:
+                with self.control:
+                    self.reading -= 1
+                    self.control.notify_all()
         if waiting is not None:
             return waiting.result()
         try:
@@ -647,14 +689,7 @@ class Workspace:
             if self.shared is not None:
                 # The shared state names every snapshot its readers may still open.
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
-            if self.beside is not None:
-                # It may still read what this removes. No new reading starts meanwhile.
-                with self.beside.control:
-                    self.beside.control.wait_for(
-                        lambda: not (self.beside.active or self.beside.people)
-                    )
-            with self.reserve(2 * MAX_DOC, 0, frees=True):
-                repo.prepare()
+            with self.removing():
                 return discard.operate(self, op, request)
         if op in (
             "baseline-run",

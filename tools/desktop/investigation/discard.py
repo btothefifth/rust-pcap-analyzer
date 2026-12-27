@@ -17,6 +17,9 @@ from .repository import versions
 OPERATIONS = {"snapshots", "discard-snapshots", "remove-inputs"}
 # Saved findings that open their snapshot again.
 SAVED = ("baselines", "correlations", "evidence-exports", "observations")
+# How many of the discarded snapshots a workspace remembers. A document cannot name more than 4,096,
+# and one that follows a recorder makes that many in some days.
+REMEMBERED = 1000
 _DIGEST = re.compile(rb"[0-9a-f]{64}")
 
 
@@ -24,7 +27,7 @@ def _captures(paths):
     return sum(path.parent.name == "work" for path in paths)
 
 
-def _holders(repo, state):
+def holders(repo, state):
     """Why each snapshot must stay."""
     held = {pin: [] for pin in state["snapshots"]}
     if state["current_snapshot"]:
@@ -67,7 +70,7 @@ def _look(repo, state):
 
 
 def listing(repo, state):
-    held = _holders(repo, state)
+    held = holders(repo, state)
     places, damage = _look(repo, state)
     everything = set().union(*places.values())
     rows = []
@@ -120,7 +123,7 @@ def _evict(repo, state):
 
 
 def discard(repo, state, chosen):
-    held = _holders(repo, state)
+    held = holders(repo, state)
     for pin in chosen:
         if checked(pin) not in state["snapshots"]:
             raise Problem("snapshot_missing", pin, "list_snapshots")
@@ -129,7 +132,10 @@ def discard(repo, state, chosen):
     before = census(repo.path).bytes
     for pin in chosen:
         del state["snapshots"][pin]
-        state.setdefault("discarded", {})[pin] = state["revision"] + 1
+    if chosen:
+        gone = state.get("discarded", {}) | dict.fromkeys(chosen, state["revision"] + 1)
+        # The sort keeps the order of those with the same revision, the last of which are newest.
+        state["discarded"] = dict(sorted(gone.items(), key=lambda row: row[1])[-REMEMBERED:])
     # This looks at every store that stays, and refuses before anything has changed.
     repo.unfinished(state)
     unused = repo.unused(state)

@@ -11,7 +11,7 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import rotation, service_ports
-from .common import HEX, MAX_MEMBERS, Problem, digest, incoming, need, read
+from .common import HEX, MAX_DATASETS, MAX_MEMBERS, Problem, digest, incoming, need, read
 
 SCHEMA = "pcap-evidence.recorder.v1"
 CHECKSUM = ".sha256"
@@ -22,7 +22,14 @@ MAX_MISSING = MAX_MEMBERS
 # So many of the last files say how often one comes.
 RECENT = 11
 _FIELDS = {"schema", "capture_point", "recording", "files", "sealed"}
-_OPTIONS = dict(folder=None, first=None, missing_after=None, files_per_input=MAX_MEMBERS, decode=())
+_OPTIONS = dict(
+    folder=None,
+    first=None,
+    missing_after=None,
+    files_per_input=MAX_MEMBERS,
+    keep_files=None,
+    decode=(),
+)
 _NUMBER = "{n}"
 
 
@@ -79,6 +86,8 @@ class Recorder(NamedTuple):
     first: int | None
     missing_after: int | None
     files_per_input: int
+    # How many of the newest files the workspace keeps at least. None for all.
+    keep_files: int | None
     # To decode in advance, and what it says of them: the ports of each protocol, or nothing.
     ports: tuple
     protocols: dict
@@ -137,6 +146,14 @@ def load(root, path):
         _count(found["first"], "first", 0, 10**15 - 1)
     if found["missing_after"] is not None:
         _count(found["missing_after"], "missing_after", 1, MAX_FILES)
+    each = _count(found["files_per_input"], "files_per_input", 1, MAX_MEMBERS)
+    if found["keep_files"] is not None:
+        # The oldest input goes only when others have so many files. A workspace has room for so
+        # many inputs, and importing stops there. Half of them are for files that never came,
+        # inputs that began early, and other captures.
+        _count(found["keep_files"], "keep_files", 1, 10**9)
+        if found["keep_files"] > (most := MAX_DATASETS // 2 * each):
+            raise Problem("invalid_request", "keep_files", "raise_files_per_input", limit=most)
     decode, protocols = found["decode"], {}
     if isinstance(decode, dict):
         try:
@@ -154,7 +171,8 @@ def load(root, path):
         sealed=found["sealed"],
         first=found["first"],
         missing_after=found["missing_after"],
-        files_per_input=_count(found["files_per_input"], "files_per_input", 1, MAX_MEMBERS),
+        files_per_input=each,
+        keep_files=found["keep_files"],
         ports=tuple(sorted({_count(port, "decode", 1, 65535) for port in decode})),
         protocols=protocols,
     )
