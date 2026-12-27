@@ -555,9 +555,10 @@ class Reader:
         for one, app in shown:
             role, event, message, said, first, packet, data = one
             alone = partial(self._alone, pair["reason"], app, data, said)
-            begin = self._place(next(iter(message.records[0].fields.values())), refs)
+            # Not the first field, which comes some bytes later and can be in another packet.
+            (begin,) = (span for span in _begin(app, data)["raw"]["spans"] if span["start"] == "0")
             place = dict(
-                member=begin["member"], frame=begin["frame"], offset=begin["packet_offset"]
+                member=begin["member"], frame=begin["frame"], offset=int(begin["packet_start"])
             )
             stamp = packet["metadata"]["timestamp"]
             asked, told = sides.get("request"), sides.get("response")
@@ -600,7 +601,7 @@ class Reader:
                     pairing_reason=pair["reason"],
                     pairing_reference=pair["reference"],
                     first_frame=str(first),
-                    offset=begin["packet_offset"],
+                    offset=place["offset"],
                     member=span["member"],
                     frame=span["frame"],
                     time_ns=stamp and stamp["unix_ns"],
@@ -629,14 +630,18 @@ class Reader:
     def _sequence(self, app, message):
         """The sequence number of the first byte."""
         stream = self.analysis["flows"][int(app["flow"])]["streams"][int(app["direction"])]
-        if "stream_offset" in message:
-            offset = int(message["stream_offset"])
-        else:
-            data = app["data"]
-            fragments = [data["application_fragments"][int(i)] for i in message["fragments"]]
-            frames = [int(i) for fragment in fragments for i in fragment["link_frames"]]
-            offset = min(int(data["link_frames"][i]["stream_offset"]) for i in frames)
+        offset = int(_begin(app, message)["stream_offset"])
         return (int(stream["base_sequence"]) + offset) % 2**32
+
+
+def _begin(app, message):
+    """What has the first bytes of a message: the message itself, or its first DNP3 link frame."""
+    if "stream_offset" in message:
+        return message
+    data = app["data"]
+    fragments = (data["application_fragments"][int(i)] for i in message["fragments"])
+    frames = (data["link_frames"][int(i)] for each in fragments for i in each["link_frames"])
+    return min(frames, key=lambda frame: int(frame["stream_offset"]))
 
 
 def _answers(message, said, asker):

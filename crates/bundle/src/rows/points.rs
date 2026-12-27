@@ -753,7 +753,8 @@ struct Seen<'a> {
     role: &'a str,
     event: &'a J,
     said: Said<'a>,
-    begin: &'a J,
+    /// The packet with its first byte, and where that is in it.
+    place: [(&'static str, J); 3],
     first: i64,
     packet: &'a J,
     framing: &'static str,
@@ -816,7 +817,6 @@ impl<'a> Reader<'a, '_> {
         bundle: &'a J,
         message: &Message<'a>,
         event: &'a J,
-        refs: &References<'a>,
         reported: bool,
     ) -> Result<Seen<'a>> {
         let app = nth(self.analysis.at("applications")?, event.at("application")?)?;
@@ -826,8 +826,13 @@ impl<'a> Reader<'a, '_> {
         let data = nth(told.at("messages")?, event.at("message")?)?;
         let packets = data.get("raw").unwrap_or(data).at("packets")?.list()?;
         let (earliest, first) = self.packets.earliest(packets.iter().map(Ok))?;
-        let begin = message.records.first().and_then(|r| r.fields.first());
-        let begin = begin.ok_or_else(|| bad("rows_field"))?;
+        // Not the first field, which comes some bytes later and can be in another packet.
+        let start = beginning(told, data)?;
+        let spans = start.at("raw")?.at("spans")?.list()?;
+        let begin = spans
+            .iter()
+            .find(|s| s.at("start").is_ok_and(|n| n.int().is_ok_and(|n| n == 0)));
+        let begin = begin.ok_or_else(|| bad("rows_span"))?;
         let framed = data
             .get("boundary_verified")
             .is_none_or(|v| *v == J::Bool(true));
@@ -836,10 +841,7 @@ impl<'a> Reader<'a, '_> {
             nth(self.analysis.at("flows")?, bundle.at("flow")?)?.at("streams")?,
             direction,
         )?;
-        let offset = match data.get("stream_offset") {
-            Some(offset) => offset.int()?,
-            None => dnp3_offset(told, data)?,
-        };
+        let offset = start.at("stream_offset")?.int()?;
         let sequence = stream.at("base_sequence")?.int()?.checked_add(offset);
         let sequence = sequence.ok_or_else(|| bad("rows_sequence"))?;
         let said = match protocol.text()? {
@@ -856,7 +858,11 @@ impl<'a> Reader<'a, '_> {
             role: message.role,
             event,
             said,
-            begin: self.place(begin.json, refs)?,
+            place: [
+                ("member", begin.at("member")?.clone()),
+                ("frame", begin.at("frame")?.clone()),
+                ("offset", super::number(begin.at("packet_start")?.int()?)?),
+            ],
             first,
             packet: self.packets.at(earliest)?.1,
             framing: if framed { "verified" } else { "candidate" },
@@ -892,7 +898,7 @@ impl<'a> Reader<'a, '_> {
         )?;
         let mut seen = vec![];
         for (message, (_, event, reported)) in messages.iter().zip(events) {
-            seen.push(self.seen(bundle, message, event, refs, reported)?);
+            seen.push(self.seen(bundle, message, event, reported)?);
         }
         let side = |role: &str| seen.iter().find(|one| one.role == role);
         let mut sides = (None, None);
@@ -941,11 +947,6 @@ impl<'a> Reader<'a, '_> {
         status: Option<J>,
     ) -> Result<J> {
         let item = &one.said.items[ordinal];
-        let place = [
-            ("member", one.begin.at("member")?.clone()),
-            ("frame", one.begin.at("frame")?.clone()),
-            ("offset", one.begin.at("packet_offset")?.clone()),
-        ];
         let span = self.place(item.reference, refs)?;
         // The station answers a part of the request, and an error is about the rest of it.
         let refused = !item.reports && told.is_some_and(|told| told.said.refused);
@@ -968,7 +969,10 @@ impl<'a> Reader<'a, '_> {
         row.push(("schema", ROW.schema.into()));
         row.extend(base.iter().cloned());
         row.extend([
-            ("id", identity(ROW, base, one.role, &place, Some(ordinal))),
+            (
+                "id",
+                identity(ROW, base, one.role, &one.place, Some(ordinal)),
+            ),
             ("flow", super::number(bundle.at("flow")?.int()?)?),
             (
                 "transaction",
@@ -986,7 +990,7 @@ impl<'a> Reader<'a, '_> {
             ("command_status", status.unwrap_or(J::Null)),
             ("framing", one.framing.into()),
             ("first_frame", J::int(one.first)),
-            ("offset", one.begin.at("packet_offset")?.clone()),
+            one.place[2].clone(),
             ("member", span.at("member")?.clone()),
             ("frame", span.at("frame")?.clone()),
             ("time_ns", one.time("unix_ns")?),
@@ -1015,18 +1019,23 @@ fn nth<'a>(list: &'a J, n: &J) -> Result<&'a J> {
     list.list()?.get(n).ok_or_else(|| bad("rows_index"))
 }
 
-/// Where the first link frame of a message begins in its stream.
-fn dnp3_offset(told: &J, message: &J) -> Result<i64> {
-    let mut first = None;
+/// What has the first bytes of a message: the message itself, or its first DNP3 link frame.
+fn beginning<'a>(told: &'a J, message: &'a J) -> Result<&'a J> {
+    if message.get("stream_offset").is_some() {
+        return Ok(message);
+    }
+    let mut first: Option<(i64, &J)> = None;
     for fragment in message.at("fragments")?.list()? {
         let fragment = nth(told.at("application_fragments")?, fragment)?;
         for frame in fragment.at("link_frames")?.list()? {
-            let at = nth(told.at("link_frames")?, frame)?;
-            let at = at.at("stream_offset")?.int()?;
-            first = Some(first.map_or(at, |first: i64| first.min(at)));
+            let frame = nth(told.at("link_frames")?, frame)?;
+            let at = frame.at("stream_offset")?.int()?;
+            if first.is_none_or(|(before, _)| at < before) {
+                first = Some((at, frame));
+            }
         }
     }
-    first.ok_or_else(|| bad("rows_frames"))
+    Ok(first.ok_or_else(|| bad("rows_frames"))?.1)
 }
 
 /// The identifiers of the requests that a response from this direction can belong to.

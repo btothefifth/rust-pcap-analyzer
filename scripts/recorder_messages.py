@@ -42,8 +42,6 @@ MEANING = dict(
     # A reply without a request.
     no_request="orphan",
 )
-# The program gives the place of the first field that it names and not that of the first byte.
-FIRST_FIELD = dict(dnp3=3, iec104=1)
 VERDICTS = (
     # From here on nothing is wrong.
     *("right", "uncertain", "ambiguous", "lost_on_purpose"),
@@ -103,8 +101,7 @@ def _said(row, partner):
 def _of_points(rows, place, found):
     for row in rows:
         protocol = row["protocol"]
-        offset = row["offset"] - FIRST_FIELD[protocol]
-        key = _end(row["source"]), int(row["time_ns"]), offset
+        key = _end(row["source"]), int(row["time_ns"]), row["offset"]
         head = {k: row[k] for k in ("station", "partner", "function", "sequence")}
         if protocol == "dnp3":
             head["iin"] = row["iin"]

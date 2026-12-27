@@ -68,7 +68,7 @@
 - **Formats.** New versions: `transaction-row.v2`, `modbus-exchange.v2`, `point-row.v2`, `search-result.v3` and `v4`,
   `evidence-export.v2`, `investigation-answer.v2`, `anomaly-run.v2`. These can have `damaged_inputs` and `unchecked_inputs`, except the
   last, which has a damaged capture among its missing files. A timeline and a topology keep their layout, and only one that has to name
-  such a capture is a `process-timeline.v2` or a `topology-export.v2`. The names of messages and rows do not change. Rows are made again at the next
+  such a capture is a `process-timeline.v2` or a `topology-export.v2`. The names of messages and rows do not change, except those of DNP3 and IEC 104 points: `offset`, which is part of the name, is now the place of the first byte of the message. It was that of its first field, up to three bytes later. Rows are made again at the next
   search of a refreshed snapshot, and an earlier program does not read them. Cases, answers, exports and runs of an
   earlier version still open and keep their words. The folder `health/` in the workspace is new, and so are a digest in the notes on
   replays, recorders and the last cleanup, and the file `analysis-noted` beside the record of a replay. An earlier program does not need
