@@ -128,7 +128,8 @@ things uncover a bin:
 
 Lost bytes in other services do not matter. Neither does a Modbus connection
 without a recorded end. A [damaged capture](DEPLOYMENT.md#when-a-stored-file-is-damaged) may have had anything at any
-time (`input_damaged`). Each result lists its uncovered intervals and the reasons.
+time (`input_damaged`). A result does not say that a capture [was not read since it
+changed](DEPLOYMENT.md#when-a-stored-file-is-damaged). `status` does. Each result lists its uncovered intervals and the reasons.
 
 ## Read a result
 

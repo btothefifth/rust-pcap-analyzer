@@ -62,7 +62,9 @@ has only the values of Modbus. The [point search](../search/POINTS.md) has their
 observations after replay. Use
 `filters.functions` and `filters.kinds` to refine the visible rows.
 The [report](../schemas/process-timeline.v1.schema.json) binds the
-selection, bin width, job keys, quality inputs and builder to a snapshot.
+selection, bin width, job keys, quality inputs and builder to a snapshot. If a [damaged or
+unchecked capture](DEPLOYMENT.md#when-a-stored-file-is-damaged) is concerned, it has the layout
+[`v2`](../schemas/process-timeline.v2.schema.json), which says so and is otherwise the same.
 
 - **Wire values** retain register words, source references and pairing
   status. Unpaired read values have no established address. Conflicting
