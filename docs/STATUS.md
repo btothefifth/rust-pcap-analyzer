@@ -513,7 +513,7 @@ The workspace took 1.17 times the captures. Python used up to 487 MB of memory.
 - **A rotation is full at 65,536 pairs of a connection and a file.** 48 connections that
   stay open reach that after 1,365 files, but 1,000 new ones in each file after 33. The
   next import then fails with `import_sessions`, and the capture needs a new rotation.
-- The index of a file keeps about 400 bytes for every connection that it still
+- The index of a file keeps about 350 bytes for every connection that it still
   follows, also for those of earlier files.
 - Files this small take 3.1 times their captures. Large ones come close to 1.2 times.
 - Making the search catalog of 1,024 small files again took 49 s. That happens after a

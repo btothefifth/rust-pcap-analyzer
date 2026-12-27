@@ -328,12 +328,15 @@ class LeftOut(unittest.TestCase):
         self.assertEqual((found["coverage"], found["exhausted"]), ("incomplete", ["time_ms"]))
 
     def test_a_packet_of_two_possible_connections_counts(self):
-        plant = polls(Plant().connect("a", port=1024), "a", 3).close("a")
+        plant = polls(Plant().connect("a", port=1024), "a", 3)
+        late = plant.records[-1]
+        plant.close("a")
         plant.now += 10 * SECOND
-        plant.connect("a", port=1024, sequence=(1010, 5010))
-        site = Site(self, {("a.pcap", "tap"): polls(plant, "a", 3)})
+        polls(plant.connect("a", port=1024, sequence=(1010, 5010)), "a", 3)
+        plant.records.append((plant.now, *late[1:]))
+        site = Site(self, {("a.pcap", "tap"): plant})
         rows, _, told = self.found(None, site=site)
-        self.assertEqual(told["packet_reasons"], {"ambiguous_tcp_generation": 5})
+        self.assertEqual(told["packet_reasons"], {"ambiguous_tcp_generation": 1})
         first, last = (int(told[k]) for k in ("first_time_ns", "last_time_ns"))
         window = [str(first), str(last + 1)]
         self.assertEqual(self.found(None, site=site, time_ns=window)[2]["packets"], told["packets"])

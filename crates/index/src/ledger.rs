@@ -18,7 +18,7 @@ use crate::community_id::{community_id, icmp_ports, Ports};
 use crate::config::{IndexConfig, LedgerFull, TcpPolicy};
 use crate::probe::ProbeState;
 use pcap_evidence_core::tcp::{
-    decide, Decision, FlowKey, GenerationState, OwnershipRules, SequenceWindow,
+    decide, Decision, FlowKey, GenerationState, Moment, OwnershipRules, SequenceWindow,
 };
 use pcap_evidence_core::wire::{Endpoint, Scope, TcpSegment};
 use pcap_evidence_core::{Error, ErrorCode, Result};
@@ -180,9 +180,18 @@ impl Tuple {
 /// Section and interface. Each interface can have a clock of its own.
 pub type Interface = (u32, u32);
 
-/// How many connections stay open that were silent for long. Each costs about 400 bytes in the
+/// How many connections stay open that were silent for long. Each costs about 350 bytes in the
 /// checkpoint of every file.
 const MAX_SILENT: usize = 16_384;
+
+/// How long a tuple was silent.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Pause {
+    Short,
+    Long,
+    /// It was long by the packets of others. The packet or its tuple has no time.
+    Untimed,
+}
 
 /// How many packets have to agree on the time.
 pub(crate) const AGREE: usize = 64;
@@ -219,6 +228,13 @@ impl Clock {
     }
 }
 
+/// The last session of a tuple that a cut ended.
+struct Cut {
+    birth: u64,
+    /// Its place among the cuts.
+    order: u64,
+}
+
 pub struct Ledger {
     rules: OwnershipRules,
     idle_frames: u64,
@@ -247,8 +263,8 @@ pub struct Ledger {
     clock: Clock,
     /// The last session a cut ended per tuple, oldest cut first, at most
     /// `max_sessions` of them.
-    cut: BTreeMap<(u8, FlowKey), u64>,
-    cut_order: VecDeque<(u8, FlowKey)>,
+    cut: BTreeMap<(u8, FlowKey), Cut>,
+    cut_order: BTreeMap<u64, (u8, FlowKey)>,
     /// TCP segments recorded so far: the ordinal of the next one.
     ordinal: usize,
     /// Sessions that left the ledger and are not yet taken.
@@ -290,7 +306,7 @@ impl Ledger {
             clocks: BTreeMap::new(),
             clock: Clock::default(),
             cut: BTreeMap::new(),
-            cut_order: VecDeque::new(),
+            cut_order: BTreeMap::new(),
             ordinal: 0,
             ended: Vec::new(),
             peak_sessions: 0,
@@ -311,7 +327,7 @@ impl Ledger {
     pub(crate) fn live_births(&self) -> BTreeSet<u64> {
         self.sessions()
             .flat_map(|s| std::iter::once(s.birth_frame).chain(s.predecessor))
-            .chain(self.cut.values().copied())
+            .chain(self.cut.values().map(|cut| cut.birth))
             .collect()
     }
 
@@ -492,25 +508,29 @@ impl Ledger {
     }
 
     /// The tuple of a unit, and whether that was silent for long. If it cannot go on, it has
-    /// ended and the unit begins another.
-    fn pause(&mut self, ident: &(u8, FlowKey), time: Option<i128>) -> Result<Option<(u64, bool)>> {
+    /// ended and the unit begins another. Without both times the packets of others tell it.
+    fn pause(&mut self, ident: &(u8, FlowKey), time: Option<i128>) -> Result<Option<(u64, Pause)>> {
         let Some(&id) = self.ids.get(ident) else {
             return Ok(None);
         };
         let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
         let ends = tuple.ends_idle(self.rules.window == SequenceWindow::Frontier);
         let times = time.zip(tuple.last_ns);
-        let idle = times.is_some_and(|(now, last)| now.saturating_sub(last) > self.rules.idle_ns);
-        if idle && ends && !self.endures(tuple) {
+        let pause = match times {
+            Some((now, last)) if now.saturating_sub(last) > self.rules.idle_ns => Pause::Long,
+            None if self.silent.contains(&(tuple.last_frame, id)) => Pause::Untimed,
+            _ => Pause::Short,
+        };
+        if pause == Pause::Long && ends && !self.endures(tuple) {
             self.end_tuple(id, End::IdleTime)?;
             return Ok(None);
         }
-        Ok(Some((id, idle && ends)))
+        Ok(Some((id, if ends { pause } else { Pause::Short })))
     }
 
-    /// End the connections of a tuple that were silent for long and cannot go on, because a
-    /// later one had data or ended.
-    fn end_superseded(&mut self, id: u64, now: Option<i128>) -> Result<()> {
+    /// End the connections of a tuple that were silent for long and cannot go on: a later one
+    /// had data or ended, or they never came about. `this` one has the packet that is read now.
+    fn end_superseded(&mut self, id: u64, this: u64, now: Moment) -> Result<()> {
         let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
         if !tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
             return Ok(());
@@ -518,10 +538,14 @@ impl Ledger {
         let state = |birth: &u64| self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
         let settled = |birth: &u64| state(birth).is_some_and(GenerationState::settled);
         let last = tuple.sessions.iter().rposition(settled).unwrap_or(0);
-        let silent =
-            |birth: &u64| state(birth).is_some_and(|s| !s.active_at(now, self.rules.idle_ns));
-        let before = tuple.sessions[..last].iter().copied();
-        let ended: Vec<u64> = before.filter(silent).collect();
+        let over = |&(at, &birth): &(usize, &u64)| {
+            birth != this
+                && state(&birth).is_some_and(|state| {
+                    !now.active(state, self.rules.idle_ns) && (at < last || !state.endures())
+                })
+        };
+        let sessions = tuple.sessions.iter().enumerate();
+        let ended: Vec<u64> = sessions.filter(over).map(|(_, &birth)| birth).collect();
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         tuple.sessions.retain(|birth| !ended.contains(birth));
         ended
@@ -555,14 +579,11 @@ impl Ledger {
         let ident = (tuple.protocol, tuple.key);
         self.ids.remove(&ident);
         if let (End::LedgerCut { .. } | End::ChainBoundary, Some(latest)) = (end, latest) {
-            if self.cut.insert(ident.clone(), latest).is_none() {
-                self.cut_order.push_back(ident);
-                if self.cut_order.len() > self.max_sessions {
-                    if let Some(oldest) = self.cut_order.pop_front() {
-                        if self.cut.remove(&oldest).is_some() {
-                            self.forgotten_predecessors += 1;
-                        }
-                    }
+            self.remember(ident, latest);
+            if self.cut.len() > self.max_sessions {
+                if let Some((_, oldest)) = self.cut_order.pop_first() {
+                    self.cut.remove(&oldest);
+                    self.forgotten_predecessors += 1;
                 }
             }
         }
@@ -580,12 +601,22 @@ impl Ledger {
         Ok(())
     }
 
+    /// Remember the last session that a cut ended on `ident`, if it knows of none.
+    fn remember(&mut self, ident: (u8, FlowKey), birth: u64) -> bool {
+        let last = self.cut_order.last_key_value();
+        let order = last.map_or(0, |(order, _)| order + 1);
+        let new = self.recall(&ident).is_none();
+        self.cut.insert(ident.clone(), Cut { birth, order });
+        self.cut_order.insert(order, ident);
+        new
+    }
+
     /// Take the last session a cut ended on `ident`, out of both the map and
-    /// the queue that bounds it.
+    /// the order that bounds it.
     fn recall(&mut self, ident: &(u8, FlowKey)) -> Option<u64> {
-        let link = self.cut.remove(ident)?;
-        self.cut_order.retain(|k| k != ident);
-        Some(link)
+        let Cut { birth, order } = self.cut.remove(ident)?;
+        self.cut_order.remove(&order);
+        Some(birth)
     }
 
     /// Room for one more session. What was silent for long goes first, then under
@@ -754,8 +785,12 @@ impl Ledger {
     pub fn tcp(&mut self, scope: Scope, segment: &TcpSegment, unit: &Unit) -> Result<Outcome> {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         let ident = (6u8, key);
-        let (id, idle) = self.pause(&ident, unit.time)?.unzip();
-        let mut progress = idle == Some(true);
+        let (id, pause) = self.pause(&ident, unit.time)?.unzip();
+        let mut progress = pause.is_some_and(|pause| pause != Pause::Short);
+        let now = Moment {
+            time: unit.time,
+            silent: pause == Some(Pause::Untimed),
+        };
         let generations: Vec<u64> = id
             .and_then(|id| self.tuples.get(&id))
             .map_or_else(Vec::new, |t| t.sessions.clone());
@@ -774,7 +809,7 @@ impl Ledger {
                 |g| states[g],
                 self.rules,
                 self.ordinal,
-                unit.time,
+                now,
                 segment,
                 direction,
             )?
@@ -883,7 +918,7 @@ impl Ledger {
         self.count(birth, direction, unit)?;
         self.touch(id, unit.frame, unit.time)?;
         if progress {
-            self.end_superseded(id, unit.time)?;
+            self.end_superseded(id, birth, now)?;
         }
         Ok(Outcome::Assigned(birth))
     }

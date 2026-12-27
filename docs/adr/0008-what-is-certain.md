@@ -49,9 +49,11 @@ addresses then names it as its predecessor, and says that what lies between is n
 "Goes on where both sides were" means that both byte numbers of the packet are at most the largest span (4 MiB) away
 from the last ones of the connection. Two unrelated connections meet this by chance about four times in a million,
 and only if the first packets of the second one are missing. If only one side is known, that is one time in 500.
+That holds for numbers that begin at random, as they should. A device that begins with the same ones after each start can
+seem to go on with its old connection, and nothing in the packets shows the difference.
 
 There is room for 16,384 connections that were silent for more than two minutes, and for 262,144 sessions in all. Each
-one that stays costs about 400 bytes in the state saved after every file.
+one that stays costs about 350 bytes in the state saved after every file.
 
 UDP and the other transports have no byte numbers. They keep the time as their limit, and the name of that
 limit is `idle_time`.

@@ -1031,6 +1031,24 @@
    "left": "A clock set back between two files still ends every connection."
   },
   {
+   "id": "D18",
+   "title": "With one direction only, a silence can hide a new connection or divide an old one",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Keep the last acknowledgment number of each side with the state of a connection, and compare it after a silence.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
    "id": "E1",
    "title": "A long transaction search stops at fixed limits and cannot be continued",
    "step": "storage",

@@ -572,7 +572,7 @@ impl GenerationState {
     /// Record a segment the generation now owns. `ordinal` is the segment's
     /// position among the segments the driver recorded, in capture order.
     /// Use the same span as in `decide` for a moving frontier. The fixed
-    /// anchor tracker never uses the frontier for ownership.
+    /// anchor tracker asks the frontier only where several generations fit, or after a silence.
     pub fn record(
         &mut self,
         direction: usize,
@@ -769,16 +769,16 @@ impl GenerationState {
         self.closed_at.is_none()
             && (self.frontier.iter().any(Option::is_some) || self.syn.iter().all(Option::is_some))
     }
-    /// Whether the generation is only an opening SYN so far. That can be the first packet of a
-    /// connection. It can also be an old one that came late, or one that nobody answered, and
-    /// then the connection before it goes on.
+    /// Whether the generation is only an attempt so far: a SYN, or one that was refused. That
+    /// can be the first packet of a connection. It can also be an old one that came late, or one
+    /// that nobody answered, and then the connection before it goes on.
     pub fn opening(&self) -> bool {
-        self.closed_at.is_none() && !self.endures()
+        self.frontier.iter().all(Option::is_none) && !self.syn.iter().all(Option::is_some)
     }
     /// Whether the generation had data or ended. One that did neither can be a copy of the
     /// first packets of the connection before it, and then that one goes on.
     pub fn settled(&self) -> bool {
-        self.closed_at.is_some() || self.frontier.iter().any(Option::is_some)
+        !self.opening() && (self.closed_at.is_some() || self.frontier.iter().any(Option::is_some))
     }
     /// How exactly the numbers of a segment fit what the generation has shown.
     fn fit(&self, direction: usize, segment: &TcpSegment, max_span: i64) -> Fit {
@@ -812,9 +812,9 @@ impl GenerationState {
                 || self.fin_next[direction] == Some(sequence),
         }
     }
-    /// Whether the numbers of a segment lie near where both sides had come to. After a
-    /// silence only such a segment is one of this connection. A number of a side of which
-    /// nothing is known contradicts nothing.
+    /// Whether the numbers of a segment lie near where both sides had come to, and not after
+    /// the end of one. After a silence only such a segment is one of this connection. A number
+    /// of a side of which nothing is known contradicts nothing.
     pub(super) fn goes_on(
         &self,
         direction: usize,
@@ -828,6 +828,7 @@ impl GenerationState {
                 .is_none_or(|at| sequence_delta(n, at).is_ok_and(|far| far.abs() <= max_span))
         };
         self.endures()
+            && !self.ended_before(direction, sequence, ack)
             && near(direction, sequence)
             && ack.is_none_or(|ack| near(1 - direction, ack))
     }
@@ -861,12 +862,11 @@ impl GenerationState {
 
     /// Whether a segment of `direction` lies after the end of either stream. Its sender
     /// has nothing left to send after a FIN, and nobody can acknowledge more than that.
-    fn ended_before(&self, direction: usize, segment: &TcpSegment) -> bool {
+    fn ended_before(&self, direction: usize, sequence: u32, ack: Option<u32>) -> bool {
         let after = |side: usize, n: u32| {
             self.fin_next[side].is_some_and(|end| sequence_delta(n, end).is_ok_and(|far| far > 0))
         };
-        after(direction, segment.sequence)
-            || (segment.ack() && after(1 - direction, segment.acknowledgement))
+        after(direction, sequence) || ack.is_some_and(|ack| after(1 - direction, ack))
     }
 
     fn is_final_ack(&self, direction: usize, segment: &TcpSegment) -> bool {
@@ -1074,7 +1074,7 @@ impl TcpTracker {
             |generation| &self.flows[history[generation]].state,
             self.rules(),
             self.next_input,
-            when,
+            Moment::at(when),
             segment,
             direction,
         )?;
@@ -1416,6 +1416,27 @@ pub enum SequenceWindow {
     Frontier,
 }
 
+/// When a segment came.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Moment {
+    pub time: Option<i128>,
+    /// The generations were silent for long before it. The driver knows that by something else
+    /// than a time.
+    pub silent: bool,
+}
+impl Moment {
+    pub fn at(time: Option<i128>) -> Self {
+        Self {
+            time,
+            silent: false,
+        }
+    }
+    /// Whether a generation is within the idle horizon.
+    pub fn active(&self, state: &GenerationState, idle_ns: i128) -> bool {
+        !self.silent && state.active_at(self.time, idle_ns)
+    }
+}
+
 /// The tracker's ownership decision for one segment, naming generations by
 /// their index in the tuple's history, oldest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1436,7 +1457,7 @@ pub fn decide<'a>(
     state: impl Fn(usize) -> &'a GenerationState,
     rules: OwnershipRules,
     ordinal: usize,
-    when: Option<i128>,
+    when: Moment,
     segment: &TcpSegment,
     direction: usize,
 ) -> Result<Decision> {
@@ -1488,7 +1509,7 @@ struct FlowOwnership<'s, F> {
     settled: usize,
     rules: OwnershipRules,
     ordinal: usize,
-    when: Option<i128>,
+    when: Moment,
     segment: &'s TcpSegment,
 }
 
@@ -1525,7 +1546,6 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> FlowOwnership<'_, F> {
             fit.sides > others
                 || (others == 0
                     && current
-                    && !state.ended_before(c.direction, self.segment)
                     && state.goes_on(c.direction, c.data_sequence(), ack, max_span))
                 || (others > 0
                     && fit.sides == others
@@ -1547,7 +1567,7 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         Handshake {
             syn: f.syn,
             midstream: f.midstream,
-            open: f.closed_at.is_none() && f.active_at(self.when, self.rules.idle_ns),
+            open: f.closed_at.is_none() && self.when.active(f, self.rules.idle_ns),
             quiet: f.first_payload_at.is_none(),
             start: f.anchors,
         }
@@ -1558,8 +1578,8 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
     fn classify(&self, generation: usize, c: &Control, placements: &mut Vec<()>) -> Result<Class> {
         let (f, segment) = ((self.state)(generation), self.segment);
         let (direction, max_span, rules) = (c.direction, self.rules.max_stream_span, &self.rules);
-        if !f.active_at(self.when, self.rules.idle_ns) {
-            let ack = c.ack().then_some(c.acknowledgement);
+        let ack = c.ack().then_some(c.acknowledgement);
+        if !self.when.active(f, self.rules.idle_ns) {
             let goes_on = generation >= self.settled
                 && !c.syn()
                 && f.goes_on(direction, c.sequence, ack, max_span)
@@ -1588,7 +1608,8 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
             return Ok(Class::Open);
         }
         let reused = f.closed_at.is_some() && generation + 1 < self.generations;
-        if !f.plausible(direction, segment, rules) || (reused && f.ended_before(direction, segment))
+        if !f.plausible(direction, segment, rules)
+            || (reused && f.ended_before(direction, c.sequence, ack))
         {
             return Ok(Class::Excluded);
         }
