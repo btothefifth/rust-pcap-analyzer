@@ -52,8 +52,10 @@ enum Span<'a> {
     Decimal(Option<(&'a str, &'a str)>, bool),
 }
 
-/// Compare two numbers that are written without an exponent and without needless zeros.
+/// Compare two numbers that are written without an exponent and without needless zeros. A zero can
+/// have a sign, which says nothing about its size.
 fn compare(a: &str, b: &str) -> Ordering {
+    let [a, b] = [a, b].map(|text| if text == "-0" { "0" } else { text });
     let split = |text: &'_ str| {
         let (whole, rest) = text.split_once('.').unwrap_or((text, ""));
         (whole.len(), whole.to_owned() + rest)
