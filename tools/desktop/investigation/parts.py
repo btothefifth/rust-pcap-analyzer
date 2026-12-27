@@ -7,7 +7,7 @@ from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import basis, drilldown, job_store, plan_store, service_ports
+from . import basis, drilldown, job_store, plan_store, service_ports, session_rows
 from .common import MAX_REPLAY, MIB, Problem, digest
 
 # The most JSON a replay writes for one packet and for one byte of TCP payload,
@@ -328,12 +328,10 @@ class Plans:
 def listing(workspace, snapshot, inputs, request):
     """The parts of a session, for whoever cannot open it whole: from `offset` on, or from the
     first one with a packet of its own at or after the time `from_ns`."""
-    from . import semantic_search
-
     link = request["link"]
     name, offset = drilldown.place(request, "session-parts", "offset", "from_ns")
     session, data = drilldown.linked(workspace.native, snapshot, inputs, link)
-    row = semantic_search.sessions(data).get(session)
+    row = session_rows.session(data, session)
     if row is None:
         raise Problem("snapshot_mismatch", "session", "reopen_under_snapshot")
     found, reason = [], None

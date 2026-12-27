@@ -34,7 +34,7 @@ from . import (
     replay,
     row_index,
     row_outline,
-    semantic_search,
+    session_rows,
     transaction_rows,
 )
 from .common import HEX, Native, Problem, check_cancel, confine, digest
@@ -515,7 +515,7 @@ def rows(service, job, result, folder):
     snapshot, data = service.selection(job)
     projection = transaction_rows.build(result, data)
     outline = row_outline.build(projection)
-    row = semantic_search.sessions(data)[job["inputs"]["session"]]
+    row = session_rows.session(data, job["inputs"]["session"])
     opened = opening.examine(service, snapshot, folder, result["export"], row)
     try:
         return projection, quality_evidence.findings(result, data, opened), outline

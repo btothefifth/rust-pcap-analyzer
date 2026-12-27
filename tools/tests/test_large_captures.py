@@ -17,6 +17,7 @@ from tools.desktop.investigation.common import (
     MAX_BYTES,
     MAX_DOC,
     MAX_SOURCE,
+    RESULT_PEAK,
     Problem,
     canonical,
     digest,
@@ -120,7 +121,7 @@ class Room(unittest.TestCase):
     """Results that can be made again give way to new work."""
 
     def setUp(self):
-        self.site = Site(self, {("x.pcap", "local"): plant(4)})
+        self.site = Site(self, {("x.pcap", "local"): plant(4)}, decoders=2)
         self.results = self.site.workspace.repo.path / "results"
         self.jobs = self.site.workspace.repo.path / "replay-jobs"
         self.keys = []
@@ -172,6 +173,21 @@ class Room(unittest.TestCase):
         self.assertFalse(rows.exists())
         again = self.site.call("search-transactions", search)
         self.assertEqual(canonical(again["rows"]), canonical(found["rows"]))
+
+    def test_a_search_counts_what_is_there_only_before_and_with_its_reservation(self):
+        site, room = self.site.workspace, 5 * RESULT_PEAK
+        used = self.budget.short(0, 0)[0] + self.budget.limit
+        for missing, times in ((0, 2), (1, 3)):
+            with (
+                self.subTest(missing=missing),
+                patch.object(self.budget, "limit", used + room - missing),
+                patch.object(site, "limit", used + room),
+                patch.object(self.budget, "count", wraps=self.budget.count) as count,
+                site.searching(RESULT_PEAK, 2048),
+            ):
+                # After a result went, it is counted again, and all four have room.
+                self.assertEqual((count.call_count, site.ahead), (times, 4))
+                self.assertEqual(self.kept(), self.keys[missing:])
 
     def test_records_without_a_result_go_when_files_are_short(self):
         files = sum(census(self.results / key).entries + 1 for key in self.keys)

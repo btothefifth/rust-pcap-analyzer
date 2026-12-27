@@ -11,8 +11,8 @@ from . import (
     job_key,
     parts,
     replay,
-    semantic_search,
     service_ports,
+    session_rows,
     snapshots,
     transaction_rows,
 )
@@ -142,7 +142,7 @@ def resolve(workspace, snapshot, inputs, request):
         raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
     data = inputs[key]
     session = checked(token["session"])
-    row = semantic_search.sessions(data).get(session)
+    row = session_rows.session(data, session)
     if row is None:
         raise Problem("unknown_session", "link", "check_request")
     target = token["target"]
