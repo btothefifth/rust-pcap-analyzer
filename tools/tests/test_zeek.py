@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 
@@ -274,7 +275,7 @@ class Zeek(unittest.TestCase):
             again = elsewhere.replace("zeek.json", "again.json").split()
             self.assertEqual(compare_zeek.main(again), 1)
             self.assertIn('no input has the capture point tap, only "local"', failed.getvalue())
-            (site.root / "workspace/.owner.lock").touch()
+            (site.root / "workspace/.owner.lock").write_text(f"{os.getpid()}\n")
             again = command.replace("zeek.json", "again.json").split()
             self.assertEqual(compare_zeek.main(again), 1)
         self.assertIn("in use", failed.getvalue())

@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- If a power failure leaves `.owner.lock` in a workspace without content, the next command
+  [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
+  Before, every command stopped with `workspace_busy` until the file was deleted by hand.
 - "No reply" now says until when. A request without a reply is `open` if the connection had not ended when the recording
   did, and `unanswered` only if both sides closed the connection after it or one broke it off, with nothing missing. A search
   gives until when nobody replied, and how long that was (`no_reply`). This also holds in the parts of a long connection:

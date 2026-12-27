@@ -43,7 +43,8 @@ def _remove(path):
 
 
 def recover(repo, ended):
-    """Return and keep a receipt. `ended` is the process that owned the workspace."""
+    """Return and keep a receipt. `ended` is the process that owned the workspace, or
+    `storage.UNKNOWN`."""
     if not repo.path.is_dir():
         return None
     removed = []
@@ -60,7 +61,7 @@ def recover(repo, ended):
         refused = problem.as_dict()
     receipt = dict(
         schema=SCHEMA,
-        ended_process=ended,
+        ended_process=ended or None,
         time=datetime.now(UTC).isoformat(timespec="seconds"),
         imports=imports + sum(path.parent == repo.path / "work" for path in removed),
         removed=files + len(removed),
