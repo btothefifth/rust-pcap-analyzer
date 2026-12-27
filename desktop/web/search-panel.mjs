@@ -1,5 +1,6 @@
 // What the searches of messages share: the device field, what a search left out, and its results.
 import {el} from './ui.mjs';
+import {damageNotes} from './damage.mjs';
 import {utcPeriod, utcText} from './model.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 
@@ -238,7 +239,7 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
       const {counts} = data;
       const readings = new Map(data.maps.map(item => [item.row_id, item]));
       const waited = new Map(data.no_reply.map(item => [item.row, item]));
-      const notes = [...coverageNotes(data, things), ...periodNotes(read, counts)];
+      const notes = [...damageNotes(data), ...coverageNotes(data, things), ...periodNotes(read, counts)];
       const first = cursors.length * PAGE;
       const more = action('Decode and search again', async () =>
         results(read, query, [], await decodeSessions(send, snapshot, query.selector, relation)));
