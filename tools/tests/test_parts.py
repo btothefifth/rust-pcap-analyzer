@@ -393,7 +393,7 @@ class Parts(unittest.TestCase):
 
     def test_after_a_packet_of_which_nobody_knows_the_connection_all_is_uncertain(self):
         # The client connects again from the same port with near numbers, and the first connection
-        # still goes on. A packet that arrives again can be of both.
+        # still goes on. A packet that arrives again can be of both, and so can the next question.
         built = Plant().connect("a")
         for n in range(90):
             built.at(1 + n).read("a", n, 1000 + n)
@@ -408,7 +408,7 @@ class Parts(unittest.TestCase):
             found = split.search(relation="exchanges", page_size=200)
         for result in (expected, found):
             certain = Counter(row["association"] for row in result["rows"])
-            self.assertEqual(certain, dict(verified=10, candidate=80, none=1))
+            self.assertEqual(certain, dict(verified=10, candidate=79, none=2))
 
     def test_a_part_knows_that_answers_are_missing_beside_it(self):
         # The tap loses the server's side for many polls. No part shows both ends of that.

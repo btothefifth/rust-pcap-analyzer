@@ -6,8 +6,8 @@ import random
 import unittest
 
 from scripts import fixture_builder as build
-from tools.tests.captures import ACK, FIN, RST, SECOND, SYN, Plant, Site
-from tools.tests.test_parts import rotated
+from tools.tests.captures import ACK, FIN, RST, SECOND, SYN, SYN_ACK, Plant, Site
+from tools.tests.test_parts import pages, rotated
 from tools.tests.test_silence import files, told
 
 
@@ -50,11 +50,52 @@ class Reuse(unittest.TestCase):
                     expected = said, {"verified"}, "complete", count
                     self.assertEqual(self.look(built, *cuts), expected)
 
+    def test_a_lost_packet_never_gives_an_answer_to_another_question(self):
+        """The numbers of the new connection start where an earlier question and answer of the
+        old one did, and the last question of that was not answered. If the recording then loses
+        packets of the new one, the rest can look like more of the old one."""
+        sure = asked = 0
+        for seed in range(40):
+            rng = random.Random(seed)
+            built, polls = Plant(), rng.randrange(1, 8)
+            built.connect("a", port=42000, sequence=(1000, 5000))
+            if seed % 4 == 3:
+                built.records.clear()
+            for n in range(polls):
+                built.read("a", n, 1000 + n, tid=n)
+            built.exchange("a", f"03{polls:04x}0001", None, tid=polls)
+            back = rng.randrange(polls + 1)
+            starts = (1000 + 12 * back, 5000 + 11 * back)
+            built.connect("a", port=42000, sequence=starts, handshake=False)
+            built.send("a", 0, flags=SYN)
+            built.send("a", 1, flags=SYN_ACK, lost=rng.random() < 0.3)
+            built.send("a", 0, flags=ACK)
+            for n in range(100, 100 + rng.randrange(3, 12)):
+                lost = tuple(side for side in (0, 1) if rng.random() < 0.1)
+                built.read("a", n, 1000 + n, tid=back + n - 100, lost=lost)
+            site = Site(self, {})
+            rotated(site, *files(built))
+            site.pin = site.call("refresh", {})["snapshot"]
+            verified = [
+                (row["address"], int(row["value"]))
+                for row in pages(site)
+                if row["association"] == "verified"
+            ]
+            with self.subTest(seed=seed):
+                self.assertEqual([row for row in verified if row[1] != 1000 + row[0]], [])
+            sure += sum(row[0] < 100 for row in verified)
+            asked += polls if seed % 4 != 3 else 0
+        self.assertGreater(sure, asked // 2)
+
     def test_first_packets_that_arrive_again_hide_nothing(self):
-        """The recording has the opening of the connection, or it began later."""
+        """The recording has the opening of the connection, or it began later. An opening that
+        was recorded and comes again much later is a new connection of a device that always
+        begins with the same number."""
         for whole, copies, before, after in itertools.product(
             (True, False), (1, 2), (0, 1000), (0, 1000)
         ):
+            if whole and before:
+                continue
             built, said = Plant().connect("a"), []
             self.polls(built, said, 3)
             opening = built.records[:3]

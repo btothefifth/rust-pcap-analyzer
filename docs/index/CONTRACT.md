@@ -227,6 +227,8 @@ settings. Tracker mode makes three changes.
    would withdraw its frame assignment. The index cannot retract rows
    already written, so it stops with `index_tcp_late_syn_displacement`
    and publishes no run or new member. The earlier chain head stays valid.
+   A keep-alive of a side whose SYN-ACK is captured after it stops the run too: its one
+   byte lies before the first one of the stream.
 
 The receipt identifies tracker mode by `tcp_tracker_fixed_span` in
 `limitations`. Its profile digest uses the domain
@@ -341,19 +343,21 @@ generation closed by FIN or reset stays in the ledger until then.
 ### Two connections with near numbers
 
 A device that connects again from the same port can start near the numbers of the connection before, also while that one was
-never closed. A number of a segment is *exact* for a generation if it lies between the SYN and the last byte of its side that
-the index has seen. The current generation is the latest one that is more than an opening SYN. A segment that several
-generations can own goes to:
+never closed. Whoever opens a connection has given up the one before on the same ports. A number of a segment is *exact* for a
+generation if it lies between the SYN and the last byte of its side that the index has seen. The latest generation here is the last
+one that was not a refused attempt. A segment that several generations can own goes to the first of these that applies:
 
 | Generation | Condition |
 | --- | --- |
-| The current one, or a newer opening SYN | More of its numbers are exact there than in any other |
-| The current one | None is exact in any other, and both are near where the current one was |
-| The latest one | As many are exact there as in another, and the segment starts exactly at the end of what its side had sent |
-| An older open one | Both are exact, the segment starts exactly at that end, and none is exact in any other. The packets that opened the newer one were then copies of old ones |
+| The one it answers | It is a SYN-ACK, or it refuses an attempt, and acknowledges the SYN of this one and of no other that is open |
+| The latest one | More of its numbers are exact there than in any earlier one |
+| The latest one | As many are exact there as in an earlier one, and it starts exactly at the end of what its side had sent |
+| The latest one | None is exact in an earlier one, both are near where the latest one was, and it is no FIN or RST |
+| The only earlier open one | Both are exact, it starts exactly at that end, and the recording has the opening of no other connection: what looks like one are the first packets of this connection, which was recorded from its middle on |
 
-Any other is ambiguous, for example a copy of an old packet whose numbers the new connection has had too. A closed generation
-takes only the exact last acknowledgment.
+Any other is ambiguous. The recording can have lost packets of the latest connection, and what is left can then look exactly like
+more of the one before. So a late packet of the old connection is in neither, and so is one of the new connection behind a loss
+that lies where the old one had been. A search over them says `incomplete`.
 
 ### Silence of a TCP connection
 
