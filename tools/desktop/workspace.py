@@ -133,6 +133,8 @@ class Workspace:
         self.budget = budget or WorkspaceBudget(root, max_bytes)
         self.limit = max_bytes
         self.native = Native(bin_dir, threading.Event())
+        self.profile = PROFILE
+        self.repo.check = lambda: check_cancel(self.native.flag)
         # One decoder is this process itself.
         self.helpers = helpers.Helpers(root, bin_dir, decoders) if decoders != 1 else None
         # How many results they may make in advance, by the space that an operation has.
@@ -649,11 +651,11 @@ class Workspace:
     def _explained(self, problem):
         """If a program says that the files of an input do not fit together, find out which ones,
         and say that instead."""
-        if problem.code not in health.SUSPICIOUS or problem.code == "input_damaged":
+        concerned, other = health.suspicious(problem)
+        if not concerned:
             return problem
         with suppress(Problem, OSError):
-            found = self.repo.suspect(self.named, self.native.flag)
-            if found:
+            if found := self.repo.suspect(self.named, digest(problem.as_dict()), other):
                 return health.refusal(found)
         return problem
 
@@ -674,6 +676,8 @@ class Workspace:
         # The results which the request names stay while others make room.
         self.named = frozenset(sha.decode() for sha in _DIGEST.findall(canonical(request)))
         manifest = repo.load()
+        if manifest["current_snapshot"] and not self.aside:
+            renewal.snapshot(self, manifest, manifest["current_snapshot"])
         if op == "init" and not repo.pointer.exists():
             with self.reserve(65536):
                 repo.prepare()
@@ -684,6 +688,13 @@ class Workspace:
             except (Problem, OSError):
                 # The snapshot is damaged. Whoever opens it is told so.
                 ports = None
+            rows = repo.health(manifest)
+            known = {row["input"] for row in rows if row["state"] != health.INTACT}
+            earlier = {
+                row["input"]: row
+                for row in repo.damaged(manifest).values()
+                if row["input"] not in known
+            }
             return dict(
                 initialized=repo.pointer.exists(),
                 profile=manifest["profile"],
@@ -693,9 +704,11 @@ class Workspace:
                     | (repo.cited(manifest, row["input"], version) or {})
                     | row
                     for (_, version), row in zip(
-                        sorted(manifest["inputs"].items()), repo.health(manifest), strict=True
+                        sorted(manifest["inputs"].items()), rows, strict=True
                     )
                 ],
+                # What only earlier snapshots have. Nothing can be removed because of it.
+                damaged_earlier=[earlier[key] for key in sorted(earlier)],
                 made_again=renewal.report(repo),
                 snapshot=manifest["current_snapshot"],
                 # An import comes into the next one.
@@ -847,9 +860,6 @@ class Workspace:
 
             plan = session_query.Plan.parse(request)
         snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"], partial=True)
-        if isinstance(link := request.get("link"), dict) and "input" in link:
-            data = health.chosen(inputs, link["input"])
-            repo.vouch(link["input"], data, self.native.flag)
         current = self.analysis(snapshot, snapshots.executable_hashes(self.native.paths))
         if current != snapshot["analysis"]:
             raise Problem(
@@ -862,6 +872,8 @@ class Workspace:
                     if snapshot["analysis"]["executables"].get(k) != v
                 ],
             )
+        if isinstance(link := request.get("link"), dict) and "input" in link:
+            repo.vouch(link["input"], health.chosen(inputs, link["input"]))
         if op == "publish-sessions":
             from .investigation import session_files, session_index
 
@@ -906,7 +918,7 @@ class Workspace:
                 op,
                 request,
                 repo.path,
-                replay.model(repo, snapshot),
+                partial(replay.model, repo, snapshot),
                 partial(parts.vouch, self),
             )
 

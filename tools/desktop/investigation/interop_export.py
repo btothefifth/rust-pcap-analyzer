@@ -393,7 +393,7 @@ def decode(raw, fmt, limits):
         if isinstance(rows, list):
             limits.check("rows", len(rows))
         need(
-            header.keys() - {"damaged_inputs"} == HEADER
+            header.keys() - health.NOTICES == HEADER
             and header["schema"] in _READABLE
             and header["case_dependency_closure"] is False
             and header["third_party_equivalence"] is False
@@ -474,7 +474,7 @@ def write_export(workspace, snapshot, inputs, request, limits):
     limits.check("output_bytes", len(raw))
     need(canonical(decode(raw, fmt, limits)) == canonical(dict(header, rows=rows)), "round_trip")
     return dict(
-        {k: v for k, v in header.items() if k == "damaged_inputs"},
+        {k: v for k, v in header.items() if k in health.NOTICES},
         format=fmt,
         row_count=len(rows),
         decoding=decoding,

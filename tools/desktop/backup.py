@@ -52,7 +52,9 @@ def inventory(repo):
         # A stopped program can leave the journal of a database that is not copied.
         if name.parts[0].removesuffix("-journal") in SKIPPED:
             continue
-        if name.parts[0] == "work" and name.parts[2:3] == ("catalog",):
+        if name.parts[0] == "work" and (
+            name.parts[2:3] == ("catalog",) or name.parts[2:4] == ("ledger", "quarantine")
+        ):
             continue
         with stored(repo, name).open() as file:
             sha = hashlib.file_digest(file, "sha256").hexdigest()

@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.desktop.investigation import health, renewal, repair, transaction_store
-from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.investigation.common import Problem, canonical, keep_notes, kept_notes
 from tools.desktop.investigation.rotation import numbers
 from tools.desktop.storage import StorageDenied, census
 from tools.desktop.workspace import Workspace
@@ -127,10 +127,7 @@ class Damaged(unittest.TestCase):
     def refused(self, call, code, operation, request):
         with self.assertRaises(Problem) as caught:
             call(operation, request)
-        if code is None:
-            self.assertIn(self.pin, caught.exception.details["record"])
-        else:
-            self.assertEqual(caught.exception.code, code, caught.exception.as_dict())
+        self.assertEqual(caught.exception.code, code, caught.exception.as_dict())
         return caught.exception.as_dict()
 
     def place(self, repo, key):
@@ -244,6 +241,22 @@ class Damaged(unittest.TestCase):
         call("open", dict(snapshot=self.pin, link=self.links[self.a]))
         self.assertTrue(call("verify-workspace", {})["intact"])
 
+    def unreported(self, key):
+        """A capture with another byte, of which the system says that it is as it was. That can
+        be, for example after a copy with its times."""
+        workspace = self.fresh()
+        path = self.files(workspace.repo, key)["capture"][0]
+        flip(path)
+        self.unnoticed(workspace.repo, path)
+        return self.reopened(), path
+
+    def unnoticed(self, repo, path):
+        """Let the notes say that this capture is as it was when it was read."""
+        note = repo.path / f"health/captures-{path.parent.parent.name}.json"
+        found = kept_notes(note, health.SCHEMA)
+        found["captures"][path.stem][0] = numbers(path.stat())
+        keep_notes(note, found)
+
 
 @POSIX
 class Inputs(Damaged):
@@ -274,18 +287,6 @@ class Inputs(Damaged):
                         self.assertFalse(path.is_symlink())
                         self.back(workspace.call)
                         workspace.close()
-
-    def unreported(self, key):
-        """A capture with another byte, of which the system says that it is as it was. That can
-        be, for example after a copy with its times."""
-        workspace = self.fresh()
-        path = self.files(workspace.repo, key)["capture"][0]
-        (note,) = (workspace.repo.path / "health").glob(f"{path.parent.parent.name}.json")
-        flip(path)
-        found = json.loads(note.read_bytes())
-        found["captures"][path.stem][0] = numbers(path.stat())
-        note.write_bytes(canonical(found))
-        return self.reopened(), path
 
     def test_an_equal_size_change_that_nobody_reported_is_noticed_by_evidence(self):
         sessions = self.fresh().call("query", dict(snapshot=self.pin))["sessions"]
@@ -331,9 +332,11 @@ class Inputs(Damaged):
         """All its files look changed, and that alone is no damage."""
         workspace = self.fresh()
         with patch.object(health, "READ", 0):
-            rows = workspace.call("status", {})["inputs"]
-            self.assertEqual({(row["state"], row["checked"]) for row in rows}, {("intact", None)})
-        rows = workspace.call("status", {})["inputs"]
+            # Whatever the limit is, each operation reads one of them.
+            for left in range(len(self.raw) + 2, 0, -1):
+                rows = workspace.call("status", {})["inputs"]
+                self.assertEqual({row["state"] for row in rows}, {"intact"})
+                self.assertEqual(sum(row["unchecked"] for row in rows), left - 1)
         self.assertNotIn(None, [row["checked"] for row in rows])
 
 
@@ -550,8 +553,8 @@ class Answers(Damaged):
     def test_answers_name_the_damaged_input(self):
         self.lacks("search-transactions", "search-result.v4", mode="complete")
         self.lacks("search-transactions", "search-result.v3", include_quality=False)
-        self.lacks("topology", "topology-export.v1")
-        self.lacks("timeline", "process-timeline.v1")
+        self.lacks("topology", "topology-export.v2")
+        self.lacks("timeline", "process-timeline.v2")
         self.lacks("timeline-page")
         self.lacks("endpoints")
         self.lacks("pin")
@@ -612,14 +615,14 @@ class Answers(Damaged):
 class Records(Damaged):
     """What says which inputs there are is not made up again. Then nothing goes on."""
 
-    def damaged(self, place, damages=DAMAGE):
+    def damaged(self, place, damages=DAMAGE, opens=False):
         for damage in damages:
             with self.subTest(damage=damage.__name__):
                 workspace = self.fresh()
                 path = place(workspace.repo)
                 damage(path)
                 before = files(self.root)
-                if damage is link:
+                if damage is link and not opens:
                     # The program does not even open such a workspace.
                     with self.assertRaisesRegex(StorageDenied, "link in the workspace"):
                         self.reopened()
@@ -629,8 +632,35 @@ class Records(Damaged):
                 gone = before.keys() - files(self.root).keys()
                 self.assertLessEqual({n.partition("/")[0] for n in gone}, {"manifests"})
 
-    def test_without_a_snapshot_record_the_snapshot_is_refused(self):
-        for workspace in self.damaged(lambda repo: repo.path / "snapshots" / self.pin):
+    def snapshot(self, repo):
+        return repo.path / "snapshots" / self.pin
+
+    def test_the_record_of_a_snapshot_is_made_again(self):
+        for damage in DAMAGE:
+            with self.subTest(damage=damage.__name__):
+                workspace = self.fresh()
+                path = self.snapshot(workspace.repo)
+                good = path.read_bytes()
+                damage(path)
+                workspace = self.reopened()
+                self.assertEqual(self.search(workspace.call), self.whole)
+                self.assertEqual(path.read_bytes(), good)
+                (row,) = workspace.call("status", {})["made_again"]
+                self.assertEqual(
+                    (row["what"], row["input"], row["state"]), ("snapshots", self.pin, "intact")
+                )
+                self.assertEqual(workspace.call("refresh", {})["snapshot"], self.pin)
+                self.back(workspace.call)
+
+    def test_a_snapshot_that_nothing_else_tells_is_refused(self):
+        """Nothing but the record itself says where the devices of this one listen."""
+        workspace = self.fresh()
+        ports = dict(modbus=[1502])
+        self.pin = workspace.call("refresh", dict(ports=ports))["snapshot"]
+        workspace.close()
+        shutil.rmtree(self.base)
+        shutil.copytree(self.root, self.base)
+        for workspace in self.damaged(self.snapshot, opens=True):
             for operation, request in (
                 ("search-transactions", dict(snapshot=self.pin)),
                 ("query", dict(snapshot=self.pin)),
@@ -640,10 +670,11 @@ class Records(Damaged):
             ):
                 with self.assertRaises(Problem, msg=operation):
                     workspace.call(operation, request)
-            self.refused(workspace.call, None, "discard-snapshots", dict(snapshots=[]))
             # The captures themselves are sound, and more can come.
-            rows = workspace.call("status", {})["inputs"]
-            self.assertEqual({row["state"] for row in rows}, {"intact"})
+            status = workspace.call("status", {})
+            self.assertEqual({row["state"] for row in status["inputs"]}, {"intact"})
+            (row,) = status["made_again"]
+            self.assertEqual((row["what"], row["state"]), ("snapshots", "rebuildable"))
             workspace.call("import", dict(path="c.pcap", capture_point="c"))
             self.assertFalse(workspace.call("verify-workspace", {})["intact"])
 

@@ -18,6 +18,8 @@ from . import (
 )
 from .common import MAX_DOC, MAX_RESULT, Problem, canonical, check_cancel, checked
 
+# A report that has to name what it lacks. See `health.told`.
+LACKING = "pcap-evidence.process-timeline.v2"
 MAX_REPLAYS = 64
 REPLAY_MS = 60000
 OTHERS = "dnp3", "iec104"
@@ -220,4 +222,4 @@ def operate(workspace, op, request):
             report["edges"][row["session"]] = graph.session_edges[row["session"]]
     if len(canonical(report)) > MAX_DOC:
         timeline._limit("document_bytes", MAX_DOC)
-    return health.told(report, inputs, selector)
+    return health.told(report, inputs, selector, LACKING)

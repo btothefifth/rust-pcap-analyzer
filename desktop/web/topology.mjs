@@ -290,7 +290,7 @@ export function topologyPanel({request, current, openSession}) {
         const data = await request('topology', {snapshot, ...TOPOLOGY_PAGE, ...filters, ...args}, guard);
         guard();
         if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
-        if (data.schema !== 'pcap-evidence.topology-export.v1' ||
+        if (!/^pcap-evidence\.topology-export\.v[12]$/.test(data.schema) ||
             data.nodes.length > TOPOLOGY_PAGE.max_nodes || data.edges.length > TOPOLOGY_PAGE.max_edges ||
             data.sessions.length + data.rows.length > TOPOLOGY_PAGE.page_size) throw Error('Invalid topology page');
         target.replaceChildren(...[damageNote(data), args ? drill(data, args, load, guard)

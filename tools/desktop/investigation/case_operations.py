@@ -213,6 +213,16 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup, behind)
 
 
+def _unnamed(repo, snapshot, inputs):
+    """The reports on the inputs whose record does not say which files belong to them."""
+    versions = repo.load()["snapshots"][digest(snapshot)]
+    return [
+        report
+        for key, report in inputs.damaged.items()
+        if repo.examined(key, versions[key])[0] is None
+    ]
+
+
 def _held(repo, kind="case_revision"):
     """The pin in force of each case, or of each snapshot that has one of its own."""
     return {
@@ -257,7 +267,7 @@ def _store(workspace, raw, identity, local, results=()):
 
 def _saved(path, kept):
     """What a stored case says it holds. Only its manifest and note are read and checked."""
-    casefile.require(path.is_file(), path.name)
+    casefile.require(path.is_file() and not path.is_symlink(), path.name)
     with zipfile.ZipFile(path) as package:
         found = [package.getinfo(name) for name in (casefile.MANIFEST, "note.txt")]
         casefile.require(
@@ -293,7 +303,7 @@ def listed(workspace, request):
     repo, offset = workspace.repo, request.get("offset", 0)
     if request.keys() - {"offset"} or type(offset) is not int or offset < 0:
         raise Problem("invalid_request", "case-list", "check_request")
-    found = [(p.stat().st_mtime_ns, p.name, p) for p in (repo.path / "cases").glob("*.zip")]
+    found = [(p.lstat().st_mtime_ns, p.name, p) for p in (repo.path / "cases").glob("*.zip")]
     kept, pins = repo.load()["snapshots"], _held(repo)
     rows = []
     for saved, _, path in sorted(found, reverse=True)[offset : offset + LISTED]:
@@ -301,7 +311,7 @@ def listed(workspace, request):
         row = dict(
             manifest_sha256=path.stem,
             file=path.relative_to(repo.path.parent).as_posix(),
-            bytes=path.stat().st_size,
+            bytes=path.lstat().st_size,
             saved_ns=str(saved),
             pin=pins.get(path.stem),
         )
@@ -349,7 +359,10 @@ def operate(workspace, op, request, current=None):
         return retention.release(repo.path, request["pin"])
     if op == "pin":
         held = _held(repo, "snapshot").get(checked(request["snapshot"]))
-        # A pin stays what it is, whatever happens to the files.
+        # A pin stays what it is, whatever happens to the files. But a new one would not name the
+        # files of an input without a record, and nothing in it would say so.
+        if held is None and (unnamed := _unnamed(repo, *current)):
+            raise health.refusal(unnamed)
         found = dict(pin=held or _pin(repo, request["snapshot"]))
         return health.told(found, current[1])
     if op in ("case-export", "case-preview"):
@@ -395,7 +408,8 @@ def operate(workspace, op, request, current=None):
         identity, raw, contents = case_writer.create(workspace, *current, request)
         findings = case_reader.verify(raw, identity)["findings"]
         stored = _store(workspace, raw, identity, True, results)
-        return dict(stored, closures=[item["closure"] for item in findings], contents=contents)
+        stored |= dict(closures=[item["closure"] for item in findings], contents=contents)
+        return health.told(stored, current[1])
     if op == "case-import":
         path = incoming(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")

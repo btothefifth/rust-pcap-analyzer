@@ -7,16 +7,14 @@ import subprocess
 import threading
 import time
 from concurrent.futures import Future
+from contextlib import suppress
 
-from ..resources import publish_state
 from ..storage import StorageDenied, census
 from . import job_key, job_store
-from .common import HEX, Problem, checked, digest, read, seal, sync
+from .common import HEX, Problem, checked, digest, keep_notes, read, seal, sync
 
-_STATES = {"queued", "running", "cancelling", "complete", "failed", "cancelled", "interrupted"}
 _RETRY = {"worker_exit", "native_failure", "transient_io"}
 _PINNED = {"pinned_executable_missing", "pinned_executable_mismatch"}
-_ATTEMPTS = 3
 
 
 def _failure(exc):
@@ -66,36 +64,49 @@ class Jobs:
         self.slots = threading.BoundedSemaphore(concurrency)
         self.lock = threading.RLock()
         self.pending = {}
+        # Called when damaged records were put away.
+        self.mended = lambda: None
 
     def _save(self, state, status, **extra):
         state.update(state=status, **extra)
-        publish_state(self.store.directory(state["key"]) / "state.json", state)
+        keep_notes(self.store.directory(state["key"]) / "state.json", state)
         return state.copy()
 
     def state(self, key):
         with self.lock:
-            path = self.store.directory(key) / "state.json"
-            if not path.exists():
+            state = self._sound(self.store.state, key)
+            if state is None:
                 raise Problem("job_missing", key, "submit_job")
-            state = read(path, 65536)
-            if (
-                not isinstance(state, dict)
-                or state.get("key") != key
-                or not isinstance(state.get("state"), str)
-                or state["state"] not in _STATES
-                or type(state.get("attempts")) is not int
-                or not 0 <= state["attempts"] <= _ATTEMPTS
-                or not isinstance(state.get("issues"), list)
-            ):
-                raise Problem("job_state_invalid", key, "inspect_workspace")
             return state
 
+    def mend(self, key):
+        """Put away the damaged records of a job. A result that is needed is then made again. Return
+        whether there were any."""
+        with self.lock:
+            if self.store.read_only or checked(key) in self.pending or not self.store.mend(key):
+                return False
+        self.mended()
+        return True
+
+    def _sound(self, look, key):
+        try:
+            return look(key)
+        except Problem as problem:
+            if problem.code != "job_state_invalid" or not self.mend(key):
+                raise
+            return look(key)
+
     def _read(self, key, sha):
-        job = read(self.store.directory(key) / (checked(sha) + ".json"))
-        self.validate(job)
-        if job["key"] != key or digest(job) != sha:
-            raise Problem("job_envelope_invalid", key, "inspect_workspace")
-        return job
+        """An envelope. One that is damaged is as good as none."""
+        try:
+            job = read(self.store.directory(key) / (checked(sha) + ".json"))
+            self.validate(job)
+            if job["key"] == key and digest(job) == sha:
+                return job
+        except (Problem, ValueError, OSError, KeyError, TypeError, AttributeError):
+            pass
+        self.mend(key)
+        raise Problem("job_missing", key, "submit_job")
 
     def recipe(self, key):
         """Return the envelope of the last run, whatever snapshot it came from."""
@@ -114,7 +125,10 @@ class Jobs:
             best = None
             for path in sorted(self.store.directory(key).glob("*.json")):
                 if path.stem != preferred and HEX.fullmatch(path.stem):
-                    job = self._read(key, path.stem)
+                    try:
+                        job = self._read(key, path.stem)
+                    except Problem:
+                        continue
                     if job["snapshot"] == snapshot and (
                         best is None or job["limits"]["max_bytes"] > best["limits"]["max_bytes"]
                     ):
@@ -133,34 +147,47 @@ class Jobs:
         self.validate(job)
         key = checked(job["key"])
         with self.lock:
-            directory = self.store.directory(key)
-            if not directory.exists():
-                directory.mkdir()
-                sync(directory.parent)
-            seal(directory / (digest(job) + ".json"), job)
+            try:
+                self._seal(job)
+            except (Problem, ValueError, OSError):
+                if not self.mend(key):
+                    raise
+                self._seal(job)
             self.event("envelope")
-        return directory
+
+    def _seal(self, job):
+        directory = self.store.directory(job["key"])
+        if not directory.is_dir():
+            directory.mkdir()
+            sync(directory.parent)
+        seal(directory / (digest(job) + ".json"), job)
 
     def expected(self, key):
         """The digest a result had when it was made. It outlives the result."""
-        path = self.store.directory(key) / "analysis-sha256"
-        return read(path, 1024)["sha256"] if path.is_file() else None
+        with self.lock:
+            return self._sound(self.store.expected, key)
 
     def agrees(self, key, sha256):
         """Whether what was made from an earlier result still holds. It does if nothing is known
         of that result any more, also while somebody makes it again."""
-        expected = self.expected(key)
-        if expected is None and (self.store.directory(key) / "state.json").exists():
-            # A finished job without its digest is damaged.
-            return self.state(key)["state"] != "complete"
-        return expected in (None, sha256)
+        with suppress(Problem):
+            if self.store.anchor(key) == sha256:
+                return True
+        try:
+            return self.expected(key) in (None, sha256)
+        except Problem as problem:
+            if problem.code != "job_state_invalid":
+                raise
+            return False  # Nobody can tell, and nothing may be put away now.
 
     def submit(self, job):
         key, sha = checked(job["key"]), digest(job)
         with self.lock:
-            directory = self.remember(job)
-            if (directory / "state.json").exists():
-                current = self.state(key)
+            self.remember(job)
+            with suppress(Problem):
+                self.expected(key)  # Puts a damaged record away, and that is noted.
+            current = self._sound(self.store.state, key)
+            if current is not None:
                 if key in self.pending or current["state"] in (
                     "queued",
                     "running",
@@ -170,7 +197,10 @@ class Jobs:
                     return current
                 if current["state"] == "complete" and (self.results / key).exists():
                     return current
-            return self._save(dict(key=key, attempts=0, envelope_sha256=sha, issues=[]), "queued")
+            new = dict(key=key, attempts=0, envelope_sha256=sha, issues=[])
+            if before := job_store.expected(current):
+                new["expected_sha256"] = before
+            return self._save(new, "queued")
 
     def cancel(self, key):
         self._require_writer()
@@ -273,6 +303,7 @@ class Jobs:
         return dict(result, cache_hit=True, envelope_sha256=digest(job), manifest=manifest)
 
     def _complete(self, state, manifest, hit, **extra):
+        state.pop("expected_sha256", None)
         saved = self._save(state, "complete", manifest_sha256=digest(manifest))
         self.event("complete")
         return dict(saved, manifest=manifest, cache_hit=hit, **extra)
@@ -316,14 +347,14 @@ class Jobs:
                     return self._complete(state, original, True)
             if state["state"] == "complete":
                 state["attempts"] = 0
-                state.pop("manifest_sha256", None)
-            pinned = (self.store.directory(key) / "analysis-sha256").is_file()
+                state["expected_sha256"] = state.pop("manifest_sha256")
+            pinned = bool(self.store.known(key))
         deadline = self.clock() + job["limits"]["timeout_ms"] * 1_000_000
         while True:
             with self.lock:
                 if stop.is_set():
                     return self._failed(state, "cancelled")
-                if state["attempts"] >= _ATTEMPTS:
+                if state["attempts"] >= job_store.ATTEMPTS:
                     return self._failed(state, "retry_exhausted", original)
                 self._save(state, "running", attempts=state["attempts"] + 1)
             stage = self.store.stage(key)
@@ -378,7 +409,7 @@ class Jobs:
                 with self.lock:
                     if stop.is_set():
                         return self._failed(state, "cancelled")
-                    if code not in _RETRY or state["attempts"] >= _ATTEMPTS:
+                    if code not in _RETRY or state["attempts"] >= job_store.ATTEMPTS:
                         return self._failed(state, code, original)
             finally:
                 if stage.exists():
@@ -397,18 +428,19 @@ class Jobs:
                     shutil.rmtree(path)
             for directory in sorted(self.store.jobs.iterdir()):
                 key = checked(directory.name)
-                if not (directory / "state.json").exists():
-                    candidates = sorted(
-                        p.stem for p in directory.glob("*.json") if HEX.fullmatch(p.stem)
-                    )
-                    if not candidates:
-                        continue
+                self.mend(key)
+                state = self.store.state(key)
+                if state and state["state"] in job_store.ENDED:
+                    continue
+                candidates = sorted(
+                    p.stem for p in directory.glob("*.json") if HEX.fullmatch(p.stem)
+                )
+                if not candidates:
+                    continue
+                if state is None or state["envelope_sha256"] not in candidates:
                     job = self._read(key, candidates[0])
                     state = self.submit(job)
                 else:
-                    state = self.state(key)
-                    if state["state"] in ("complete", "failed", "cancelled"):
-                        continue
                     job = self._read(key, state["envelope_sha256"])
                 if state["state"] == "cancelling":
                     recovered.append(self._failed(state, "cancelled"))

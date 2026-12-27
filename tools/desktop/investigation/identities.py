@@ -79,6 +79,7 @@ def _cited(repo, state):
         if not HEX.fullmatch(path.stem):
             continue
         try:
+            casefile.require(not path.is_symlink(), path.name)
             with zipfile.ZipFile(path) as package:
                 files = {casefile.MANIFEST: _read(package, casefile.MANIFEST)}
                 casefile.require(

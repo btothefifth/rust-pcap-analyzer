@@ -18,11 +18,13 @@ async function opened(state, repair = () => ({})) {
   const asked = [];
   const ui = harness(async (path, args) => {
     asked.push([path, {...args}]);
-    const rows = state.damaged.length ? {damaged_inputs: state.damaged} : {};
+    const rows = {...state.damaged.length && {damaged_inputs: state.damaged}, ...state.unread && {unchecked_inputs: state.unread}};
     if (path === 'workspace/status') {
       const names = new Set(state.damaged.map(row => row.input));
-      return {snapshot: PIN, made_again: state.again ?? [],
-        inputs: [...state.damaged, ...[BROKEN, SOUND].filter(input => !names.has(input)).map(intact)]};
+      const unread = new Map((state.unread ?? []).map(row => [row.input, row.unchecked]));
+      return {snapshot: PIN, made_again: state.again ?? [], damaged_earlier: state.earlier ?? [],
+        inputs: [...state.damaged, ...[BROKEN, SOUND].filter(input => !names.has(input))
+          .map(input => ({...intact(input), unchecked: unread.get(input) ?? 0}))]};
     }
     if (path === 'workspace/search-sessions') {
       return {snapshot: PIN, rows: [], next_cursor: null, group_by: null, ...rows,
@@ -109,4 +111,30 @@ test('index files that were made again are listed, and one that fails again stan
   const failing = await opened({damaged: [], again: [{...row, what: 'search_documents', state: 'rebuildable', error}]});
   assert.ok(failing.text().includes('damaged again and again · check the disk'), failing.text());
   assert.ok(failing.text().includes('workspace_disk_budget · workspace · free_space'));
+});
+
+test('a capture that nobody read since it changed is named, in the status and in every answer', async () => {
+  const {text, notes} = await opened({damaged: [], unread: [{input: SOUND, capture_point: 'line-5', unchecked: 2}]});
+  assert.ok(text().includes('Captures not checked since they changed'), text());
+  assert.ok(text().includes('line-5 · 2 files not checked since they changed'), text());
+  assert.ok(!text().includes('Damaged captures'));
+  assert.deepEqual(notes(), Array(2).fill('line-5: 2 files not checked since they changed, so this may rest on damaged data.'));
+});
+
+test('damage that only an earlier snapshot has is shown and can be repaired', async () => {
+  const {ui, text, asked} = await opened({damaged: [], earlier: [damaged({input: 'e'.repeat(64), capture_point: 'old'})]},
+    () => ({restored: [], restored_count: 0, left: [], left_count: 0}));
+  for (const part of ['Damaged captures1', 'old', 'Only earlier snapshots have it.', 'Nothing can be removed']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+  await ui.click(ui.button('main', 'Repair'));
+  assert.ok(asked.some(([path, args]) => path === 'workspace/repair-input' && args.input === 'e'.repeat(64)));
+});
+
+test('a folder that somebody moved is named with where it is', async () => {
+  const left = [{file: 'sources/2.pcap', state: 'corrupt', reason: 'link', why: 'folder_moved', led_to: '/mnt/more'}];
+  const {ui, text} = await opened({damaged: [damaged()]},
+    () => ({restored: [], restored_count: 0, left, left_count: 1}));
+  await ui.click(ui.button('main', 'Repair'));
+  assert.ok(text().includes('Put the folder back in its place. It leads to /mnt/more'), text());
 });

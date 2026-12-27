@@ -162,9 +162,9 @@ class Within:
         if point is None:
             return inputs
         chosen = {k: d for k, d in inputs.items() if d["entry"]["capture_point"] == point}
-        damaged = health.missed(inputs, self.wanted)
-        need(chosen or damaged, "capture_point")
-        return health.Inputs(chosen, {row["input"]: row for row in damaged})
+        found = health.only(inputs, chosen, self.wanted)
+        need(found or found.damaged, "capture_point")
+        return found
 
     def matches(self, row):
         wanted, scope = self.wanted, row["scope"]

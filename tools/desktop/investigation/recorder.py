@@ -11,9 +11,27 @@ from pathlib import PurePosixPath
 from typing import NamedTuple
 
 from . import rotation, service_ports
-from .common import HEX, MAX_DATASETS, MAX_MEMBERS, Problem, digest, incoming, need, read
+from .common import (
+    HEX,
+    MAX_DATASETS,
+    MAX_MEMBERS,
+    Problem,
+    digest,
+    incoming,
+    kept_notes,
+    need,
+    read,
+)
 
 SCHEMA = "pcap-evidence.recorder.v1"
+# What the workspace notes about a recorder.
+NOTES = "pcap-evidence.recorder-state.v1"
+_NOTED = frozenset(
+    (
+        *("schema", "waiting", "refused", "changed", "crashes", "history", "round", "decoded"),
+        *("lags", "batch", "error", "decode_storage_full", "decode_error", "seen", "expired"),
+    )
+)
 CHECKSUM = ".sha256"
 SEALED = ("renamed", "next_file", CHECKSUM[1:])
 MAX_FILES = 100_000
@@ -31,6 +49,11 @@ _OPTIONS = dict(
     decode=(),
 )
 _NUMBER = "{n}"
+
+
+def notes(path):
+    """The notes about a recorder, or None if there are none that can be used."""
+    return kept_notes(path, NOTES, _NOTED)
 
 
 def _text(value, field, limit):
