@@ -91,17 +91,35 @@ fn nothing_comes_before_a_connection_that_has_a_start() {
     }
 }
 
-/// Packets that come so much later are of another connection.
+/// A pause ends no connection, but one that was closed or got no further than its first packet.
 #[test]
-fn nothing_follows_after_a_long_pause() {
-    for (seconds, reason) in [(1, ELSEWHERE), (100_000, NO_ANSWER)] {
+fn an_answer_can_come_after_a_long_pause() {
+    for (seconds, closed, reason) in [
+        (1, false, ELSEWHERE),
+        (100_000, false, ELSEWHERE),
+        (100_000, true, NO_ANSWER),
+    ] {
         let mut packets = Packets::default();
         packets.open(1);
         packets.request(1);
+        if closed {
+            packets.send(1, 1, RST | ACK, [501, 118], &[]);
+        }
         packets.second += seconds;
         packets.open(2);
         packets.open(3);
         assert_eq!(packets.reasons(|c| c.idle_frames = 1), [reason]);
+    }
+    for (number, reasons) in [
+        (501, vec!["matching_identifiers_not_causality"]),
+        (90_000_000, vec![NO_ANSWER, NO_REQUEST]),
+    ] {
+        let mut packets = Packets::default();
+        packets.open(1);
+        packets.request(1);
+        packets.second += 100_000;
+        packets.send(1, 1, ACK, [number, 119], &dnp3(1, 1));
+        assert_eq!(packets.reasons(|_| ()), reasons);
     }
 }
 

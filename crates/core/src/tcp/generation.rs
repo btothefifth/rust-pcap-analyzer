@@ -5,7 +5,7 @@ use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamRes
 use super::loss::{HeaderDisposition, UnretainedHeader};
 use super::ownership::{self, Basis, Class, Control, Handshake, OwnershipPolicy, Survey};
 use crate::provenance::PacketId;
-use crate::wire::{Endpoint, Scope, TcpSegment};
+use crate::wire::{Endpoint, Scope, TcpHeader, TcpSegment};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -759,6 +759,33 @@ impl GenerationState {
             .unwrap_or(true)
     }
 
+    /// Whether the connection can go on after any silence. TCP has no limit for that. A
+    /// connection that both sides closed or one reset does not, and one of which the capture
+    /// has neither data nor both SYNs has nothing to go on with.
+    pub fn endures(&self) -> bool {
+        self.closed_at.is_none()
+            && (self.frontier.iter().any(Option::is_some) || self.syn.iter().all(Option::is_some))
+    }
+    /// Whether the numbers of a segment lie near where both sides had come to. After a
+    /// silence only such a segment is one of this connection. A number of a side of which
+    /// nothing is known contradicts nothing.
+    pub(super) fn goes_on(
+        &self,
+        direction: usize,
+        sequence: u32,
+        ack: Option<u32>,
+        max_span: i64,
+    ) -> bool {
+        let near = |side: usize, n: u32| {
+            let end = self.frontier[side].map(|f| f.sequence);
+            end.or(self.anchors[side])
+                .is_none_or(|at| sequence_delta(n, at).is_ok_and(|far| far.abs() <= max_span))
+        };
+        self.endures()
+            && near(direction, sequence)
+            && ack.is_none_or(|ack| near(1 - direction, ack))
+    }
+
     /// Whether the generation is within the idle horizon at `when`. An
     /// unavailable time never becomes an invented expiry.
     pub fn active_at(&self, when: Option<i128>, idle_ns: i128) -> bool {
@@ -868,6 +895,27 @@ impl TcpTracker {
     }
     pub(super) fn active_at(&self, flow: &Flow, when: Option<i128>) -> bool {
         flow.state.active_at(when, self.idle_ns)
+    }
+    /// The latest generation of `key`.
+    fn latest(&self, key: &FlowKey) -> Option<&GenerationState> {
+        let id = *self.keys.get(key)?.last()?;
+        self.flows.get(id).map(|flow| &flow.state)
+    }
+    /// Whether one of the connections here can go on after any silence.
+    pub fn endures(&self) -> bool {
+        self.keys
+            .keys()
+            .any(|key| self.latest(key).is_some_and(GenerationState::endures))
+    }
+    /// Whether a segment after a silence goes on where the latest connection of its endpoints was.
+    pub fn goes_on(&self, scope: Scope, segment: &TcpHeader) -> bool {
+        let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
+        let ack = (segment.flags & 0x10 != 0).then_some(segment.acknowledgement);
+        let span = self.limits.max_stream_span as i64;
+        segment.flags & 0x02 == 0
+            && self
+                .latest(&key)
+                .is_some_and(|state| state.goes_on(direction, segment.sequence, ack, span))
     }
     fn rules(&self) -> OwnershipRules {
         OwnershipRules {
@@ -1129,7 +1177,7 @@ impl TcpTracker {
                         .zip(flow.state.first_ns)
                         .is_some_and(|(seen, start)| start.saturating_sub(seen) > self.idle_ns);
                     if !expired
-                        && header.within_final_idle(flow, self.idle_ns)
+                        && header.within_final_idle(flow, max_span, self.idle_ns)
                         && header.candidate(flow, max_span).is_some()
                     {
                         flow.note_uncertain(&header);
@@ -1268,7 +1316,8 @@ impl TcpTracker {
 /// The parameters of the tracker's ownership rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnershipRules {
-    /// A generation idle longer than this, by packet time, no longer owns a segment.
+    /// After a silence longer than this, by packet time, a generation owns a segment only
+    /// if it is the latest one, still open, and the segment goes on where it was.
     pub idle_ns: i128,
     /// The furthest a segment may sit outside its direction's window.
     pub max_stream_span: i64,
@@ -1348,9 +1397,9 @@ pub fn decide<'a>(
     })
 }
 
-/// The tracker's ownership policy: generations expire after the idle horizon,
-/// a closed generation takes only its exact final ACK, and a segment has at
-/// most one owner. Several possible owners make it ambiguous.
+/// The tracker's ownership policy: after the idle horizon only the latest generation
+/// goes on, and only where it was, a closed generation takes only its exact final ACK, and
+/// a segment has at most one owner. Several possible owners make it ambiguous.
 struct FlowOwnership<'s, F> {
     /// A generation's state, by index in the tuple's history, oldest first.
     state: F,
@@ -1385,7 +1434,16 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         let (f, segment) = ((self.state)(generation), self.segment);
         let (direction, max_span, rules) = (c.direction, self.rules.max_stream_span, &self.rules);
         if !f.active_at(self.when, self.rules.idle_ns) {
-            return Ok(Class::Expired);
+            let ack = c.ack().then_some(c.acknowledgement);
+            let goes_on = generation + 1 == self.generations
+                && !c.syn()
+                && f.goes_on(direction, c.sequence, ack, max_span)
+                && f.plausible(direction, segment, rules);
+            if !goes_on {
+                return Ok(Class::Expired);
+            }
+            placements.push(());
+            return Ok(Class::Open);
         }
         if c.syn() && f.acknowledges_syn(c.peer(), c.acknowledgement) == Some(false) {
             return Ok(Class::ConflictingSyn {

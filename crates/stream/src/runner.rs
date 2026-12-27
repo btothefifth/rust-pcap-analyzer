@@ -764,11 +764,13 @@ impl<'a> Windows<'a> {
             "reconstruction_window_budget" | "tracker_admission_boundary" | "active_state_budget"
         );
         self.cut |= continues;
-        // Packets after a pause as long as the idle time are of another flow in both engines.
+        // Packets after a pause as long as the idle time are of another flow in both engines,
+        // but for a connection that nobody closed.
         let idle = self
             .now
             .zip(a.last_ns)
-            .is_some_and(|(now, last)| now.saturating_sub(last) > self.c.base.idle_timeout_ns);
+            .is_some_and(|(now, last)| now.saturating_sub(last) > self.c.base.idle_timeout_ns)
+            && !a.tracker.as_ref().is_some_and(TcpTracker::endures);
         let open = !idle && !matches!(reason, "eof" | "idle_time_boundary");
         self.left |= open;
         let cut = Cut {
@@ -907,7 +909,10 @@ impl<'a> Windows<'a> {
             && match (time, a.last_ns) {
                 (Some(now), Some(last)) => now.saturating_sub(last) > self.c.base.idle_timeout_ns,
                 _ => false,
-            };
+            }
+            && !header
+                .zip(a.tracker.as_ref())
+                .is_some_and(|(h, tracker)| tracker.goes_on(key.scope.clone(), &h));
         let already_charged = header.zip(a.tracker.as_ref()).map_or(0, |(h, tracker)| {
             tracker.provisional_count(key.scope.clone(), h, packets)
         });

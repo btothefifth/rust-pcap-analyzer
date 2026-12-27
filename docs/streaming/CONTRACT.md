@@ -333,9 +333,8 @@ rendered `transaction:unit:function` text.
   response in it is `response_may_lie_in_another_flow`, and in a later window a response without a request
   is `request_may_lie_in_another_flow`. A window has at most 2,048 packets, or so many as `--window-packets` says.
   With a larger number fewer exchanges are cut. The last window of a connection ends with the
-  capture, with the closing of the connection, or after 120 seconds without a packet. Such a
-  pause divides a connection in both engines. A request before it without a response is unanswered,
-  also if a response comes after it. A request in the last window can be one that was sent again
+  capture or with the closing of the connection. A pause does not divide an open connection in either
+  engine if the numbers of its bytes [go on](../index/CONTRACT.md#silence-of-a-tcp-connection). A request in the last window can be one that was sent again
   after its response. If nothing of the other side comes before it in that window, it is
   `response_may_lie_in_another_flow` too.
 - Where a response has no acknowledgment number and was captured before the only request with

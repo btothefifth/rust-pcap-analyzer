@@ -304,6 +304,151 @@ fn retained_tcp_generations_obey_the_clock_at_each_arrival() {
     }
 }
 
+/// One packet of a talk: its side, its two numbers, its flags and its bytes.
+type Said = (bool, u32, u32, u8, &'static [u8]);
+
+/// Two hours without a packet. TCP has no limit for that, so only the numbers of the next packet
+/// say whether it is the same connection.
+#[test]
+fn silence_ends_no_connection_that_is_open() {
+    const FAR: u32 = 1 << 24;
+    const RST_ACK: u8 = RST | ACK;
+    let open: &[Said] = &[
+        (true, 1000, 0, SYN, b""),
+        (false, 5000, 1001, SYN_ACK, b""),
+        (true, 1001, 5001, ACK, b""),
+    ];
+    let asked: &[Said] = &[(true, 1001, 5001, PSH_ACK, b"ask")];
+    let closed: &[Said] = &[
+        (true, 1001, 5001, FIN_ACK, b""),
+        (false, 5001, 1002, FIN_ACK, b""),
+        (true, 1002, 5002, ACK, b""),
+    ];
+    let reset: &[Said] = &[(false, 5001, 1001, RST_ACK, b"")];
+    let again: &[Said] = &[
+        (true, FAR, 0, SYN, b""),
+        (false, 3 * FAR, FAR + 1, SYN_ACK, b""),
+    ];
+    // Less than the largest distance from the first number, but more from the last one.
+    let moved: &[Said] = &[
+        (true, FAR, 5001, PSH_ACK, b"ask"),
+        (true, FAR + 4_000_000, 5001, PSH_ACK, b"ask"),
+    ];
+    let behind: Said = (true, FAR - 4_000_000, 5001, PSH_ACK, b"ask");
+    let reply: Said = (false, 5001, 1004, PSH_ACK, b"tell");
+    let next: Said = (false, 3 * FAR + 1, FAR + 1, PSH_ACK, b"tell");
+    let root = scratch!("silence");
+    let cases: &[(&str, &[&[Said]], Said, bool)] = &[
+        ("reply", &[open, asked], reply, true),
+        ("no-start", &[asked], reply, true),
+        ("no-data-yet", &[open], asked[0], true),
+        (
+            "sign-of-life",
+            &[open, asked],
+            (true, 1003, 5001, ACK, b""),
+            true,
+        ),
+        (
+            "after-a-hole",
+            &[open, asked],
+            (false, 9001, 1004, PSH_ACK, b"tell"),
+            true,
+        ),
+        (
+            "reset",
+            &[open, asked],
+            (false, 5001, 1004, RST_ACK, b""),
+            true,
+        ),
+        (
+            "end",
+            &[open, asked],
+            (true, 1004, 5001, FIN_ACK, b""),
+            true,
+        ),
+        (
+            "far-sequence",
+            &[open, asked],
+            (false, 5001 + FAR, 1004, PSH_ACK, b"tell"),
+            false,
+        ),
+        (
+            "far-acknowledgment",
+            &[open, asked],
+            (false, 5001, 1004 + FAR, PSH_ACK, b"tell"),
+            false,
+        ),
+        ("syn", &[open, asked], (true, FAR, 0, SYN, b""), false),
+        (
+            "syn-with-the-number-of-before",
+            &[open, asked],
+            (true, 1000, 0, SYN, b""),
+            false,
+        ),
+        (
+            "syn-ack",
+            &[open, asked],
+            (false, 5000, 1001, SYN_ACK, b""),
+            false,
+        ),
+        ("closed", &[open, asked, closed], reply, false),
+        ("was-reset", &[open, asked, reset], reply, false),
+        (
+            "one-first-packet",
+            &[&open[..1]],
+            (true, 1001, 5001, ACK, b""),
+            false,
+        ),
+        ("only-an-acknowledgment", &[&open[2..]], asked[0], false),
+        ("far-behind", &[moved], behind, false),
+        ("goes-on-after-another", &[open, asked, again], next, true),
+        ("another-since", &[open, asked, again], reply, false),
+    ];
+    for (label, before, after, same) in cases {
+        let before = before.concat();
+        let said = before.iter().chain([after]);
+        // The numbers begin again at zero after the last one, also within a talk.
+        for shift in [0, u32::MAX - 1002, u32::MAX - 5001] {
+            let number = |n: u32| if n == 0 { 0 } else { n.wrapping_add(shift) };
+            let frames: Vec<_> = said
+                .clone()
+                .map(|&(client, sequence, acknowledgment, flags, bytes)| {
+                    let (from, to) = if client { (C, S) } else { (S, C) };
+                    tcp(
+                        from,
+                        to,
+                        number(sequence),
+                        number(acknowledgment),
+                        flags,
+                        bytes,
+                    )
+                })
+                .collect();
+            let last = before.len();
+            let time = |i| (if i == last { 7200 } else { i as u32 }, 0);
+            let capture = Pcap::new(1).packets(&frames, time).bytes();
+            let mut cfg = config("v1");
+            let (flows, rejected) = tracker(&capture, cfg.idle_timeout_ns);
+            let label = format!("{label}-{shift}");
+            assert!(rejected.is_empty(), "{label}");
+            let frame = last as u64 + 1;
+            let owner = flows.iter().find(|f| f.contains(&frame)).unwrap();
+            assert_eq!(owner.len() > 1, *same, "{label}: {flows:?}");
+            for policy in [TcpPolicy::Frontier, TcpPolicy::Tracker] {
+                cfg.tcp_policy = policy;
+                let indexed = run(&root, &label, &capture, &cfg).unwrap();
+                assert_eq!(indexed.partition(), flows, "{label} {policy:?}");
+                assert!(indexed.reasons().is_empty());
+                // All before the last connection have ended.
+                let ends = indexed.sessions.iter().map(|s| s.str_at("end.reason"));
+                let idle = ends.filter(|&end| end == "idle_time").count();
+                let expected = usize::from(policy == TcpPolicy::Frontier) * (flows.len() - 1);
+                assert_eq!(idle, expected, "{label} {policy:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn late_syn_displacement_refuses_publication_in_tracker_mode() {
     let root = scratch!("late-syn");

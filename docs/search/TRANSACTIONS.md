@@ -106,12 +106,13 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
-- Where a file of a rotation is missing, the clock was set back by more than two minutes from one file to the next, or a packet fits several
+- Where a file of a rotation is missing, the clock was set back from one file to the next, or a packet fits several
   connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
   without a reply before the cut is `unresolved` and not unanswered, as is a reply without its request after it.
   All later replies are candidates.
-- A connection ends after two minutes without a packet. If a reply takes longer, the request is `unanswered` and
-  the reply has `no_request`, although the capture has both.
+- A pause does not end a connection. A reply can come hours after its request, also in a later file, if the numbers of its
+  bytes [go on where the connection was](../index/CONTRACT.md#silence-of-a-tcp-connection). If they go on after a hole, a
+  packet is missing, and the later replies are candidates.
 - After a lost packet all later replies in the connection are candidates, since the lost bytes may
   hold another request with the same number. The replies before it stay verified. If it is not known
   where bytes are missing, or two packets contradict each other, the whole connection has only candidates.

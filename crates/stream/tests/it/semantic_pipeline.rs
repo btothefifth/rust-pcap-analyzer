@@ -2031,9 +2031,10 @@ fn definitive_fragment_rejection_restores_window_activity() {
             tcp(false, 101, 501, 0x18, &request),
         ];
         frames.extend(tail);
+        // The response goes on where the station was, whatever the time says.
         for (idle_frames, idle_secs, expected_cut) in [
             (3, 60, Some("idle_frame_boundary")),
-            (8, 3, Some("idle_time_boundary")),
+            (8, 3, None),
             (8, 60, None),
         ] {
             let mut c = StreamConfig {
@@ -2326,7 +2327,8 @@ mod provisional_transport {
             for (fragment_time, response_time, paired) in [
                 (124, 123, false),
                 (243, 123, false),
-                (244, 123, true),
+                // The missing bytes go on where the client was, so time says nothing.
+                (244, 123, false),
                 (124, 124, false),
             ] {
                 let mut frames = vec![
@@ -2641,10 +2643,10 @@ mod provisional_transport {
         let first = ipv4_fragment(&extra, 0..24, true);
         let last = ipv4_fragment(&extra, 24..32, false);
         for (time, bytes, cap, paired) in [
-            (124, 512, 8, true),
+            (124, 512, 8, false),
             (123, 512, 8, false),
             (5, 28, 8, true),
-            (124, 512, 1, true),
+            (124, 512, 1, false),
             (123, 512, 1, false),
         ] {
             for reverse in [false, true] {
@@ -2958,7 +2960,8 @@ mod provisional_transport {
     fn undecided_fragment_timestamp_cannot_cut_the_window() {
         let mut bad = tcp(false, 113, 501, 0x18, REQUEST);
         bad[50] ^= 1;
-        for (response_time, eligible) in [(8000, true), (8001, false)] {
+        // The second is later than allowed, but goes on where the station was.
+        for response_time in [8000, 8001] {
             for fragmented in [false, true] {
                 let mut frames = vec![
                     tcp(false, 100, 0, 2, &[]),
@@ -2990,18 +2993,12 @@ mod provisional_transport {
                 c.base.idle_timeout_ns = 5_000_000;
                 c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
                 let events = run(&source, c).events;
-                assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
-                    eligible
-                );
-                assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| e.data_json().encode().contains("idle_time_boundary")),
-                    !eligible
-                );
+                assert!(events
+                    .iter()
+                    .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
+                assert!(!events
+                    .iter()
+                    .any(|e| e.data_json().encode().contains("idle_time_boundary")));
             }
         }
     }

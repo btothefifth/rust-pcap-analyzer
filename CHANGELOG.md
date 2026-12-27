@@ -2,6 +2,12 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A pause no longer ends a TCP connection. A station that is asked every five minutes has one session, and a reply is paired
+  with its request also after hours, in a later file and after a restart, if the numbers of its bytes
+  [go on where the connection was](docs/index/CONTRACT.md#silence-of-a-tcp-connection). Before, each pause of more than two minutes began
+  a new session, the request was `unanswered`, the reply had `no_request`, and all later replies were candidates. If a packet is missing
+  before or after the pause, that is now noticed. At most 16,384 silent connections stay open; the one that was silent longest makes
+  room and is named by the next one. What was imported before stays as it was, and connections that are open now go on.
 - A long recording slows the desktop down less. After a new file, the list of sessions and a search read only the sessions
   of that file, and not those of all files again. To see whether there is space for a request, the server counts the files
   of the workspace twice and not seven times.
@@ -26,8 +32,7 @@
 - Packets of others with a wrong time no longer end a connection. It [ends](docs/index/CONTRACT.md#what-ends-a-session)
   after two minutes without a packet of its own. Before, one packet of anybody with a time in the future ended all of them, and so did
   the first packet of the next file of a rotation if it was a little earlier than the last one of the file before. Replies whose packets
-  have times out of order are paired as others are, by what they acknowledge. If a packet of the connection itself has a time that is
-  more than two minutes late, it still divides the connection.
+  have times out of order are paired as others are, by what they acknowledge.
 - A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
   Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
   happened although it was in the file (`unassigned_frame`).

@@ -140,7 +140,7 @@ pub(crate) struct Rotation<'a> {
 impl Rotation<'_> {
     pub(super) fn take_state(&mut self, config: &IndexConfig) -> Carry {
         let mut state = std::mem::replace(&mut self.state, Carry::new(config));
-        state.ledger.mark_rotation();
+        state.ledger.mark_rotation(state.last_ns);
         state
     }
 }
@@ -226,7 +226,7 @@ impl Stage {
 
     pub(crate) fn gap(&self, config: &IndexConfig, r: &mut Rotation<'_>) -> Result<()> {
         let c = &mut r.state;
-        c.ledger.mark_rotation();
+        c.ledger.mark_rotation(c.last_ns);
         c.ledger.boundary()?;
         let budget = DiskBudget::new(config.max_work_bytes);
         let mut closures = Charged::create(&self.dir.join(SESSIONS), &budget)?;
