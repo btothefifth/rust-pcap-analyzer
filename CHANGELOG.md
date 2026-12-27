@@ -2,6 +2,8 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The evidence of a DNP3 or IEC 104 value opens again if the point reported both `0` and `-0`. Before, it failed with
+  `reproduction_mismatch`, because two programs did not agree which of the two is the lower one.
 - Fewer replies are called `verified` that may belong to another request. These are now candidates or `ambiguous`: replies
   after requests that overlapped, if the replies to those did not fit them one for one; replies in a part of a long
   connection, if an earlier part had such a reply; confirmations in IEC 104 after a message with the same
