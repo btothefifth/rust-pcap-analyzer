@@ -8,7 +8,8 @@ SQLite allocation are outside an exact physical-cap guarantee.
 One process owns the workspace through a marker file. On POSIX it also locks the
 file, and the programs it starts inherit that lock. The system releases the lock
 when the last of them ends, however it ends. Only then may another process take the
-marker over. Without such locks an existing marker is never taken over.
+marker over. That is also so for a marker without content, which a power failure can leave.
+Without such locks an existing marker is never taken over.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import re
 import signal
 import stat
 import threading
+import time
 from bisect import bisect_right, insort
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -42,6 +44,10 @@ DISK_BUDGET = 10 * 1024**3
 
 
 OWNER = ".owner.lock"
+# In the place of a process whose marker does not name it any more.
+UNKNOWN = 0
+# Seconds that a process may take from making its marker to writing it.
+WRITING = 0.05
 
 
 class StorageDenied(ValueError):
@@ -64,8 +70,8 @@ class WorkspaceBusy(FileExistsError):
         super().__init__(f"{path} marks the workspace as in use{self._owner()}")
 
     def _owner(self):
-        if self.pid is None or os.name != "posix":
-            return "" if self.pid is None else f" by process {self.pid}"
+        if not self.pid or os.name != "posix":
+            return f" by process {self.pid}" if self.pid else ""
         try:
             os.kill(self.pid, 0)
         except ProcessLookupError:
@@ -84,7 +90,11 @@ class WorkspaceBusy(FileExistsError):
 
 
 def _marker(raw):
-    """The process that wrote a marker, and whether it locked the file."""
+    """The process that wrote a marker, and whether it locked the file. A power failure can keep
+    the name of a file and lose what was in it, or leave zeros. Such a marker says nothing against
+    a lock that somebody gets."""
+    if not raw.strip(b"\0"):
+        return UNKNOWN, True
     pid, _, rest = raw[:64].partition(b"\n")
     return (int(pid), rest.startswith(b"locked\n")) if pid.isdigit() else (None, False)
 
@@ -142,6 +152,30 @@ def _current(path, fd):
         return False
 
 
+def _lock(path, fd, new):
+    """Lock a marker, or raise `WorkspaceBusy` if another process has it."""
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            # Whoever only looks at a new marker lets go of it at once. One who takes it, because
+            # it is empty, writes there.
+            if not new or os.fstat(fd).st_size:
+                raise WorkspaceBusy(path) from None
+            time.sleep(0.001)
+
+
+def _found(fd):
+    """Whom a marker names that nobody locks now. An earlier version did not lock its marker,
+    and it is empty until that version has written it."""
+    marker = _marker(os.pread(fd, 64, 0))
+    if marker[0] == UNKNOWN:
+        time.sleep(WRITING)
+        marker = _marker(os.pread(fd, 64, 0))
+    return marker
+
+
 def take(root):
     """Take the workspace for this process, also from a locked owner that has ended."""
     path = Path(root) / OWNER
@@ -165,10 +199,10 @@ def take(root):
                 raise WorkspaceBusy(path) from None
         try:
             try:
-                # Nobody else keeps a new marker. They may only look at it.
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if new else fcntl.LOCK_NB))
-            except BlockingIOError:
-                raise WorkspaceBusy(path) from None
+                _lock(path, fd, new)
+            except WorkspaceBusy:
+                new = False  # It belongs to the other one now.
+                raise
             except OSError as error:
                 if error.errno not in _NO_LOCKS:
                     raise
@@ -180,8 +214,10 @@ def take(root):
             if not _current(path, fd):
                 os.close(fd)
                 continue
-            ended, locked = (None, True) if new else _marker(os.pread(fd, 64, 0))
-            if not new and not (ended and locked):
+            # One who took a new marker first can have ended since.
+            untouched = new and not os.fstat(fd).st_size
+            ended, locked = (None, True) if untouched else _found(fd)
+            if not untouched and (ended is None or not locked):
                 # An earlier version did not lock the file, so its owner may still run.
                 raise WorkspaceBusy(path)
             _write(fd, os.getpid())

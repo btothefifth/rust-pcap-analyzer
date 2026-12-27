@@ -293,7 +293,8 @@ source, open the pinned cases from the restored path.
 
 One process owns a workspace at a time, through the `.owner.lock` file in
 the workspace directory. Ctrl+C, SIGTERM and a closed terminal release it.
-A killed process or a power failure leaves it behind.
+A killed process or a power failure leaves it behind, after a power failure perhaps
+without content.
 
 On Linux and macOS the owner also locks that file, and the programs it starts
 inherit the lock. The system releases it when the last of them ends. The next
@@ -301,7 +302,8 @@ command then takes the workspace over and tidies up before it runs. It removes
 imports that were never published and scratch files, and marks interrupted
 replays so that the next search runs them again. Published captures, snapshots,
 cases and pins stay. `status` shows the last such cleanup under `recovery`:
-the process that ended, the time, and what was removed. If the published state
+the process that ended (`null` if the file had lost its content), the time, and what was
+removed. If the published state
 itself is damaged, nothing is removed and `refused` says why. The cleanup then
 stays due, and the next command after a repair does it.
 
