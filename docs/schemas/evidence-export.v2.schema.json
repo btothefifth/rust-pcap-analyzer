@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:pcap-evidence.evidence-export.v2",
+  "type": "object",
+  "required": [
+    "schema",
+    "snapshot",
+    "profile_sha256",
+    "query",
+    "case_references",
+    "case_dependency_closure",
+    "third_party_equivalence",
+    "decoding",
+    "row_count",
+    "rows_sha256",
+    "rows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "pcap-evidence.evidence-export.v2"
+    },
+    "snapshot": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "query": {
+      "type": "object",
+      "required": [
+        "input",
+        "sessions",
+        "time_ns",
+        "kinds",
+        "fields"
+      ],
+      "properties": {
+        "input": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "const": null
+            }
+          ]
+        },
+        "sessions": {
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "time_ns": {
+          "description": "The start and the end of a period, which does not include the end.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string",
+            "pattern": "^-?[0-9]{1,39}$"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "session",
+              "transaction",
+              "coverage",
+              "quality"
+            ]
+          },
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "fields": {
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "case_references": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "case_dependency_closure": {
+      "const": false
+    },
+    "third_party_equivalence": {
+      "const": false
+    },
+    "decoding": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "complete",
+        "incomplete",
+        "partial",
+        "pending",
+        "pending_modbus"
+      ],
+      "properties": {
+        "complete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partial": {
+          "description": "Long connections of which only some parts are decoded.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pending_modbus": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "row_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rows_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "required": [
+              "kind",
+              "input",
+              "record"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "session",
+                  "transaction",
+                  "coverage",
+                  "quality"
+                ]
+              },
+              "input": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "record": {
+                "type": "object",
+                "required": [
+                  "schema"
+                ],
+                "properties": {
+                  "schema": {
+                    "enum": [
+                      "pcap-evidence.session-record.v1",
+                      "pcap-evidence.session-segment.v1",
+                      "pcap-evidence.transaction-row.v2",
+                      "pcap-evidence.search-coverage.v1",
+                      "pcap-evidence.quality-view.v1"
+                    ]
+                  }
+                }
+              },
+              "link": {
+                "type": "object",
+                "required": [
+                  "schema",
+                  "id"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.evidence-link.v1"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              "no_reply": {
+                "description": "Beside each transaction: until when nobody replied to it, or null. A table has its three members as the fields no_reply_until_ns, no_reply_until and no_reply_waited_ns.",
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "until_ns": {
+                        "type": ["string", "null"]
+                      },
+                      "until": {
+                        "enum": ["connection_end", "recording_end", "not_followed"]
+                      },
+                      "waited_ns": {
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["until_ns", "until", "waited_ns"],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "value_link": {
+                "type": "object",
+                "required": [
+                  "schema",
+                  "id"
+                ],
+                "properties": {
+                  "schema": {
+                    "const": "pcap-evidence.evidence-link.v1"
+                  },
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "string",
+                "integer",
+                "boolean",
+                "null"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "additionalProperties": false
+}

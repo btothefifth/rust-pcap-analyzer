@@ -174,6 +174,6 @@ rows in the coverage dependency. The receiver can verify that attachment
 without the sender's view. The package preserves the cited context. It
 does not independently reconstruct the capture point's entire history.
 
-New snapshots include this context in `search-result.v2`. Request
-`"include_quality":false` for the original `search-result.v1` fields.
+New snapshots include this context in `search-result.v4`. Request
+`"include_quality":false` for the original `search-result.v3` fields.
 Snapshots created before quality support use the original format by default.

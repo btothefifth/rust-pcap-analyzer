@@ -9,7 +9,7 @@ from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import RST, SECOND, START, Plant, Site
 
-SCHEMA = Validator(json.loads((ROOT / "docs/schemas/search-result.v1.schema.json").read_bytes()))
+SCHEMA = Validator(json.loads((ROOT / "docs/schemas/search-result.v3.schema.json").read_bytes()))
 # So many seconds are in one file.
 LONG = 10
 

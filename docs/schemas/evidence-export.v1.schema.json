@@ -181,7 +181,6 @@
                     "enum": [
                       "pcap-evidence.session-record.v1",
                       "pcap-evidence.session-segment.v1",
-                      "pcap-evidence.transaction-row.v2",
                       "pcap-evidence.transaction-row.v1",
                       "pcap-evidence.search-coverage.v1",
                       "pcap-evidence.quality-view.v1"
@@ -204,30 +203,6 @@
                     "pattern": "^[0-9a-f]{64}$"
                   }
                 }
-              },
-              "no_reply": {
-                "description": "Beside each transaction with rows of version 2: until when nobody replied to it, or null. A table has its three members as the fields no_reply_until_ns, no_reply_until and no_reply_waited_ns.",
-                "anyOf": [
-                  {
-                    "type": "object",
-                    "properties": {
-                      "until_ns": {
-                        "type": ["string", "null"]
-                      },
-                      "until": {
-                        "enum": ["connection_end", "recording_end", "not_followed"]
-                      },
-                      "waited_ns": {
-                        "type": ["string", "null"]
-                      }
-                    },
-                    "required": ["until_ns", "until", "waited_ns"],
-                    "additionalProperties": false
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
               },
               "value_link": {
                 "type": "object",

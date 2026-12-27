@@ -354,7 +354,7 @@ class Quality(unittest.TestCase):
         self.assertEqual(result["rows"], expected["rows"])
         (view,) = result["quality"]
         self.assertEqual((view["view_sha256"], view["limit"], view["rows"]), (None, "scopes", []))
-        schema = Validator(read(ROOT / "docs/schemas/search-result.v2.schema.json"))
+        schema = Validator(read(ROOT / "docs/schemas/search-result.v4.schema.json"))
         self.assertEqual(schema.errors(result), [])
 
     def test_an_answer_says_that_the_view_is_missing(self):
