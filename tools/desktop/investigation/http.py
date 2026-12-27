@@ -55,6 +55,7 @@ OPERATIONS = frozenset(
         "search-transactions",
         "search-sessions",
         "publish-sessions",
+        "repair-input",
         "open-job",
         "open",
         "session-parts",

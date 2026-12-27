@@ -341,6 +341,22 @@ class WorkspaceHttpTests(unittest.TestCase):
         self.assertEqual(self.ok("session-packets", request)["link"], row["link"])
         self.refused("replay", dict(request, offset=0), error="invalid_request")
 
+    def test_a_damaged_capture_is_named_and_repaired(self):
+        plant = Plant().connect("a")
+        plant.read("a", 100, 1)
+        (self.captures / "a.pcap").write_bytes(plant.pcap())
+        self.ok("init")
+        key = self.ok("import", dict(path="a.pcap", capture_point="tap"))["input"]
+        pin = self.ok("refresh")["snapshot"]
+        (path,) = self.root.glob("workspace/investigation/work/*/sources/0.pcap")
+        path.unlink()
+        self.assertEqual(self.ok("query", dict(snapshot=pin))["damaged_inputs"][0]["input"], key)
+        found = self.refused("quality", dict(snapshot=pin, input=key), error="input_damaged")
+        self.assertEqual(found["action"], "repair_input")
+        self.assertEqual(found["damaged_inputs"][0]["files"][0]["file"], "sources/0.pcap")
+        self.assertEqual(self.ok("repair-input", dict(input=key))["state"], "intact")
+        self.assertNotIn("damaged_inputs", self.ok("query", dict(snapshot=pin)))
+
     def test_request_and_response_byte_limits_are_inclusive(self):
         limit = 8 << 20
         # Whitespace exercises the HTTP byte limit without hitting a JSON string limit.

@@ -9,14 +9,13 @@ import re
 from functools import partial
 from io import BytesIO
 
-from . import rotation, snapshots
+from . import health, rotation, snapshots
 from .common import (
     MAX_DOC,
     MAX_LINES,
     MAX_SESSIONS,
     Problem,
     canonical,
-    checked,
     confined,
     digest,
     parse,
@@ -84,7 +83,7 @@ def _native(call, record, operation, *flags):
     try:
         return native(call, record, operation, *flags)
     except Problem as error:
-        if unreadable(error):
+        if unreadable(error, record["directory"]):
             return None
         if error.code == "invalid_index" and error.details.get("field") in PENDING:
             return None
@@ -308,9 +307,8 @@ def query(call, snapshot: dict, inputs: dict, request: dict, unassigned: bool = 
     first, offset = _resume(request, selectors)
     keys = sorted(inputs)
     if "input" in request:
-        key = checked(request["input"])
-        _require(key in inputs, "input")
-        keys = [key]
+        keys = [request["input"]]
+        health.chosen(inputs, *keys)
     _require(not first or first in keys, "cursor")
 
     page = []
@@ -337,9 +335,10 @@ def query(call, snapshot: dict, inputs: dict, request: dict, unassigned: bool = 
             if not unassigned:
                 item["link"] = dict(snapshot=sid, input=key, session=row["identity"])
             page.append(item)
-    return {
+    found = {
         "snapshot": sid,
         "rows" if unassigned else "sessions": page,
         "next_cursor": cursor,
         "pending": pending,
     }
+    return health.told(found, inputs, request)

@@ -327,7 +327,7 @@ class Evidence(Growing):
         kept = lost.read_bytes()
         lost.unlink()
         self.site.call = self.reopened().call
-        refused("snapshot_dependency_missing", row, first)
+        refused("input_damaged", row, first)
         lost.write_bytes(kept)
         self.assertEqual(self.reopen(row, first)["state"], "complete")
         self.forget()

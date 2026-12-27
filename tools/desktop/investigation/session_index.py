@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .. import snapshots
-from . import semantic_search, session_files, session_postgres
+from . import health, semantic_search, session_files, session_postgres
 from .common import HEX, Problem, canonical, check_cancel, checked, digest, read, seal, sync
 from .repository import file_hash
 from .session_query import FIELDS, MAX_ROWS, Plan, described, encode, project
@@ -180,8 +180,8 @@ def inventory(provider, root, verified=None):
 
 
 @contextmanager
-def _reader(workspace, root, generation, rows=None):
-    provider, flag = workspace.session_provider, workspace.native.flag
+def _reader(workspace, root, generation, rows=None, provider=None):
+    provider, flag = provider or workspace.session_provider, workspace.native.flag
     with ExitStack() as stack:
         if provider == "sqlite":
             db = sqlite3.connect(":memory:", check_same_thread=False)
@@ -265,11 +265,18 @@ def publish(workspace, inputs, pin):
         raise Problem("session_index_failed", "sessions", "rebuild") from exc
 
 
+def _provider(workspace, inputs):
+    """A published view has the rows of all inputs, so nobody can check it without all of them.
+    Then the others are searched in memory."""
+    return "sqlite" if inputs.damaged else workspace.session_provider
+
+
 class Index:
     def __init__(self, workspace, plan, inputs):
         self.snapshot = snapshot = plan.snapshot
         self.selection = plan.window, plan.within
-        self.provider = workspace.session_provider
+        self.damaged = inputs.damaged.keys()
+        self.provider = _provider(workspace, inputs)
         if any(self.selection) and self.provider != "sqlite":
             # The others hold a published view of the whole snapshot.
             name = "time_ns" if plan.window else "within"
@@ -299,7 +306,7 @@ class Index:
             if self.metadata and self.metadata["identity"] != identity:
                 raise Problem("projection_mismatch", "sessions", "rebuild")
             if self.provider == "sqlite":
-                adapter = _reader(self.workspace, self.root, None, rows)
+                adapter = _reader(self.workspace, self.root, None, rows, self.provider)
             elif self.provider in FILES:
                 adapter = session_files.reader(
                     self.provider, path, flag, private=self.stamp is not None
@@ -364,7 +371,12 @@ def search(workspace, inputs, plan):
     index = workspace.session_index
     check_cancel(flag)
     try:
-        if index is None or not index.answers(plan) or index.provider != workspace.session_provider:
+        if (
+            index is None
+            or not index.answers(plan)
+            or index.provider != _provider(workspace, inputs)
+            or index.damaged != inputs.damaged.keys()
+        ):
             if index is not None:
                 index.close()
                 workspace.session_index = None
@@ -372,7 +384,7 @@ def search(workspace, inputs, plan):
             workspace.session_index = index
         result = index.search(plan)
         check_cancel(flag)
-        return result
+        return health.told(result, plan.within.inputs(inputs) if plan.within else inputs)
     except sqlite3.Error as exc:
         check_cancel(flag)
         raise Problem("session_index_failed", "sessions", "rebuild") from exc

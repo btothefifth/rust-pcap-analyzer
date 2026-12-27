@@ -13,6 +13,7 @@ from . import (
     case_reader,
     case_writer,
     casefile,
+    health,
     identities,
     plan_store,
     replay,
@@ -43,7 +44,7 @@ _UNABLE = (
 # The same for the divisions of long connections, which need all their packets.
 PLANS, PLAN_SECONDS = 4, 30
 # Kept or rebuilt for convenience. Nothing cites them.
-UNCITED = {"session-views", "replay-work", "quarantine", "recorders"}
+UNCITED = {"session-views", "replay-work", "quarantine", "recorders", health.FOLDER, health.STAGE}
 
 
 def datasets(repo, state):
@@ -67,6 +68,8 @@ class _Audit:
         # Cases of an earlier version. Nothing in them is damaged, but this one cannot check more.
         self.older = 0
         self.results = {}
+        # What to note of the captures in each directory. See `health.note`.
+        self.captures = {}
 
     def name(self, path):
         return path.relative_to(self.repo.path).as_posix()
@@ -101,8 +104,13 @@ class _Audit:
             data = self.run(f"datasets/{version}", self.repo.dataset, version)
             if data is None:
                 continue
+            sound, damaged = self.captures.setdefault(data["generation"], ({}, {}))
             for item, path in objects(data):
-                self.matches(path, item["sha256"])
+                known = path.is_file() and rotation.signature(path)
+                if self.matches(path, item["sha256"]):
+                    sound[item["member"]] = known
+                elif known:
+                    damaged[item["member"]] = known, "content_changed"
             # The versions of a rotation share their files. Look at each once.
             files = {(data["directory"], *item) for item in data["dependencies"].items()}
             for directory, name, sha in sorted(files - seen):
@@ -123,7 +131,8 @@ class _Audit:
                 )
 
     def snapshot(self, state, pin):
-        snapshot, _ = self.repo.open_snapshot(state, pin)
+        # The files of a damaged input are in the list already.
+        snapshot, _ = self.repo.open_snapshot(state, pin, partial=True)
         revision = snapshot["analysis"]["annotation_revision"]
         self.run(f"annotations/{revision}.json", topology.load, self.repo, snapshot)
         for sha in sorted({item["sha256"] for item in snapshot["analysis"]["maps"]}):
@@ -237,7 +246,7 @@ def _plans(workspace, audit, state):
     pin = state["current_snapshot"]
     if not pin or max(workspace.short(RESULT_PEAK, 1024)) > 0:
         return 0, 0
-    _, inputs = workspace.repo.open_snapshot(state, pin)
+    _, inputs = workspace.repo.open_snapshot(state, pin, partial=True)
     inputs = random.sample(list(inputs.values()), len(inputs))
     end, compared, skipped = time.monotonic() + PLAN_SECONDS, 0, 0
     with workspace.reserve(RESULT_PEAK, 1024), workspace.native.until(end):
@@ -272,6 +281,8 @@ def operate(workspace, request):
     audit = _Audit(repo, lambda: check_cancel(workspace.native.flag))
     state = repo.load()
     found = _run(audit, state)
+    for generation, captures in audit.captures.items():
+        health.note(repo, generation, *captures)
     if "identities" not in state:
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)

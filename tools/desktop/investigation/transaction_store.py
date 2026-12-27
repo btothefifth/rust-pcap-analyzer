@@ -91,13 +91,41 @@ _SUPERSEDED = f"""{_UNSEEN} AND (builder != ? OR CASE WHEN EXISTS ({_LATEST})
 _DROPPED = "PRAGMA application_id=1"
 
 
-def _invalid():
-    return Problem("invalid_projection", "search.v1", "rebuild")
+# These say that somebody else has the file, or something about the disk.
+_ELSEWHERE = {
+    sqlite3.SQLITE_BUSY,
+    sqlite3.SQLITE_LOCKED,
+    sqlite3.SQLITE_NOMEM,
+    sqlite3.SQLITE_READONLY,
+    sqlite3.SQLITE_PERM,
+    sqlite3.SQLITE_AUTH,
+    sqlite3.SQLITE_IOERR,
+    sqlite3.SQLITE_FULL,
+}
+
+
+def _invalid(**details):
+    return Problem("invalid_projection", "search.v1", "rebuild", **details)
+
+
+def _failure(error):
+    """What an error of SQLite says: that the file is damaged, or only that it cannot be used
+    now. A file that ends too early gives an error of the disk."""
+    code = getattr(error, "sqlite_errorcode", None) or 0
+    if code & 0xFF in _ELSEWHERE and code != sqlite3.SQLITE_IOERR_SHORT_READ:
+        return Problem("workspace_io", "search.v1", "retry", detail=error.sqlite_errorname)
+    return _invalid()
 
 
 def _require(ok):
     if not ok:
         raise _invalid()
+
+
+def _need(ok, key):
+    """The same for the rows of one replay key. Those of the others are good."""
+    if not ok:
+        raise _invalid(key=key)
 
 
 def _bound(size, limit=MAX_REPLAY):
@@ -182,6 +210,28 @@ def _document(projection, coverage):
     return raw
 
 
+def _forget(db, key):
+    """Drop all that was made for one replay key. Return how many views had it."""
+    gone = db.execute("DELETE FROM coverage WHERE analysis_key=?", (key,)).rowcount
+    for table in ("projections", *_BESIDE):
+        db.execute(f"DELETE FROM {table} WHERE analysis_key=?", (key,))
+    return gone
+
+
+def forget(root, key):
+    """Drop the damaged rows of one replay key, so that the next search makes them again. Return
+    whether that was possible."""
+    try:
+        with closing(sqlite3.connect(root / NAME, timeout=1, isolation_level=None)) as db:
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            _forget(db, checked(key))
+            db.commit()
+    except sqlite3.Error:
+        return False
+    return True
+
+
 class Store:
     def __init__(self, root, snapshot, options):
         self.path = root / NAME
@@ -197,6 +247,7 @@ class Store:
         _require(self.spec)
         self.builder = checked(self.spec["builder_sha256"])
         self.view = digest([self.pin, self.options])
+        self.renewed = 0
 
     def _prune(self, db, keep, *, everything=False):
         """Drop old views, and what was only for them. Or everything that this one lacks."""
@@ -242,7 +293,7 @@ class Store:
                 db.execute("BEGIN")
                 yield _Batch(db, self, 0)
         except sqlite3.Error as exc:
-            raise _invalid() from exc
+            raise _failure(exc) from exc
 
     @contextmanager
     def batch(self):
@@ -263,6 +314,7 @@ class Store:
                     db.execute(f"PRAGMA user_version={1 + secrets.randbelow((1 << 31) - 1)}")
                 tx = _Batch(db, self, pages)
                 yield tx
+                self.renewed = tx.renewed
                 if tx.dirty:
                     db.execute(
                         "INSERT OR REPLACE INTO manifests VALUES (?,?)",
@@ -292,7 +344,7 @@ class Store:
                 raise Problem(
                     "view_limit", "search.v1", "retry" if removable else "reduce_input"
                 ) from exc
-            raise _invalid() from exc
+            raise _failure(exc) from exc
 
 
 class _Batch:
@@ -302,6 +354,8 @@ class _Batch:
         self.store = store
         self.view = store.view
         self.dirty = False
+        # How many damaged projections this search has dropped.
+        self.renewed = 0
         self.round = None
         self.used = set()
         self.divided = None
@@ -422,20 +476,34 @@ class _Batch:
         )
 
     def get(self, job, data):
-        """The projection and the digest of the replay result it came from."""
+        """The projection and the digest of the replay result it came from. A search that finds it
+        damaged has none, and makes it again."""
         key = checked(job["key"])
+        try:
+            return self._get(key, job, data)
+        except Problem as problem:
+            if problem.code != "invalid_projection" or not self.pages:
+                raise
+        self.covered -= self._covered(key) is not None
+        _forget(self.db, key)
+        self.renewed += 1
+        self.dirty = True
+        self.divided = None
+        return None
+
+    def _get(self, key, job, data):
         row = self.db.execute(
             "SELECT chain_id,session,part,result_sha256,projection_sha256,document "
             "FROM projections WHERE analysis_key=? AND builder=?",
             (key, self.store.builder),
         ).fetchone()
         if row is None:
-            _require(not self._covered(key))
+            _need(not self._covered(key), key)
             return None
         try:
-            _require(row[:3] == (_chain(data["entry"]), job["inputs"]["session"], _part(job)))
-            _require(HEX.fullmatch(row[3]))
-            doc = self._unpack(row[5], row[4])
+            _need(row[:3] == (_chain(data["entry"]), job["inputs"]["session"], _part(job)), key)
+            _need(HEX.fullmatch(row[3]), key)
+            doc = self._unpack(row[5], row[4], key)
             projection = {name: list(_restore(doc[name])) for name in _LISTS}
             for item in (row for name in _ROWS for row in projection[name]):
                 item["revision"] = data["entry"]["revision"]
@@ -444,7 +512,7 @@ class _Batch:
         except Problem:
             raise
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as exc:
-            raise _invalid() from exc
+            raise _invalid(key=key) from exc
         self._cover(key, data["entry"])
         return projection, row[3]
 
@@ -609,22 +677,22 @@ class _Batch:
             ).fetchone()
         except sqlite3.OperationalError:
             return None
-        return row and (row[2], self._unpack(row[4], row[3]))
+        return row and (row[2], self._unpack(row[4], row[3], job["key"]))
 
     @staticmethod
-    def _unpack(document, sha):
+    def _unpack(document, sha, key):
         try:
             inflate = zlib.decompressobj()
             raw = inflate.decompress(document, MAX_REPLAY + 1)
             _bound(len(raw))
-            _require(inflate.eof and not inflate.unused_data)
-            _require(hashlib.sha256(raw).hexdigest() == sha)
+            _need(inflate.eof and not inflate.unused_data, key)
+            _need(hashlib.sha256(raw).hexdigest() == sha, key)
             # These are the bytes that this module wrote, so their structure needs no check.
             return json.loads(raw)
         except Problem:
             raise
         except (TypeError, ValueError, RecursionError, zlib.error) as exc:
-            raise _invalid() from exc
+            raise _invalid(key=key) from exc
 
     def _cover(self, key, entry):
         self.used.add(key)

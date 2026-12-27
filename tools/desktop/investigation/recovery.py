@@ -6,13 +6,13 @@ names. Nothing here decides between two states.
 """
 
 import re
-import shutil
 from datetime import UTC, datetime
 
 from ..resources import publish_state
-from ..storage import census
-from . import jobs
+from ..storage import loose
+from . import health, jobs
 from .common import Problem, read, sync
+from .discard import remove_all
 
 RECEIPT = "last-recovery"
 SCHEMA = "pcap-evidence.workspace-recovery.v1"
@@ -27,18 +27,20 @@ def _staged(root):
     for folder in (root, root / "maps", *(root / "session-views").glob("*")):
         if folder.is_dir():
             found += (p for p in folder.iterdir() if p.is_dir() and _FOLDER.fullmatch(p.name))
+    if (root / health.STAGE).is_dir():
+        found += (root / health.STAGE).iterdir()
     inside = set(found)
     found += (
         path
-        for path in census(root).files
+        for path in loose(root).files
         if STAGED.fullmatch(path.name) and inside.isdisjoint(path.parents)
     )
     return sorted(found)
 
 
 def _remove(path):
-    size = census(path).bytes if path.is_dir() else path.stat().st_size
-    shutil.rmtree(path) if path.is_dir() else path.unlink()
+    size = loose(path).bytes if path.is_dir() else path.lstat().st_size
+    remove_all(path)
     return size
 
 
@@ -52,6 +54,7 @@ def recover(repo, ended):
     imports = files = size = 0
     try:
         state = repo.load()
+        repo.reachable(state)
         scratch = _staged(repo.path) + repo.unused(state)
         imports, files, size = repo.rewind(state)
         repo.finish(state)

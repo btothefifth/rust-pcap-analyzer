@@ -68,6 +68,9 @@ class Store:
         self.path = root / NAME
         self.limit = limit
         self.writes = writes
+        # Whether the file or a plan in it was damaged, for whoever tells of it. The packets give
+        # the plan again.
+        self.damaged = False
 
     def _connect(self, mode):
         uri = f"{self.path.absolute().as_uri()}?mode={mode}"
@@ -83,6 +86,7 @@ class Store:
         broken = getattr(error, "sqlite_errorcode", 0) & 0xFF in _BROKEN
         if broken and self.writes:
             self.drop()
+            self.damaged = True
         return broken and self.writes
 
     def drop(self):
@@ -125,10 +129,15 @@ class Store:
 
         try:
             (raw,) = self._read(query) or (None,)
+            if raw is None:
+                return None
             state = _unpack(raw, MAX_STATE)
+            if hashlib.sha256(state).hexdigest() == plan.state_sha256:
+                return state
         except _DAMAGED:
-            return None
-        return state if hashlib.sha256(state).hexdigest() == plan.state_sha256 else None
+            pass
+        self.damaged = True
+        return None
 
     def sessions(self, chain):
         """The connections that have a plan, in no order."""
@@ -136,8 +145,7 @@ class Store:
         rows = self._read(lambda db: db.execute(query, (chain,)).fetchall())
         return [session for (session,) in rows or () if isinstance(session, str)]
 
-    @staticmethod
-    def _one(db, chain, session, after=-1):
+    def _one(self, db, chain, session, after=-1):
         row = db.execute(
             f"SELECT {_COLUMNS} FROM plans WHERE chain=? AND session=? AND through>?",
             (chain, session, after),
@@ -148,11 +156,12 @@ class Store:
         try:
             raw = _unpack(parts, MAX_DOC)
             found = Plan(*names, ())
-            if found.digest(chain, session, raw) != sha:
-                return None
-            return found._replace(parts=json.loads(raw))
+            if found.digest(chain, session, raw) == sha:
+                return found._replace(parts=json.loads(raw))
         except _DAMAGED:
-            return None
+            pass
+        self.damaged = True
+        return None
 
     def put(self, chain, plans, count):
         """Keep new plans, each with its state, from a snapshot with `count` files. It does not

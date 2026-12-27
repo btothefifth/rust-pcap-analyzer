@@ -10,7 +10,7 @@ from pathlib import Path
 
 from tools.evidence.incoming import Incoming
 
-from .investigation import integrity, recovery, views
+from .investigation import health, integrity, recovery, views
 from .investigation.common import MIB, Problem, digest, sync
 from .investigation.repository import Repository, file_hash
 from .storage import census, interruptible, ownership, private_files
@@ -23,6 +23,9 @@ SKIPPED = {
     "search.v1",
     "plans.v1",
     "recorders",
+    # They are about the files of this copy, and a repair that was not finished.
+    health.FOLDER,
+    health.STAGE,
     recovery.RECEIPT,
 }
 

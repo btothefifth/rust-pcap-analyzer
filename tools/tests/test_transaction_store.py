@@ -498,30 +498,45 @@ class TransactionStore(unittest.TestCase):
             self.assertEqual(tx.manifest()["inputs"][0]["results"], [])
 
     def test_tampering_is_not_a_cache_miss(self):
-        for mutation in (
-            "UPDATE projections SET document=x'7b7d'",
-            "UPDATE projections SET document=substr(document,1,length(document)-1)",
-            "UPDATE projections SET projection_sha256=analysis_key",
-            "UPDATE projections SET session=analysis_key",
-            "UPDATE projections SET chain_id=analysis_key",
-            "UPDATE projections SET part='{}'",
-            "UPDATE projections SET result_sha256='x'",
-            "UPDATE coverage SET entry='x'",
-            "DELETE FROM projections",
-            "DELETE FROM coverage",
-            "DELETE FROM manifests",
+        """Who only reads is refused. A search makes the rows of one connection again, if the
+        manifest still says which ones were there."""
+        for alone, mutation in (
+            (True, "UPDATE projections SET document=x'7b7d'"),
+            (True, "UPDATE projections SET document=substr(document,1,length(document)-1)"),
+            (False, "UPDATE projections SET projection_sha256=analysis_key"),
+            (False, "UPDATE projections SET session=analysis_key"),
+            (False, "UPDATE projections SET chain_id=analysis_key"),
+            (False, "UPDATE projections SET part='{}'"),
+            (True, "UPDATE projections SET result_sha256='x'"),
+            (False, "UPDATE coverage SET entry='x'"),
+            (False, "DELETE FROM projections"),
+            (False, "DELETE FROM coverage"),
+            (False, "DELETE FROM manifests"),
         ):
             with self.subTest(mutation=mutation):
                 with self.store.batch() as tx:
                     tx.put(*self.first)
                 with closing(sqlite3.connect(self.store.path)) as db, db:
                     db.execute(mutation)
-                with (
-                    self.assertRaisesRegex(Problem, "invalid_projection"),
-                    self.store.batch() as tx,
-                ):
-                    held(tx, self.first)
+                for opened in (self.store.reader, self.store.batch)[: 1 if alone else 2]:
+                    with (
+                        self.assertRaisesRegex(Problem, "invalid_projection"),
+                        opened() as tx,
+                    ):
+                        held(tx, self.first)
+                if alone:
+                    self.renews()
                 self.store.path.unlink()
+
+    def renews(self):
+        """The damaged rows go, nothing else does, and they can be kept again."""
+        with self.store.batch() as tx:
+            self.assertIsNone(held(tx, self.first))
+            tx.put(*self.first)
+        self.assertEqual(self.store.renewed, 1)
+        with self.store.batch() as tx:
+            self.assertIsNotNone(held(tx, self.first))
+        self.assertEqual(self.store.renewed, 0)
 
     def test_content_digest_refuses_an_edited_document_and_a_changed_digest(self):
         with self.store.batch() as tx:
@@ -530,7 +545,7 @@ class TransactionStore(unittest.TestCase):
         raw = canonical(dict(empty, coverage=self.first[3]))
         with closing(sqlite3.connect(self.store.path)) as db, db:
             db.execute("UPDATE projections SET document=?", (zlib.compress(raw),))
-        with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.batch() as tx:
+        with self.assertRaisesRegex(Problem, "invalid_projection"), self.store.reader() as tx:
             held(tx, self.first)
         # The manifest of the view names the digest, so it can't be changed with the document.
         with closing(sqlite3.connect(self.store.path)) as db, db:

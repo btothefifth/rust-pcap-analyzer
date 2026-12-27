@@ -61,9 +61,9 @@ class GraphQuery(unittest.TestCase):
         original = self.ws.repo.open_snapshot
         with patch.object(topology_index, "monotonic_ns", return_value=0) as clock:
 
-            def slow_open(*args):
+            def slow_open(*args, **options):
                 clock.return_value = 60_000_000_000
-                return original(*args)
+                return original(*args, **options)
 
             with (
                 patch.object(self.ws.repo, "open_snapshot", slow_open),

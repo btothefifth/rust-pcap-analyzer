@@ -143,7 +143,7 @@ class Discard(unittest.TestCase):
                 before = census(self.repo.path).files, self.repo.pointer.read_bytes()
                 for request in ([], [self.first]):
                     self.refused(
-                        "snapshot_dependency_missing",
+                        "input_damaged",
                         "discard-snapshots",
                         dict(snapshots=request),
                     )
@@ -154,10 +154,10 @@ class Discard(unittest.TestCase):
                 listed = self.call("snapshots", {})
                 self.assertIsNone(listed["interrupted"])
                 damaged = {
-                    row["snapshot"]: [item["error"] for item in row.get("damage", [])]
+                    row["snapshot"]: [item["state"] for item in row.get("damage", [])]
                     for row in listed["snapshots"]
                 }
-                self.assertEqual(damaged[self.second], ["snapshot_dependency_missing"])
+                self.assertEqual(damaged[self.second], ["missing"])
                 moved.rename(path)
         self.assertNotIn("damage", str(self.call("snapshots", {})))
         # A damaged version that nothing needs stops no one.

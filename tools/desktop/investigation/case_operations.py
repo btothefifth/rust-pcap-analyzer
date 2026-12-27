@@ -9,7 +9,16 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from . import archive, case_reader, case_writer, casefile, closure, retention, rotation
+from . import (
+    archive,
+    case_reader,
+    case_writer,
+    casefile,
+    closure,
+    health,
+    retention,
+    rotation,
+)
 from .common import MAX_DOC, MIB, Problem, check_cancel, checked, confined, digest, incoming
 from .repository import file_hash
 
@@ -66,16 +75,18 @@ def dependencies(repo, snapshot_id, *, every=False):
     if doc:
         sha = digest(doc)
         yield "annotation_revision", sha, sha, topology.revision_path(repo, doc["revision"])
-    for version in versions.values():
-        data = repo.dataset(version)
-        folder = data["directory"]
+    for key, version in versions.items():
         yield (
             "version_binding",
             version,
             version,
             repo.path / "datasets" / version / "descriptor.json",
         )
-        if "step" in data and not every:
+        data, _ = repo.examined(key, version)
+        if data is None:
+            continue  # Its digest stands for all that it names, also while nobody can read it.
+        folder = data["directory"]
+        if "step" in data and not (every and "objects" in data):
             name, sha = rotation.head(data)
             yield "declaration", digest([version, name]), sha, folder / name
             continue
@@ -202,12 +213,12 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup, behind)
 
 
-def _held(repo):
-    """The pin in force of each case."""
+def _held(repo, kind="case_revision"):
+    """The pin in force of each case, or of each snapshot that has one of its own."""
     return {
         record["holder"]["sha256"]: pin_id
         for pin_id, record in retention.active(repo.path)
-        if record["holder"]["kind"] == "case_revision"
+        if record["holder"]["kind"] == kind
     }
 
 
@@ -337,7 +348,10 @@ def operate(workspace, op, request, current=None):
     if op == "release":
         return retention.release(repo.path, request["pin"])
     if op == "pin":
-        return dict(pin=_pin(repo, request["snapshot"]))
+        held = _held(repo, "snapshot").get(checked(request["snapshot"]))
+        # A pin stays what it is, whatever happens to the files.
+        found = dict(pin=held or _pin(repo, request["snapshot"]))
+        return health.told(found, current[1])
     if op in ("case-export", "case-preview"):
         # Keep the optional local replay cache pin outside the portable format.
         from . import replay
