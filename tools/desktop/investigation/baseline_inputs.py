@@ -22,12 +22,23 @@ class Loss(NamedTuple):
     readings: bool = False  # Only the values of responses are affected.
 
 
+class Read(NamedTuple):
+    """A connection, or a part of a long one, whose messages count, and the times it is from."""
+
+    job: dict
+    scope: str
+    ends: tuple
+    start: int | None
+    end: int | None
+
+
 class Point:
     """Requests and readings seen at one capture point, from every file that belongs to it."""
 
     def __init__(self):
         self.captures, self.missing, self.not_evaluated = [], [], []
         self.requests, self.readings = [], []
+        self.read = []
         self.skipped = []  # A reason and a time for each request nobody captured.
         self.losses = set()
         # The times of the packets outside of all connections, by where they are from. The end of
@@ -66,10 +77,23 @@ def _unknown_role(row):
     return not _known_role(row) and "modbus" in row["application_probe"]["candidates"]
 
 
-def _lose(point, reason, start, end, row, **options):
-    scope = canonical(scope_key(row["scope"])).decode()
+def _place(row):
+    """The scope and both ends of a row, for whoever looks for those of one server."""
     names = ("client", "server") if "client" in row else ("initiator", "responder")
-    point.losses.add(Loss(reason, start, end, scope, _ends(row, names), **options))
+    return canonical(scope_key(row["scope"])).decode(), _ends(row, names)
+
+
+def _lose(point, reason, start, end, row, **options):
+    point.losses.add(Loss(reason, start, end, *_place(row), **options))
+
+
+def _times(row, part=None):
+    """When the packets of a connection or of a part of it are from, if that is known of all."""
+    if part:
+        return (None, None) if part.untimed else (part.first_ns, part.last_ns)
+    if int(row["packets_without_timestamp"]):
+        return None, None
+    return tuple(_nanoseconds(row, f"{k}_timestamp_ns") for k in ("first", "last"))
 
 
 def _captures(data, name, sessions, point, check):
@@ -192,6 +216,7 @@ def _evidence(row, link, written=(), value=None):
         unit_id=row["unit_id"],
         function=row["source_function"],
         outcome=row["outcome"],
+        reply=row["reply"],
         exception_code=row["exception_code"],
         read=row.get("read"),
         write=row.get("write"),
@@ -357,6 +382,7 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         link = dict(snapshot=pin, input=unit.input, session=row["identity"])
         if unit.part:
             link["part"] = unit.part.inputs()
+        point.read.append(Read(unit.job, *_place(row), *_times(row, unit.part)))
         _requests(projection, link, point)
         _readings(projection, link, row, point)
         _unreadable(projection, row, point)

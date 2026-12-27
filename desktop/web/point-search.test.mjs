@@ -8,13 +8,13 @@ import {pointPanel} from './point-search.mjs';
 const read = path => JSON.parse(readFileSync(new URL('../../' + path, import.meta.url)));
 const {directory} = read('tools/tests/fixtures/register_search_queries.json');
 const {searches} = read('tools/tests/fixtures/point_search_queries.json');
-const sample = read('tools/tests/fixtures/schema_samples/point-row.v1.json');
-const {properties} = read('docs/schemas/point-row.v1.schema.json');
+const sample = read('tools/tests/fixtures/schema_samples/point-row.v2.json');
+const {properties} = read('docs/schemas/point-row.v2.schema.json');
 const pin = 'a'.repeat(64);
 
 function result(rows, changes = {}) {
   const {counts, ...rest} = changes;
-  return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [],
+  return {snapshot: pin, rows, maps: [], next_cursor: null, exhausted: [], reasons: [], missing_members: [], no_reply: [],
     ...rest, counts: {candidates: 2, evaluated: 2, matched: rows.length, verified_pairs: 0,
       candidate_pairs: 0, ambiguous_pairs: 0, pending: 0, unavailable: 0,
       stale_excluded: 0, time_unknown: 0, evaluated_with_undecoded_regions: 0, unknown_predicate: 0, ...counts}};
@@ -49,7 +49,9 @@ test('the form offers each word of a row, and each has a text', async () => {
   for (const key of ['protocol', 'operation', 'kind', 'outcome']) {
     const [any, ...offered] = walk(ui.panel.root).find(n => n.attrs.id === 'ws-point-' + key).options;
     assert.equal(any.value, '');
-    assert.deepEqual(offered.map(n => n.value).sort(), [...properties[key].enum].sort());
+    // Without a reply is one question, whether the connection ended or not.
+    const both = key === 'outcome' ? ['no_reply'] : [];
+    assert.deepEqual(offered.map(n => n.value).sort(), [...properties[key].enum, ...both].sort());
     for (const value of properties[key].enum) {
       assert.doesNotMatch((await shown({[key]: value})).textContent, /undefined|null|_/);
     }
@@ -133,11 +135,13 @@ test('a row says how sure its reply is', async () => {
     [{operation: 'command'}, 'observed', /Accepted$/],
     [{}, 'observed', /Answered$/],
     [{outcome: 'reported', association: 'none'}, 'observed', /Reported$/],
-    [{outcome: 'rejected'}, 'rejected', /Rejected$/],
-    [{operation: 'command', association: 'candidate'}, 'candidate', /Reply not verified.*Possibly accepted$/],
-    [{outcome: 'rejected', association: 'candidate', framing: 'candidate'}, 'candidate',
+    [{outcome: 'rejected', reply: 'rejected'}, 'rejected', /Rejected$/],
+    [{operation: 'command', outcome: 'candidate', association: 'candidate'}, 'candidate', /Reply not verified.*Possibly accepted$/],
+    [{operation: 'command', outcome: 'candidate', reply: 'unclear', association: 'candidate'}, 'candidate', /Possibly answered$/],
+    [{outcome: 'candidate', reply: 'rejected', association: 'candidate', framing: 'candidate'}, 'candidate',
       /Reply not verified · Start of message not verified.*Possibly rejected$/],
-    [{outcome: 'unanswered', association: 'none'}, 'incomplete', /No reply captured$/],
+    [{outcome: 'unanswered', association: 'none', reply: null}, 'incomplete', /No reply$/],
+    [{outcome: 'open', association: 'none', reply: null}, 'incomplete', /No reply yet$/],
     [{pairing_reason: 'matched_by_order'}, 'observed', /Matched by order/]
   ]) {
     const row = await shown(changes);

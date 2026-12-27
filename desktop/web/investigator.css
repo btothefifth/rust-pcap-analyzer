@@ -516,7 +516,7 @@
   padding: 9px 0;
   border-bottom: 1px solid var(--line);
 }
-.register-row:has(> p) { grid-template-columns: minmax(0, 1fr) auto; }
+.register-row:has(> div > p) { grid-template-columns: minmax(0, 1fr) auto; }
 .register-row p { margin: 0; }
 .register-row time { font-variant-numeric: tabular-nums; }
 .register-row small { display: block; color: var(--muted); }

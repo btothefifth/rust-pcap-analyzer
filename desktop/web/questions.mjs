@@ -6,6 +6,12 @@ import {unitNumber} from './register-search.mjs';
 import {canDecode, coverageNotes, decodeSessions, deviceInput} from './search-panel.mjs';
 import {transactionPages} from './witnesses.mjs';
 
+// How sure each statement of an answer is.
+const SURE = {
+  verified: 'read again from the packets',
+  candidate: 'not certain',
+  unknown: 'not known'
+};
 const REASON_WORDS = {
   device_name_unresolved: 'No device has this name or address. Name it under Device names.',
   device_name_ambiguous: 'Several devices have this name or address. Give one of them its own name.',
@@ -44,29 +50,33 @@ function questionAnswer(data, open, more) {
   const matched = coverage?.counts.matched ?? 0;
   const earlier = matched - data.evidence.length;
   const notes = [...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
-  const candidates = data.claims.filter(claim => claim.outcome === 'candidate').length;
+  const candidates = data.claims.filter(claim => claim.asserted?.outcome === 'candidate').length;
   if (candidates) {
-    notes.push(`Marked as candidate, because packets are missing or a request with the same transaction ID got no reply or two: ${candidates}. ` +
-      'Their replies could belong to other requests.');
+    notes.push(`Writes of which it is not certain whether the device accepted them: ${candidates}. ` +
+      'Packets are missing, or a request with the same transaction ID got no reply or two, so their replies could belong to other requests.');
   }
   if (data.reasons.includes('earlier_writes_not_listed')) {
     notes.unshift(`${earlier} earlier writes are counted but not listed. Choose an earlier time to see them.`);
   }
-  const row = (text, item, label) => el('div', {class: 'register-row'},
-    el('p', {}, el('bdi', {}, text), ' ', el('strong', {class: 'question-label'}, label)),
+  const said = (text, label) => el('p', {}, el('bdi', {}, text), ' ', el('strong', {class: 'question-label'}, label));
+  const row = (item, ...parts) => el('div', {class: 'register-row'}, el('div', {}, parts),
     item ? button('Show evidence', () => open(item)) : null);
-  const statements = data.claims.filter(claim => claim.kind !== 'count');
+  // Each part of a claim is as sure as it says. A claim that the evidence does not support has its own words.
+  const parts = claim => claim.outcome === 'supported' ? claim.statements.map(({text, outcome}) => said(text, SURE[outcome]))
+    : [said(claim.text, claim.label)];
+  const [totals, listed] = [true, false].map(kind => data.claims.filter(claim => (claim.kind === 'count') === kind));
   return el('div', {},
     el('div', {class: 'register-summary', 'data-complete': String(!data.partial)},
       el('strong', {}, !data.claims.length ? 'No answer'
         : `${matched} ${matched === 1 ? 'write' : 'writes'} before ${utcText(data.shutdown_ns)}` +
           (data.partial ? '. This answer is incomplete.' : '.')),
+      ...totals.flatMap(parts),
       notes.length ? el('ul', {}, notes.map(text => el('li', {}, text))) : null,
       !data.claims.length && !notes.length ? taskHint(data.reasons.join(', ').replaceAll('_', ' ')) : null,
       coverage && canDecode(coverage) ? more : null),
-    transactionPages(statements, claim => row(claim.text, evidence.get(claim.citation?.row), claim.label)),
+    transactionPages(listed, claim => row(evidence.get(claim.citation?.row), ...parts(claim))),
     data.omitted.length ? el('div', {class: 'tx-caution'}, taskHint('The provider left out this evidence:'),
-      transactionPages(data.omitted, item => row(item.text, evidence.get(item.row), 'not reported'))) : null,
+      transactionPages(data.omitted, item => row(evidence.get(item.row), said(item.text, 'not reported')))) : null,
     taskDetails('Question, query and checks', {device: data.device, query: data.query, calls: data.calls,
       reasons: data.reasons, coverage, quality: data.quality, context_sha256: data.context_sha256}));
 }

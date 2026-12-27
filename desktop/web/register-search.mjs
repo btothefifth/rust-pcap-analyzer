@@ -1,4 +1,5 @@
 // Find reads and writes by device, address, value, outcome and time.
+import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -7,7 +8,8 @@ import {taskInput} from './investigation-tools.mjs';
 const OUTCOME_WORDS = {
   answered: 'Accepted',
   exception: 'Rejected',
-  unanswered: 'No reply captured',
+  ...NO_REPLY,
+  candidate: 'Possibly accepted or rejected',
   answered_later: 'Replied much later',
   ambiguous: 'Reply uncertain',
   unresolved: 'Reply unknown',
@@ -16,8 +18,12 @@ const OUTCOME_WORDS = {
   no_response_expected: 'No reply expected'
 };
 
-// A reply that is only a candidate may be the answer to another request.
-const CANDIDATE_WORDS = {answered: 'Possibly accepted', exception: 'Possibly rejected'};
+// Without its own line here, an outcome is a choice of the form in the words above.
+const OUTCOME_CHOICES = [['', 'Any'], ...NO_REPLY_CHOICES,
+  ...Object.entries(OUTCOME_WORDS).filter(([key]) => !(key in NO_REPLY) && key !== 'no_response_expected')];
+
+// What the reply says, if it could belong to another request.
+const CANDIDATE_WORDS = {accepted: 'Possibly accepted', exception: 'Possibly rejected'};
 
 export function unitNumber(text) {
   return wholeNumber(text, 'Unit ID', 255);
@@ -43,7 +49,7 @@ function registerQuery(read, directory) {
     if (!items) throw Error('Values belong to register values. Look for register values to compare one.');
     terms.push({['value_' + read.compare]: wholeNumber(read.value, 'Value', 65535)});
   }
-  if (read.outcome) terms.push({outcome: read.outcome});
+  if (read.outcome) terms.push(outcomeTerm(read.outcome));
   if (read.match) terms.push({association: read.match});
   const period = periodTerms(read);
   terms.push(...period.terms);
@@ -69,11 +75,12 @@ function registerAction(row) {
     registerPlace(row.space, row[kind]?.start, row[kind]?.quantity)).join(' and ');
 }
 
-function registerRow(row, reading, open) {
+function registerRow(row, reading, open, waited) {
   const candidate = row.association === 'candidate';
   const accepted = row.outcome === 'answered';
-  const outcome = accepted && row.operation === 'read' ? (candidate ? 'Possibly answered' : 'Answered')
-    : (candidate && CANDIDATE_WORDS[row.outcome]) || OUTCOME_WORDS[row.outcome];
+  const read = row.operation === 'read';
+  const outcome = row.outcome === 'candidate' ? (read && row.reply === 'accepted' ? 'Possibly answered' : CANDIDATE_WORDS[row.reply])
+    : accepted && read ? 'Answered' : OUTCOME_WORDS[row.outcome];
   const colour = candidate ? 'candidate' : accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete';
   const asked = row.client ? row.client.address + ' → ' : '';
   const asks = row.role ? row.role === 'request' : row.operation === 'write';
@@ -93,7 +100,8 @@ function registerRow(row, reading, open) {
         row.role === 'response' && (row.request_time_ns || row.outcome === 'asked_earlier') ? el('span',
           {title: 'So many packets are between them that they were decoded apart.'}, ' · Its request is a row of its own') : '',
         row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
-          ' · Start of message not verified') : '')),
+          ' · Start of message not verified') : ''),
+      waited ? el('small', {}, noReplyText(waited)) : null),
     el('span', {class: 'badge ' + colour},
       outcome, row.exception_code == null ? '' : ' · code ' + row.exception_code),
     button('Show evidence', () => open(row)));
@@ -103,7 +111,7 @@ export function registerPanel(context) {
   const input = (key, label, options) => taskInput(label, {id: 'ws-register-' + key, ...options});
   const view = searchPanel(context, {
     id: 'ws-registers', name: 'Find register activity', relation: 'exchanges', things: 'registers',
-    hint: 'Finds Modbus TCP traffic in this snapshot. Requests and replies also list rejected and unanswered requests, bit reads and mask writes. ' +
+    hint: 'Finds Modbus TCP traffic in this snapshot. Requests and replies also list requests that were rejected or got no reply, bit reads and mask writes. ' +
       'A reply is verified only if the start of its connection and all packets before the reply were captured, and each earlier request with its transaction ID got one reply. ' +
       'A value that was read has the time of the reply, and a written one that of the request. ' + PERIOD_HINT,
     fields: (snapshot, send) => ({
@@ -115,7 +123,7 @@ export function registerPanel(context) {
       address: input('address', 'Address · from 0', {placeholder: 'Any'}),
       compare: input('compare', 'Value is', {choices: VALUE_CHOICES}),
       value: input('value', 'Value · raw', {placeholder: 'Any'}),
-      outcome: input('outcome', 'Outcome', {choices: [['', 'Any'], ...Object.entries(OUTCOME_WORDS).slice(0, -1)]}),
+      outcome: input('outcome', 'Outcome', {choices: OUTCOME_CHOICES}),
       match: input('match', 'Reply match', {choices: MATCH_CHOICES}),
       ...periodInputs(input)
     }),

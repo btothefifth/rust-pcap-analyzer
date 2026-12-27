@@ -13,7 +13,7 @@ use pcap_evidence_protocols::transaction::{
     Verdict,
 };
 use pcap_evidence_testkit::{dnp3 as frames, modbus};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const MASTER: u16 = 1;
 const OUTSTATION: u16 = 10;
@@ -1214,4 +1214,29 @@ fn a_piece_names_the_unreadable_ranges_near_it() {
         panic!("in pieces")
     };
     assert_eq!((whole.requests.len(), whole.competing.len()), (400, 400));
+}
+
+/// The search and the pages have tables of their own, which their tests compare with this file.
+#[test]
+fn the_reasons_of_a_pair_are_those_that_the_search_and_the_pages_know() {
+    let paired: BTreeMap<_, _> = Verdict::PAIRS
+        .iter()
+        .map(|(verdict, sure)| (verdict.reason(), sure.as_str()))
+        .collect();
+    let several: BTreeSet<_> = Verdict::AMBIGUOUS
+        .iter()
+        .map(|why| Verdict::Ambiguous(*why).reason())
+        .collect();
+    let paired: Vec<_> = paired
+        .iter()
+        .map(|(reason, sure)| format!("    \"{reason}\": \"{sure}\""))
+        .collect();
+    let several: Vec<_> = several.iter().map(|r| format!("    \"{r}\"")).collect();
+    let text = format!(
+        "{{\n  \"paired\": {{\n{}\n  }},\n  \"ambiguous\": [\n{}\n  ]\n}}\n",
+        paired.join(",\n"),
+        several.join(",\n")
+    );
+    let known = include_str!("../../../../tools/tests/fixtures/pair_reasons.json");
+    assert_eq!(text, known);
 }
