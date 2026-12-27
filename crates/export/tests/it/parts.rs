@@ -1,5 +1,6 @@
 //! A long session divides into parts. Each packet belongs to one of them, and
 //! an export of a part holds the same records as an export of the whole.
+use pcap_evidence::engine::analyze_observing;
 use pcap_evidence_core::Error;
 use pcap_evidence_export::{
     export_session,
@@ -475,7 +476,13 @@ fn a_part_can_cross_a_rotation() {
 
 /// A packet between a Modbus client and a server.
 fn frame(answer: bool, sequence: u32, acknowledgment: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
-    let mut ends = [([10, 0, 0, 1], 41000), ([10, 0, 0, 2], 502)];
+    frame_at(502, answer, [sequence, acknowledgment], flags, payload)
+}
+
+/// The same with a server on this port.
+fn frame_at(server: u16, answer: bool, numbers: [u32; 2], flags: u8, payload: &[u8]) -> Vec<u8> {
+    let [sequence, acknowledgment] = numbers;
+    let mut ends = [([10, 0, 0, 1], 41000), ([10, 0, 0, 2], server)];
     if answer {
         ends.reverse();
     }
@@ -659,5 +666,108 @@ fn a_part_says_where_its_first_message_begins() {
     assert!(reasons.len() > 3);
     for reason in &reasons[1..] {
         assert_eq!(reason.as_deref(), Some("not_modbus"));
+    }
+}
+
+/// What a replay of the second part of the only session says of its messages.
+fn second_part(run: &Run) -> Vec<&'static str> {
+    let limits = Limits::default();
+    let doc = run.parts(0, size(100, 1 << 20), &limits);
+    let row = &doc.array_at("parts")[1];
+    let mut options = run.whole(0);
+    options.part = Some(Part {
+        first: row.dec_at("first"),
+        last: row.dec_at("last"),
+        start: Some(row.str_at("start").parse().unwrap()),
+        later: None,
+    });
+    let selection = Selection::single(&run.run, &options, &limits).unwrap();
+    let dest = run.root.join("export");
+    fs::create_dir(&dest).unwrap();
+    export_session(&selection, &run.store, &dest, Format::PcapNg, None, &limits).unwrap();
+    let input = replay_input::read(&dest, None, &limits).unwrap();
+    let scopes = input.scopes();
+    let config = input.ports.config().unwrap();
+    let replay = Some(input.replay(&scopes));
+    let analysis = analyze_observing(&input.bytes, config, replay, |_, _, _, _| Ok(())).unwrap();
+    let rows = analysis.transactions.iter();
+    rows.map(|row| row.verdict.reason()).collect()
+}
+
+/// The client asks again before it has the last answer of the part before, and from then on
+/// always has two requests under way. That answer is no lost one of this part.
+#[test]
+fn an_answer_from_before_a_part_is_not_lost_in_it() {
+    let ask = |address: u8| [0, 1, 0, 0, 0, 6, 1, 3, 0, address, 0, 1];
+    let tell = |value: u8| [0, 1, 0, 0, 0, 5, 1, 3, 2, 0, value];
+    let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
+    let mut at = 0;
+    let mut next = [101, 501];
+    let mut send = |side: usize, flags: u8, payload: &[u8], not_got: u32, captured: bool| {
+        at += 100;
+        let packet = frame(
+            side == 1,
+            next[side],
+            next[1 - side] - not_got,
+            flags,
+            payload,
+        );
+        if captured {
+            source = std::mem::take(&mut source).packet(0, at, &packet);
+        }
+        next[side] += payload.len() as u32 + u32::from(flags & 2 != 0);
+    };
+    send(0, 2, &[], 0, true);
+    send(1, 0x12, &[], 0, true);
+    for n in 0..32 {
+        send(0, 0x18, &ask(n), 0, true);
+        send(1, 0x18, &tell(n), 0, true);
+    }
+    send(0, 0x18, &ask(100), 11, true);
+    for n in 100..142 {
+        send(0, 0x18, &ask(n + 1), 0, n != 122);
+        send(1, 0x18, &tell(n), 0, n != 121);
+    }
+    let rows = second_part(&Run::new("parts-under-way", &source.bytes()));
+    assert!(rows.contains(&"matched_by_order_unverified_boundary"));
+    assert!(!rows.contains(&"matched_by_order"), "{rows:?}");
+}
+
+/// A refusal does not say of what it is. The part before had a message that it can be to, and then
+/// the confirmation after it can be to either command.
+#[test]
+fn a_part_knows_that_a_refusal_can_be_to_an_earlier_message() {
+    let message = |cause: u8, number: u8| {
+        let head = [0x68, 14, number << 1, 0, 0, 0];
+        [&head[..], &[45, 1, cause, 0, 1, 0, 9, 0, 0, 1]].concat()
+    };
+    for (earlier, sure) in [(5, false), (8, false), (3, false), (0, true)] {
+        let mut source = PcapNg::new().interface_with_resolution(1, 65535, 9);
+        let mut at = 0;
+        let mut next = [101, 501];
+        let mut send = |side: usize, flags: u8, payload: &[u8]| {
+            at += 100;
+            let numbers = [next[side], next[1 - side]];
+            let packet = frame_at(2404, side == 1, numbers, flags, payload);
+            source = std::mem::take(&mut source).packet(0, at, &packet);
+            next[side] += payload.len() as u32 + u32::from(flags & 2 != 0);
+        };
+        send(0, 2, &[]);
+        send(1, 0x12, &[]);
+        if earlier > 0 {
+            send(0, 0x18, &message(earlier, 0));
+        }
+        (0..100).for_each(|_| send(1, 0x10, &[]));
+        let sent = u8::from(earlier > 0);
+        send(0, 0x18, &message(6, sent));
+        send(1, 0x18, &message(45, 0));
+        send(0, 0x18, &message(6, sent + 1));
+        send(1, 0x18, &message(7, 1));
+        let rows = second_part(&Run::new("parts-refusal", &source.bytes()));
+        let reason = match sure {
+            true => "matched_by_order",
+            false => "matched_by_order_unverified_boundary",
+        };
+        assert_eq!(rows, [reason; 2], "{earlier}");
     }
 }

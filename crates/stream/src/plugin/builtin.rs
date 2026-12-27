@@ -275,6 +275,7 @@ fn modbus_close_window(
                     ambiguous: context.competing_analyzers || context.untimed,
                     order_uncertain: context.ambiguous_beyond_loss,
                     acknowledged,
+                    silent: context.generation.is_some() && acknowledged.is_none(),
                     missing: missing
                         .and_then(|missing| message.missing(missing, direction, acknowledged)),
                     transport_loss: context.transport_loss || unread,
@@ -1159,6 +1160,7 @@ fn iec104_close_window(
                     ambiguous: context.ambiguous_beyond_loss,
                     order_uncertain: context.ambiguous_beyond_loss,
                     acknowledged,
+                    silent: context.generation.is_some() && acknowledged.is_none(),
                     missing: missing.and_then(|(missing, place)| {
                         transaction::missing(missing, direction, place.end, acknowledged)
                     }),

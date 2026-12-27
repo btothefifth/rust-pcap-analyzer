@@ -7,7 +7,7 @@
 //! capture order, and keeps no more than what matters for the messages to come:
 //!
 //! - where the next message begins in each direction, by length from the first byte on;
-//! - which requests have no response yet;
+//! - which requests have no response yet, and whether the responses to the others fit;
 //! - the last bytes of each direction, to notice a copy that differs.
 //!
 //! [`Continuity::sequences`] and [`Continuity::open`] give this as a [`Start`]. After a loss, a
@@ -15,15 +15,18 @@
 //!
 //! [`Continuity::events`] tells which requests came and which got a response. That goes on after a
 //! loss, from the next packet that begins with a message. It is not certain then, and says so.
+use crate::transaction::{matched, OVERLAP};
 use crate::wire::TcpHeader;
 use crate::{Framing, ProtocolId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
+use std::ops::Range;
 use std::str::FromStr;
 
 pub mod state;
 pub mod wire;
-pub use wire::{goes_on, Key, Said, Unit, Wire};
+use wire::Progress;
+pub use wire::{goes_on, Act, Key, Purpose, Said, Unit, Wire};
 
 /// What the packets before some place of a connection say about those after it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,24 +101,56 @@ struct Early {
     keys: Vec<Key>,
     /// Whether it says itself that it is an answer. Otherwise it only can be one.
     sure: bool,
-    acknowledged: u32,
+    message: Message,
+}
+
+/// What matters of a request or a response for the other one.
+struct Message {
+    /// The sequence number after the last byte of a request, or up to where the sender of a
+    /// response had got the requests.
+    at: u32,
+    /// [`Said::form`]
+    form: Vec<u8>,
+}
+
+/// The requests with some identifiers since one that has no response, and the responses since
+/// then. They go together only when there are as many of both: each request can have one of the
+/// responses then, or some of them belong to others.
+#[derive(Default)]
+struct Open {
+    requests: VecDeque<Message>,
+    /// In the order in which they came, and always fewer.
+    responses: Vec<Message>,
+}
+
+impl Open {
+    fn waiting(&self) -> usize {
+        self.requests.len() - self.responses.len()
+    }
+
+    /// How many of the requests somebody had got who had got everything up to `to`.
+    fn sent(&self, to: u32) -> usize {
+        self.requests.partition_point(|m| !after(m.at, to))
+    }
 }
 
 /// What a packet says about the requests that wait for a response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
-    /// This request is complete. Its first byte has this sequence number and came with this
-    /// packet, counted from 1.
+    /// This request is complete. Its first byte has this sequence number, and `end` is the one
+    /// after its last byte. `packet` is the first one in the capture with some of it, counted from 1.
     Asked {
         key: Key,
         sequence: u32,
+        end: u32,
         packet: u64,
     },
     /// One of the requests with these identifiers got its response. Its sender had got
     /// everything before the sequence number `acknowledged`, so it answers one of those.
     Answered { key: Key, acknowledged: u32 },
-    /// A response with these identifiers came although none of the requests waited.
-    Unasked(Key),
+    /// From here on nobody can tell which messages with these identifiers belong together. A
+    /// response came although no request waited, or it does not fit, or nobody can read a message.
+    Doubted(Key),
     /// Something came that can be the response to one of the requests with these identifiers.
     /// It says no more than that.
     Perhaps { key: Key, acknowledged: u32 },
@@ -146,6 +181,49 @@ struct Carrier {
     packet: u64,
 }
 
+/// A message, by the packets that carried it.
+struct Sent {
+    /// The sequence number of its first byte, and the one after the last.
+    sequence: u32,
+    end: u32,
+    /// The first packet in the capture with some of it.
+    packet: u64,
+    /// The least that its sender had got when it sent any of it, as
+    /// [`acknowledged`](crate::transaction::acknowledged) has it.
+    acknowledged: Option<u32>,
+}
+
+impl Sent {
+    /// `places` are those of its bytes among the ones of the `carriers`, which begin with the
+    /// sequence number `first`.
+    fn of(
+        carriers: &[Carrier],
+        first: u32,
+        places: impl Iterator<Item = Range<usize>>,
+    ) -> Option<Self> {
+        let mut sent: Option<Self> = None;
+        for place in places {
+            let begin = carriers.partition_point(|carrier| carrier.from <= place.start);
+            let end = carriers.partition_point(|carrier| carrier.from < place.end);
+            for carrier in carriers.get(begin.checked_sub(1)?..end)? {
+                let sent = sent.get_or_insert(Self {
+                    sequence: first.wrapping_add(place.start as u32),
+                    end: 0,
+                    packet: carrier.packet,
+                    acknowledged: None,
+                });
+                sent.packet = sent.packet.min(carrier.packet);
+                if let Some(to) = carrier.acknowledged {
+                    let less = sent.acknowledged.is_none_or(|least| after(least, to));
+                    sent.acknowledged = if less { Some(to) } else { sent.acknowledged };
+                }
+            }
+            sent.as_mut()?.end = first.wrapping_add(place.end as u32);
+        }
+        sent
+    }
+}
+
 #[derive(Default)]
 struct Side {
     /// The sequence number of the first byte, by the SYN.
@@ -164,9 +242,20 @@ struct Side {
     ahead: Vec<Segment>,
     /// Up to where the other side has got this direction.
     got: Option<u32>,
-    fin: bool,
+    /// The sequence number after the last byte, once its sender said that nothing follows.
+    fin: Option<u32>,
     /// See [`Wire::read`].
     unknown: Option<u16>,
+    /// How far [`Wire::frame`] has read `message`.
+    progress: Progress,
+}
+
+impl Side {
+    /// [`Self::next`], or the number after it if nothing follows. That has a number of its own.
+    fn end(&self) -> Option<u32> {
+        let last = self.next == self.fin;
+        Some(self.next?.wrapping_add(last.into()))
+    }
 }
 
 /// Whether `a` comes after `b`. Half of all sequence numbers do.
@@ -178,11 +267,14 @@ pub struct Continuity {
     sides: [Side; 2],
     /// Without one the first bytes have to say it.
     wire: Option<Wire>,
-    /// The sequence numbers of the requests of each kind that have no response yet.
-    open: BTreeMap<Key, VecDeque<u32>>,
-    /// Those that got a response too many. One request of the kind counts as open from then on.
+    /// The requests of each kind of which one has no response yet.
+    open: BTreeMap<Key, Open>,
+    /// See [`Event::Doubted`]. One request of the kind counts as open from then on, whatever comes,
+    /// and none of them is in [`Self::open`].
     doubted: BTreeSet<Key>,
-    early: VecDeque<Early>,
+    /// Every [`Said::refusable`]. A refusal with these identifiers can be of such a message.
+    refusable: BTreeSet<Key>,
+    early: Vec<Early>,
     /// What became of [`Self::open`] with the last packet: a request came, or its response.
     moved: Vec<(Key, bool)>,
     events: Vec<Event>,
@@ -200,7 +292,8 @@ impl Continuity {
             wire,
             open: BTreeMap::new(),
             doubted: BTreeSet::new(),
-            early: VecDeque::new(),
+            refusable: BTreeSet::new(),
+            early: Vec::new(),
             moved: Vec::new(),
             events: Vec::new(),
             packets: 0,
@@ -314,8 +407,12 @@ impl Continuity {
         for (at, segment) in waiting {
             let packet = segment.packet;
             if self.take(at, segment).is_err() {
-                self.sides[at] = Side::default();
-                self.unread(at, packet);
+                let side = std::mem::take(&mut self.sides[at]);
+                let begun = side.carriers.iter().map(|carrier| carrier.packet);
+                let ahead = side.ahead.iter().map(|segment| segment.packet);
+                for packet in begun.chain(ahead).chain([packet]) {
+                    self.unread(at, packet);
+                }
             }
         }
         for (at, packet) in cut {
@@ -375,7 +472,10 @@ impl Continuity {
             };
             self.take(at, segment)?;
         }
-        self.sides[at].fin |= fin;
+        if fin {
+            let end = sequence.wrapping_add(bytes.len() as u32);
+            self.sides[at].fin.get_or_insert(end);
+        }
         // A reset can acknowledge anything.
         if let Some(to) = acknowledged.filter(|_| !reset) {
             let got = &mut self.sides[1 - at].got;
@@ -384,6 +484,13 @@ impl Continuity {
             }
         }
         self.answer();
+        if self.early.len() > WAITING {
+            return Err("response_without_request");
+        }
+        let kept = self.open.len() + self.doubted.len() + self.refusable.len();
+        if self.broken.is_none() && kept > OPEN {
+            return Err("too_many_open_requests");
+        }
         Ok(())
     }
 
@@ -392,35 +499,61 @@ impl Continuity {
             self.wire = Some(Wire::of(&segment.bytes).ok_or(NO_ROLES)?);
         }
         let side = &mut self.sides[at];
-        let whole = |wire: Wire| matches!(wire.frame(&segment.bytes), Framing::Unit { .. });
+        let whole = |wire: Wire| {
+            let framing = wire.frame(&segment.bytes, &mut Progress::default());
+            matches!(framing, Framing::Unit { .. })
+        };
         if self.broken.is_some() && side.next.is_none() && self.wire.is_some_and(whole) {
             side.next = Some(segment.sequence);
         }
         match side.next {
             None if self.broken.is_some() => self.unread(at, segment.packet),
             None => return Err("start_not_captured"),
-            Some(next) if !after(segment.sequence, next) => {
-                self.append(at, segment)?;
-                self.fill(at)?;
+            Some(next) if after(segment.sequence, next) && side.ahead.len() >= WAITING => {
+                return Err(LOST);
             }
-            Some(_) if side.ahead.len() == WAITING => return Err(LOST),
-            Some(_) => side.ahead.push(segment),
+            Some(_) => {
+                let own = segment.packet;
+                side.ahead.push(segment);
+                return self.fill(at, own);
+            }
         }
         Ok(())
     }
 
-    /// Use the segments that waited for the bytes before them.
-    fn fill(&mut self, at: usize) -> Result<(), &'static str> {
+    /// Use the segments that have all bytes before them. Each byte belongs to the packet that had
+    /// it first, also if later ones repeat it, and is only compared with those. `own` is the packet
+    /// that just came. If anything is wrong with it, the caller knows what to do.
+    fn fill(&mut self, at: usize, own: u64) -> Result<(), &'static str> {
         loop {
-            let side = &mut self.sides[at];
-            let next = side.next.ok_or("start_not_captured")?;
-            let Some(i) = side.ahead.iter().position(|s| !after(s.sequence, next)) else {
+            let next = self.sides[at].next.ok_or("start_not_captured")?;
+            let ahead = &mut self.sides[at].ahead;
+            let ready = (0..ahead.len()).filter(|i| !after(ahead[*i].sequence, next));
+            let Some(first) = ready.min_by_key(|i| ahead[*i].packet) else {
                 return Ok(());
             };
-            let segment = side.ahead.remove(i);
+            let mut segment = ahead.swap_remove(first);
             let packet = segment.packet;
+            // From there on the bytes belong to a packet that came before this one.
+            let earlier = ahead.iter().filter(|other| other.packet < packet);
+            let place = |other: &Segment| other.sequence.wrapping_sub(segment.sequence) as usize;
+            let further = earlier
+                .filter(|other| after(other.sequence, next))
+                .map(place);
+            if let Some(place) = further.min().filter(|n| *n < segment.bytes.len()) {
+                ahead.push(Segment {
+                    sequence: segment.sequence.wrapping_add(place as u32),
+                    bytes: segment.bytes.split_off(place),
+                    ..segment
+                });
+            }
             if let Err(reason) = self.append(at, segment) {
-                self.unread(at, packet);
+                self.sides[at]
+                    .ahead
+                    .retain(|rest| rest.packet != packet && rest.packet != own);
+                if packet != own {
+                    self.unread(at, packet);
+                }
                 return Err(reason);
             }
         }
@@ -432,21 +565,24 @@ impl Continuity {
             sequence,
             acknowledged,
             packet,
-            bytes,
+            mut bytes,
             doubted,
         } = segment;
-        let side = &mut self.sides[at];
-        let next = side.next.ok_or("start_not_captured")?;
-        let back = next.wrapping_sub(sequence) as usize;
-        let known = back.min(bytes.len());
-        if back > side.recent.len() {
+        let next = self.sides[at].next.ok_or("start_not_captured")?;
+        let mut back = next.wrapping_sub(sequence) as usize;
+        let recent = self.sides[at].recent.len();
+        if back > recent {
             if self.broken.is_none() {
                 return Err("copy_of_older_bytes");
             }
-            // It is from before the place where the connection went on.
+            // It begins before the place where the connection went on. Nobody has those bytes, but
+            // others can wait for the end of it.
             self.unread(at, packet);
-            return Ok(());
+            bytes.drain(..bytes.len().min(back - recent));
+            back = recent;
         }
+        let known = back.min(bytes.len());
+        let side = &mut self.sides[at];
         let from = side.recent.len() - back;
         if !side.recent.range(from..from + known).eq(&bytes[..known]) {
             return Err("conflicting_capture_bytes");
@@ -455,10 +591,11 @@ impl Continuity {
         if new.is_empty() {
             return Ok(());
         }
-        if side.fin {
+        let end = next.wrapping_add(new.len() as u32);
+        if side.fin.is_some_and(|fin| after(end, fin)) {
             return Err("bytes_after_the_end");
         }
-        side.next = Some(next.wrapping_add(new.len() as u32));
+        side.next = Some(end);
         side.recent.extend(new);
         let excess = side.recent.len().saturating_sub(RECENT);
         side.recent.drain(..excess);
@@ -479,21 +616,29 @@ impl Continuity {
             if rest.is_empty() {
                 break;
             }
-            match wire.frame(rest) {
+            let length = rest.len();
+            let framing = wire.frame(rest, &mut side.progress);
+            // Those of some stations are complete before those of others. The answer to one can
+            // come before that.
+            let complete = std::mem::take(&mut side.progress.complete);
+            let units: Result<Vec<Unit>, _> = complete
+                .iter()
+                .map(|places| wire.read(rest, places, at, &mut side.unknown))
+                .collect();
+            for unit in units? {
+                self.weight = self.weight.saturating_add(unit.weight);
+                for (places, said) in unit.said {
+                    let places = places.iter().map(|p| start + p.start..start + p.end);
+                    let sent = Sent::of(&self.sides[at].carriers, first, places);
+                    self.hear(at, said, sent.ok_or(NO_ROLES)?)?;
+                }
+            }
+            match framing {
                 Framing::Unit { length } => {
-                    let unit = wire.read(&rest[..length], at, &mut side.unknown)?;
-                    self.weight = self.weight.saturating_add(unit.weight);
-                    for (place, said) in unit.said {
-                        let place = start + place;
-                        let carriers = &self.sides[at].carriers;
-                        let count = carriers.partition_point(|carrier| carrier.from <= place);
-                        let carrier = carriers[..count].last().ok_or(NO_ROLES)?;
-                        let sequence = first.wrapping_add(place as u32);
-                        self.hear(at, said, *carrier, sequence)?;
-                    }
+                    self.sides[at].progress = Progress::default();
                     start += length;
                 }
-                Framing::NeedMore { .. } if rest.len() > MESSAGE => {
+                Framing::NeedMore { .. } if length > MESSAGE => {
                     return Err("message_too_long");
                 }
                 Framing::NeedMore { .. } => break,
@@ -512,8 +657,11 @@ impl Continuity {
             gone.saturating_sub(1)
         };
         side.carriers.drain(..left);
-        for carrier in &mut side.carriers {
-            carrier.from = carrier.from.saturating_sub(start);
+        // There can be very many as long as a message goes on.
+        if start > 0 {
+            for carrier in &mut side.carriers {
+                carrier.from = carrier.from.saturating_sub(start);
+            }
         }
         if side.doubted {
             side.doubted = !side.message.is_empty();
@@ -522,114 +670,162 @@ impl Continuity {
         Ok(())
     }
 
-    /// What a message says that `at` sent. `carrier` has its first byte, which has this sequence
-    /// number.
-    fn hear(
-        &mut self,
-        at: usize,
-        said: Said,
-        carrier: Carrier,
-        sequence: u32,
-    ) -> Result<(), &'static str> {
-        let (keys, sure) = match said {
-            Said::Asks(key) => {
-                self.events.push(Event::Asked {
-                    key,
-                    sequence,
-                    packet: carrier.packet,
-                });
-                return self.request(key, sequence);
+    /// What a message says that `at` sent.
+    fn hear(&mut self, at: usize, said: Said, sent: Sent) -> Result<(), &'static str> {
+        if said.unclear {
+            for key in said.own().collect::<Vec<_>>() {
+                self.doubt(key);
             }
-            Said::Answers(keys) => (keys, true),
-            Said::Perhaps(key) => (vec![key], false),
-        };
-        self.early.push_back(Early {
-            from: at,
-            keys,
-            sure,
-            acknowledged: carrier
-                .acknowledged
-                .ok_or("response_without_acknowledgement")?,
-        });
-        if self.early.len() > WAITING {
-            return Err("response_without_request");
         }
-        Ok(())
-    }
-
-    fn request(&mut self, key: Key, sequence: u32) -> Result<(), &'static str> {
-        if self.broken.is_none() {
-            self.open.entry(key).or_default().push_back(sequence);
+        let refusable = said.refusable.filter(|_| self.broken.is_none());
+        if let Some(key) = refusable.filter(|key| self.refusable.insert(*key)) {
             self.moved.push((key, true));
         }
-        if self.open.len() + self.doubted.len() > OPEN {
-            return Err("too_many_open_requests");
+        let asks = match said.act {
+            Act::Asks => true,
+            Act::Answers | Act::Perhaps => false,
+            Act::Neither => return Ok(()),
+        };
+        if asks {
+            for key in said.keys {
+                self.events.push(Event::Asked {
+                    key,
+                    sequence: sent.sequence,
+                    end: sent.end,
+                    packet: sent.packet,
+                });
+                let form = said.form.clone();
+                self.request(key, Message { at: sent.end, form });
+            }
+            return Ok(());
         }
+        let at_most = sent.acknowledged;
+        self.early.push(Early {
+            from: at,
+            sure: said.act == Act::Answers && !said.unclear,
+            keys: said.keys,
+            message: Message {
+                at: at_most.ok_or("response_without_acknowledgement")?,
+                form: said.form,
+            },
+        });
         Ok(())
     }
 
-    /// Give each response its request, once everything that its sender had got is here.
+    fn request(&mut self, key: Key, message: Message) {
+        if self.broken.is_some() {
+            return;
+        }
+        self.moved.push((key, true));
+        if self.doubted.contains(&key) {
+            self.moved.push((key, false));
+            return;
+        }
+        let open = self.open.entry(key).or_default();
+        open.requests.push_back(message);
+        if open.requests.len() > OVERLAP {
+            self.doubt(key);
+        }
+    }
+
+    /// See [`Event::Doubted`]. After a loss nothing is certain anyway.
+    fn doubt(&mut self, key: Key) {
+        if self.broken.is_some() || !self.doubted.insert(key) {
+            return;
+        }
+        self.events.push(Event::Doubted(key));
+        self.moved.push((key, true));
+        let waiting = self.open.remove(&key).map_or(0, |open| open.waiting());
+        self.moved
+            .extend(std::iter::repeat_n((key, false), waiting));
+    }
+
+    /// Give each response its request, once everything that its sender had got is here. The others
+    /// go on waiting, and none waits for another one: the packets of an earlier message can have
+    /// been sent once more, after its sender had got more.
     fn answer(&mut self) {
-        while let Some(early) = self.early.front() {
-            let requests = &self.sides[1 - early.from];
-            let known = requests
-                .next
-                .map_or(self.broken.is_some(), |n| !after(early.acknowledged, n));
-            if !known {
-                break;
-            }
-            let Some(early) = self.early.pop_front() else {
-                break;
-            };
-            let acknowledged = early.acknowledged;
-            let sent = |key: &&Key| {
-                let waiting = self.open.get(key);
-                waiting.is_some_and(|all| after(acknowledged, all[0]))
-            };
+        let ends = [1, 0].map(|other| self.sides[other].end());
+        let known = |early: &Early| match ends[early.from] {
+            Some(end) => !after(early.message.at, end),
+            None => self.broken.is_some(),
+        };
+        let all = std::mem::take(&mut self.early).into_iter();
+        let (known, waiting): (Vec<_>, _) = all.partition(known);
+        self.early = waiting;
+        for early in known {
+            let acknowledged = early.message.at;
             // After a loss nobody knows which ones wait.
-            let to: Vec<Key> = match self.broken {
-                Some(_) => early.keys.clone(),
-                None => early.keys.iter().filter(sent).copied().collect(),
+            let waits = |key: &&Key| {
+                let sent = |open: &Open| open.sent(acknowledged) > open.responses.len();
+                self.broken.is_some()
+                    || self.doubted.contains(*key)
+                    || self.refusable.contains(*key)
+                    || self.open.get(key).is_some_and(sent)
             };
+            let to: Vec<Key> = early.keys.iter().filter(waits).copied().collect();
             // Each station answers a request to all of them.
-            let others = |key: Key| early.keys.iter().any(|own| own.to_all() == Some(key));
+            let others = |key: &Key| early.keys.iter().any(|own| own.to_all() == Some(*key));
             match to[..] {
-                [key] if early.sure && !others(key) => {
+                [key] if early.sure && !others(&key) => {
+                    self.answered(key, early.message);
                     self.events.push(Event::Answered { key, acknowledged });
-                    if self.broken.is_none() {
-                        self.answered(key);
-                    }
                 }
                 [] if early.sure => {
-                    for key in early.keys {
-                        // All requests before it are here. So it is one answer too many, and each
-                        // other one with these identifiers could be that of an earlier request.
-                        self.events.push(Event::Unasked(key));
-                        if self.doubted.insert(key) {
-                            self.moved.push((key, true));
-                        }
+                    // All requests before it are here. So it is one answer too many, and each
+                    // other one with these identifiers could be that of an earlier request.
+                    let own = early.keys.iter().filter(|key| !others(key));
+                    for key in own.copied().collect::<Vec<_>>() {
+                        self.doubt(key);
                     }
                 }
                 // All of them go on waiting, so that what comes is not sure either.
                 _ => {
-                    for key in to {
+                    for key in &to {
+                        let key = *key;
                         self.events.push(Event::Perhaps { key, acknowledged });
                         if self.broken.is_none() {
                             self.moved.extend([(key, true), (key, false)]);
                         }
                     }
+                    // If each of them gets another answer, there is one too many.
+                    let own: Vec<_> = to.into_iter().filter(|key| !others(key)).collect();
+                    let wait = own.iter().all(|key| self.open.contains_key(key));
+                    if early.sure && own.len() > 1 && wait {
+                        own.into_iter().for_each(|key| self.doubt(key));
+                    }
                 }
             }
         }
     }
 
-    fn answered(&mut self, key: Key) {
-        if let Some(waiting) = self.open.get_mut(&key) {
-            waiting.pop_front();
-            if waiting.is_empty() {
-                self.open.remove(&key);
-            }
-            self.moved.push((key, false));
+    /// One of the requests got this response. When each of them has one, they have to fit. If not,
+    /// a response came that is not to any of them, and the one that is can still come.
+    fn answered(&mut self, key: Key, response: Message) {
+        if self.broken.is_some() {
+            return;
+        }
+        let (Some(open), Some(wire)) = (self.open.get_mut(&key), self.wire) else {
+            // The key is doubted. The packets that show this message have to know it.
+            self.moved.extend([(key, true), (key, false)]);
+            return;
+        };
+        let sent = open.sent(response.at);
+        open.responses.push(response);
+        self.moved.push((key, false));
+        if open.responses.len() < sent {
+            return;
+        }
+        let requests: Vec<_> = open.requests.drain(..sent).collect();
+        let responses = std::mem::take(&mut open.responses);
+        if open.requests.is_empty() {
+            self.open.remove(&key);
+        }
+        let fit = matched([sent; 2], |request, response| {
+            let (request, response) = (&requests[request], &responses[response]);
+            !after(request.at, response.at) && wire.fits(&request.form, &response.form)
+        });
+        if !fit {
+            self.doubt(key);
         }
     }
 
@@ -642,8 +838,9 @@ impl Continuity {
             return Err("response_before_its_request");
         }
         let of = |side: &Side| {
-            let next = side.next.ok_or("start_not_captured")?;
-            let end = next.wrapping_add(u32::from(side.fin));
+            let (Some(next), Some(end)) = (side.next, side.end()) else {
+                return Err("start_not_captured");
+            };
             // The capture can hold the missing bytes further on.
             if !side.ahead.is_empty() || side.got.is_some_and(|n| after(n, end)) {
                 return Err("bytes_out_of_order");
@@ -658,15 +855,16 @@ impl Continuity {
         Ok([of(&self.sides[0])?, of(&self.sides[1])?])
     }
 
-    /// The requests that have no response yet.
+    /// The requests that have no response yet. Not those of which only a refusal can be.
     pub fn waiting(&self) -> impl Iterator<Item = Key> + '_ {
         self.open.keys().chain(&self.doubted).copied()
     }
 
     /// How many requests with these identifiers have no response yet.
     pub fn open(&self, key: &Key) -> usize {
-        let open = self.open.get(key).map_or(0, VecDeque::len);
-        open + usize::from(self.doubted.contains(key))
+        let open = self.open.get(key).map_or(0, Open::waiting);
+        let of = |all: &BTreeSet<Key>| usize::from(all.contains(key));
+        open + of(&self.doubted) + of(&self.refusable)
     }
 
     /// The requests that the last packet completed (`true`) and those that it answered. One that it
@@ -675,7 +873,8 @@ impl Continuity {
         &self.moved
     }
 
-    /// What the last packet says about requests, in the order in which they were sent.
+    /// What the last packet says about requests. Those with the same identifiers are in the order
+    /// in which they were sent.
     pub fn events(&self) -> &[Event] {
         &self.events
     }
@@ -744,12 +943,20 @@ pub(crate) mod tests {
         }
     }
 
+    /// A command to write one register. The device answers with the same bytes.
     fn message(id: u8) -> [u8; 12] {
-        [0, id, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1]
+        [0, id, 0, 0, 0, 6, 1, 6, 0, 9, 0, 1]
+    }
+
+    /// The same with a value.
+    fn writes(id: u8, value: u8) -> [u8; 12] {
+        let mut message = message(id);
+        message[11] = value;
+        message
     }
 
     fn key(id: u16) -> Key {
-        format!("{id}:1:3").parse().unwrap()
+        format!("{id}:1:6").parse().unwrap()
     }
 
     #[test]
@@ -759,7 +966,7 @@ pub(crate) mod tests {
             sequences: [u32::MAX, 0],
             open: [key(3), key(65535)].into(),
         };
-        let text = "4294967295,0,3:1:3,65535:1:3";
+        let text = "4294967295,0,3:1:6,65535:1:6";
         assert_eq!(start.to_string(), text);
         assert_eq!(text.parse(), Ok(start));
         assert_eq!("7,8".parse::<Start>().unwrap().open, BTreeSet::new());
@@ -808,7 +1015,7 @@ pub(crate) mod tests {
         assert_eq!(link.state(), Ok([49, 37]));
         assert_eq!(link.reader.open(&key(3)), 0);
         // After a second answer to a request, one with these identifiers waits for good.
-        for moved in [&[(key(3), true)][..], &[]] {
+        for moved in [&[(key(3), true)][..], &[(key(3), true), (key(3), false)]] {
             link.send(1, &message(3));
             assert_eq!(link.reader.moved(), moved);
         }
@@ -823,15 +1030,308 @@ pub(crate) mod tests {
         link.next[0] -= 12;
         link.send(1, &message(4));
         link.next[0] += 12;
-        assert_eq!(link.reader.events(), [Event::Unasked(key(4))]);
-        assert_eq!(link.reader.open(&key(4)), 2);
+        assert_eq!(link.reader.events(), [Event::Doubted(key(4))]);
+        assert_eq!(link.reader.moved(), [(key(4), true), (key(4), false)]);
+        assert_eq!(link.reader.open(&key(4)), 1);
+        // A part that shows this one has to know it.
         link.send(1, &message(4));
+        assert!(matches!(link.reader.events(), [Event::Answered { .. }]));
+        assert_eq!(link.reader.moved(), [(key(4), true), (key(4), false)]);
         assert_eq!(link.reader.open(&key(4)), 1);
         assert_eq!(link.state(), Ok([85, 109]));
         // The end of a direction, and a reset, change nothing.
         link.packet(0, ACK | 1, 0, &[]);
         link.packet(1, ACK | 4, 0, &[]);
         assert_eq!(link.state(), Ok([85, 109]));
+    }
+
+    /// The end of a direction has a number as well, which the other side acknowledges.
+    #[test]
+    fn a_response_can_come_after_its_client_ended() {
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        link.packet(0, ACK | 1, 0, &[]);
+        link.next[0] += 1;
+        link.send(1, &message(1));
+        assert!(matches!(link.reader.events(), [Event::Answered { .. }]));
+        assert_eq!(link.state(), Ok([13, 13]));
+        // Nobody knows what the client could have sent after that.
+        link.next[0] += 1;
+        link.send(1, &message(1));
+        assert_eq!(link.state(), Err("response_before_its_request"));
+        // The end comes after a byte that the capture does not have. The other side got that byte
+        // but not the end, so the response can be to the second request.
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        let place = link.next[0];
+        let (most, last) = (&message(1)[..11], &message(1)[11..]);
+        link.send(0, most);
+        link.packet(0, ACK | 1, 1, &[]);
+        link.next[0] = place + 12;
+        link.send(1, &message(1));
+        assert_eq!(link.reader.events(), []);
+        // It comes after all, only later than the end.
+        link.packet(0, ACK, -1, last);
+        assert!(matches!(link.reader.events(), [.., Event::Answered { .. }]));
+        assert!(link.state().is_ok());
+    }
+
+    /// Each of several requests that wait at a time must get a response that fits.
+    #[test]
+    fn a_response_that_does_not_fit_leaves_its_identifiers_in_doubt() {
+        let sent = |requests: &[u8], responses: &[u8]| {
+            let mut link = Link::new();
+            requests
+                .iter()
+                .for_each(|value| link.send(0, &writes(1, *value)));
+            responses
+                .iter()
+                .for_each(|value| link.send(1, &writes(1, *value)));
+            link
+        };
+        for (requests, responses, waiting) in [
+            (&[1][..], &[1][..], 0),
+            (&[1], &[2], 1),
+            (&[1, 2], &[1, 2], 0),
+            // Nothing says in which order a device answers.
+            (&[1, 2, 3], &[3, 1, 2], 0),
+            (&[1, 2], &[1], 1),
+            (&[1, 2], &[1, 1], 1),
+            (&[1, 2, 2], &[1, 1, 2], 1),
+        ] {
+            let mut link = sent(requests, responses);
+            assert_eq!(
+                link.reader.open(&key(1)),
+                waiting,
+                "{requests:?} {responses:?}"
+            );
+            // Once in doubt, no exchange ends it. A request that waits is another matter.
+            let doubted = waiting == 1 && requests.len() == responses.len();
+            let doubt = Event::Doubted(key(1));
+            assert_eq!(link.reader.events().contains(&doubt), doubted);
+            link.poll(1);
+            assert_eq!(link.reader.open(&key(1)), waiting);
+        }
+        // A device can refuse any of them.
+        let mut link = sent(&[1, 2], &[2]);
+        link.send(1, &[0, 1, 0, 0, 0, 3, 1, 0x86, 2]);
+        assert_eq!(link.reader.open(&key(1)), 0);
+        // Nobody can read what this one says.
+        for side in [0, 1] {
+            let mut link = Link::new();
+            link.send(side, &[0, 1, 0, 0, 0, 3, 1, 6, 2]);
+            assert!(link.reader.events().contains(&Event::Doubted(key(1))));
+            assert_eq!(link.reader.open(&key(1)), 1);
+        }
+        // So many that nobody can say which ones are in one exchange.
+        let many = vec![1; OVERLAP + 1];
+        assert_eq!(sent(&many, &many).reader.open(&key(1)), 1);
+        assert_eq!(sent(&many[1..], &many[1..]).reader.open(&key(1)), 0);
+    }
+
+    /// A function that this program does not know has exchanges too. A long connection has any
+    /// number of them.
+    #[test]
+    fn an_unknown_function_leaves_nothing_in_doubt() {
+        let mut link = Link::new();
+        let of = |content: u8| [0, 1, 0, 0, 0, 4, 1, 90, 0, content];
+        link.send(0, &of(1));
+        link.send(1, &of(2));
+        let known = key(1);
+        let own = "1:1:90".parse().unwrap();
+        assert_eq!([&known, &own].map(|key| link.reader.open(key)), [0, 0]);
+        link.send(0, &of(1));
+        link.send(1, &[0, 1, 0, 0, 0, 3, 1, 90 | 0x80, 1]);
+        assert_eq!(link.reader.open(&own), 0);
+    }
+
+    /// A response cannot be to a request of which its sender had only the first half.
+    #[test]
+    fn a_response_to_a_part_of_a_request_is_not_to_that_request() {
+        let mut link = Link::new();
+        link.send(0, &message(1)[..5]);
+        link.send(0, &message(1)[5..]);
+        link.next[0] -= 7;
+        link.send(1, &message(1));
+        link.next[0] += 7;
+        assert_eq!(link.reader.events(), [Event::Doubted(key(1))]);
+        link.poll(1);
+        assert_eq!(link.reader.open(&key(1)), 1);
+    }
+
+    /// The first half of a response came again after another request.
+    #[test]
+    fn what_a_response_had_got_is_the_least_of_all_its_packets() {
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        link.packet(1, ACK, 5, &message(1)[5..]);
+        link.send(0, &message(1));
+        link.packet(1, ACK, 0, &message(1)[..5]);
+        let answered = Event::Answered {
+            key: key(1),
+            acknowledged: 13,
+        };
+        assert_eq!(link.reader.events(), [answered]);
+        assert_eq!(link.reader.open(&key(1)), 1);
+        // One without a number says nothing.
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        link.packet(1, 0, 0, &message(1)[..5]);
+        link.packet(1, ACK, 5, &message(1)[5..]);
+        assert_eq!(link.reader.events(), [answered]);
+    }
+
+    /// A message is of the part with the first packet that has some of it.
+    #[test]
+    fn a_request_counts_from_its_first_packet_in_the_capture() {
+        let mut link = Link::new();
+        link.packet(0, ACK, 7, &message(1)[7..]);
+        link.packet(0, ACK, 0, &message(1)[..7]);
+        let asked = Event::Asked {
+            key: key(1),
+            sequence: 1,
+            end: 13,
+            packet: 3,
+        };
+        assert_eq!(link.reader.events(), [asked]);
+    }
+
+    /// A client that lost one packet often sends everything since then again, in one packet.
+    #[test]
+    fn a_message_belongs_to_the_packet_that_had_it_first() {
+        let mut link = Link::new();
+        // The first and the third one are lost.
+        link.packet(0, ACK, 12, &message(2));
+        link.packet(0, ACK, 36, &message(4));
+        assert_eq!(link.reader.events(), []);
+        let all = [1, 2, 3, 4, 5].map(message).concat();
+        link.packet(0, ACK, 0, &all);
+        let asked = |event: &Event| match event {
+            Event::Asked { key, packet, .. } => (*key, *packet),
+            other => panic!("{other:?}"),
+        };
+        let found: Vec<_> = link.reader.events().iter().map(asked).collect();
+        let expected = [(1, 5), (2, 3), (3, 5), (4, 4), (5, 5)];
+        assert_eq!(found, expected.map(|(id, packet)| (key(id), packet)));
+        link.next[0] += all.len() as u32;
+        assert_eq!(link.state(), Ok([61, 1]));
+        // Another content in place of what waits is a contradiction.
+        let mut link = Link::new();
+        link.packet(0, ACK, 12, &message(2));
+        link.packet(0, ACK, 0, &[message(1), message(3)].concat());
+        assert_eq!(link.state(), Err("conflicting_capture_bytes"));
+    }
+
+    /// Whatever overlaps, and in whichever order it comes.
+    #[test]
+    fn each_byte_belongs_to_the_first_packet_with_it() {
+        const IDS: u8 = 8;
+        let all: Vec<u8> = (0..IDS).flat_map(message).collect();
+        let mut state = 7u32;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+        for _ in 0..500 {
+            let mut link = Link::new();
+            let mut owner = vec![0; all.len()];
+            let mut found = Vec::new();
+            for packet in 3.. {
+                // Nobody waits for longer than this.
+                let from = if packet > 40 { 0 } else { below(all.len()) };
+                let to = if packet > 40 {
+                    all.len()
+                } else {
+                    (from + 1 + below(30)).min(all.len())
+                };
+                for byte in &mut owner[from..to] {
+                    *byte = if *byte == 0 { packet } else { *byte };
+                }
+                link.packet(0, ACK, from as i32, &all[from..to]);
+                found.extend(link.reader.events().iter().map(|event| match event {
+                    Event::Asked { key, packet, .. } => (*key, *packet),
+                    other => panic!("{other:?}"),
+                }));
+                if to - from == all.len() {
+                    break;
+                }
+            }
+            let first = |id: u8| {
+                let bytes = owner[usize::from(id) * 12..].iter().take(12);
+                (key(id.into()), bytes.min().copied().unwrap())
+            };
+            assert_eq!(found, (0..IDS).map(first).collect::<Vec<_>>());
+            link.next[0] += all.len() as u32;
+            assert_eq!(link.state(), Ok([1 + all.len() as u32, 1]));
+        }
+    }
+
+    /// One packet can have any number of responses, and what waits is bounded.
+    #[test]
+    fn only_responses_without_their_requests_are_too_many() {
+        let many: Vec<u8> = (0..=WAITING as u8).flat_map(message).collect();
+        let mut link = Link::new();
+        link.send(0, &many);
+        link.send(1, &many);
+        assert_eq!(link.state(), Ok([1 + many.len() as u32; 2]));
+        assert_eq!(link.reader.waiting().count(), 0);
+        // The capture never has the requests to these.
+        link.next[0] += 5000;
+        for _ in 0..4 {
+            link.send(1, &many);
+        }
+        assert_eq!(link.reader.broken(), Some("response_without_request"));
+        for _ in 0..WAITING {
+            link.send(1, &message(1));
+            assert!(link.reader.early.len() <= WAITING);
+        }
+    }
+
+    /// After a loss a client sends everything again, in one packet that begins before all that
+    /// is known.
+    #[test]
+    fn what_waits_has_a_limit_whatever_comes_again() {
+        let mut link = Link::new();
+        let all = |ids: std::ops::Range<u8>| ids.flat_map(message).collect::<Vec<u8>>();
+        let lost = |link: &mut Link, ids| {
+            link.next[0] += 12;
+            for id in ids {
+                link.send(0, &message(id));
+            }
+        };
+        lost(&mut link, 1..=WAITING as u8 + 1);
+        assert_eq!(link.reader.broken(), Some(LOST));
+        lost(&mut link, 67..=130);
+        assert_eq!(link.reader.sides[0].ahead.len(), WAITING);
+        link.packet(0, ACK, 1 - link.next[0] as i32, &all(0..120));
+        assert!(link.reader.sides[0].ahead.is_empty());
+        let asked = |event: &Event| matches!(event, Event::Asked { .. });
+        // The one that was missing, and all that waited for it.
+        assert_eq!(link.reader.events().iter().filter(|e| asked(e)).count(), 65);
+        lost(&mut link, 131..=250);
+        assert!(link.reader.sides[0].ahead.len() <= WAITING);
+    }
+
+    /// Its sender can have sent the earlier one again, after it had got more.
+    #[test]
+    fn a_response_does_not_wait_for_what_an_earlier_one_can_be_to() {
+        let mut link = Link::new();
+        link.send(0, &message(1));
+        link.next[0] += 12;
+        link.send(1, &message(2));
+        link.next[0] -= 12;
+        let answered = |id, acknowledged| Event::Answered {
+            key: key(id),
+            acknowledged,
+        };
+        link.send(1, &message(1));
+        assert_eq!(link.reader.events(), [answered(1, 13)]);
+        assert_eq!(link.state(), Err("response_before_its_request"));
+        link.send(0, &message(2));
+        assert_eq!(link.reader.events()[1..], [answered(2, 25)]);
+        assert_eq!(link.state(), Ok([25, 25]));
     }
 
     #[test]
@@ -868,6 +1368,7 @@ pub(crate) mod tests {
         let asked = |id, sequence, packet| Event::Asked {
             key: key(id),
             sequence,
+            end: sequence + 12,
             packet,
         };
         let answered = |id, acknowledged| Event::Answered {

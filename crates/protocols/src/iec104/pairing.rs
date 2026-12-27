@@ -42,8 +42,9 @@ pub enum Key {
     /// U-format pair: 0 = STARTDT, 1 = STOPDT, 2 = TESTFR. Both stations can ask for the
     /// last, so a confirmation belongs to the `asker` on the other side.
     UFrame { pair: u8, asker: usize },
-    /// I-format command activation/deactivation pair.
+    /// I-format command activation/deactivation pair. Both stations can have the same objects.
     AsduCommand {
+        asker: usize,
         common_address: u16,
         type_id: u8,
         originator: u8,
@@ -63,6 +64,7 @@ impl std::fmt::Display for Key {
                 originator,
                 first_ioa,
                 kind,
+                ..
             } => {
                 let tag = match kind {
                     CommandKind::Activation => "act",
@@ -113,29 +115,43 @@ pub struct Iec104Pairing {
 impl Iec104Pairing {
     /// The rules for these messages.
     pub fn over<R>(inputs: &[Input<'_, Self, R>]) -> Self {
-        let objects = |wanted: fn(u8) -> bool| {
+        let objects = |wanted: fn(u8) -> bool, of: fn(&Iec104Message, &Context) -> _| {
             inputs.iter().filter_map(move |input| {
                 input.message.asdu().filter(|asdu| wanted(asdu.cause))?;
-                object(input.message, &input.context)
+                of(input.message, &input.context)
             })
         };
-        let refused: BTreeSet<_> = objects(refuses).collect();
-        let others = objects(|cause| cause != 6 && !answers(cause));
+        let refused: BTreeSet<_> = objects(refuses, asked).collect();
+        let others = objects(|cause| cause != 6, sent);
         Self {
             unclear: others.filter(|object| refused.contains(object)).collect(),
         }
     }
+    /// The key of the requests that a refusal of this message can also be to.
+    fn refused_with(&self, message: &Iec104Message, context: &Context) -> Option<Key> {
+        sent(message, context).filter(|object| self.unclear.contains(object))?;
+        Some(command(
+            &message.asdu()?,
+            context.direction,
+            CommandKind::Any,
+        ))
+    }
 }
 
-fn object(message: &Iec104Message, context: &Context) -> Option<Object> {
+/// The object of a message that the other side can refuse, whatever its cause is.
+fn sent(message: &Iec104Message, context: &Context) -> Option<Object> {
     let asdu = message.asdu()?;
-    let asker = if answers(asdu.cause) {
-        1usize.checked_sub(context.direction)?
-    } else {
-        context.direction
-    };
     let (kind, originator) = (asdu.type_id, asdu.originator);
+    let asker = context.direction;
     Some((context.flow, asker, kind, originator, asdu.first_ioa))
+}
+
+/// The object of the request that a message answers.
+fn asked(message: &Iec104Message, context: &Context) -> Option<Object> {
+    message.asdu().filter(|asdu| answers(asdu.cause))?;
+    let (flow, asker, kind, originator, object) = sent(message, context)?;
+    let asker = 1usize.checked_sub(asker)?;
+    Some((flow, asker, kind, originator, object))
 }
 
 /// Whether a message with this cause says that the type, cause, station or object of another
@@ -169,8 +185,17 @@ fn repeated(message: &Iec104Message) -> Option<Vec<u8>> {
     Some([&[count], objects].concat())
 }
 
-fn command(asdu: &AsduHeader, kind: CommandKind) -> Key {
+/// What a confirmation repeats of its command, in bytes. The [`CommandKind`] is not among it.
+pub(crate) fn form(message: &Iec104Message) -> Vec<u8> {
+    let test = message.asdu().is_some_and(|asdu| asdu.test);
+    let objects = repeated(message);
+    let head = [u8::from(test), u8::from(objects.is_some())];
+    [&head[..], &objects.unwrap_or_default()].concat()
+}
+
+fn command(asdu: &AsduHeader, asker: usize, kind: CommandKind) -> Key {
     Key::AsduCommand {
+        asker,
         common_address: asdu.common_address,
         type_id: asdu.type_id,
         originator: asdu.originator,
@@ -179,12 +204,16 @@ fn command(asdu: &AsduHeader, kind: CommandKind) -> Key {
     }
 }
 
-/// `unclear` if a refusal of the object can be of several kinds of requests.
+/// `unclear` if a refusal of the object of the request can be of several kinds of requests.
 fn classify(
     message: &Iec104Message,
     direction: usize,
     unclear: bool,
 ) -> Option<(Key, Side, PairSummary)> {
+    let asker = |side| match side {
+        Side::Request => direction,
+        Side::Response => 1usize.wrapping_sub(direction),
+    };
     match message.control() {
         Control::U { function } => {
             let (pair, side) = match function {
@@ -196,10 +225,7 @@ fn classify(
                 0x83 => (2, Side::Response),
                 _ => return None,
             };
-            let asker = match side {
-                Side::Request => direction,
-                Side::Response => 1usize.wrapping_sub(direction),
-            };
+            let asker = asker(side);
             let summary = PairSummary::default();
             Some((Key::UFrame { pair, asker }, side, summary))
         }
@@ -215,8 +241,9 @@ fn classify(
                 _ => return None,
             };
             let known = kind.unwrap_or(CommandKind::Activation);
+            let wanted = if unclear { CommandKind::Any } else { known };
             Some((
-                command(&asdu, if unclear { CommandKind::Any } else { known }),
+                command(&asdu, asker(side), wanted),
                 side,
                 PairSummary {
                     kind,
@@ -243,12 +270,12 @@ impl Pairing for Iec104Pairing {
             message.raw().spans().len().saturating_add(1),
             "transaction_capture_scope_work",
         )?;
-        let object = object(message, context);
+        let object = asked(message, context).or_else(|| sent(message, context));
         let unclear = object.is_some_and(|object| self.unclear.contains(&object));
         let Some((key, side, summary)) = classify(message, context.direction, unclear) else {
-            if let Some(asdu) = message.asdu().filter(|a| unclear && !answers(a.cause)) {
+            if let Some(key) = self.refused_with(message, context) {
                 return Ok(Admission {
-                    key: command(&asdu, CommandKind::Any),
+                    key,
                     // Its role is the same whatever else the capture has.
                     side: None,
                     admitted: Err(Single::UnsupportedFunctionOrRole),
@@ -320,6 +347,11 @@ impl Pairing for Iec104Pairing {
             capture,
             competes,
         })
+    }
+
+    fn also_asks(&self, message: &&Iec104Message, context: &Context) -> Option<Key> {
+        asked(message, context)?;
+        self.refused_with(message, context)
     }
 
     fn compatible(&self, request: &PairSummary, response: &PairSummary) -> bool {

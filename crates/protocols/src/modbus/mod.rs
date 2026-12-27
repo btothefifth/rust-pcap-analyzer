@@ -27,6 +27,7 @@ use crate::tcp::StreamResult;
 use crate::{Error, ErrorCode, Limits, ProtocolId, Result};
 use framing::Piece;
 pub use transaction::{correlation_token, mismatch_fields, pair_projection};
+pub(crate) use transaction::{form, forms_fit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Role {

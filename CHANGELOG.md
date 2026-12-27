@@ -2,6 +2,15 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Fewer replies are called `verified` that may belong to another request. These are now candidates or `ambiguous`: replies
+  after requests that overlapped, if the replies to those did not fit them one for one; replies in a part of a long
+  connection, if an earlier part had such a reply; confirmations in IEC 104 after a message with the same
+  identifiers that is no command but could be refused; replies whose packets acknowledge nothing; and replies to
+  a second request of which the capture lacks only the last byte. Before, each could have the address of another
+  request. See [how sure a reply is](docs/search/TRANSACTIONS.md#how-sure-a-reply-is).
+- In a long connection a request is no longer called unanswered beside its reply, if the client sent
+  it once more in one packet with an earlier one that was lost, if the capture has its packets in another order, or
+  if a DNP3 message to another station went on around it.
 - A baseline no longer calls a time [covered](docs/product/BASELINES.md#what-counts-as-covered) in which a device sent
   Modbus outside of every known connection, for example after a reset. Before, a rule could say that a write had never
   happened although it was in the file (`unassigned_frame`).

@@ -256,6 +256,8 @@ fn transactions(
                             .is_some_and(|captures| captures.contains(&None)),
                     order_uncertain: d.ambiguous_beyond_loss,
                     acknowledged,
+                    // Datagrams have no generation, and no such number.
+                    silent: d.generation.is_some() && acknowledged.is_none(),
                     missing,
                     transport_loss,
                     // A loss with a known place says nothing about what came before it.

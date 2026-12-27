@@ -8,7 +8,7 @@ pub mod pairing;
 pub mod probe;
 pub mod semantic;
 
-use crate::continuity::{wire, Said, Start};
+use crate::continuity::{wire, Start};
 use crate::{Framer, Framing, ProtocolId};
 use pcap_evidence_core::json::Json;
 use pcap_evidence_core::provenance::EvidenceBytes;
@@ -355,12 +355,10 @@ impl Iec104Result {
     pub fn after(&mut self, start: &Start, direction: usize) {
         let other = start.protocol != ProtocolId::Iec104;
         for message in &mut self.messages {
-            let keys = match wire::iec104_says(message, direction) {
-                Some(Said::Asks(key) | Said::Perhaps(key)) => vec![key],
-                Some(Said::Answers(keys)) => keys,
-                None => continue,
+            let Some(said) = wire::iec104_says(message, direction) else {
+                continue;
             };
-            message.contested = other || wire::contested(&start.open, &keys);
+            message.contested = other || wire::contested(&start.open, &said.keys);
         }
     }
 }

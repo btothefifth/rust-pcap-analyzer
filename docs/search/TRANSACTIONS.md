@@ -115,7 +115,8 @@ that a message begins there, since the bytes could be the middle of a longer one
   `ambiguous`, and all later replies with that number are candidates for the request right before
   them. If the device is one behind, each of these values belongs to the request before.
   - Requests that overlap are not matched. If one of the replies does not fit its request, for
-    example because it has another number of registers, none of them is matched.
+    example because it has another number of registers, none of them is matched. The same is so if replies
+    to requests that overlap do not fit them one for one.
   - A client that always has several such requests under way looks the same once the capture ends or
     a reply is missing. Its candidates are then wrong.
 - In a [long connection](#long-connections) the parts are decoded one by one. Each gets from the packets
@@ -267,15 +268,17 @@ a wider `selector` finds no more rows.
     because the device answers nothing for a while.
     [`start_unverified`](../export/CONTRACT.md#parts-of-a-long-session) says why a part has no known start.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
-    connection. This is so if the part ends before a loss whose place is not known, before two
-    packets that contradict each other, or before a packet with an earlier time than the one before it.
-    It is also so if a later request or reply with the same number makes the order unclear.
-    Everything before the reply was captured, so it is right.
+    connection. This is so if the part ends before a loss whose place is not known, or before two
+    packets that contradict each other. It is also so if a packet with an earlier time than the one before
+    it lies in another part, or if a later request or reply with the same number makes the order unclear.
+    Everything before the reply was captured, so it is right, but for one case: a device that replies twice to a
+    request. The second reply looks like the one to the next request with the same number, until the part ends.
   - Matching by order rests on the messages of one part. A contradiction in another
     part does not show there.
   - A message sent again more than 32 packets later can be listed a second time,
     without a match. So can a request that a merged capture holds more than 32 packets
-    after its answer.
+    after its answer. In a part without a known start, the `outcome` of this second row can be
+    `unanswered`, although the first one has the reply.
 
 ## Several at a time
 

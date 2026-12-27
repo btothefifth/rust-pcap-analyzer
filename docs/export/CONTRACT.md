@@ -186,7 +186,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   IEC 104: the name `dnp3` or `iec104`, and nothing for Modbus, then the sequence
   number in each direction where its first message begins, and then the
   [identifiers](../streaming/CONTRACT.md#transactions) of each request that has no response yet
-  and whose identifiers come again. Give it back with `--start` next to `--part`, and the replay of the
+  and whose identifiers come again. It also has the identifiers of messages that nobody can put together any more, for
+  example because a response did not fit its request, or came twice. Give it back with `--start` next to `--part`, and the replay of the
   part is as certain as that of the whole session. The manifest keeps it as `part.start`, and the
   analysis marks such a stream with `anchored_by_declared_start`.
   - Nothing in the export shows that a start is right, because the packets before are not in it.
@@ -204,7 +205,7 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     | --- | --- |
     | `transaction:unit:function` | Modbus |
     | `dCENTER:STATION:NUMBER` | DNP3, with the application sequence number |
-    | `cDIRECTION:STATION:TYPE:ORIGINATOR:OBJECT` | An IEC 104 command, and `s` instead of `c` for one that ends a command. The object is the first one that the command names. It is left out if the command names none. |
+    | `cDIRECTION:STATION:TYPE:ORIGINATOR:OBJECT` | An IEC 104 command, `s` instead of `c` for one that ends a command, and `o` for a message to a station that is neither, but could be refused. The object is the first one that the command names. It is left out if the command names none. |
     | `uKIND:DIRECTION` | An IEC 104 frame that starts (0) or stops (1) the transfer, or tests the link (2) |
   - In IEC 104 nothing shows where a message begins except the one before it. So a part without a
     `start` that begins inside a message cannot be read in that direction.
@@ -236,7 +237,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     are lost.
   - A merged capture can hold one side much later than the other. If more than 32
     packets lie between a response and its request, some requests appear twice: with
-    their response in one part, and as `response_may_lie_in_transport_loss` in the next.
+    their response in one part, and without it in the next. The reason there is
+    `response_may_lie_in_transport_loss`, or `response_not_observed` if that part has no `start`.
     Exchanges that share an identifier are then ambiguous in every part.
   - Exchanges that share an identifier are judged in each part alone. A later part can
     pair messages by order where the whole session is ambiguous, because a

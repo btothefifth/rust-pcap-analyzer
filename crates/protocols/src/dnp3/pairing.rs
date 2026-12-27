@@ -24,16 +24,21 @@ pub struct MessageAt<'a> {
     /// Index in [`Dnp3Result::messages`].
     pub index: usize,
 }
-impl MessageAt<'_> {
+impl<'a> MessageAt<'a> {
     /// Where the link frames that carry the message lie in their stream.
     pub fn place(&self) -> Option<Place> {
-        let message = self.result.messages().get(self.index)?;
-        let fragments = message.fragments().iter();
-        let frames = fragments.flat_map(|&i| self.result.fragments().get(i).map(|f| f.frames()));
-        Place::around(frames.flatten().map(|&i| {
-            let frame = self.result.frames().get(i)?;
+        Place::around(self.frames())
+    }
+    /// Where each of these link frames lies, or `None` for one without a place.
+    pub fn frames(self) -> impl Iterator<Item = Option<Place>> + 'a {
+        let Self { result, index } = self;
+        let message = result.messages().get(index);
+        let fragments = message.into_iter().flat_map(|message| message.fragments());
+        let frames = fragments.filter_map(|&i| result.fragments().get(i));
+        frames.flat_map(|f| f.frames()).map(|&i| {
+            let frame = result.frames().get(i)?;
             Place::of(frame.raw(), frame.stream_offset())
-        }))
+        })
     }
 }
 

@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import unittest
 
+from tools.desktop.investigation.common import START
 from tools.schemas import SchemaError, ValidationError, Validator, check_schema, validate
 from tools.tests import ROOT
 
@@ -146,6 +148,13 @@ class SchemaFiles(unittest.TestCase):
                 document = json.loads(path.read_text())
                 check_schema(document)
                 self.assertIn("$id", document)
+
+    def test_every_document_takes_the_start_that_the_planner_names(self):
+        keys = "1:1:3", "d1:2:3", "c0:1:45:0:9", "s0:1:45:0:9", "o0:1:45:0:9", "u0:1"
+        self.assertTrue(START.fullmatch(",".join(("iec104", "1,2", *keys))))
+        texts = (path.read_text() for path in SCHEMAS.glob("*.schema.json"))
+        found = {p for text in texts for p in re.findall(r'"(\^\(\(dnp3\|iec104\).*?)"', text)}
+        self.assertEqual(found, {f"^{START.pattern}$"})
 
     def test_rejected_copies(self):
         """Each case: a checked-in golden output that validates, and copies that break
