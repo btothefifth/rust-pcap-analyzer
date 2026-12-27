@@ -222,6 +222,16 @@ class KilledOwner(unittest.TestCase):
         self.assertEqual(after, kept)
         self.assertEqual(self.cli("query", dict(snapshot=pin))["pending"], [])
 
+    def test_the_next_command_tidies_up_after_a_power_failure(self):
+        self.cli("import", dict(path="one.pcap", capture_point="tap"))
+        orphan = self.repo.path / "work" / ("c" * 64)
+        orphan.mkdir()
+        (self.root / OWNER).touch()
+        receipt = self.cli("status")["recovery"]
+        self.assertEqual((receipt["ended_process"], receipt["imports"]), (None, 1))
+        self.assertFalse(orphan.exists())
+        self.assertFalse((self.root / OWNER).exists())
+
     def grown(self):
         """Two published imports and a snapshot of both."""
         for name, value in (("one", 1), ("two", 2)):
@@ -407,7 +417,7 @@ class Ownership(unittest.TestCase):
         marker = self.root / OWNER
         ended = subprocess.Popen(["true"])
         ended.wait()
-        for content in ("", "x\nlocked\n", str(ended.pid), f"{ended.pid}\n"):
+        for content in ("\n", "x\nlocked\n", str(ended.pid), f"{ended.pid}\n"):
             with self.subTest(content=content):
                 marker.write_text(content)
                 with self.assertRaises(WorkspaceBusy):
@@ -419,12 +429,57 @@ class Ownership(unittest.TestCase):
         with self.assertRaises(WorkspaceBusy):
             take(self.root)
 
+    def test_a_marker_that_a_power_failure_emptied_is_taken_over(self):
+        marker = self.root / OWNER
+        for content in (b"", bytes(12)):
+            with self.subTest(content=content):
+                marker.write_bytes(content)
+                with ownership(self.root) as owner:
+                    self.assertEqual(owner.ended, storage.UNKNOWN)
+                # Nobody tidied up yet, so that is still due.
+                with ownership(self.root) as owner:
+                    self.assertEqual(owner.ended, storage.UNKNOWN)
+                    owner.ended = None
+                self.assertFalse(marker.exists())
+
+    def test_an_empty_marker_that_somebody_locks_is_in_use(self):
+        marker = self.root / OWNER
+        with marker.open("wb") as held:
+            storage.fcntl.flock(held, storage.fcntl.LOCK_EX)
+            with self.assertRaisesRegex(WorkspaceBusy, "in use$"):
+                take(self.root)
+        self.assertEqual(marker.read_bytes(), b"")
+
+    def test_an_empty_marker_that_an_earlier_version_is_writing_is_left_alone(self):
+        marker = self.root / OWNER
+        marker.touch()
+        with patch.object(storage.time, "sleep", lambda _: marker.write_text("4242")):
+            with self.assertRaises(WorkspaceBusy):
+                take(self.root)
+        self.assertEqual(marker.read_text(), "4242")
+
+    def test_a_new_marker_can_be_taken_before_its_maker_locks_it(self):
+        lock, others = storage._lock, []
+
+        def late(path, fd, new):
+            if new and not others:
+                others.append(None)
+                others.append(take(self.root))
+            return lock(path, fd, new)
+
+        with patch.object(storage, "_lock", late), self.assertRaises(WorkspaceBusy):
+            take(self.root)
+        with self.assertRaises(WorkspaceBusy):
+            take(self.root)
+        others[1].release()
+
     def test_only_one_of_many_takes_an_abandoned_workspace(self):
         ended = subprocess.Popen(["true"])
         ended.wait()
         before = dict(storage.Owner.held)
-        for _ in range(20):
-            (self.root / OWNER).write_text(f"{ended.pid}\nlocked\n")
+        for left in (f"{ended.pid}\nlocked\n", "", None) * 10:
+            if left is not None:
+                (self.root / OWNER).write_text(left)
             start, won = threading.Barrier(8), []
 
             def race(start=start, won=won):

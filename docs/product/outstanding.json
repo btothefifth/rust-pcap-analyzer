@@ -187,8 +187,15 @@
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_workspace_recovery",
+     "fixture": "An empty .owner.lock, and one of zeros, before the next command."
+    }
+   ],
+   "left": "Only the empty owner marker is done. The drills with a really full disk and a real power cut are open."
   },
   {
    "id": "A11",
