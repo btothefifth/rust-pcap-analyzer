@@ -7,7 +7,7 @@ from tools.desktop.investigation import recorder
 from tools.desktop.investigation.common import canonical
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import RST, SECOND, START, Plant, Site
+from tools.tests.captures import ACK, RST, SECOND, START, Plant, Site
 
 SCHEMA = Validator(json.loads((ROOT / "docs/schemas/search-result.v3.schema.json").read_bytes()))
 # So many seconds are in one file.
@@ -172,6 +172,27 @@ class NoReply(Recording):
         both = {"or": [dict(outcome="open"), dict(outcome="unanswered")]}
         self.assertEqual(self.told(where=both), self.told())
         self.assertEqual(set(self.told(where=dict(outcome="open"))), {2, 3})
+
+    def test_a_reply_after_the_client_broke_off_is_counted_and_belongs_to_nothing(self):
+        built = Plant().connect("a").read("a").exchange("a", "0300640001", None)
+        built.send("a", 0, flags=RST)
+        built.exchange("a", None, "03020007", tid=2)
+        found = Site(self, {("a.pcap", "local"): built}).search(relation="exchanges")
+        self.assertEqual([row["outcome"] for row in found["rows"]], ["answered", "unanswered"])
+        self.assertEqual(found["no_reply"][0]["until"], "connection_end")
+        self.assertEqual(found["left_out"]["packets"], 1)
+        self.assertEqual(found["reasons"], ["packets_without_session"])
+
+    def test_what_a_reset_shows_to_be_missing_can_be_the_reply(self):
+        """Its number, or what it says that its sender had got."""
+        for side, flags in ((0, RST | ACK), (1, RST), (1, RST | ACK)):
+            built = Plant().connect("a").read("a").read("a", lost=(1,))
+            built.send("a", side, flags=flags)
+            with self.subTest(side=side, flags=flags):
+                found = Site(self, {("a.pcap", "local"): built}).search(relation="exchanges")
+                self.assertEqual(
+                    [row["outcome"] for row in found["rows"]], ["answered", "unresolved"]
+                )
 
     def test_nobody_looked_for_a_reply_in_a_missing_file(self):
         built = Plant().connect("a").at(1).read("a", 100, 1)
