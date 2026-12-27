@@ -368,7 +368,7 @@ class Quality(unittest.TestCase):
         self.assertIn("capture_quality_unavailable", answer["reasons"])
         self.assertTrue(answer["partial"])
         self.assertEqual(answer["quality"][0]["limit"], "scopes")
-        schema = Validator(read(ROOT / "docs/schemas/investigation-answer.v1.schema.json"))
+        schema = Validator(read(ROOT / "docs/schemas/investigation-answer.v2.schema.json"))
         self.assertEqual(schema.errors(answer), [])
 
     def test_the_device_map_does_not_need_the_view(self):
