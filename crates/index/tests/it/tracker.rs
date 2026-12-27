@@ -579,6 +579,58 @@ fn a_new_connection_ends_the_silent_one_before_it_with_its_first_data() {
     }
 }
 
+/// A SYN is said again until somebody answers, each time after a longer pause. One that nobody
+/// answered is over after a long silence, and the connection before it is not.
+#[test]
+fn an_attempt_waits_for_its_answer_and_then_ends() {
+    let root = scratch!("attempt");
+    let [syn, answer, ack] = [0, 1, 2].map(|n| connection(C, S, 1_000, 2)[n].clone());
+    let old = tcp(C, S, 1 << 24, 9_000_000, PSH_ACK, b"x");
+    let again = tcp(C, S, (1 << 24) + 1, 9_000_000, PSH_ACK, b"x");
+    let run = |name, packets: &[(u32, &Vec<u8>)]| {
+        let mut capture = Pcap::new(1);
+        for &(second, frame) in packets {
+            capture = capture.packet(second, 0, frame);
+        }
+        let indexed = run(&root, name, &capture.bytes(), &config("v1")).unwrap();
+        let ends = indexed.sessions.iter().map(|s| s.str_at("end.reason"));
+        (
+            indexed.partition(),
+            ends.map(str::to_owned).collect::<Vec<_>>(),
+        )
+    };
+    let answered = [
+        (0, &syn),
+        (1, &syn),
+        (3, &syn),
+        (7, &syn),
+        (8, &answer),
+        (8, &ack),
+    ];
+    assert_eq!(run("answered", &answered).0, [[1, 2, 3, 4, 5, 6]]);
+    let (sessions, ends) = run("over", &[(0, &old), (1, &syn), (7200, &again)]);
+    assert_eq!(sessions, [vec![1, 3], vec![2]]);
+    assert_eq!(ends, ["capture_end", "idle_time"]);
+}
+
+/// Somebody opens connections without end from the ports of an open one. Only a few are followed
+/// at a time, and the open one stays.
+#[test]
+fn attempts_without_end_do_not_end_a_connection() {
+    let root = scratch!("attempts");
+    let old = connection(C, S, 1_000, 2);
+    let attempt = |n: u32| tcp(C, S, (1 << 24) + 1_000 * n, 0, SYN, b"");
+    let mut frames = old[..5].to_vec();
+    frames.extend((0..200).map(attempt));
+    frames.push(old[5].clone());
+    let capture = Pcap::new(1).packets(&frames, |i| (0, i as u32)).bytes();
+    let indexed = run(&root, "many", &capture, &config("v1")).unwrap();
+    assert!(indexed.unassigned.is_empty(), "{:?}", indexed.reasons());
+    assert_eq!(indexed.partition()[0], [1, 2, 3, 4, 5, 206]);
+    let ends = indexed.sessions.iter().map(|s| s.str_at("end.reason"));
+    assert_eq!(ends.filter(|end| *end == "ledger_cut").count(), 201 - 64);
+}
+
 /// Which connection a packet is of if its numbers are near those of two. The old one had
 /// 1001 to 1100 and 5001 to 5200, and the new one starts within that.
 #[test]
@@ -590,6 +642,10 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
         (false, 5001, 1101, PSH_ACK, &[2; 200]),
     ];
     let reset: &[Said] = &[(false, 5201, 1101, RST_ACK, b"")];
+    let over: &[Said] = &[
+        (true, 1101, 5201, FIN_ACK, b""),
+        (false, 5201, 1102, FIN_ACK, b""),
+    ];
     let syn: &[Said] = &[(true, 1050, 0, SYN, b"")];
     let answered: &[Said] = &[syn[0], (false, 5100, 1051, SYN_ACK, b"")];
     let begun: &[Said] = &[
@@ -599,6 +655,11 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
     ];
     // The connection was captured from its middle on, and its first packets come again.
     let copied: &[Said] = &[old[0], old[1]];
+    let lower: &[Said] = &[
+        (true, 990, 0, SYN, b""),
+        (false, 4990, 991, SYN_ACK, b""),
+        (true, 991, 4991, ACK, b""),
+    ];
     let refused: &[Said] = &[syn[0], (false, 0, 1051, RST_ACK, b"")];
     let far: &[Said] = &[(true, 9_000_000, 0, SYN, b"")];
     let next_of_old: Said = (true, 1101, 5201, PSH_ACK, &[4; 10]);
@@ -677,7 +738,136 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
         ),
         // One that is over takes nothing, and the new one can have lost packets.
         ("old-over", &[old, reset, begun], next_of_old, 0),
-        ("old-again", &[old, begun], (true, 1005, 5001, ACK, b""), 0),
+        // The new one begins after this.
+        (
+            "old-again",
+            &[old, begun],
+            (true, 1005, 5001, ACK, b""),
+            first,
+        ),
+        (
+            "old-again-told",
+            &[old, begun],
+            (true, 1060, 5050, ACK, b""),
+            first,
+        ),
+        (
+            "old-over-again",
+            &[old, reset, begun],
+            (true, 1005, 5001, ACK, b""),
+            0,
+        ),
+        // These are the numbers of the SYNs of the new one: its first bytes come after them.
+        (
+            "old-again-at-syn",
+            &[old, begun],
+            (true, 1060, 5100, ACK, b""),
+            first,
+        ),
+        (
+            "old-again-sequence",
+            &[old, begun],
+            (true, 1005, 5150, ACK, b""),
+            first,
+        ),
+        // Nobody sends anything before the SYN.
+        (
+            "answer-inside",
+            &[&old[2..]],
+            (false, 5050, 1050, SYN_ACK, b""),
+            3,
+        ),
+        // What looks like the first packets of the old one is not, because those are there.
+        (
+            "answer-to-lost-lower",
+            &[old, &[next_of_old], lower],
+            (false, 5201, 1111, PSH_ACK, b"x"),
+            0,
+        ),
+        // A device that always starts with the same number, or a copy that is late.
+        ("same-syn", &[old], old[0], 0),
+        // The answer proves another connection, whose SYN was lost.
+        (
+            "another-answer",
+            &[old],
+            (false, 5300, 1001, SYN_ACK, b""),
+            5,
+        ),
+        (
+            "answer-to-another",
+            &[old],
+            (false, 5000, 1051, SYN_ACK, b""),
+            5,
+        ),
+        // The server refuses the old one once more, or the new one, which has begun.
+        (
+            "late-reset",
+            &[old, begun],
+            (false, 5150, 1051, RST_ACK, b""),
+            0,
+        ),
+        // The new one starts behind where the old one was first seen: it is no copy.
+        ("old-next-later", &[&old[2..], answered], next_of_old, 0),
+        // What looks like a copy goes on otherwise.
+        (
+            "old-next-begun",
+            &[&old[2..], copied, &[(true, 1001, 5001, PSH_ACK, &[3; 10])]],
+            next_of_old,
+            0,
+        ),
+        // Two attempts after it have not begun.
+        (
+            "old-next-tried",
+            &[&old[2..], &[old[0], (true, 990, 0, SYN, b"")]],
+            next_of_old,
+            first,
+        ),
+        // The new one acknowledges what the capture lacks of its server.
+        (
+            "new-unseen-answer",
+            &[&[old[0], old[2]], answered],
+            (true, 1051, 5300, PSH_ACK, b"x"),
+            3,
+        ),
+        (
+            "new-after-its-end",
+            &[old, begun, &[(true, 1061, 5101, FIN_ACK, b"")]],
+            (true, 1062, 5101, ACK, b""),
+            5,
+        ),
+        // It acknowledges what neither of them has seen.
+        (
+            "end-of-one",
+            &[old, begun, &[(false, 5101, 1061, PSH_ACK, b"x")]],
+            (true, 1061, 5300, FIN_ACK, b""),
+            0,
+        ),
+        // Only a packet that asks has the number before.
+        (
+            "end-before",
+            &[old, begun],
+            (true, 1060, 5101, FIN_ACK, b""),
+            0,
+        ),
+        (
+            "end-after-loss",
+            &[old, reset, begun],
+            (true, 1300, 5300, FIN_ACK, b""),
+            0,
+        ),
+        (
+            "new-over",
+            &[old, begun, &[(false, 5101, 1061, RST_ACK, b"")]],
+            (true, 1061, 5101, PSH_ACK, b"x"),
+            0,
+        ),
+        // The old one had ended before this number.
+        (
+            "end-after-the-end",
+            &[old, over, begun],
+            (true, 1300, 5300, FIN_ACK, b""),
+            7,
+        ),
         (
             "both-had-it",
             &[old, begun],

@@ -349,15 +349,29 @@ one that was not a refused attempt. A segment that several generations can own g
 
 | Generation | Condition |
 | --- | --- |
+| The only one that did not begin later | One of its numbers lies before the first byte of all others, as their SYN tells it. It gets the segment only if it is open |
 | The one it answers | It is a SYN-ACK, or it refuses an attempt, and acknowledges the SYN of this one and of no other that is open |
 | The latest one | More of its numbers are exact there than in any earlier one |
 | The latest one | As many are exact there as in an earlier one, and it starts exactly at the end of what its side had sent |
-| The latest one | None is exact in an earlier one, both are near where the latest one was, and it is no FIN or RST |
+| The latest one | No earlier one has both numbers where they can be, both are near where the latest one was, and it is no FIN or RST |
 | The only earlier open one | Both are exact, it starts exactly at that end, and the recording has the opening of no other connection: what looks like one are the first packets of this connection, which was recorded from its middle on |
 
 Any other is ambiguous. The recording can have lost packets of the latest connection, and what is left can then look exactly like
 more of the one before. So a late packet of the old connection is in neither, and so is one of the new connection behind a loss
 that lies where the old one had been. A search over them says `incomplete`.
+
+One late packet of the old connection is taken for one of the new: the one that starts exactly where the new one waits for its next
+byte, and acknowledges what the new one has sent. The computer that receives it takes it as well, because TCP has nothing else
+to tell them apart. So what a search says is what that computer was told, and not what the sender meant.
+
+An opening SYN with the number of an open connection is a copy of its SYN if that connection has no data yet, or began at most a
+second before. Later it can also begin a new connection, of a device that always starts with the same number. Such a SYN is
+ambiguous, and as after every ambiguous packet nothing later in that connection is certain. A SYN-ACK that acknowledges another
+SYN than that of the open connection, or has another number than the one before, begins a new connection. So does a SYN or a
+SYN-ACK whose number lies behind data that the index has seen from the same side: nobody sends data before the SYN.
+
+At most 64 connections of the same addresses and ports are followed at a time. If there are more, the oldest attempt that nobody
+answered ends with `ledger_cut`, or else the oldest connection.
 
 ### Silence of a TCP connection
 

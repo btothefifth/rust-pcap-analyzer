@@ -564,6 +564,34 @@ fn a_full_ledger_gives_up_what_was_silent_longest() {
     assert_eq!(error.field, "index_sessions");
 }
 
+/// A connection that had to go for room is named by what goes on, also if somebody tried to open
+/// another one after it.
+#[test]
+fn the_connection_and_not_a_later_attempt_is_named_after_a_cut() {
+    let root = scratch!("room-attempt");
+    let mut c = config("v1");
+    c.max_sessions = 3;
+    let said = |port, n: u32| tcp((A, port), S, 100 + n, 500, PSH_ACK, b"x");
+    let attempt = tcp((A, 1), S, 1 << 24, 0, SYN, b"");
+    let other = udp((A, 7), (B, 9), b"x");
+    let mut capture = Pcap::new(1)
+        .packet(0, 0, &said(1, 0))
+        .packet(1, 0, &attempt);
+    for n in 0..70 {
+        capture = capture.packet(1200, n, &other);
+    }
+    let capture = capture
+        .packet(1201, 0, &said(4, 0))
+        .packet(1202, 0, &said(1, 1));
+    let indexed = run(&root, "room", &capture.bytes(), &c).unwrap();
+    let found = |frame| (indexed.sessions.iter()).find(|s| s.dec_at("birth_frame") == frame);
+    let last = found(74).unwrap();
+    assert_eq!(
+        last.str_at("possible_predecessor"),
+        found(1).unwrap().str_at("identity")
+    );
+}
+
 /// Each silent connection costs a little in every later file, so there is a limit for them.
 #[test]
 fn only_so_many_silent_connections_stay_open() {

@@ -22,6 +22,7 @@ impl Stream {
             seq: [100, 500],
         };
         s.packet(0, 2, &[]);
+        s.seq[0] = 101;
         s.packet(1, 0x12, &[]);
         s.seq = [101, 501];
         s
@@ -108,20 +109,19 @@ fn a_gap_is_reported_beside_the_messages_it_separates_and_no_others() {
         s.poll(id, !(3..6).contains(&id));
     }
     let (_, docs) = s.bundles();
-    // Loss anywhere qualifies the pairs of this flow. It breaks none of those
-    // whose two sides were captured.
+    // A loss qualifies the pairs after it. It breaks none of those whose two sides were
+    // captured.
     assert_eq!(docs.len(), 12);
     let mut near = vec![];
     for doc in &docs {
         let id =
             json::where_str(doc.array_at("fields"), "name", "transaction_id")[0].u64_at("value");
-        let answered = !(3..6).contains(&id);
         assert_eq!(
             (doc.str_at("pairing.status"), doc.str_at("pairing.reason")),
-            if answered {
-                ("paired", "candidate_unverified_boundary")
-            } else {
-                ("unpaired", "response_may_lie_in_transport_loss")
+            match id {
+                0..3 => ("paired", "matching_identifiers_not_causality"),
+                3..6 => ("unpaired", "response_may_lie_in_transport_loss"),
+                _ => ("paired", "candidate_unverified_boundary"),
             },
             "{id}"
         );

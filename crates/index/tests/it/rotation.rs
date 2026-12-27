@@ -6,7 +6,7 @@ use pcap_evidence_index::build::RECEIPT;
 use pcap_evidence_index::chain::declaration::Member;
 use pcap_evidence_index::chain::{Chain, BINDING};
 use pcap_evidence_index::{Built, ErrorCode, IndexConfig, LedgerFull};
-use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::capture::{Pcap, PcapNg};
 use pcap_evidence_testkit::json;
 use pcap_evidence_testkit::packet::{Ipv4, Udp};
 use pcap_evidence_testkit::scratch;
@@ -275,6 +275,40 @@ fn a_silent_connection_goes_on_in_a_later_file() {
 }
 
 /// At the start of a file nothing shows yet how the time goes on. The end of the file before does.
+/// The packets of others show how late it is when a new connection comes whose own packets have no
+/// time. With data it ends the old one, and what is left on its addresses has no time either.
+#[test]
+fn a_connection_without_times_ends_one_with_times() {
+    let root = scratch!("rotation-untimed");
+    let new = connection(C, S, 1 << 24, 2);
+    for (name, packets, end) in [("data", 3..5, "idle_time"), ("syn", 0..1, "member_end")] {
+        let root = root.join(name);
+        fs::create_dir(&root).unwrap();
+        let chain = chain(&root, 2, config("v"));
+        let mut capture = PcapNg::new().interface(1, 0);
+        // The times are in microseconds.
+        for (i, frame) in connection(C, S, 100, 2)[..5].iter().enumerate() {
+            capture = capture.packet(0, i as u64, frame);
+        }
+        let other = udp((A, 1), (B, 2), b"x");
+        for i in 0..150 {
+            capture = capture.packet(0, 400_000_000 + i, &other);
+        }
+        for frame in &new[packets] {
+            capture = capture.simple_packet(frame.len() as u32, frame);
+        }
+        let path = root.join("1.pcapng");
+        fs::write(&path, capture.bytes()).unwrap();
+        let first = commit_file(&chain, 1, &path);
+        let ends: Vec<_> = (first.sessions.iter())
+            .map(|s| s.str_at("end.reason"))
+            .collect();
+        assert_eq!(ends, [end, "member_end", "member_end"], "{name}");
+        let next = tcp(C, S, (1 << 24) + 3, 0, ACK, b"");
+        commit(&chain, &root, 2, 500, &[next]);
+    }
+}
+
 #[test]
 fn a_new_file_makes_room_with_what_was_silent_before_it() {
     let root = scratch!("rotation-room");

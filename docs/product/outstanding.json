@@ -467,6 +467,24 @@
    "left": null
   },
   {
+   "id": "B13",
+   "title": "A search can say complete although two different messages claim the same place in a connection",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "A stream with conflicting bytes, or one that could not be reconstructed, makes every search over it incomplete and names the packets.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
    "id": "C1",
    "title": "Old recordings go by one rule only, and not on the page",
    "step": "storage",

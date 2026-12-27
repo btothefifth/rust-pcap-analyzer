@@ -180,6 +180,9 @@ impl Tuple {
 /// Section and interface. Each interface can have a clock of its own.
 pub type Interface = (u32, u32);
 
+/// Connections of one tuple that are followed at the same time.
+const MOST_ON_A_TUPLE: usize = 64;
+
 /// How many connections stay open that were silent for long. Each costs about 350 bytes in the
 /// checkpoint of every file.
 const MAX_SILENT: usize = 16_384;
@@ -546,11 +549,39 @@ impl Ledger {
         };
         let sessions = tuple.sessions.iter().enumerate();
         let ended: Vec<u64> = sessions.filter(over).map(|(_, &birth)| birth).collect();
+        self.end_some(id, &ended, End::IdleTime)
+    }
+
+    /// Keep no more than [`MOST_ON_A_TUPLE`] connections of a tuple. Each packet is compared with
+    /// all of them. The oldest attempt that nobody answered goes first.
+    fn end_oldest(&mut self, id: u64, frame: u64) -> Result<()> {
+        let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+        let frontier = self.rules.window == SequenceWindow::Frontier;
+        if tuple.sessions.len() <= MOST_ON_A_TUPLE || !tuple.ends_idle(frontier) {
+            return Ok(());
+        }
+        let state = |birth: &u64| self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
+        let earlier = &tuple.sessions[..MOST_ON_A_TUPLE];
+        let attempt = |birth: &&u64| state(birth).is_some_and(GenerationState::opening);
+        let oldest = *earlier.iter().find(attempt).unwrap_or(&earlier[0]);
+        self.cuts += 1;
+        self.end_some(id, &[oldest], End::LedgerCut { frame })
+    }
+
+    /// End some of the connections of a tuple, but not all.
+    fn end_some(&mut self, id: u64, ended: &[u64], end: End) -> Result<()> {
+        if ended.is_empty() {
+            return Ok(());
+        }
+        self.unlist(id)?;
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         tuple.sessions.retain(|birth| !ended.contains(birth));
-        ended
-            .into_iter()
-            .try_for_each(|b| self.end_session(b, End::IdleTime))
+        // Those that stay can all be without a time.
+        let left = tuple.sessions.iter().map(|b| self.sessions.get(b)?.last_ns);
+        tuple.last_ns = left.max().flatten();
+        let (interface, frame, last_ns) = (tuple.interface(), tuple.last_frame, tuple.last_ns);
+        self.list(id, interface, frame, last_ns);
+        ended.iter().try_for_each(|&b| self.end_session(b, end))
     }
 
     /// End every session left, at the end of the capture.
@@ -605,10 +636,9 @@ impl Ledger {
     fn remember(&mut self, ident: (u8, FlowKey), birth: u64) -> bool {
         let last = self.cut_order.last_key_value();
         let order = last.map_or(0, |(order, _)| order + 1);
-        let new = self.recall(&ident).is_none();
-        self.cut.insert(ident.clone(), Cut { birth, order });
+        let known = self.cut.insert(ident.clone(), Cut { birth, order });
         self.cut_order.insert(order, ident);
-        new
+        known.is_none()
     }
 
     /// Take the last session a cut ended on `ident`, out of both the map and
@@ -830,6 +860,7 @@ impl Ledger {
                 );
                 let state = GenerationState::new(midstream);
                 let id = self.create(ident, direction, unit, community, Some(state))?;
+                self.end_oldest(id, unit.frame)?;
                 (unit.frame, id)
             }
             Decision::Ambiguous(candidates) => {

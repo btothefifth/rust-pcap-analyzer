@@ -2,6 +2,7 @@
 //! carried, from its first byte to its frontier, not the reconstruction span
 //! around its first byte.
 use crate::support::*;
+use pcap_evidence_testkit::capture::Pcap;
 use pcap_evidence_testkit::scratch;
 
 const C: End = (A, 40_000);
@@ -238,7 +239,9 @@ fn a_repeated_syn_keeps_an_extent_beyond_half_the_sequence_space() {
     }
     frames.push(tcp(C, S, 1_000, 0, SYN, b""));
     frames.push(tcp(C, S, at(2), server + 1, PSH_ACK, &data));
-    let indexed = run(&root, "resyn", &pcap(&frames), &config).unwrap();
+    // It is a copy only if it comes soon.
+    let capture = Pcap::new(1).packets(&frames, |i| (0, i as u32)).bytes();
+    let indexed = run(&root, "resyn", &capture, &config).unwrap();
     one_session(&indexed, frames.len());
 }
 

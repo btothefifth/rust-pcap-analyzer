@@ -87,6 +87,39 @@ class Reuse(unittest.TestCase):
             asked += polls if seed % 4 != 3 else 0
         self.assertGreater(sure, asked // 2)
 
+    def test_a_device_that_always_starts_with_the_same_numbers(self):
+        """One side or both do, after the old connection was closed or without that, and packets
+        get lost. What is not certain is not called so, and nothing is hidden without a word."""
+        for seed in range(40):
+            rng = random.Random(seed)
+            built, said = Plant(), []
+            closed, both = seed % 2, seed // 2 % 2
+            for n in range(2):
+                built.at(20 * n)
+                server = 5000 if both else rng.choice((5030, 70_000, 900_000_000)) * n or 5000
+                built.connect("a", port=42000, sequence=(1000, server), handshake=False)
+                for side, flags in ((0, SYN), (1, SYN_ACK), (0, ACK)):
+                    built.send("a", side, flags=flags, lost=n and rng.random() < 0.1)
+                for tid in range(rng.randrange(1, 6)):
+                    lost = tuple(side for side in (0, 1) if rng.random() < 0.15)
+                    built.read("a", len(said), 1000 + len(said), tid=tid, lost=lost)
+                    said.append(lost)
+                if n == 0 and closed:
+                    built.send("a", 1, flags=RST)
+            site = Site(self, {})
+            rotated(site, *files(built))
+            site.pin = site.call("refresh", {})["snapshot"]
+            rows = [
+                (row["address"], int(row["value"]) - 1000, row["association"])
+                for row in pages(site)
+            ]
+            with self.subTest(seed=seed):
+                self.assertEqual([r for r in rows if r[2] == "verified" and r[0] != r[1]], [])
+                came = {n for n, lost in enumerate(said) if 1 not in lost}
+                if came - {row[1] for row in rows}:
+                    coverage = site.search(relation="exchanges")["coverage"]
+                    self.assertEqual(coverage, "incomplete")
+
     def test_first_packets_that_arrive_again_hide_nothing(self):
         """The recording has the opening of the connection, or it began later. An opening that
         was recorded and comes again much later is a new connection of a device that always
