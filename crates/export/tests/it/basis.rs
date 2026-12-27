@@ -234,13 +234,17 @@ fn files() -> Vec<Vec<Vec<u8>>> {
         }
     };
     let (mut long, mut quiet) = (talk(LONG), talk(QUIET));
+    let old = connection(1000);
+    let mut reused = connection(1_005);
+    // A late copy from the old connection. The new one can have sent it as well.
+    reused.insert(4, old[2].clone());
     let mut files = vec![
         [vec![udp(11)], long(150)].concat(),
         long(150),
         long(151),
         vec![udp(12)],
-        [long(160), connection(1000)].concat(),
-        [long(20), quiet(10), connection(1_001)].concat(),
+        [long(160), old].concat(),
+        [long(20), quiet(10), reused].concat(),
         vec![],
         [long(330), vec![udp(13)]].concat(),
         [long(40), quiet(330)].concat(),

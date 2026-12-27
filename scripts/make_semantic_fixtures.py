@@ -79,6 +79,9 @@ def fixtures():
     result["modbus_generation_overlap.pcap"] = pcap(
         complete
         + [
+            # What follows can be a late packet of the connection that was reset, or belong to
+            # one of which only the SYN was captured.
+            tcp(b"", 5012, 0, 4, reverse=True),
             tcp(b"", 1012, 0, 2),
             repeated,
             # Distant sequence anchors establish an unaffected successor generation.

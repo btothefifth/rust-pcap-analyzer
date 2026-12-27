@@ -303,7 +303,10 @@ fn two_selected_candidates_share_a_single_conditional_frame() {
     }
     let dir = Scratch::new("selection-ambiguous");
     let mut packets = connection(1_000);
-    packets.extend(connection(1_001));
+    let mut reused = connection(1_005);
+    // A late copy from the old connection. The new one can have sent it as well.
+    reused.insert(4, packets[2].clone());
+    packets.extend(reused);
     let src = dir.write("src", capture(&packets));
     let run = build(&src, &dir, &config()).unwrap().directory;
     let mut request = options(id(&run, 0));

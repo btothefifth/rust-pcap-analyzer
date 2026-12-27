@@ -84,6 +84,17 @@ pub(crate) fn connection(client: End, server: End, isn: u32, data: usize) -> Vec
     frames
 }
 
+/// A connection of three bytes and after it one of two on the same ports, whose numbers start
+/// where the others ended. A copy of frame 3 arrives late as frame 15. Its numbers lie in the
+/// old connection, and the new one can have sent it as well.
+pub(crate) fn reused(client: End, server: End) -> Vec<Vec<u8>> {
+    let mut frames = connection(client, server, 1_000, 3);
+    let late = frames[2].clone();
+    frames.extend(connection(client, server, 1_005, 2));
+    frames.insert(14, late);
+    frames
+}
+
 pub(crate) fn config(version: &str) -> IndexConfig {
     IndexConfig::new(ObjectIdentity {
         store: "local".into(),

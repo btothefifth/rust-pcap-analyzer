@@ -435,10 +435,24 @@ impl Ledger {
         Ok(())
     }
 
-    /// Whether the latest session of a tuple can go on after any silence.
+    /// The latest session of a tuple that is more than an opening SYN, if one is.
+    fn latest(&self, tuple: &Tuple) -> Option<u64> {
+        let opening = |birth: &u64| {
+            let state = self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
+            state.is_some_and(GenerationState::opening)
+        };
+        let mut sessions = tuple.sessions.iter().rev().copied();
+        sessions
+            .find(|birth| !opening(birth))
+            .or_else(|| tuple.sessions.last().copied())
+    }
+    /// Whether a session of a tuple can go on after any silence.
     fn endures(&self, tuple: &Tuple) -> bool {
-        let latest = tuple.sessions.last().and_then(|b| self.sessions.get(b));
-        latest.is_some_and(|s| s.tcp.as_ref().is_some_and(GenerationState::endures))
+        let sessions = tuple.sessions.iter().rev();
+        let mut states = sessions.filter_map(|b| self.sessions.get(b)?.tcp.as_ref());
+        // One that had data or ended leaves no other before it that goes on.
+        let found = states.find(|state| state.endures() || state.settled());
+        found.is_some_and(GenerationState::endures)
     }
 
     /// A tuple was silent for long: end it, or set it aside if it can go on.
@@ -494,11 +508,22 @@ impl Ledger {
         Ok(Some((id, idle && ends)))
     }
 
-    /// The connection `birth` goes on after a silence. Those before it on the tuple do not.
-    fn end_before(&mut self, id: u64, birth: u64) -> Result<()> {
+    /// End the connections of a tuple that were silent for long and cannot go on, because a
+    /// later one had data or ended.
+    fn end_superseded(&mut self, id: u64, now: Option<i128>) -> Result<()> {
+        let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+        if !tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
+            return Ok(());
+        }
+        let state = |birth: &u64| self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
+        let settled = |birth: &u64| state(birth).is_some_and(GenerationState::settled);
+        let last = tuple.sessions.iter().rposition(settled).unwrap_or(0);
+        let silent =
+            |birth: &u64| state(birth).is_some_and(|s| !s.active_at(now, self.rules.idle_ns));
+        let before = tuple.sessions[..last].iter().copied();
+        let ended: Vec<u64> = before.filter(silent).collect();
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
-        let at = tuple.sessions.iter().position(|&b| b == birth);
-        let ended: Vec<u64> = tuple.sessions.drain(..at.unwrap_or(0)).collect();
+        tuple.sessions.retain(|birth| !ended.contains(birth));
         ended
             .into_iter()
             .try_for_each(|b| self.end_session(b, End::IdleTime))
@@ -525,12 +550,11 @@ impl Ledger {
     fn end_tuple(&mut self, id: u64, end: End) -> Result<()> {
         self.unlist(id)?;
         let tuple = self.tuples.remove(&id).ok_or_else(|| invariant("tuple"))?;
+        let latest = self.latest(&tuple);
         self.by_frame.remove(&(tuple.last_frame, id));
         let ident = (tuple.protocol, tuple.key);
         self.ids.remove(&ident);
-        if let (End::LedgerCut { .. } | End::ChainBoundary, Some(&latest)) =
-            (end, tuple.sessions.last())
-        {
+        if let (End::LedgerCut { .. } | End::ChainBoundary, Some(latest)) = (end, latest) {
             if self.cut.insert(ident.clone(), latest).is_none() {
                 self.cut_order.push_back(ident);
                 if self.cut_order.len() > self.max_sessions {
@@ -731,7 +755,7 @@ impl Ledger {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         let ident = (6u8, key);
         let (id, idle) = self.pause(&ident, unit.time)?.unzip();
-        let idle = idle == Some(true);
+        let mut progress = idle == Some(true);
         let generations: Vec<u64> = id
             .and_then(|id| self.tuples.get(&id))
             .map_or_else(Vec::new, |t| t.sessions.clone());
@@ -758,15 +782,10 @@ impl Ledger {
         let (birth, id) = match decision {
             Decision::Existing(g) => {
                 let id = id.ok_or_else(|| invariant("tuple"))?;
-                if idle {
-                    self.end_before(id, generations[g])?;
-                }
                 (generations[g], id)
             }
             Decision::New { midstream } => {
-                if let Some(id) = id.filter(|_| idle) {
-                    self.end_tuple(id, End::IdleTime)?;
-                }
+                progress = true;
                 let community = community_id(
                     self.seed,
                     segment.source.address,
@@ -838,6 +857,7 @@ impl Ledger {
             session.rotation_pending[direction] = false;
             session.rotation_gap |= state.starts_beyond_frontier(direction, segment);
         }
+        let settled = state.settled();
         state.record(
             direction,
             segment,
@@ -845,6 +865,7 @@ impl Ledger {
             ordinal,
             self.rules.max_stream_span,
         );
+        progress |= state.settled() != settled;
         if state.provisional_fins() > self.max_provisional_fins {
             return Err(Error::new(
                 ErrorCode::LimitExceeded,
@@ -861,6 +882,9 @@ impl Ledger {
             .ok_or_else(|| Error::limit("index_tcp_ordinal"))?;
         self.count(birth, direction, unit)?;
         self.touch(id, unit.frame, unit.time)?;
+        if progress {
+            self.end_superseded(id, unit.time)?;
+        }
         Ok(Outcome::Assigned(birth))
     }
 

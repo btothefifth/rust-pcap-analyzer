@@ -456,7 +456,8 @@ mod tests {
             send(1, 0x18, None, &[0, id, 0, 0, 0, 5, 1, 3, 2, 0, id]);
         }
         let capture = capture.bytes();
-        for (resumes, flows, pairs) in [(true, 1, 4), (false, 2, 2)] {
+        // An opening packet that nothing goes on from takes nothing from the connection.
+        for (resumes, flows, pairs) in [(true, 1, 4), (false, 2, 4)] {
             let mut frames = vec![LOGICAL; packets as usize];
             frames[0].resumes = resumes;
             let analysis = analyze_replay(&capture, Config::default(), &frames).unwrap();
