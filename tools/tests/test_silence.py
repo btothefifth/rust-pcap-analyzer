@@ -66,7 +66,7 @@ class Silence(unittest.TestCase):
     def test_every_exchange_is_found_whatever_the_pauses_and_the_files(self):
         for seed in range(4):
             built, said = rare(seed)
-            expected = [(n, v, "unanswered" if v is None else "verified") for n, v in said]
+            expected = [(n, v, "open" if v is None else "verified") for n, v in said]
             self.assertGreater(built.records[-1][0] - built.records[0][0], 10 * HOUR * SECOND)
             rng = random.Random(seed)
             some = sorted(rng.sample(range(1, len(built.records)), 5))
@@ -95,7 +95,10 @@ class Silence(unittest.TestCase):
         built.exchange("a", "0300020001", "03021234", tid=1)
         site = self.site(built)
         self.assertEqual(self.sessions(site), 2)
-        self.assertEqual(told(site), [(1, None, "unanswered"), (2, 0x1234, "verified")])
+        # Nobody closed the old one. The program follows it to its last packet and no longer.
+        self.assertEqual(told(site), [(1, None, "open"), (2, 0x1234, "verified")])
+        (waited,) = site.search(relation="exchanges")["no_reply"]
+        self.assertEqual((waited["outcome"], waited["until"]), ("open", "not_followed"))
 
 
 if __name__ == "__main__":
