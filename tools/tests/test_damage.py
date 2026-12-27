@@ -548,8 +548,8 @@ class Answers(Damaged):
         return found
 
     def test_answers_name_the_damaged_input(self):
-        self.lacks("search-transactions", "search-result.v2", mode="complete")
-        self.lacks("search-transactions", "search-result.v1", include_quality=False)
+        self.lacks("search-transactions", "search-result.v4", mode="complete")
+        self.lacks("search-transactions", "search-result.v3", include_quality=False)
         self.lacks("topology", "topology-export.v1")
         self.lacks("timeline", "process-timeline.v1")
         self.lacks("timeline-page")
@@ -558,7 +558,7 @@ class Answers(Damaged):
 
     def test_a_question(self):
         request = dict(provider="builtin", shutdown_ns=str(1 << 62), question=QUESTION.format("a"))
-        found = self.lacks("question", "investigation-answer.v1", **request)
+        found = self.lacks("question", "investigation-answer.v2", **request)
         self.assertTrue(found["partial"])
         self.assertIn("input_damaged", found["reasons"])
 
@@ -566,7 +566,7 @@ class Answers(Damaged):
         receipt = self.call("evidence-export", dict(snapshot=self.pin, format="json"))
         found = self.call("read-evidence-export", dict(sha256=receipt["sha256"], format="json"))
         self.assertEqual([row["input"] for row in found["damaged_inputs"]], [self.d])
-        document = json.loads((ROOT / "docs/schemas/evidence-export.v1.schema.json").read_bytes())
+        document = json.loads((ROOT / "docs/schemas/evidence-export.v2.schema.json").read_bytes())
         self.assertEqual(Validator(document).errors(found), [])
         # One of a sound input has all of it.
         request = dict(snapshot=self.pin, format="json", input=self.b)
@@ -577,7 +577,7 @@ class Answers(Damaged):
     def test_a_comparison_with_rules(self):
         request = dict(snapshot=self.pin, rules=rule_set("new_function_code", point="d"))
         found = self.call("baseline-run", request)
-        document = json.loads((ROOT / "docs/schemas/anomaly-run.v1.schema.json").read_bytes())
+        document = json.loads((ROOT / "docs/schemas/anomaly-run.v2.schema.json").read_bytes())
         self.assertEqual(Validator(document).errors(found), [])
         (row,) = found["missing_files"]
         self.assertEqual(
