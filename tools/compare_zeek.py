@@ -106,7 +106,7 @@ def _messages(exchanges):
             reference = exchange[role + "_reference"]
             if reference is None:
                 continue
-            exception = role == "response" and exchange["outcome"] == "exception"
+            exception = role == "response" and exchange["reply"] == "exception"
             yield dict(
                 role=role,
                 transaction_id=exchange["transaction_id"],

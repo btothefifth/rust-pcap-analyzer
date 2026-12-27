@@ -258,6 +258,15 @@ impl Side {
         let last = self.next == self.fin;
         Some(self.next?.wrapping_add(last.into()))
     }
+
+    /// Whether its sender or the other side says that it has more bytes than the capture.
+    fn lacks(&self) -> bool {
+        let further = |to: Option<u32>, from: Option<u32>| match (to, from) {
+            (Some(to), Some(from)) => after(to, from),
+            _ => false,
+        };
+        further(self.fin, self.next) || further(self.got, self.end())
+    }
 }
 
 /// Whether `a` comes after `b`. Half of all sequence numbers do.
@@ -409,6 +418,9 @@ impl Continuity {
         self.weight = 0;
         // Each turn reads at least one segment that waited.
         while self.has_roles() && self.sides.iter().any(|side| !side.ahead.is_empty()) {
+            self.stop(LOST);
+        }
+        if self.has_roles() && self.sides.iter().any(Side::lacks) {
             self.stop(LOST);
         }
         let half = self.sides.iter().any(|side| !side.message.is_empty());

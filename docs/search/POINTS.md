@@ -70,7 +70,7 @@ recorder that [decodes in advance](../product/RECORDER.md#decode-in-advance) nee
 - `message`: a message that names no point, such as a confirmation, a restart or a test of the connection.
 
 An IEC 104 frame that only acknowledges others has no row. Each row has a member for everything in the
-[schema](../schemas/point-row.v1.schema.json). Null means that the message does not have it. These need an
+[schema](../schemas/point-row.v2.schema.json). Null means that the message does not have it. These need an
 explanation:
 
 | Member | Meaning |

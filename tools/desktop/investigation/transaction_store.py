@@ -192,7 +192,9 @@ class Store:
         )
         self.options = dict(options)
         self.spec = self.snapshot["projections"]["derived"].get("transaction")
-        _require(self.spec and self.spec["schema_version"] == 1)
+        # An earlier snapshot names the rows of an earlier program. They are found only by its
+        # name, and nobody shows them as rows of this one.
+        _require(self.spec)
         self.builder = checked(self.spec["builder_sha256"])
         self.view = digest([self.pin, self.options])
 
@@ -338,7 +340,7 @@ class _Batch:
             snapshot=store.pin,
             analysis=store.snapshot["analysis"],
             options=store.options,
-            schema_version=1,
+            schema_version=2,
             builder_sha256=store.builder,
             inputs=list(entries.values()),
         )

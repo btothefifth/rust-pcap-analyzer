@@ -15,6 +15,7 @@ from . import (
     predicate,
     quality,
     quality_replay,
+    recorded,
     semantic_search,
     service_ports,
     snapshots,
@@ -32,6 +33,8 @@ KINDS = {
     "coverage": (predicate.SCHEMA,),
     "quality": (quality.SCHEMA,),
 }
+# Workspaces also have exports with these rows. They are read as they are.
+_EARLIER = {"transaction": ("pcap-evidence.transaction-row.v1",)}
 CSV_FIELDS = {
     "session": frozenset(
         """
@@ -48,7 +51,8 @@ CSV_FIELDS = {
         starting_address start_reference first_frame member frame space value value_reference
         request_time_ns response_time_ns request_reference response_reference association
         framing pairing_status pairing_reason pairing_reference unit_reference
-        function_reference bundle_sha256 outcome exception_code
+        function_reference bundle_sha256 outcome reply exception_code
+        no_reply_until_ns no_reply_until no_reply_waited_ns
     """.split()
     ),
     "coverage": frozenset(
@@ -63,6 +67,8 @@ CSV_FIELDS = {
     """.split()
     ),
 }
+# Until when nobody replied to a request, what came then, and how long that was.
+_NO_REPLY = ("until_ns", "until", "waited_ns")
 HEADER = {
     "schema",
     "snapshot",
@@ -84,6 +90,11 @@ def _case_references(workspace, pin, refs):
         _, manifest, _ = casefile.unpack(case_writer._file(path, archive.MAX_PACKAGE), sha)
         snapshots.require_snapshot(pin, manifest["snapshot"], "case")
     return sorted(set(refs))
+
+
+def _flat(no_reply):
+    """A table has no objects, so these three stand beside the fields of the row."""
+    return {"no_reply_" + name: no_reply and no_reply[name] for name in _NO_REPLY}
 
 
 def _query(request, inputs, fmt):
@@ -191,6 +202,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
     period = views.Filters({k: query[k] for k in ("time_ns",) if query[k] is not None})
     structured = not query["fields"]
     seen = set()
+    times = recorded.Recorded(workspace.repo.path, {})
     # Without its result a connection has no transactions here, whatever it holds.
     decoding = None
     if "transaction" in kinds:
@@ -201,6 +213,8 @@ def _rows(workspace, snapshot, inputs, query, limits):
             return
         limits.check("rows", len(rows) + 1)
         if query["fields"]:
+            if kind == "transaction":
+                record = record | _flat(links["no_reply"])
             need(all(name in record for name in query["fields"]), "csv_fields")
             row = {name: record[name] for name in query["fields"]}
             if any(isinstance(v, (list, dict)) for v in row.values()):
@@ -211,9 +225,12 @@ def _rows(workspace, snapshot, inputs, query, limits):
         rows.append(row)
 
     def transactions(key, data, s, manifest, part, records):
+        waited = {item["row"]: item for item in times.waited([(key, data)], records)}
         for row in records:
+            found = waited.get(row["id"])
+            found = found and {name: found[name] for name in _NO_REPLY}
             if not structured:
-                add("transaction", key, row)
+                add("transaction", key, row, no_reply=found)
                 continue
             targets = ("transaction", "id"), ("reference", "value_reference")
             tx, ref = (
@@ -230,7 +247,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
                 )
                 for target, name in targets
             )
-            add("transaction", key, row, link=tx, value_link=ref)
+            add("transaction", key, row, link=tx, value_link=ref, no_reply=found)
 
     def connection(key, data, s, token, readings, units):
         """The transactions and the coverage of one TCP connection, by replay."""
@@ -297,6 +314,8 @@ def _rows(workspace, snapshot, inputs, query, limits):
                     raise Problem("projection_mismatch", "transaction", "refresh")
                 units = _replays(workspace, snapshot, key, data, query)
                 readings = quality_replay.Readings(workspace, snapshot, data, kept=kept)
+                for session, s in semantic_search.sessions(data).items():
+                    times.session(key, session, s)
             for session, s in sorted(semantic_search.sessions(data).items()):
                 if wanted is not None and session not in wanted:
                     continue
@@ -381,8 +400,9 @@ def decode(raw, fmt, limits):
         if fmt != "csv":
             for row in rows:
                 kind = row["kind"]
+                known = KINDS.get(kind, ()) + _EARLIER.get(kind, ())
                 need(
-                    kind in header["query"]["kinds"] and row["record"]["schema"] in KINDS[kind],
+                    kind in header["query"]["kinds"] and row["record"]["schema"] in known,
                     "record",
                 )
                 checked(row["input"])
@@ -392,7 +412,12 @@ def decode(raw, fmt, limits):
                     "coverage": ["link"],
                     "quality": [],
                 }[kind]
-                need(row.keys() == {"input", "kind", "record", *names}, "record")
+                beside = set()
+                if row["record"]["schema"] == transaction_rows.SCHEMA:
+                    beside = {"no_reply"}
+                    told = row["no_reply"]
+                    need(told is None or told.keys() == {*_NO_REPLY}, "record")
+                need(row.keys() == {"input", "kind", "record", *names, *beside}, "record")
                 for name in names:
                     token = row[name].copy()
                     uid = token.pop("id")

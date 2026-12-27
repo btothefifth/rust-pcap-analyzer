@@ -88,10 +88,10 @@ class Providers(unittest.TestCase):
 
         result = self.ask(self.host(complete=second_write_only))
         wrong, right = result["claims"]
-        self.assertEqual(wrong["label"], "contradicted (stored_bundle)")
+        self.assertEqual(wrong["label"], "contradicted")
         self.assertNotIn("77", wrong["text"])
         self.assertIn("write 1 to holding register 100", wrong["text"])
-        self.assertEqual(right["label"], "verified (stored_bundle)")
+        self.assertEqual(right["label"], "supported")
         (omitted,) = result["omitted"]
         self.assertEqual(omitted["row"], result["evidence"][0]["row"])
         self.assertIn("write 1 to holding register 100", omitted["text"])
@@ -113,12 +113,12 @@ class Providers(unittest.TestCase):
             (dict(first, citation=result), "unresolvable"),
             (dict(count, citation=row), "unresolvable"),
             (dict(count, citation=dict(result, result_sha256=OTHER)), "unresolvable"),
-            (dict(count, asserted=3), "contradicted (search_result)"),
-            (dict(first, asserted=None), "contradicted (stored_bundle)"),
+            (dict(count, asserted=3), "contradicted"),
+            (dict(first, asserted=None), "contradicted"),
         ]
         claims, omitted = question_claims.check(answer, dict(claims=[c for c, _ in cases]))
         self.assertEqual([c["label"] for c in claims], [label for _, label in cases])
-        self.assertNotIn("verified", {c["outcome"] for c in claims})
+        self.assertNotIn("supported", {c["outcome"] for c in claims})
         self.assertEqual(len(omitted), 2)
         for bad in (dict(first, text="x"), dict(kind="prose", text="a\u202eb"), dict(kind="x"), 1):
             with self.assertRaisesRegex(Problem, "invalid_model_output"):

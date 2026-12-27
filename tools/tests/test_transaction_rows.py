@@ -18,14 +18,14 @@ from tools.tests.captures import Plant, Site
 from tools.tests.native import require_binary
 
 HERE = Path(__file__).resolve()
-SAMPLE = HERE.parent / "fixtures/schema_samples/transaction-row.v1.json"
+SAMPLE = HERE.parent / "fixtures/schema_samples/transaction-row.v2.json"
 SCHEMAS = HERE.parents[2] / "docs/schemas"
-SCHEMA = SCHEMAS / "transaction-row.v1.schema.json"
-EXCHANGE = HERE.parent / "fixtures/schema_samples/modbus-exchange.v1.json"
+SCHEMA = SCHEMAS / "transaction-row.v2.schema.json"
+EXCHANGE = HERE.parent / "fixtures/schema_samples/modbus-exchange.v2.json"
 CAPTURES = ROOT / "fixtures/semantics"
 
 
-EXCHANGES = Validator(json.loads((SCHEMAS / "modbus-exchange.v1.schema.json").read_bytes()))
+EXCHANGES = Validator(json.loads((SCHEMAS / "modbus-exchange.v2.schema.json").read_bytes()))
 
 
 def committed(workspace, pin, row):

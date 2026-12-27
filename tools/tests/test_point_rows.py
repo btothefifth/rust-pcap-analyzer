@@ -22,12 +22,12 @@ from tools.tests.test_transaction_rows import stable
 
 SEEDS = range(4)
 RECORD = json.loads(tshark_points.RECORD.read_bytes())
-SCHEMA = Validator(json.loads((ROOT / "docs/schemas/point-row.v1.schema.json").read_bytes()))
+SCHEMA = Validator(json.loads((ROOT / "docs/schemas/point-row.v2.schema.json").read_bytes()))
 COVERAGE = Validator(
     json.loads((ROOT / "docs/schemas/search-coverage.v1.schema.json").read_bytes())
 )
 FIXTURES = ROOT / "tools/tests/fixtures"
-SAMPLE = FIXTURES / "schema_samples/point-row.v1.json"
+SAMPLE = FIXTURES / "schema_samples/point-row.v2.json"
 
 
 def rows(site, **request):
@@ -549,7 +549,7 @@ class Conditions(unittest.TestCase):
                 point_predicate.compile_query(where)
 
     def test_the_words_of_the_schema_and_of_the_conditions_are_the_same(self):
-        schema = json.loads((ROOT / "docs/schemas/point-row.v1.schema.json").read_bytes())
+        schema = json.loads((ROOT / "docs/schemas/point-row.v2.schema.json").read_bytes())
         for name in ("protocol", "role", "item", "kind", "operation", "outcome", "association"):
             words = schema["properties"][name]["enum"]
             self.assertCountEqual(words, point_predicate.ENUM[name], name)

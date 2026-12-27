@@ -8,10 +8,25 @@ use super::{
 use crate::{bad, hash, name, MAX_OUTPUT};
 use pcap_evidence_core::{json::Json as J, Error, Result};
 use pcap_evidence_export::replay_input::Input;
+use pcap_evidence_protocols::transaction::{Association, Verdict};
 use std::collections::{BTreeMap, HashMap};
 
-const ROW: &str = "pcap-evidence.transaction-row.v1";
-const EXCHANGE: &str = "pcap-evidence.modbus-exchange.v1";
+/// What a row is called, and what its identifier is made of. That is the name of what was seen,
+/// so it stays when the row says more or says it in other words.
+#[derive(Clone, Copy)]
+pub(super) struct Kind {
+    pub schema: &'static str,
+    pub name: &'static str,
+}
+
+const ROW: Kind = Kind {
+    schema: "pcap-evidence.transaction-row.v2",
+    name: "pcap-evidence.transaction-row.v1",
+};
+const EXCHANGE: Kind = Kind {
+    schema: "pcap-evidence.modbus-exchange.v2",
+    name: "pcap-evidence.modbus-exchange.v1",
+};
 
 /// The field with one entry for each item that a message carries.
 fn items(asking: bool, function: i64) -> Option<&'static str> {
@@ -67,44 +82,71 @@ pub(super) fn reported(bundle: &J, side: &str, message: usize) -> Result<bool> {
     all.map_or(Ok(true), |all| Ok(all.list()?.contains(&J::int(message))))
 }
 
-/// What the planner knows about the packets that a part of a connection does not show.
+/// How a connection ended, as `tcp::ending` says it, or a planner about the packets after a part.
+const ENDS: [&str; 2] = ["closed", "reset"];
+const AFTER_LOSS: &str = "reset_after_loss";
+
+/// What follows the packets of a flow.
+enum After {
+    /// The replay has all of the connection, and shows these ends of its flows.
+    Whole(HashMap<String, String>),
+    /// What the planner says about the packets after a part, if it knows.
+    Part(Option<Vec<String>>),
+}
+
+/// What is known about a request beyond the messages of its flow: how its connection ended, and
+/// what the packets say that a part of it does not show.
 pub(super) struct Beside {
     begins: bool,
     open: Option<Vec<String>>,
-    later: Option<Vec<String>>,
+    after: After,
 }
 
 impl Beside {
-    fn new(input: &Input) -> Self {
+    fn new(input: &Input, replay: &J) -> Result<Self> {
         let split = |text: &str| text.split(',').map(str::to_owned).collect::<Vec<_>>();
         let Some(part) = &input.part else {
-            return Self {
+            let mut ends = HashMap::new();
+            for row in replay.at("connection_ends")?.list()? {
+                let (flow, end) = (row.at("flow")?.text()?, row.at("end")?.text()?);
+                require(end == AFTER_LOSS || ENDS.contains(&end))?;
+                require(ends.insert(flow.to_owned(), end.to_owned()).is_none())?;
+            }
+            return Ok(Self {
                 begins: true,
                 open: None,
-                later: Some(split("none")),
-            };
+                after: After::Whole(ends),
+            });
         };
-        Self {
+        Ok(Self {
             begins: part.first == *part.owned.start(),
             // The name of the protocol and two sequence numbers come first. None is an identifier.
             open: part.declared.as_ref().map(|all| split(all)),
-            later: part.later.as_ref().map(|all| split(all)),
-        }
+            after: After::Part(part.later.as_ref().map(|all| split(all))),
+        })
     }
 
-    /// What became of the request whose first byte has this sequence number.
-    pub(super) fn reply_to(&self, sequence: u32) -> &'static str {
-        let own = sequence.to_string();
-        match &self.later {
-            Some(later) if !later.contains(&format!("?{own}")) => {
-                if later.contains(&own) {
-                    "answered_later"
-                } else {
-                    "unanswered"
+    /// What became of the request without a reply whose first byte has this sequence number. Only
+    /// the end of the connection says that no reply comes any more.
+    pub(super) fn reply_to(&self, flow: &J, sequence: u32) -> Result<&'static str> {
+        let ended = match &self.after {
+            After::Whole(ends) => match ends.get(flow.text()?).map(String::as_str) {
+                Some(AFTER_LOSS) => return Ok("unresolved"),
+                end => end.is_some(),
+            },
+            After::Part(None) => return Ok("unresolved"),
+            After::Part(Some(later)) => {
+                let own = sequence.to_string();
+                if later.contains(&format!("?{own}")) {
+                    return Ok("unresolved");
                 }
+                if later.contains(&own) {
+                    return Ok("answered_later");
+                }
+                later.first().is_some_and(|end| ENDS.contains(&&**end))
             }
-            _ => "unresolved",
-        }
+        };
+        Ok(if ended { "unanswered" } else { "open" })
     }
 
     /// Where the request is to which a response with one of these identifiers belongs.
@@ -190,11 +232,16 @@ impl<'a> Pair<'a> {
     fn new(bundle: &'a J) -> Result<Self> {
         let pair = bundle.at("pairing")?;
         let (status, reason) = (pair.at("status")?, pair.at("reason")?);
-        let association = match status.text()? {
-            "paired" if reason.text()?.ends_with("unverified_boundary") => "candidate",
-            "paired" => "verified",
-            "ambiguous" => "ambiguous",
-            _ => "none",
+        // Whoever does not know a reason cannot say how sure the pair is.
+        let paired = Association::of_reason(reason.text()?);
+        let mut several = Verdict::AMBIGUOUS.into_iter();
+        let several =
+            several.any(|why| Verdict::Ambiguous(why).reason() == reason.text().unwrap_or(""));
+        let association = match (status.text()?, paired) {
+            ("paired", Some(association)) => association.as_str(),
+            ("ambiguous", None) if several => "ambiguous",
+            ("unpaired", None) if !several => "none",
+            _ => return Err(bad("rows_reason")),
         };
         Ok(Self {
             status,
@@ -204,25 +251,37 @@ impl<'a> Pair<'a> {
         })
     }
 
+    /// Whether the reply can also belong to another request. Then it says nothing certain about
+    /// this one.
+    pub(super) fn is_candidate(&self) -> bool {
+        self.association == Association::Candidate.as_str()
+    }
+
+    /// What became of the request, and what the reply says, whichever request that is to. A
+    /// message that is itself a reply and refuses says so in any case.
     fn outcome(
         &self,
+        asking: bool,
+        flow: &J,
         request: Option<&Message<'_>>,
         response: Option<&Message<'_>>,
         beside: &Beside,
-    ) -> Result<[(&'static str, J); 2]> {
+    ) -> Result<[(&'static str, J); 3]> {
         let code = match response {
             Some(message) => message.first_value("exception_code")?,
             None => None,
         };
-        let outcome = if code.is_some() {
+        let outcome = if code.is_some() && !(asking && self.is_candidate()) {
             "exception"
         } else {
             match (self.status.text()?, self.reason.text()?) {
+                ("paired", _) if self.is_candidate() => "candidate",
                 ("paired", _) => "answered",
                 ("ambiguous", _) => "ambiguous",
                 (_, "captured_function_explicitly_suppresses_response") => "no_response_expected",
                 (_, "response_not_observed") => {
-                    beside.reply_to(request.ok_or_else(|| bad("rows_request"))?.sequence)
+                    let request = request.ok_or_else(|| bad("rows_request"))?;
+                    beside.reply_to(flow, request.sequence)?
                 }
                 (_, "request_not_observed") => {
                     beside.request_of_message(response.ok_or_else(|| bad("rows_response"))?)?
@@ -230,8 +289,13 @@ impl<'a> Pair<'a> {
                 _ => "unresolved",
             }
         };
+        let reply = response.map(|_| match code {
+            Some(_) => "exception",
+            None => "accepted",
+        });
         Ok([
             ("outcome", outcome.into()),
+            ("reply", reply.map_or(J::Null, J::from)),
             ("exception_code", optional(code)),
         ])
     }
@@ -276,14 +340,14 @@ fn times(
 
 /// The same name for the same message or item, whatever part or program shows it.
 pub(super) fn identity(
-    schema: &str,
+    kind: Kind,
     base: &Members,
     role: &str,
     place: &[(&'static str, J); 3],
     ordinal: Option<usize>,
 ) -> J {
     let mut seen = vec![
-        ("schema", schema.into()),
+        ("schema", kind.name.into()),
         ("role", role.into()),
         ("ordinal", ordinal.map_or(J::Null, |n| J::Number(n as u64))),
     ];
@@ -516,7 +580,11 @@ impl<'a> Projector<'a> {
             ("write", span(writes(function))?),
             ("first_frame", J::int(first.min().unwrap_or(0))),
         ]);
-        row.extend(of.pair.outcome(request, response, &self.beside)?);
+        let flow = of.bundle.at("flow")?;
+        row.extend(
+            of.pair
+                .outcome(asking, flow, request, response, &self.beside)?,
+        );
         row.extend(times(request, response)?);
         Ok(J::Object(row))
     }
@@ -537,7 +605,10 @@ impl<'a> Projector<'a> {
         } else {
             (matched.request, Some(message))
         };
-        let outcome = of.pair.outcome(request, response, &self.beside)?;
+        let flow = of.bundle.at("flow")?;
+        let outcome = of
+            .pair
+            .outcome(message.asking, flow, request, response, &self.beside)?;
         let times = times(request, response)?;
         let first = [request, response].into_iter().flatten().map(|m| m.first);
         let first = J::int(first.min().unwrap_or(0));
@@ -659,14 +730,9 @@ impl<'a> Transaction<'a> {
     }
 
     /// The members that an exchange and a value have in common.
-    fn common(
-        &self,
-        message: &Message<'a>,
-        schema: &'static str,
-        ordinal: Option<usize>,
-    ) -> Result<Members> {
+    fn common(&self, message: &Message<'a>, kind: Kind, ordinal: Option<usize>) -> Result<Members> {
         let mut row = Vec::with_capacity(48);
-        row.push(("schema", schema.into()));
+        row.push(("schema", kind.schema.into()));
         row.extend(self.base.iter().cloned());
         row.extend([
             ("flow", number(self.bundle.at("flow")?.int()?)?),
@@ -677,7 +743,7 @@ impl<'a> Transaction<'a> {
             ("message", message.event.clone()),
             (
                 "id",
-                identity(schema, &self.base, message.role(), &message.place, ordinal),
+                identity(kind, &self.base, message.role(), &message.place, ordinal),
             ),
             ("transaction_id", message.value("transaction_id")?.clone()),
             ("server", message.server.clone()),
@@ -877,7 +943,7 @@ pub(super) fn build(
     let mut project = Projector {
         analysis,
         packets: Packets(packets),
-        beside: Beside::new(input),
+        beside: Beside::new(input, replay)?,
         remaining: MAX_OUTPUT,
     };
     let mut gaps = Kept::default();

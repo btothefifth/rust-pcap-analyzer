@@ -19,8 +19,29 @@ from pathlib import Path
 from . import point_rows
 from .common import MAX_REPLAY, Problem, canonical, digest
 
-SCHEMA = "pcap-evidence.transaction-row.v1"
-EXCHANGE = "pcap-evidence.modbus-exchange.v1"
+SCHEMA = "pcap-evidence.transaction-row.v2"
+EXCHANGE = "pcap-evidence.modbus-exchange.v2"
+# What the identifiers are made of. They name what was seen, so they stay the same when a row says
+# more or says it in other words.
+_NAME = "pcap-evidence.transaction-row.v1"
+_EXCHANGE_NAME = "pcap-evidence.modbus-exchange.v1"
+# How sure each reason of a pair is, as `transaction::Verdict` has it. The tests compare the two.
+PAIRED = {
+    "matching_identifiers_not_causality": "verified",
+    "matched_by_order": "verified",
+    "candidate_unverified_boundary": "candidate",
+    "matched_by_order_unverified_boundary": "candidate",
+}
+SEVERAL = frozenset(
+    (
+        "competing_observation",
+        "identifier_reuse",
+        "request_response_capture_directions_not_opposite",
+    )
+)
+# How a connection ended. After the last one bytes are missing, and the reply can be in them.
+_ENDS = ("closed", "reset")
+_AFTER_LOSS = "reset_after_loss"
 # The field with one entry per item, by function, for each role.
 _ITEMS = {
     "request": {
@@ -100,9 +121,14 @@ def flow_scopes(result):
 
 
 class _Beside:
-    """What the planner knows about the packets that a part of a connection does not show."""
+    """What is known about a request beyond the messages of its flow: how its connection ended, and
+    what the planner says about the packets that a part of a connection does not show."""
 
-    def __init__(self, part):
+    def __init__(self, part, ends):
+        self.whole = part is None
+        self.ends = {row["flow"]: row["end"] for row in ends}
+        _require(len(self.ends) == len(ends))
+        _require({*self.ends.values()} <= {*_ENDS, _AFTER_LOSS})
         part = part or dict(first="1", first_frame="1", later="none")
         self.begins = part["first"] == part["first_frame"]
         start, later = part.get("start"), part.get("later")
@@ -110,12 +136,19 @@ class _Beside:
         self.open = None if start is None else start.split(",")
         self.later = None if later is None else later.split(",")
 
-    def reply_to(self, sequence):
-        """What became of the request whose first byte has this sequence number."""
+    def reply_to(self, flow, sequence):
+        """What became of the request without a reply whose first byte has this sequence number.
+        Only the end of the connection says that no reply comes any more."""
         name = str(sequence)
         if self.later is None or "?" + name in self.later:
             return "unresolved"
-        return "answered_later" if name in self.later else "unanswered"
+        if name in self.later:
+            return "answered_later"
+        # A part does not show the whole end, and its planner has read all of the connection.
+        end = self.ends.get(str(flow)) if self.whole else self.later[0]
+        if end == _AFTER_LOSS:
+            return "unresolved"
+        return "unanswered" if end in _ENDS else "open"
 
     def request_of(self, keys):
         """Where the request is to which a response with one of these identifiers belongs."""
@@ -251,37 +284,46 @@ def association(pair):
     of the connection and all packets before the reply were captured, and each request with the
     same identifier has one reply until then. Otherwise the reply is a candidate, because it could
     belong to another request."""
-    if pair["status"] != "paired":
-        return "ambiguous" if pair["status"] == "ambiguous" else "none"
-    return "candidate" if pair["reason"].endswith("unverified_boundary") else "verified"
+    status, reason = pair["status"], pair["reason"]
+    if status == "paired" and reason in PAIRED:
+        return PAIRED[reason]
+    # Whoever does not know a reason cannot say how sure the pair is.
+    _require(status == ("ambiguous" if reason in SEVERAL else "unpaired"))
+    _require(reason not in PAIRED)
+    return "ambiguous" if reason in SEVERAL else "none"
 
 
-def _id(schema, base, msg, ordinal=None):
+def _id(name, base, msg, ordinal=None):
     """The name of what was seen: the message that begins with this byte of this packet, or an
     item of it. It stays the same with later files, another division and a newer decoder."""
     seen = {k: base[k] for k in ("capture_point", "epoch", "session")}
-    return digest(dict(seen, schema=schema, role=msg["role"], ordinal=ordinal, **msg["place"]))
+    return digest(dict(seen, schema=name, role=msg["role"], ordinal=ordinal, **msg["place"]))
 
 
-def _outcome(pair, request, response, beside):
-    """An exception rejects the request. An echo or a value reports success."""
+def _outcome(bundle, role, request, response, beside):
+    """What became of the request, and what the reply says. An exception rejects the request that
+    it belongs to, and an echo or a value reports success. If the reply can also belong to another
+    request, nothing certain follows for this one. A row of the reply keeps what the reply says."""
+    pair = bundle["pairing"]
     code = _first(response["fields"], "exception_code") if response else None
-    if code is not None:
-        return dict(outcome="exception", exception_code=code)
-    if pair["status"] == "paired":
-        outcome = "answered"
+    reply = response and ("accepted" if code is None else "exception")
+    candidate = association(pair) == "candidate"
+    if code is not None and not (candidate and role == "request"):
+        outcome = "exception"
+    elif pair["status"] == "paired":
+        outcome = "candidate" if candidate else "answered"
     elif pair["status"] == "ambiguous":
         outcome = "ambiguous"
     elif pair["reason"] == "captured_function_explicitly_suppresses_response":
         outcome = "no_response_expected"
     elif pair["reason"] == "response_not_observed":
-        outcome = beside.reply_to(request["sequence"])
+        outcome = beside.reply_to(bundle["flow"], request["sequence"])
     elif pair["reason"] == "request_not_observed":
         outcome = beside.request_of_message(response)
     else:
         # Loss and unverified messages leave the other side undetermined.
         outcome = "unresolved"
-    return dict(outcome=outcome, exception_code=None)
+    return dict(outcome=outcome, reply=reply, exception_code=code)
 
 
 def _span(fields, names, function):
@@ -325,8 +367,8 @@ def _exchanges(bundle, messages, matched, base, beside):
         )
         yield dict(
             identity,
-            id=_id(EXCHANGE, base, msg),
-            **_outcome(pair, request, response, beside),
+            id=_id(_EXCHANGE_NAME, base, msg),
+            **_outcome(bundle, msg["role"], request, response, beside),
             read=read,
             write=write,
             first_frame=str(min(m["first"] for m in (request, response) if m)),
@@ -366,7 +408,7 @@ def _items(bundle, messages, matched, candidate, packets, base, beside):
             continue
         request = msg if writing else matched.get("request")
         response = matched.get("response") if writing else msg
-        outcome = _outcome(pair, request, response, beside)
+        outcome = _outcome(bundle, msg["role"], request, response, beside)
         first = min(m["first"] for m in (request, response) if m)
         words = fields[_ITEMS[msg["role"]][function]]
         space = _SPACES[function]
@@ -396,7 +438,7 @@ def _items(bundle, messages, matched, candidate, packets, base, beside):
             address = _address(word, function, ordinal, request, response, pair, candidate, refs)
             yield dict(
                 **identity,
-                id=_id(SCHEMA, base, msg, ordinal),
+                id=_id(_NAME, base, msg, ordinal),
                 **address,
                 first_frame=str(first),
                 member=span["member"],
@@ -464,7 +506,7 @@ def _build(result, entry, services_only):
         # With the session it is enough to make the replay again.
         base["part"] = result["inputs"]["part"]
     _require(result["export"]["snapshot_sha256"] == base["analysis_key"])
-    beside = _Beside(part)
+    beside = _Beside(part, result["replay"]["connection_ends"])
     rows, exchanges, maps, replied, units, points = [], [], [], [], {}, []
     # The engine decodes nothing when a connection could be two protocols.
     regions = {
@@ -604,4 +646,4 @@ def identity():
     code = hashlib.sha256()
     for path in (__file__, point_rows.__file__):
         code.update(hashlib.sha256(Path(path).read_bytes()).digest())
-    return dict(schema_version=1, builder_sha256=code.hexdigest())
+    return dict(schema_version=2, builder_sha256=code.hexdigest())
