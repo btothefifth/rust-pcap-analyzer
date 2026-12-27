@@ -25,6 +25,9 @@ pub struct ReplayFrame {
     pub resumes: bool,
     /// On the last packet: the caller left out later packets of its connection.
     pub continues: bool,
+    /// After this packet the caller lacks some of the scope, or could not tell whose they are.
+    /// Those after them have another epoch.
+    pub cut: bool,
     /// What the start of the connection carries, if the caller left that out. It counts
     /// like a configured port.
     pub protocol: Option<ProtocolId>,
@@ -60,6 +63,25 @@ impl<'a> Replay<'a> {
             continues: frames.last().is_some_and(|f| f.continues && holds(f, last)),
             starts: self.start.filter(|_| resumes).map(|start| start.sequences),
         }
+    }
+
+    /// Whether a packet belongs to the connection whose first packets the caller left out.
+    pub(super) fn resumed(&self, frame: u64) -> bool {
+        let this = self.frames.get(frame as usize - 1);
+        let first = self.frames.first().filter(|first| first.resumes);
+        let epoch = |f: &ReplayFrame| (f.section, f.interface, f.epoch);
+        first.is_some_and(|first| this.map(epoch) == Some(epoch(first)))
+    }
+
+    /// Whether packets of the connection can be missing before and after those of a flow, so that
+    /// it can have the other side of a transaction there. A flow with the handshake has no packets
+    /// before it, and a closed one has none after it.
+    pub(super) fn goes_on(&self, flow: &FlowResult) -> [bool; 2] {
+        let frame = |packet: Option<&PacketId>| self.frames.get(packet?.frame as usize - 1);
+        [
+            flow.midstream && frame(flow.packets.first()).is_some_and(|f| f.epoch != 0),
+            !flow.closed && frame(flow.packets.last()).is_some_and(|f| f.cut),
+        ]
     }
 
     /// The start of a flow with this cut, if the caller knows it.
@@ -191,6 +213,7 @@ mod tests {
     use super::*;
     use crate::correlate::Verdict;
     use crate::engine::{analyze, analyze_replay, Config};
+    use pcap_evidence_protocols::transaction::Side;
     use pcap_evidence_testkit::capture::PcapNg;
     use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4};
 
@@ -201,6 +224,7 @@ mod tests {
         pairing_epoch: 0,
         resumes: false,
         continues: false,
+        cut: false,
         protocol: None,
     };
 
@@ -366,6 +390,82 @@ mod tests {
             .all(|t| t.verdict != Verdict::Pair));
         for (i, flow) in split.flows().iter().enumerate() {
             assert!(flow.packets.iter().all(|p| (p.frame > 5) == (i == 1)));
+        }
+    }
+
+    #[test]
+    fn a_message_beside_a_cut_can_have_its_partner_there() {
+        let capture = include_bytes!("../../../../fixtures/semantics/modbus_fc23_split.pcap");
+        let elsewhere = [Side::Response, Side::Request].map(Verdict::MissingInOtherFlow);
+        let here = [Verdict::Unanswered, Verdict::Orphan];
+        // Packets can be missing there, or nobody could tell which connection they belong to.
+        for (cut, expected) in [(true, elsewhere), (false, [here[0], elsewhere[1]])] {
+            let mut frames = [LOGICAL; 7];
+            for frame in &mut frames[5..] {
+                frame.epoch = 1;
+            }
+            frames[..5].iter_mut().for_each(|frame| frame.cut = cut);
+            let analysis = analyze_replay(capture, Config::default(), &frames).unwrap();
+            let verdicts: Vec<_> = analysis.transactions.iter().map(|t| t.verdict).collect();
+            assert_eq!(verdicts, expected);
+        }
+        // The capture can end after a cut too. Only what still waits then can be there.
+        let mut frames = [ReplayFrame {
+            cut: true,
+            ..LOGICAL
+        }; 7];
+        let analysis = analyze_replay(capture, Config::default(), &frames).unwrap();
+        assert!(analysis
+            .transactions
+            .iter()
+            .any(|t| t.verdict == Verdict::Pair));
+        frames[6].pairing_epoch = 1;
+        let analysis = analyze_replay(capture, Config::default(), &frames).unwrap();
+        assert!(analysis
+            .transactions
+            .iter()
+            .all(|t| t.verdict != Verdict::Pair));
+    }
+
+    /// The network can deliver a packet of the handshake once more, at any time.
+    #[test]
+    fn a_copy_of_the_handshake_in_a_later_part_begins_no_connection() {
+        let ends = [([10, 0, 0, 1], 40000), ([10, 0, 0, 2], 502)];
+        let mut capture = PcapNg::new().interface(1, 0);
+        let mut packets = 0;
+        let mut next = [9001, 5001];
+        let mut send = |side: usize, flags: u8, sequence: Option<u32>, data: &[u8]| {
+            let [(from, port), (to, to_port)] = [ends[side], ends[1 - side]];
+            let mut tcp = Tcp::new(port, to_port);
+            tcp.flags = flags;
+            tcp.sequence = sequence.unwrap_or(next[side]);
+            tcp.acknowledgment = next[1 - side];
+            let segment = tcp.segment_ipv4(from, to, data);
+            let frame =
+                Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment));
+            packets += 1;
+            capture = std::mem::take(&mut capture).packet(0, packets, &frame);
+            next[side] += data.len() as u32;
+        };
+        for id in 0..4u8 {
+            if id == 2 {
+                send(0, 0x02, Some(0), &[]);
+                send(1, 0x12, Some(0), &[]);
+            }
+            send(0, 0x18, None, &[0, id, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1]);
+            send(1, 0x18, None, &[0, id, 0, 0, 0, 5, 1, 3, 2, 0, id]);
+        }
+        let capture = capture.bytes();
+        for (resumes, flows, pairs) in [(true, 1, 4), (false, 2, 2)] {
+            let mut frames = vec![LOGICAL; packets as usize];
+            frames[0].resumes = resumes;
+            let analysis = analyze_replay(&capture, Config::default(), &frames).unwrap();
+            assert_eq!(analysis.flows().len(), flows);
+            let paired = analysis
+                .transactions
+                .iter()
+                .filter(|t| t.requests.len() == 1 && t.responses.len() == 1);
+            assert_eq!(paired.count(), pairs, "{resumes}");
         }
     }
 

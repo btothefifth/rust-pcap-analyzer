@@ -60,7 +60,7 @@ impl Default for Size {
 const STRETCH: u64 = 3;
 
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 5;
+const STATE: u16 = 6;
 
 /// What one packet changed.
 struct Step {
@@ -147,6 +147,15 @@ impl Reader {
             weight: continuity.weight(),
         });
         self.requests.push(continuity.events());
+    }
+
+    /// Before the next packet.
+    fn cut(&mut self) {
+        // Nothing comes before the first one.
+        if let Some(continuity) = &mut self.continuity {
+            continuity.cut();
+            self.requests.cut(continuity.events());
+        }
     }
 
     /// What the packets before place `from` say about those from it up to `to`.
@@ -300,6 +309,8 @@ struct Divider {
     full: usize,
     payload: u64,
     parts: Vec<Row>,
+    /// Whether the session ended because something is missing after it. Its connection can go on.
+    severed: bool,
 }
 
 impl Divider {
@@ -315,6 +326,7 @@ impl Divider {
             full: 0,
             payload: 0,
             parts: Vec::new(),
+            severed: false,
         }
     }
 
@@ -408,6 +420,7 @@ impl Divider {
             full,
             payload,
             parts,
+            severed,
         } = self;
         let Reader {
             continuity,
@@ -425,6 +438,7 @@ impl Divider {
             out.u64(*place as u64);
         }
         out.u64(*payload);
+        out.u8(u8::from(*severed));
         state::save_count(&mut out, packets.len())?;
         for (packet, step) in packets.iter().zip(steps) {
             packet.save(&mut out)?;
@@ -470,6 +484,7 @@ impl Divider {
             shown,
             full,
             payload: from.u64()?,
+            severed: from.boolean()?,
             ..self
         };
         // The open part and what lies around it. A longer one would have been closed.
@@ -505,6 +520,9 @@ impl Divider {
         self.close(true);
         if self.start < self.packets.len() {
             self.row(self.packets.len());
+        }
+        if self.severed {
+            self.reader.cut();
         }
         let continuity = self.reader.continuity.as_mut();
         let later = continuity.filter(|c| c.has_roles()).map(|continuity| {
@@ -598,11 +616,28 @@ fn plan(
             if read.is_some_and(|read| member <= read) {
                 continue;
             }
+            let mut cuts = part
+                .cuts
+                .remove(&session)
+                .unwrap_or_default()
+                .into_iter()
+                .peekable();
             let frames = |position, count| part.frames(session, position, count);
             each_packet(store, member, &mut index, limits, frames, |p| {
+                if cuts.next_if(|cut| *cut <= p.entry.frame).is_some() {
+                    // Several between the same packets are one.
+                    while cuts.next_if(|cut| *cut <= p.entry.frame).is_some() {}
+                    divider.reader.cut();
+                }
                 divider.push(p)
             })?;
+            if cuts.next().is_some() {
+                divider.reader.cut();
+            }
         }
+    }
+    for &session in &sessions.severed {
+        dividers[session].0.severed = true;
     }
     let mut left = limits.max_document_bytes;
     let mut plans = Vec::new();

@@ -494,6 +494,7 @@ fn analyze_capture(
         };
         if let Some(scopes) = &mut scopes {
             let (section, interface) = scopes.next(packet.meta.frame)?;
+            policy.resume(replay.is_some_and(|replay| replay.resumed(packet.meta.frame)));
             walk.packet_in_scope(&packet, section, interface, &mut ledger, &mut policy)?;
         } else {
             walk.packet(&packet, &mut ledger, &mut policy)?;
@@ -605,10 +606,11 @@ fn analyze_capture(
         }
         selections.push(selection);
     }
-    let (transactions, correlation_error) = match crate::correlate::transactions(
+    let (transactions, correlation_error) = match crate::correlate::transactions_with_flows(
         &applications,
         &config.limits,
         crate::correlate::BoundaryEvidence::Flows(&flows),
+        &|flow| replay.map_or([false; 2], |replay| replay.goes_on(flow)),
     ) {
         Ok(t) => (t, None),
         Err(e) => (Vec::new(), Some(e)),

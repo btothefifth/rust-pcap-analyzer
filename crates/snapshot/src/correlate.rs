@@ -146,7 +146,7 @@ pub fn transactions(
     limits: &Limits,
     boundaries: BoundaryEvidence<'_>,
 ) -> Result<Vec<Transaction>> {
-    transactions_with_flows(applications, limits, boundaries)
+    transactions_with_flows(applications, limits, boundaries, &|_| [false; 2])
 }
 
 /// A competing observation: an application and the index of an issue or a
@@ -255,11 +255,12 @@ fn boundary_verified(application: &ApplicationAnalysis, flow: Option<&FlowResult
 /// ([`pcap_evidence_protocols::transaction`]) over the DNP3 and the Modbus
 /// messages of its TCP applications, sharing one budget. Single-message
 /// transactions come first in application and message order, then the DNP3
-/// and the Modbus groups.
+/// and the Modbus groups. `goes_on` is [`Context::goes_on`] of a flow.
 pub(crate) fn transactions_with_flows(
     applications: &[ApplicationAnalysis],
     limits: &Limits,
     boundaries: BoundaryEvidence<'_>,
+    goes_on: &dyn Fn(&FlowResult) -> [bool; 2],
 ) -> Result<Vec<Transaction>> {
     let mut dnp3 = Vec::new();
     let mut modbus = Vec::new();
@@ -316,6 +317,7 @@ pub(crate) fn transactions_with_flows(
             },
             BoundaryEvidence::AttestedByCaller => (true, false, false, false),
         };
+        let goes_on = bound[ai].map_or([false; 2], goes_on);
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
             flow: application.flow,
             // A protocol label that disagrees with the data leaves the direction unknown.
@@ -337,7 +339,7 @@ pub(crate) fn transactions_with_flows(
             // reconstruction error. Modbus messages carry their own boundary.
             boundary_verified,
             next_unseen: false,
-            goes_on: [false; 2],
+            goes_on,
         };
         let told = bound[ai].map_or(&[][..], |flow| &flow.acknowledgements);
         // Datagrams have no such number.
@@ -370,7 +372,7 @@ pub(crate) fn transactions_with_flows(
                 acknowledged,
                 silent: silent(acknowledged),
                 missing,
-                next_unseen: transaction::next_unseen(place, told, false),
+                next_unseen: transaction::next_unseen(place, told, goes_on[0]),
                 // A loss with a known place says nothing about what came before it.
                 boundary_verified: context.boundary_verified || begins && missing == Some([0; 2]),
                 ..context
@@ -430,7 +432,11 @@ pub(crate) fn transactions_with_flows(
                             acknowledged,
                             silent: silent(acknowledged),
                             missing: lacks,
-                            next_unseen: transaction::next_unseen(message.place(), told, false),
+                            next_unseen: transaction::next_unseen(
+                                message.place(),
+                                told,
+                                goes_on[0],
+                            ),
                             ..context(ProtocolId::Modbus, loss)
                         },
                         message,

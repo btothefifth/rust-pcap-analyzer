@@ -7,7 +7,7 @@
 //! What is saved names every field, so that a new one cannot be forgotten.
 use super::{
     wire::Progress, Carrier, Continuity, Early, Key, Message, Open, Purpose, Segment, Side, Wire,
-    CUT, INSIDE, LOST, MESSAGE, NO_ROLES, RECENT, RESTART, WAITING,
+    CUT, INSIDE, LOST, MESSAGE, NO_ROLES, RECENT, RESTART, SEVERED, WAITING,
 };
 use crate::{dnp3, modbus, transaction::OVERLAP, Framing};
 use pcap_evidence_core::{
@@ -37,13 +37,14 @@ pub fn malformed(detail: &'static str) -> Error {
 }
 
 /// Every reason that a plan can give. A state has the number of one, counted from 1.
-const REASONS: [&str; 21] = [
+const REASONS: [&str; 22] = [
     LOST,
     CUT,
     RESTART,
     "bytes_after_the_end",
     "bytes_out_of_order",
     "conflicting_capture_bytes",
+    SEVERED,
     "copy_of_older_bytes",
     INSIDE,
     "message_too_long",

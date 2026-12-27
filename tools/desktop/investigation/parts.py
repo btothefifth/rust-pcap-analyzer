@@ -188,7 +188,7 @@ class Plans:
                 or plan.basis != _files(data, session, first, plan.through)
             ):
                 continue
-            if last <= plan.through or plan.packets == basis.packets(data, session):
+            if last <= plan.through:
                 whole.add(session)
             elif plan.state_sha256 is None:
                 continue
