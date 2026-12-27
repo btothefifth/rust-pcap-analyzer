@@ -12,6 +12,7 @@ its outcome is `passed`."""
 
 import argparse
 import collections
+import contextlib
 import functools
 import hashlib
 import http.client
@@ -33,7 +34,16 @@ from itertools import pairwise
 from pathlib import Path
 from typing import NamedTuple
 
-from scripts import recorder_contract, recorder_ledger, recorder_traffic
+from scripts import (
+    recorder_book,
+    recorder_contract,
+    recorder_ledger,
+    recorder_messages,
+    recorder_reader,
+    recorder_stations,
+    recorder_traffic,
+    tshark_points,
+)
 from tools.desktop.investigation import helpers
 from tools.desktop.investigation import recorder as recorders
 from tools.desktop.investigation.common import BINARIES, Problem, digest
@@ -42,7 +52,7 @@ from tools.desktop.workspace import Workspace
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ROOT / "docs/product/qualification.json"
-SCHEMA = "pcap-evidence.qualification-receipt.v2"
+SCHEMA = "pcap-evidence.qualification-receipt.v3"
 NOT_APPLICABLE = recorder_contract.NOT_APPLICABLE
 BUDGET = "budget_exhausted"
 # What a search says of files that the recorder lost. More work would not find more.
@@ -60,6 +70,8 @@ STALE, LONGEST = 10, 60
 HOLDS, ENOUGH, SOME = 2, 0.9, 0.5
 # A request that failed because this check killed the server.
 ON_PURPOSE = "server_killed_on_purpose"
+# What a server says that may not have the workspace yet.
+BUSY = "WorkspaceBusy"
 PAGE = os.sysconf("SC_PAGE_SIZE")
 ASKED = ("session_page", "open", "search", "repeated_search")
 
@@ -108,6 +120,8 @@ class Server:
         self.memory = self.together = 0
         # Goes up when this check kills the server, and again when it is back.
         self.kills = 0
+        # How long it took until it was back.
+        self.away = None
         self.start()
 
     def start(self):
@@ -117,6 +131,8 @@ class Server:
             )
         address, _, self.token = self.process.stdout.readline().strip().partition("/#token=")
         if not self.token:
+            self.process.wait()
+            self.process.stdout.close()
             raise RuntimeError("the server did not start: " + self.log.read_text()[-2000:])
         self.port = int(address.rpartition(":")[2])
 
@@ -156,7 +172,17 @@ class Server:
         self.process.kill()
         self.process.wait()
         self.process.stdout.close()
-        self.start()
+        begin = time.monotonic()
+        while True:
+            try:
+                self.start()
+                break
+            except RuntimeError as refused:
+                # A program that it had started can still run, and keeps the workspace so long.
+                if BUSY not in str(refused) or time.monotonic() - begin > PATIENCE:
+                    raise
+                time.sleep(0.2)
+        self.away = time.monotonic() - begin
         self.kills += 1
 
     def stop(self):
@@ -269,7 +295,7 @@ class Person(threading.Thread):
 
     def __init__(self, watch, ports, ahead, stopped):
         super().__init__(daemon=True)
-        self.watch, self.ports, self.stopped = watch, ports or (), stopped
+        self.watch, self.ports, self.stopped = watch, list((ports or {}).items()), stopped
         # Whether the recorder's description asks for decoding in advance.
         self.ahead = ahead
         self.turn = 0
@@ -318,7 +344,7 @@ class Person(threading.Thread):
         if not self.ports or not decoded:
             self.timed("open", "open", snapshot=report["snapshot"], link=page["rows"][0]["link"])
             return
-        port = self.ports[self.turn % len(self.ports)]
+        port, protocol = self.ports[self.turn % len(self.ports)]
         polled = self.timed(
             "session_page",
             "search-sessions",
@@ -328,13 +354,14 @@ class Person(threading.Thread):
         )
         if polled and polled["rows"]:
             row = polled["rows"][self.turn % len(polled["rows"])]
-            self.search(report, decoded, port, row)
+            self.search(report, decoded, port, protocol, row)
 
-    def search(self, report, decoded, port, row):
+    def search(self, report, decoded, port, protocol, row):
         end = int(row["last_ns"]) + 1
-        selector, where = period(end - MINUTE, end)
+        selector, where = period(end - MINUTE, end, protocol)
         request = dict(
             snapshot=decoded,
+            relation="items" if protocol == "modbus" else "points",
             mode="complete",
             page_size=50,
             include_quality=False,
@@ -383,10 +410,12 @@ def counted(server, snapshot):
     return dict(sessions=sessions, packets_in_sessions=total, packets_in_none=unassigned)
 
 
-def period(start, end):
-    """Choose the connections of a period and, of these, only the rows of that period."""
+def period(start, end, protocol="modbus"):
+    """Choose the connections of a period and, of these, only the rows of that period. Reports
+    of DNP3 and IEC 104 have no request with a time."""
+    name = "request_time_ns" if protocol == "modbus" else "time_ns"
     start, end = str(start), str(end)
-    return dict(time_ns=[start, end]), dict(request_time_ns_ge=start, request_time_ns_lt=end)
+    return dict(time_ns=[start, end]), {name + "_ge": start, name + "_lt": end}
 
 
 def build(binaries):
@@ -475,11 +504,13 @@ def told(checks):
 
 
 def outcome(correct, timely, targets):
-    """Whatever is not known keeps a run from passing, but does not make it a failure."""
-    results = {*correct.values(), *timely.values(), *(row["result"] for row in targets)}
-    if results & {"failed", "missed"}:
-        return "failed"
-    return "not_qualified" if "not_measured" in results else "passed"
+    """Whatever is not known keeps a run from passing, but does not make it a failure. The second
+    answer names what did."""
+    results = correct | timely | {row["target"]: row["result"] for row in targets}
+    for name, words in (("failed", ("failed", "missed")), ("not_qualified", ("not_measured",))):
+        if because := [check for check, result in results.items() if result in words]:
+            return name, because
+    return "passed", []
 
 
 class Site(NamedTuple):
@@ -491,25 +522,45 @@ class Site(NamedTuple):
     recorder: recorders.Recorder
     readers: int
     file_seconds: float | None
-    # The ports of Modbus. Empty if there is none, and None if nobody said.
-    ports: list | None
+    # The protocol of each port with messages to search for. Empty if there is none, and None if
+    # nobody said.
+    ports: dict | None
     # A profile of synthetic traffic.
     profile: dict
 
+    @property
+    def silent(self):
+        """Whether there is nothing to search for."""
+        return self.ports == {}
 
-def modbus(recorder, contract):
-    if "modbus" in recorder.protocols:
-        return recorder.protocols["modbus"]
+
+def services(recorder, contract):
+    """What the recorder's description says of the ports, and then its owner."""
+    said = {
+        name: recorder_contract.answer(contract, "traffic", name + "_ports")
+        for name in recorder_stations.PORTS
+    }
+    owner = {
+        port: name
+        for name, ports in said.items()
+        if ports not in (None, NOT_APPLICABLE)
+        for port in ports
+    }
     if recorder.ports and not recorder.protocols:
-        return list(recorder.ports)
-    said = recorder_contract.answer(contract, "traffic", "modbus_ports")
-    return [] if said == NOT_APPLICABLE else said
+        # A list of ports does not say what speaks there. Each protocol has a usual one.
+        usual = {port: name for name, port in recorder_stations.PORTS.items()}
+        return {port: owner.get(port) or usual.get(port, "modbus") for port in recorder.ports}
+    named = {name: recorder.protocols[name] for name in said if name in recorder.protocols}
+    found = {port: name for port, name in owner.items() if name not in named}
+    found |= {port: name for name, ports in named.items() for port in ports}
+    unknown = any(ports is None for name, ports in said.items() if name not in named)
+    return found or (None if unknown else {})
 
 
 def inapplicable(site):
-    """Without Modbus there is nothing to search for. A file that comes late on purpose is not
-    one that the program was slow with, and this writer drops no packets."""
-    names = ["repeated_search_p95_seconds"] if site.ports == [] else []
+    """Without these protocols there is nothing to search for. A file that comes late on purpose
+    is not one that the program was slow with, and this writer drops no packets."""
+    names = ["repeated_search_p95_seconds"] if site.silent else []
     if any(site.profile.get(name) for name in recorder_contract.FAULTS):
         names += ["until_searchable_p95_files", "until_searchable_p95_seconds"]
     if site.synthetic:
@@ -522,11 +573,12 @@ def prepare(args, contract, root):
         captures = args.capture_root.resolve()
         recorder = recorders.load(captures, args.recorder)
         seconds = recorder_contract.number(contract, "traffic", "file_seconds")
-        ports = modbus(recorder, contract)
+        ports = services(recorder, contract)
         return Site(False, captures, args.recorder, recorder, args.readers, seconds, ports, {})
     profile = contract["profiles"][args.profile]
     captures, description = root.resolve() / "captures", "recorder.json"
     captures.mkdir()
+    ports = recorder_traffic.services(profile) if profile["decode"] else {}
     described = dict(
         schema=recorders.SCHEMA,
         capture_point="synthetic",
@@ -535,7 +587,7 @@ def prepare(args, contract, root):
         sealed="renamed",
         first=1,
         missing_after=recorder_traffic.GIVE_UP,
-        decode=[recorder_traffic.MODBUS] if profile["decode"] else [],
+        decode=sorted(ports),
     )
     (captures / description).write_text(json.dumps(described))
     recorder = recorders.load(captures, description)
@@ -546,7 +598,7 @@ def prepare(args, contract, root):
         recorder,
         profile["readers"],
         profile["file_seconds"],
-        list(recorder.ports),
+        ports,
         profile,
     )
 
@@ -558,8 +610,19 @@ class Written(NamedTuple):
     # The files that never came on purpose, and those that came after the end.
     lost: set
     later: set
-    # Each poll, or None if nobody has a list of them.
-    polls: list | None
+    # The records of a file by its place, or None for one that nobody could read.
+    records: object
+    # The connections and messages, or None if nobody has a list of them.
+    book: object = None
+    # What is missing of them on purpose.
+    gone: recorder_messages.Lost = recorder_messages.Lost()
+
+    @property
+    def ends(self):
+        """The transport and the two ends of each connection, if they are known."""
+        if self.book is None:
+            return None
+        return {one.number: (one.transport, frozenset(one.ends)) for one in self.book.connections}
 
 
 def of_writer(receipt, rows):
@@ -571,49 +634,103 @@ def of_writer(receipt, rows):
         for row in rows
     }
     lost = {row["file"] for row in rows if row["fault"] == "missing"}
-    ends = [row["until_ns"] for row in rows]
-    polls = recorder_ledger.asked(recorder_traffic.polls_of(receipt), ends, lost)
-    return Written({n: f for n, f in files.items() if n not in lost}, lost, set(), polls)
+    book = recorder_book.Written(recorder_traffic.book_of(receipt))
+    came = {n: file for n, file in files.items() if n not in lost}
+    return Written(came, lost, set(), book.records, book, recorder_messages.lost(rows))
+
+
+def every_session(call, snapshot):
+    """All pages of the list of sessions."""
+    rows, cursor = [], {}
+    while cursor is not None:
+        page = call("search-sessions", dict(snapshot=snapshot, limit=100, **cursor))
+        rows += page["rows"]
+        cursor = page["next_cursor"] and dict(cursor=page["next_cursor"])
+    return rows
 
 
 def audit(root, site, binaries, watch, written):
     """Read the workspace after the server has stopped, and compare."""
-    pin = watch.report["snapshot"]
+    begin = time.monotonic()
+    pin, decoded = watch.report["snapshot"], watch.report["decoded_snapshot"]
     workspace = Workspace(root / "workspace", site.captures, binaries)
-    repo, recorder = workspace.repo, site.recorder
+    repo, recorder, call = workspace.repo, site.recorder, workspace.call
     with ownership(workspace.budget.root) as owner:
         workspace.recover(owner)
         manifest = repo.load()
         _, inputs = repo.open_snapshot(manifest, pin)
+        numbers = recorder_ledger.places(inputs, recorder)
         stored = dict(files=0, packets=0)
+        ends = written.ends
+        records = recorder_ledger.Records(written.records, ends)
+        with second_reader(site, decoded, written) as second:
 
-        def each():
-            for one in recorder_ledger.held(repo, inputs, recorder):
-                stored["files"] += 1
-                stored["packets"] += len(one.frames)
-                yield one
+            def each():
+                for one in recorder_ledger.held(repo, inputs, recorder):
+                    stored["files"] += 1
+                    stored["packets"] += len(one.frames)
+                    if one.place not in written.later:
+                        records.add(one)
+                    if second:
+                        search = recorder_messages.Search(call, decoded)
+                        second.file(search, one, lambda row: located(numbers, row))
+                    yield one
 
-        files, packets = recorder_ledger.compare_files(
-            written.files, each(), written.lost, written.later
-        )
-        found = dict(
+            files, packets = recorder_ledger.compare_files(
+                written.files, each(), written.lost, written.later
+            )
+            told = second and second.told()
+        rows = every_session(call, pin)
+        compared = dict(
             files=files,
             packets=packets,
-            stored=stored,
-            waits={},
+            records=records.counts,
+            packets_given_back=recorder_ledger.given_back(
+                call, pin, rows, numbers, written.records, ends
+            ),
         )
+        found = dict(compared=compared, stored=stored, waits={}, tally=None, search=None)
+        found["second"] = second and second.agreement.verdict()
+        found["second_reader"] = told
         for name, seen in (("searchable", watch.searchable), ("decoded", watch.decoded)):
             arrived = recorder_ledger.arrivals(repo, manifest, recorder, seen)
             found["waits"][name] = recorder_ledger.waits(written.files, arrived)
-        if written.polls is not None and site.ports and watch.report["decoded_snapshot"]:
-            exchanges, count, why = recorder_ledger.search(
-                workspace, watch.report["decoded_snapshot"], written.polls, site.ports
+        if written.book:
+            compared["sessions"] = recorder_ledger.compare_sessions(
+                *(written.book.connections, rows, written.lost),
+                lambda one: written.gone.since(one) < math.inf,
             )
-            found["polls"] = recorder_ledger.compare_polls(written.polls, exchanges)
-            found["polls"]["counted_by_the_search"] = count
-            found["why"] = sorted({w for w in why if not (written.lost and w in LOST)})
+        if written.book and site.ports and decoded:
+            tally, search = recorder_messages.compare(
+                *(call, decoded, site.ports, written.book, written.gone),
+                lambda row: located(numbers, row),
+            )
+            found |= dict(tally=tally, search=search)
+            compared |= tally.told()
+            lost = LOST if written.lost else ()
+            found["why"] = sorted(reason(why) for why in search.reasons if why not in lost)
         workspace.close()
+    found["seconds"] = round(time.monotonic() - begin, 1)
     return found
+
+
+def located(numbers, row):
+    """The file and the number of the packet of a row."""
+    return numbers[row["epoch"], row["member"]], int(row["frame"])
+
+
+@contextlib.contextmanager
+def second_reader(site, decoded, written):
+    """TShark, for the traffic of a real recorder. None if nothing is to be compared with it."""
+    if site.synthetic or not site.ports or not decoded or not recorder_reader.installed():
+        yield None
+        return
+    with tshark_points.Reader(recorder_reader.SECONDS) as reader:
+        try:
+            second = recorder_reader.Second(written.files, site.ports, reader)
+        except (OSError, subprocess.SubprocessError):
+            second = None  # It does not even say its version.
+        yield second
 
 
 def intact(args, root, site):
@@ -653,10 +770,10 @@ def figures(report, lists):
 
 
 def complete(site, written, found, imported):
-    """Whether each file, packet and poll that was written is there once and as it was. None
-    where nobody has a list to compare with."""
-    checks = {}
-    files, packets, polls = ((found or {}).get(name) for name in ("files", "packets", "polls"))
+    """Whether each file, packet, session and message that was written is there once and as it
+    was. None where nobody has a list to compare with."""
+    checks, compared = {}, (found or {}).get("compared") or {}
+    files, packets = (compared.get(name) for name in ("files", "packets"))
     unread = files and files["unread"]
     checks["every_file_is_imported"] = bool(
         files and only(files, "missing", "changed", "duplicated", "unexpected")
@@ -667,6 +784,9 @@ def complete(site, written, found, imported):
     if unread:
         for name, passed in checks.items():
             checks[name] = None if passed else False
+    checks["every_packet_in_no_session_has_a_reason"] = bool(
+        packets and only(packets, "without_a_reason")
+    )
     stored = found and found["stored"]
     checks["the_follower_counts_the_same"] = bool(
         stored and all(imported[name] == stored[name] for name in ("files", "packets"))
@@ -675,23 +795,59 @@ def complete(site, written, found, imported):
     checks["every_packet_is_in_a_list"] = bool(stored and listed == stored["packets"])
     waits = [n for each, _ in found["waits"].values() for n in each] if found else []
     checks["no_wait_is_negative"] = min(waits, default=0) >= 0 if found else None
+    records, back = (compared.get(name) for name in ("records", "packets_given_back"))
+    checks["every_record_is_as_it_was"] = untouched(
+        records, "other_place", "other_bytes", "other_time", "other_length"
+    )
+    checks["packets_are_given_back_as_they_were"] = untouched(
+        *(back, "missing", "repeated", "other_time", "other_length", "other_bytes"),
+    )
+    if written.book is None:
+        checks["every_packet_is_in_its_own_session"] = None
+        checks["every_session_is_as_it_was_sent"] = None
+    else:
+        checks["every_packet_is_in_its_own_session"] = untouched(
+            records, "other_session"
+        ) and untouched(back, "other_session")
+        names = "missing", "divided", "other_packets", "other_bytes", "unexpected"
+        sessions = compared.get("sessions")
+        checks["every_session_is_as_it_was_sent"] = bool(sessions and only(sessions, *names))
+    return checks | understood(site, written, found)
+
+
+def untouched(counts, *names):
+    """Whether everything was compared and none of these was found."""
+    if not counts or not only(counts, *names):
+        return False
+    return None if counts["not_compared"] else True
+
+
+def understood(site, written, found):
+    """The same for the messages."""
     names = (
-        *("every_poll_is_found", "every_poll_is_right", "every_uncertain_poll_has_a_reason"),
-        "the_search_counts_the_same",
+        *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
+        *("every_doubt_has_a_reason", "the_search_counts_the_same"),
     )
-    if site.ports == []:
-        return checks | dict.fromkeys(names, NOT_APPLICABLE)
-    if written.polls is None:
-        return checks | dict.fromkeys(names)
-    if polls is None:
-        return checks | dict.fromkeys(names, False)
+    second = "the_second_reader_agrees"
+    if site.silent:
+        return dict.fromkeys((*names, second), NOT_APPLICABLE)
+    if written.book is None:
+        return dict.fromkeys(names) | {second: found and found["second"]}
+    # The list of the writer says more than another reader could.
+    checks = {second: NOT_APPLICABLE}
+    tally, search = ((found or {}).get(name) for name in ("tally", "search"))
+    if tally is None:
+        return dict.fromkeys(names, False) | checks
     each = (
-        only(polls, "missing", "duplicated", "unexpected") and not found["why"],
-        only(polls, "wrong_pair", "wrong_value"),
-        only(polls, "uncertain_without_a_loss"),
-        polls["counted_by_the_search"] == polls["answered"],
+        not tally.count("missing", "duplicated", "unexpected") and not found["why"],
+        not tally.count("wrong_value", "wrong_quality", "wrong_time", "wrong_partner"),
+        not tally.count("falsely_certain"),
+        not tally.count("uncertain_without_a_reason"),
+        search.counted == search.given,
     )
-    return checks | dict(zip(names, each, strict=True))
+    # Traffic without a message shows nothing.
+    known = bool(tally.count(*recorder_messages.VERDICTS)) or None
+    return dict(zip(names, (each_one and known for each_one in each), strict=True)) | checks
 
 
 def unanswered(refused):
@@ -706,7 +862,7 @@ def unanswered(refused):
 
 def searches(site, times, incomplete, refused):
     """Whether each search was answered, found everything and gave the same rows again."""
-    if site.ports == []:
+    if site.silent:
         return NOT_APPLICABLE
     without = unanswered(refused)
     if incomplete or without["search"] or without["repeated_search"]:
@@ -741,7 +897,9 @@ def run(args, contract, root):
         )
     else:
         # It must see each file no later than the follower.
-        inventory = recorder_ledger.Inventory(site.captures, site.recorder)
+        lists = root / "records"
+        lists.mkdir()
+        inventory = recorder_ledger.Inventory(site.captures, site.recorder, lists)
         inventory.start()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     server = Server(
@@ -813,7 +971,7 @@ def run(args, contract, root):
         on_the_wire = offered["bytes"] - 24 * len(rows) - 16 * offered["packets"]
         offered |= dict(
             files=len(rows),
-            polls=len(written.polls),
+            messages=sum(row["messages"] for row in rows),
             packets_per_second=round(offered["packets"] / seconds),
             megabits_per_second=round(8 * on_the_wire / seconds / 1e6, 2),
             factor=factor,
@@ -823,7 +981,7 @@ def run(args, contract, root):
         gaps, dropped = len(written.lost), 0
     else:
         there, later = inventory.files(end)
-        written = Written(there, set(), later, None)
+        written = Written(there, set(), later, inventory.records)
         surveys = [file.survey for file in there.values() if file.survey]
         came = inventory.came(begin, end)
         offered |= dict(
@@ -910,6 +1068,7 @@ def run(args, contract, root):
         workspace_bytes=size.bytes,
         workspace_entries=size.entries,
         decoders=args.decoders,
+        seconds_to_start_again=server.away and round(server.away, 1),
         server_memory_bytes=server.memory,
         memory_bytes_of_all_programs=server.together,
         largest_process_bytes=1024 * after.ru_maxrss,
@@ -920,10 +1079,12 @@ def run(args, contract, root):
         missed += ["until_searchable_p95_seconds", "until_searchable_p95_files"]
     targets = judge(recorder_contract.agreed(contract), measured, missed, inapplicable(site))
     correct, timely = told(correct), told(timely)
+    word, because = outcome(correct, timely, targets)
     questions = recorder_contract.open_questions(contract)
     return dict(
         schema=SCHEMA,
-        outcome=outcome(correct, timely, targets),
+        outcome=word,
+        because=because,
         profile=args.profile if site.synthetic else "recorder",
         contract_sha256=digest(contract),
         # A target counts only when the owner has set it.
@@ -940,7 +1101,9 @@ def run(args, contract, root):
         lost_by_the_recorder=loss,
         imported=imported,
         left_undone=unfinished(report),
-        compared={k: v for k, v in (found or {}).items() if k in ("files", "packets", "polls")},
+        compared=(found or {}).get("compared", {}),
+        second_reader=(found or {}).get("second_reader"),
+        seconds_to_compare=(found or {}).get("seconds"),
         why_a_search_of_everything_is_incomplete=(found or {}).get("why"),
         measured=measured,
         correctness=correct,

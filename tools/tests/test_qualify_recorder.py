@@ -11,7 +11,14 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from scripts import qualify_recorder, recorder_contract, recorder_ledger, recorder_traffic
+from scripts import (
+    qualify_recorder,
+    recorder_contract,
+    recorder_ledger,
+    recorder_messages,
+    recorder_reader,
+    recorder_traffic,
+)
 from tools.desktop.investigation.common import Problem
 from tools.tests.captures import SECOND
 from tools.tests.native import binary
@@ -22,6 +29,7 @@ BEGIN = 1_800_000_000 * SECOND
 # What an error can have in it, and what no receipt may have.
 SECRETS = "/srv/plant7/line4.pcap", "10.7.7.7", "token=abc", "line4"
 NOT_APPLICABLE = "not_applicable"
+PORTS = {502: "modbus", 20000: "dnp3", 2404: "iec104"}
 
 
 def answered(**changed):
@@ -30,6 +38,11 @@ def answered(**changed):
         part: dict.fromkeys(fields, NOT_APPLICABLE) | changed.get(part, {})
         for part, fields in recorder_contract.OWNER.items()
     }
+
+
+def site(ports, **profile):
+    """What is known about a real recorder with these ports."""
+    return qualify_recorder.Site(False, None, "tap.json", None, 1, None, ports, profile)
 
 
 class Contract(unittest.TestCase):
@@ -52,9 +65,22 @@ class Contract(unittest.TestCase):
                 self.assertGreater(packets, 0)
                 self.assertGreater(last, 0)
                 self.assertNotEqual(raw, more)
-                asked = sum(s["kind"] == "modbus" for s in profile["traffic"])
-                self.assertEqual(bool(traffic.polls()), bool(asked))
-                self.assertEqual(traffic.polls(), [])
+                # Every protocol of the profile has messages in the list of the writer.
+                spoken = set(recorder_traffic.services(profile).values())
+                self.assertEqual({one.protocol for one in traffic.messages}, spoken)
+
+    def test_the_profiles_of_the_three_protocols(self):
+        spoken = {
+            name: set(recorder_traffic.services(self.contract["profiles"][name]).values())
+            for name in ("dnp3", "iec104", "three-protocols")
+        }
+        self.assertEqual(spoken["dnp3"], {"dnp3"})
+        self.assertEqual(spoken["iec104"], {"iec104"})
+        self.assertEqual(spoken["three-protocols"], {"modbus", "dnp3", "iec104"})
+        for name in spoken:
+            for fault in recorder_contract.FAULTS:
+                expected = self.contract["profiles"]["hard-rotation"][fault]
+                self.assertEqual(self.contract["profiles"][name][fault], expected)
 
     def test_a_question_that_is_not_there_is_open(self):
         everything = len(recorder_contract.open_questions(self.contract))
@@ -80,6 +106,8 @@ class Contract(unittest.TestCase):
             ("service", "people_at_the_same_time", 2.5, 0),
             ("service", "dropped_packets_per_million", -1, 2e6, "none"),
             ("traffic", "modbus_ports", 502, [], [0], [70000], ["502"]),
+            ("traffic", "dnp3_ports", 20000, []),
+            ("traffic", "iec104_ports", "2404", [2404.0]),
             ("traffic", "file_seconds", {}),
             ("recorder", "tool_and_version", 7, "", []),
         ):
@@ -123,20 +151,27 @@ class Contract(unittest.TestCase):
             ),
         )
 
-    def test_the_ports_of_modbus(self):
-        recorder = Namespace(ports=(1502, 502), protocols={})
-        self.assertEqual(qualify_recorder.modbus(recorder, self.contract), [1502, 502])
-        recorder.protocols = dict(modbus=[1502], dnp3=[502])
-        self.assertEqual(qualify_recorder.modbus(recorder, self.contract), [1502])
-        recorder.protocols = dict(dnp3=[502, 1502])
-        # That says nothing about Modbus.
-        self.assertIsNone(qualify_recorder.modbus(recorder, self.contract))
-        recorder.protocols = {}
-        recorder.ports = ()
-        self.assertIsNone(qualify_recorder.modbus(recorder, self.contract))
-        for said, ports in (([10502], [10502]), (NOT_APPLICABLE, [])):
-            self.contract["owner"]["traffic"]["modbus_ports"] = said
-            self.assertEqual(qualify_recorder.modbus(recorder, self.contract), ports)
+    def test_the_protocol_of_each_port(self):
+        def services(ports=(), **protocols):
+            recorder = Namespace(ports=ports, protocols=protocols)
+            return qualify_recorder.services(recorder, self.contract)
+
+        owner = self.contract["owner"]["traffic"]
+        # A list of ports says nothing about them, and each protocol has a usual one.
+        usual = {502: "modbus", 1502: "modbus", 2404: "iec104", 20000: "dnp3"}
+        self.assertEqual(services((502, 1502, 2404, 20000)), usual)
+        self.assertEqual(services((1,), modbus=[1502], dnp3=[502]), {1502: "modbus", 502: "dnp3"})
+        self.assertEqual(services((1,), dnp3=[502, 1502]), {502: "dnp3", 1502: "dnp3"})
+        self.assertIsNone(services())
+        owner["dnp3_ports"] = [20001]
+        self.assertEqual(services(), {20001: "dnp3"})
+        self.assertEqual(services((20001, 502)), {20001: "dnp3", 502: "modbus"})
+        self.assertEqual(services((1,), dnp3=[20002]), {20002: "dnp3"})
+        owner.update(dnp3_ports=NOT_APPLICABLE, modbus_ports=NOT_APPLICABLE)
+        # Nobody said anything about the third one yet.
+        self.assertIsNone(services())
+        owner["iec104_ports"] = NOT_APPLICABLE
+        self.assertEqual(services(), {})
 
 
 class Judgement(unittest.TestCase):
@@ -157,7 +192,9 @@ class Judgement(unittest.TestCase):
         self.assertEqual((found["count"], found["never"], found["p95"]), (3, 1, None))
 
     def test_only_what_is_known_and_good_passes(self):
-        met, missed, unknown = ([dict(result=r)] for r in ("met", "missed", "not_measured"))
+        met, missed, unknown = (
+            [dict(target="t", result=result)] for result in ("met", "missed", "not_measured")
+        )
         for expected, correct, timely, targets in (
             ("passed", dict(a=True, b=NOT_APPLICABLE), dict(c=True), met),
             ("not_qualified", dict(a=None), dict(c=True), met),
@@ -169,7 +206,15 @@ class Judgement(unittest.TestCase):
         ):
             with self.subTest(expected, correct=correct, timely=timely):
                 words = qualify_recorder.told(correct), qualify_recorder.told(timely)
-                self.assertEqual(qualify_recorder.outcome(*words, targets), expected)
+                found, because = qualify_recorder.outcome(*words, targets)
+                self.assertEqual((found, bool(because)), (expected, expected != "passed"))
+        targets = [dict(target="t", result="missed")]
+        words = dict(a="failed", b="not_measured", c="passed"), dict(d="failed")
+        found = qualify_recorder.outcome(*words, targets)
+        self.assertEqual(found, ("failed", ["a", "d", "t"]))
+        self.assertEqual(
+            qualify_recorder.outcome(dict(b="not_measured"), {}, []), ("not_qualified", ["b"])
+        )
 
     def test_only_a_pass_ends_with_status_zero(self):
         for found, status in (("passed", 0), ("failed", 1), ("not_qualified", 1)):
@@ -196,49 +241,128 @@ class Judgement(unittest.TestCase):
                 qualify_recorder.main()
             self.assertFalse(receipt.exists())
 
-    def site(self, ports):
-        return Namespace(ports=ports, synthetic=False, profile={})
+    MESSAGES = (
+        *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
+        *("every_doubt_has_a_reason", "the_search_counts_the_same"),
+    )
+    SESSIONS = "every_packet_is_in_its_own_session", "every_session_is_as_it_was_sent"
+    SECOND = "the_second_reader_agrees"
 
-    def complete(self, ports=(502,), found=None, polls=None, **imported):
-        """The checks that do not pass, if everything else is right."""
-        waits = dict(searchable=([1.0], 0))
-        files = dict.fromkeys(("missing", "changed", "duplicated", "unexpected", "unread"), 0)
-        packets = dict.fromkeys(("missing", "repeated", "unexpected"), 0)
+    def complete(self, ports=PORTS, book=None, second=None, tally=None, why=(), **changed):
+        """The checks that do not pass, if everything else is right. `changed` has other counts
+        of what was compared."""
+        zero = {
+            "files": ("missing", "changed", "duplicated", "unexpected", "unread"),
+            "packets": ("missing", "repeated", "unexpected", "without_a_reason"),
+            "records": (
+                *("other_place", "other_bytes", "other_time", "other_length"),
+                *("other_session", "not_compared"),
+            ),
+            "packets_given_back": (
+                *("missing", "repeated", "other_bytes", "other_time", "other_length"),
+                *("other_session", "not_compared"),
+            ),
+            "sessions": ("missing", "divided", "other_packets", "other_bytes", "unexpected"),
+        }
+        self.assertLessEqual(changed.keys(), zero.keys() | {"stored"})
         found = dict(
-            files=files | (found or {}),
-            packets=packets,
+            compared={
+                name: dict.fromkeys(names, 0) | changed.get(name, {})
+                for name, names in zero.items()
+            },
             stored=dict(files=1, packets=9),
-            waits=waits,
+            waits=dict(searchable=([1.0], 0)),
+            second=second,
+            tally=tally,
+            search=Namespace(counted=1, given=1),
+            why=list(why),
         )
-        written = Namespace(polls=polls)
-        imported = dict(files=1, packets=9, packets_in_sessions=8, packets_in_none=1) | imported
-        checks = qualify_recorder.complete(self.site(list(ports)), written, found, imported)
+        imported = dict(files=1, packets=9, packets_in_sessions=8, packets_in_none=1)
+        checks = qualify_recorder.complete(site(ports), Namespace(book=book), found, imported)
         return {name: value for name, value in checks.items() if value is not True}
 
     def test_a_negative_wait_fails(self):
-        files, packets = recorder_ledger.compare_files({}, [])
-        found = dict(files=files, packets=packets, stored=dict(files=0, packets=0))
-        found["waits"] = dict(searchable=([1.0, -9.0], 0))
+        compared = dict(files=None, packets=None)
+        found = dict(compared=compared, stored=dict(files=0, packets=0))
+        found |= dict(second=None, waits=dict(searchable=([1.0, -9.0], 0)))
         checks = qualify_recorder.complete(
-            self.site([]), Namespace(polls=None), found, dict(files=0, packets=0)
+            site({}), Namespace(book=None), found, dict(files=0, packets=0)
         )
-        self.assertIs(checks.pop("no_wait_is_negative"), False)
-        self.assertEqual({*checks.values()}, {True, NOT_APPLICABLE})
+        self.assertIs(checks["no_wait_is_negative"], False)
 
     def test_without_a_list_nobody_can_say(self):
-        polls = {
-            *("every_poll_is_found", "every_poll_is_right", "every_uncertain_poll_has_a_reason"),
-            "the_search_counts_the_same",
-        }
-        self.assertEqual(self.complete(), dict.fromkeys(polls))
-        self.assertEqual(self.complete(ports=()), dict.fromkeys(polls, NOT_APPLICABLE))
+        unknown = dict.fromkeys((*self.MESSAGES, *self.SESSIONS))
+        silent = dict.fromkeys((*self.MESSAGES, self.SECOND), NOT_APPLICABLE)
+        self.assertEqual(self.complete(), unknown | {self.SECOND: None})
+        # Another reader says something about a sample, and it is no list.
+        self.assertEqual(self.complete(second=True), unknown)
+        self.assertEqual(self.complete(second=False), unknown | {self.SECOND: False})
+        # Also without these protocols nobody has a list of the sessions.
+        without = self.complete(ports={})
+        self.assertEqual(without, dict.fromkeys(self.SESSIONS) | silent)
         # There is a list, and nothing was decoded to compare with it.
-        self.assertEqual(self.complete(polls=[]), dict.fromkeys(polls, False))
-        unread = self.complete(ports=(), found=dict(unread=1))
+        found = self.complete(book=self)
+        expected = dict.fromkeys(self.MESSAGES, False) | {self.SECOND: NOT_APPLICABLE}
+        self.assertEqual(found, expected)
+        unread = self.complete(ports={}, files=dict(unread=1))
         self.assertIsNone(unread["every_file_is_imported"])
         self.assertIsNone(unread["every_packet_is_indexed_once"])
-        changed = self.complete(ports=(), found=dict(unread=1, changed=1))
+        changed = self.complete(ports={}, files=dict(unread=1, changed=1))
         self.assertIs(changed["every_file_is_imported"], False)
+        for name, check in (
+            ("records", "every_record_is_as_it_was"),
+            ("packets_given_back", "packets_are_given_back_as_they_were"),
+        ):
+            self.assertIsNone(self.complete(ports={}, **{name: dict(not_compared=1)})[check])
+
+    def test_each_count_fails_the_check_with_its_name(self):
+        right = recorder_messages.Tally()
+        right.add(right.messages, ("dnp3", "read"), "right")
+        always = {self.SECOND: NOT_APPLICABLE}
+        self.assertEqual(self.complete(book=self, tally=right), always)
+        for part, count, check in (
+            ("files", "missing", "every_file_is_imported"),
+            ("packets", "repeated", "every_packet_is_indexed_once"),
+            ("packets", "without_a_reason", "every_packet_in_no_session_has_a_reason"),
+            ("records", "other_place", "every_record_is_as_it_was"),
+            ("records", "other_bytes", "every_record_is_as_it_was"),
+            ("records", "other_time", "every_record_is_as_it_was"),
+            ("records", "other_length", "every_record_is_as_it_was"),
+            ("records", "other_session", "every_packet_is_in_its_own_session"),
+            ("packets_given_back", "missing", "packets_are_given_back_as_they_were"),
+            ("packets_given_back", "repeated", "packets_are_given_back_as_they_were"),
+            ("packets_given_back", "other_bytes", "packets_are_given_back_as_they_were"),
+            ("packets_given_back", "other_session", "every_packet_is_in_its_own_session"),
+            ("sessions", "missing", "every_session_is_as_it_was_sent"),
+            ("sessions", "divided", "every_session_is_as_it_was_sent"),
+            ("sessions", "other_packets", "every_session_is_as_it_was_sent"),
+            ("sessions", "other_bytes", "every_session_is_as_it_was_sent"),
+            ("sessions", "unexpected", "every_session_is_as_it_was_sent"),
+        ):
+            with self.subTest(part, count=count):
+                found = self.complete(book=self, tally=right, **{part: {count: 1}})
+                self.assertEqual(found, always | {check: False})
+        for verdict in recorder_messages.VERDICTS:
+            check = (
+                dict.fromkeys(("missing", "duplicated", "unexpected"), "every_message_is_found")
+                | dict.fromkeys(
+                    ("wrong_value", "wrong_quality", "wrong_time", "wrong_partner"),
+                    "every_message_is_right",
+                )
+                | dict(falsely_certain="nothing_is_falsely_certain")
+                | dict(uncertain_without_a_reason="every_doubt_has_a_reason")
+            ).get(verdict)
+            for part in ("messages", "points"):
+                with self.subTest(verdict, part=part):
+                    tally = recorder_messages.Tally()
+                    tally.add(getattr(tally, part), ("dnp3", "read"), verdict)
+                    found = self.complete(book=self, tally=tally)
+                    self.assertEqual(found, always | ({check: False} if check else {}))
+        found = self.complete(book=self, tally=right, why=["pending"])
+        self.assertEqual(found, always | dict(every_message_is_found=False))
+        # Without a single message nobody knows anything.
+        found = self.complete(book=self, tally=recorder_messages.Tally())
+        self.assertEqual(found, always | dict.fromkeys(self.MESSAGES))
 
     def test_what_a_recorder_lost_is_known_or_not(self):
         def lost(dropped, *cut):
@@ -248,7 +372,7 @@ class Judgement(unittest.TestCase):
             }
             offered = dict(packets=10 * len(cut))
             found = qualify_recorder.lost_by_recorder(
-                self.site([]), Namespace(files=files), offered, dropped
+                site({}), Namespace(files=files), offered, dropped
             )
             return [(row["known"], row["packets"], row["per_million"]) for row in found.values()]
 
@@ -418,7 +542,7 @@ class Settling(unittest.TestCase):
 
 
 class Searching(unittest.TestCase):
-    def person(self, *answers, ports=(1502,), **changed):
+    def person(self, *answers, ports={1502: "modbus"}, **changed):  # noqa: B006
         """Somebody who gets these answers to the searches."""
         self.asked, answers = [], iter(answers)
 
@@ -438,12 +562,12 @@ class Searching(unittest.TestCase):
         return person
 
     def test_a_search_without_an_answer_is_not_complete(self):
-        site, times = Namespace(ports=[1502]), dict(repeated_search=[1.0])
+        times = dict(repeated_search=[1.0])
         for name in ("search", "repeated_search"):
             refused = {(name, "workspace_busy"): 1}
-            self.assertIs(qualify_recorder.searches(site, times, {}, refused), False)
+            self.assertIs(qualify_recorder.searches(site(PORTS), times, {}, refused), False)
         refused = {("open", "workspace_busy"): 1, ("search", qualify_recorder.ON_PURPOSE): 2}
-        self.assertIs(qualify_recorder.searches(site, times, {}, refused), True)
+        self.assertIs(qualify_recorder.searches(site(PORTS), times, {}, refused), True)
 
     def test_every_request_without_an_answer_counts(self):
         refused = {
@@ -497,8 +621,7 @@ class Searching(unittest.TestCase):
                 timed = {k: len(v) for k, v in person.times.items() if "search" in k}
                 self.assertEqual(timed, times)
                 self.assertEqual(sorted(person.incomplete), sorted(incomplete))
-                site = Namespace(ports=[1502])
-                passed = qualify_recorder.searches(site, person.times, person.incomplete, {})
+                passed = qualify_recorder.searches(site(PORTS), person.times, person.incomplete, {})
                 self.assertIs(passed, not incomplete)
 
     def test_a_gap_is_an_excuse_only_if_something_was_lost(self):
@@ -516,20 +639,56 @@ class Searching(unittest.TestCase):
         self.assertEqual(self.asked[-1][1]["selector"]["port"], 1502)
         self.assertEqual(self.asked[-1][1]["limits"], dict(candidates=4096, rows=16384))
 
-    def test_a_site_without_modbus_has_nothing_to_search_for(self):
-        self.person(ports=())
+    def test_the_search_is_one_of_the_protocol(self):
+        for port, protocol in PORTS.items():
+            self.person({}, {}, ports={port: protocol})
+            request = self.asked[-1][1]
+            relation = "items" if protocol == "modbus" else "points"
+            # A report has no request, so its own time counts.
+            name = "request_time_ns" if protocol == "modbus" else "time_ns"
+            self.assertEqual(request["relation"], relation)
+            self.assertEqual(request["where"].keys(), {name + "_ge", name + "_lt"})
+
+    def test_a_person_goes_through_all_ports(self):
+        person = self.person({}, {}, *[{}] * 6, ports=PORTS)
+        for _ in range(3):
+            person.look(person.watch.report)
+        ports = [r["selector"]["port"] for name, r in self.asked if name == "search-transactions"]
+        self.assertEqual(set(ports), PORTS.keys())
+
+    def test_a_site_without_these_protocols_has_nothing_to_search_for(self):
+        self.person(ports={})
         self.assertEqual([operation for operation, _ in self.asked], ["search-sessions", "open"])
         for ports, target, check in (
-            ([], NOT_APPLICABLE, NOT_APPLICABLE),
+            ({}, NOT_APPLICABLE, NOT_APPLICABLE),
             (None, "not_measured", None),
         ):
-            site = Namespace(ports=ports, profile={}, synthetic=False)
             (row,) = qualify_recorder.judge(
-                dict(repeated_search_p95_seconds=3), {}, without=qualify_recorder.inapplicable(site)
+                *(dict(repeated_search_p95_seconds=3), {}),
+                without=qualify_recorder.inapplicable(site(ports)),
             )
             self.assertEqual(row["result"], target)
-            found = qualify_recorder.searches(site, dict(repeated_search=[]), {}, {})
+            found = qualify_recorder.searches(site(ports), dict(repeated_search=[]), {}, {})
             self.assertIs(found, check)
+
+
+class Killed(unittest.TestCase):
+    def server(self, *said):
+        """A server that says this at each start, and then an address."""
+        server = qualify_recorder.Server.__new__(qualify_recorder.Server)
+        server.process, server.kills = Mock(), 0
+        server.start = Mock(side_effect=[*map(RuntimeError, said), None])
+        return server
+
+    def test_a_program_that_still_runs_keeps_the_workspace_for_a_while(self):
+        server = self.server("storage.WorkspaceBusy: in use", "storage.WorkspaceBusy: in use")
+        server.kill()
+        self.assertEqual((server.start.call_count, server.kills), (3, 2))
+        self.assertGreater(server.away, 0.3)
+        with self.assertRaises(RuntimeError):
+            self.server("something else").kill()
+        with patch.object(qualify_recorder, "PATIENCE", 0), self.assertRaises(RuntimeError):
+            self.server(*["storage.WorkspaceBusy: in use"] * 3).kill()
 
 
 class Words(unittest.TestCase):
@@ -564,7 +723,7 @@ class Run(unittest.TestCase):
         good = {"passed", NOT_APPLICABLE}
         return {name: v for name, v in receipt["correctness"].items() if v not in good}
 
-    def follow(self, *files, during=(), readers=1, owner=None):
+    def follow(self, *files, during=(), readers=1, owner=None, decode=()):
         """Run the check next to the files of a recorder. Some of them come during the run."""
         contract = recorder_contract.load(qualify_recorder.PROFILES)
         contract["owner"] = owner or dict(traffic=dict(file_seconds=60))
@@ -575,7 +734,7 @@ class Run(unittest.TestCase):
             captures.mkdir()
             for n, raw in files:
                 (captures / f"{n}.pcap").write_bytes(raw)
-            (captures / "tap.json").write_text(described())
+            (captures / "tap.json").write_text(described(decode=decode))
             args = Namespace(
                 bin=binary().parent,
                 profile=None,
@@ -602,7 +761,9 @@ class Run(unittest.TestCase):
             with patch.object(qualify_recorder.Server, "start", started):
                 return qualify_recorder.run(args, contract, root)
 
-    def test_a_real_recorder_without_modbus_can_pass(self):
+    def test_a_real_recorder_never_passes_without_a_list(self):
+        """Not even without one of the three protocols, and with everything that can be compared
+        as it should be."""
         spec = [dict(kind="short", connections=5, per_second=5)]
         traffic = recorder_traffic.Traffic(dict(traffic=spec), 1, BEGIN)
         files = [(n, traffic.until(BEGIN + 2 * n * SECOND, last=n == 4)[0]) for n in range(1, 5)]
@@ -618,8 +779,15 @@ class Run(unittest.TestCase):
         self.assertEqual(receipt["offered"]["files_during_the_run"], 2)
         self.assertEqual(receipt["performance"]["the_recorder_went_on"], "passed")
         self.assertEqual(receipt["offered"]["packets"], receipt["compared"]["packets"]["held"])
-        self.assertEqual(self.not_passed(receipt), {}, text)
+        open_ones = dict.fromkeys(Judgement.SESSIONS, "not_measured")
+        self.assertEqual(self.not_passed(receipt), open_ones, text)
         self.assertFalse(receipt["provisional"])
+        # What the check read itself is a list of the records.
+        compared = receipt["compared"]
+        for name in ("records", "packets_given_back"):
+            self.assertEqual(compared[name]["compared"], receipt["offered"]["packets"])
+        self.assertTrue(compared["packets_given_back"]["all_pages"])
+        self.assertIsNone(receipt["second_reader"])
         results = {row["target"]: row["result"] for row in receipt["targets"]}
         self.assertEqual(results["repeated_search_p95_seconds"], NOT_APPLICABLE)
         self.assertEqual(results["cut_packets_per_million"], "met")
@@ -628,13 +796,39 @@ class Run(unittest.TestCase):
         if {*receipt["performance"].values(), *results.values()} <= {
             *("passed", "met", NOT_APPLICABLE),
         }:
-            self.assertEqual(receipt["outcome"], "passed")
+            self.assertEqual(receipt["outcome"], "not_qualified")
+            self.assertEqual({*receipt["because"]}, {*Judgement.SESSIONS})
+
+    def test_another_reader_of_a_real_recorder(self):
+        """TShark reads a sample. Without it nobody says anything about the messages."""
+        kinds = "modbus-varied", "dnp3-varied", "iec104-varied"
+        spec = [dict(kind=kind, connections=1, per_second=8) for kind in kinds]
+        traffic = recorder_traffic.Traffic(dict(traffic=spec), 1, BEGIN)
+        files = [(n, traffic.until(BEGIN + 2 * n * SECOND, last=n == 2)[0]) for n in (1, 2)]
+        check, decode = Judgement.SECOND, sorted(PORTS)
+        with patch.object(recorder_reader, "installed", return_value=False):
+            receipt = self.follow(*files, decode=decode)
+        self.assertIsNone(receipt["second_reader"])
+        self.assertEqual(receipt["correctness"][check], "not_measured")
+        self.assertIn(check, receipt["because"])
+        if not recorder_reader.installed():
+            self.skipTest("there is no TShark here")
+        receipt = self.follow(*files, decode=decode)
+        second = receipt["second_reader"]
+        self.assertRegex(second["reader"], r"^TShark \d+\.\d+")
+        self.assertIs(second["sample"], True)
+        self.assertEqual((second["files"], second["differences"]), (2, []))
+        self.assertEqual(second["compared"].keys(), {*PORTS.values()})
+        self.assertEqual(receipt["correctness"][check], "passed")
+        # That is no list of what was sent.
+        self.assertEqual(receipt["correctness"]["every_message_is_found"], "not_measured")
+        self.assertNotEqual(receipt["outcome"], "passed")
 
     def test_what_nobody_can_compare_does_not_pass(self):
         one, two = recorded(2)
         receipt = self.follow((1, one), (2, two), owner=dict(traffic=dict(file_seconds=1)))
         self.assertEqual({*self.not_passed(receipt).values()}, {"not_measured"})
-        self.assertEqual(receipt["correctness"]["every_poll_is_found"], "not_measured")
+        self.assertEqual(receipt["correctness"]["every_message_is_found"], "not_measured")
         # Both files were there before, so nobody saw how the program follows a recorder.
         self.assertEqual(receipt["performance"]["the_recorder_went_on"], "not_measured")
         late = {*receipt["performance"].values(), *(r["result"] for r in receipt["targets"])}
@@ -716,7 +910,7 @@ class Run(unittest.TestCase):
         contract = recorder_contract.load(qualify_recorder.PROFILES)
         contract["profiles"]["small"] = dict(
             about="A little of everything.",
-            file_seconds=1,
+            file_seconds=2,
             readers=1,
             decode=True,
             vlans=[7],
@@ -724,8 +918,10 @@ class Run(unittest.TestCase):
             split_bytes=600,
             kill=True,
             traffic=[
-                dict(kind="modbus", connections=2, per_second=10),
-                dict(kind="dnp3", connections=1, per_second=4),
+                dict(kind="modbus", connections=1, per_second=10),
+                dict(kind="dnp3-varied", connections=1, per_second=4),
+                dict(kind="iec104-varied", connections=1, per_second=4),
+                dict(kind="office", connections=2, per_second=2),
                 dict(kind="bulk", connections=1, per_second=5),
                 dict(kind="short", connections=5, per_second=5),
             ],
@@ -740,10 +936,16 @@ class Run(unittest.TestCase):
             disk_budget=1 << 30,
             decoders=2,
         )
-        # On a busy computer nobody may get as far as a second search in the first of these times.
-        for seconds in (6, 30, 90):
+        # On a busy computer no file may be decoded in time for a search. The later tries have
+        # files that come less often, and not only more of them.
+        for seconds, file_seconds in ((8, 2), (30, 6), (90, 18)):
             args.seconds = seconds
-            with tempfile.TemporaryDirectory() as root:
+            contract["profiles"]["small"]["file_seconds"] = file_seconds
+            with (
+                tempfile.TemporaryDirectory() as root,
+                # Each page takes a program of its own.
+                patch.object(recorder_ledger, "PAGES", 30),
+            ):
                 receipt = qualify_recorder.run(args, contract, Path(root))
             if receipt["correctness"]["every_search_is_complete"] != "not_measured":
                 break
@@ -753,9 +955,13 @@ class Run(unittest.TestCase):
         text = json.dumps(receipt)
         self.assertEqual(self.not_passed(receipt), {}, text)
         self.assertEqual(receipt["performance"].keys(), self.TIMING)
-        polls = receipt["compared"]["polls"]
-        self.assertEqual((polls["asked"], polls["right"]), (receipt["offered"]["polls"],) * 2)
-        self.assertGreater(polls["asked"], 0)
+        messages = receipt["compared"]["messages"]
+        self.assertEqual(messages.keys(), {*PORTS.values()})
+        counts = [kind for kinds in messages.values() for kind in kinds.values()]
+        self.assertLessEqual({name for each in counts for name in each}, {"right", "ambiguous"})
+        self.assertEqual(sum(sum(e.values()) for e in counts), receipt["offered"]["messages"])
+        sessions = receipt["compared"]["sessions"]
+        self.assertEqual(sessions["written"], sessions["right"])
         packets = receipt["compared"]["packets"]
         self.assertEqual(
             (packets["written"], packets["held"]), (receipt["offered"]["packets"],) * 2

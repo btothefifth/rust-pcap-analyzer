@@ -8,107 +8,24 @@ import resource
 import struct
 import time
 from heapq import merge
-from ipaddress import ip_address
 from itertools import count
 
-from scripts import fixture_builder as build
-from tools.tests.captures import ACK, SECOND, Plant
+from scripts import recorder_book as book
+from scripts.recorder_stations import (
+    PORTS,
+    Dnp3,
+    Modbus,
+    VariedDnp3,
+    VariedIec104,
+    VariedModbus,
+)
+from scripts.recorder_wire import Stream, Wire, address
+from tools.tests.captures import ACK, SECOND
 
-MODBUS, DNP3 = 502, 20000
-GRE = 47
 # The recorder deletes the oldest file when it has this many.
 RING = 256
 # The follower goes on without a missing file after so many later ones.
 GIVE_UP = 4
-
-
-class Wire(Plant):
-    """What a mirror port sends: perhaps inside a tunnel, and split if it is then too long."""
-
-    def __init__(self, *, vlans=(), tunnel=False, split_bytes=None):
-        super().__init__(vlans=vlans)
-        self.tunnel, self.split = tunnel, split_bytes
-        self.numbers = count(1)
-
-    def frame(self, raw, **options):
-        if not self.tunnel:
-            return super().frame(raw, **options)
-        payload = struct.pack("!HH", 0, build.ETHERTYPE_IPV4) + raw[14 + 4 * len(self.vlans) :]
-        tags = raw[12 : 14 + 4 * len(self.vlans)]
-        step = self.split // 8 * 8 if self.split else len(payload)
-        number = next(self.numbers) & 0xFFFF
-        ends = [ip_address(a).packed for a in ("198.51.100.1", "198.51.100.2")]
-        for at in range(0, len(payload), step):
-            more = 0x2000 if at + step < len(payload) else 0
-            packet = build.ipv4(
-                payload[at : at + step], GRE, *ends, identification=number, fragment=more | at // 8
-            )
-            super().frame(build.ETHERNET_ADDRESSES + tags + packet, **options)
-
-
-def address(network, n):
-    return str(ip_address(network) + 1 + n)
-
-
-class Stream:
-    """Connections that take turns. `take` says what happens at one moment."""
-
-    def __init__(self, wire, index, connections, per_second):
-        self.wire, self.index = wire, index
-        self.connections, self.per_second = connections, per_second
-        self.client = f"198.18.{index}.0"
-        self.server = f"198.19.{index}.0"
-
-    def open(self, port):
-        for n in range(self.connections):
-            self.wire.connect(
-                (self.index, n), address(self.client, n), address(self.server, n), service=port
-            )
-
-    def name(self, n):
-        return self.index, n % self.connections
-
-    def close(self):
-        for n in range(self.connections):
-            self.wire.close((self.index, n))
-
-
-class Modbus(Stream):
-    """Read four registers. The client acknowledges each response. `asked` says what was sent,
-    for a comparison with what is found later."""
-
-    def __init__(self, *arguments):
-        super().__init__(*arguments)
-        self.asked = []
-
-    def start(self):
-        self.open(MODBUS)
-
-    def take(self, n):
-        values = [(n + k) & 0xFFFF for k in range(4)]
-        turn = n // self.connections
-        first, tid = 100 + turn % 50, turn & 0xFFFF
-        before = len(self.wire.records)
-        self.wire.read(self.name(n), first, *values, tid=tid)
-        request, response = (record[0] for record in self.wire.records[before:])
-        ends = [end for pair in self.wire.connections[self.name(n)]["ends"] for end in pair]
-        self.asked.append([request, response, *ends, 1, tid, 3, first, values])
-        self.wire.send(self.name(n), 0, flags=ACK)
-
-
-class Dnp3(Stream):
-    """Ask for everything and get four analog values. The sequence number has 16 values."""
-
-    def start(self):
-        self.open(DNP3)
-
-    def take(self, n):
-        sequence = 0xC0 | n // self.connections % 16
-        ask = bytes((sequence, sequence, 1)) + bytes.fromhex("3c02063c03063c04063c0106")
-        values = b"".join(struct.pack("<BH", 1, (n + k) & 0x7FFF) for k in range(4))
-        answer = bytes((sequence, sequence, 0x81, 0, 0)) + bytes.fromhex("1e02000003") + values
-        self.wire.send(self.name(n), 0, build.dnp3_frame(ask, 1, 10, 0xC4))
-        self.wire.send(self.name(n), 1, build.dnp3_frame(answer, 10, 1, 0x44))
 
 
 class Bulk(Stream):
@@ -132,19 +49,91 @@ class Short(Stream):
         pass
 
     def take(self, n):
-        client, port = address(self.client, n % self.connections), 20000 + n % 40000
+        client, port = address(self.client, n % self.connections), 21000 + n % 40000
         name = self.index, "short"
         self.wire.connect(name, client, address(self.server, n % 20), port=port, service=8080)
         self.wire.send(name, 0, b"GET /status HTTP/1.1\r\nHost: example\r\n\r\n")
         self.wire.send(name, 1, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
         self.wire.close(name)
-        del self.wire.connections[name]
 
     def close(self):
         pass
 
 
-KINDS = dict(modbus=Modbus, dnp3=Dnp3, bulk=Bulk, short=Short)
+def _name(text):
+    return b"".join(bytes((len(word),)) + word.encode() for word in text.split(".")) + b"\0"
+
+
+def _hello(kind, body):
+    """One TLS record with one handshake message."""
+    message = bytes((kind,)) + len(body).to_bytes(3, "big") + body
+    return b"\x16\x03\x01" + struct.pack("!H", len(message)) + message
+
+
+class Office(Stream):
+    """Somebody looks up a name and opens a page, half of them encrypted. Only the beginning of
+    an encrypted connection is written, without a certificate."""
+
+    def start(self):
+        pass
+
+    def take(self, n):
+        client = address(self.client, n % self.connections)
+        port = 21000 + n % 40000
+        question = _name(f"host{n % 20}.example") + struct.pack("!HH", 1, 1)
+        ends = (client, port), (address(self.server, 200), 53)
+        lookup = self.index, "lookup"
+        head = struct.pack("!HHHHHH", n & 0xFFFF, 0x0100, 1, 0, 0, 0)
+        self.wire.datagram(lookup, ends, 0, head + question)
+        found = b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 60, 4) + bytes((198, 19, self.index, 1))
+        head = struct.pack("!HHHHHH", n & 0xFFFF, 0x8180, 1, 1, 0, 0)
+        self.wire.datagram(lookup, ends, 1, head + question + found)
+        self.wire.close(lookup)
+
+        page, service = (self.index, "page"), 443 if n % 2 else 80
+        self.wire.connect(page, client, address(self.server, n % 20), port=port, service=service)
+        for side, data in enumerate(self.encrypted(n) if n % 2 else self.plain(n)):
+            self.wire.send(page, side, data)
+        self.wire.close(page)
+
+    def plain(self, n):
+        body = b"x" * (n % 1000)
+        length = str(len(body)).encode()
+        return (
+            f"GET /{n} HTTP/1.1\r\nHost: host{n % 20}.example\r\n\r\n".encode(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: " + length + b"\r\n\r\n" + body,
+        )
+
+    def encrypted(self, n):
+        host = f"host{n % 20}.example".encode()
+        named = struct.pack("!HBH", len(host) + 3, 0, len(host)) + host
+        extensions = struct.pack("!HH", 0, len(named)) + named
+        seed = hashlib.sha256(str(n).encode()).digest()
+        client = b"\x03\x03" + seed + b"\0" + struct.pack("!HH", 2, 0xC02F) + b"\1\0"
+        client += struct.pack("!H", len(extensions)) + extensions
+        server = b"\x03\x03" + seed[::-1] + b"\0" + struct.pack("!H", 0xC02F) + b"\0"
+        return _hello(1, client), _hello(2, server)
+
+    def close(self):
+        pass
+
+
+KINDS = {
+    "modbus": Modbus,
+    "modbus-varied": VariedModbus,
+    "dnp3": Dnp3,
+    "dnp3-varied": VariedDnp3,
+    "iec104-varied": VariedIec104,
+    "bulk": Bulk,
+    "short": Short,
+    "office": Office,
+}
+
+
+def services(profile):
+    """The protocol of each port of the devices in a profile."""
+    protocols = {KINDS[spec["kind"]].protocol for spec in profile["traffic"]} - {None}
+    return {PORTS[protocol]: protocol for protocol in sorted(protocols)}
 
 
 class Traffic:
@@ -158,6 +147,7 @@ class Traffic:
             for i, spec in enumerate(profile["traffic"])
         ]
         self.taken = [0] * len(self.streams)
+        self.files = 0
         for stream in self.streams:
             stream.start()
 
@@ -188,21 +178,18 @@ class Traffic:
         cut = len(records) if last else sum(record[0] < end for record in records)
         wire.records = records[:cut]
         raw = wire.pcap()
+        self.files += 1
+        # What this file adds to the lists: its records, and what is complete with it.
+        self.records = wire.book.file(self.files, wire.records)
+        self.messages = list(wire.book.messages())
+        self.ended = list(wire.book.ended(None if last else end))
         wire.records = records[cut:]
         return raw, cut
 
-    def polls(self):
-        """The polls since the last call."""
-        found = []
-        for stream in self.streams:
-            if isinstance(stream, Modbus):
-                found += stream.asked
-                stream.asked = []
-        return found
 
-
-def polls_of(receipt):
-    return receipt.with_name("polls.jsonl")
+def book_of(receipt):
+    """The folder with the lists of the writer."""
+    return receipt.with_name("book")
 
 
 def written(receipt):
@@ -222,8 +209,9 @@ def written(receipt):
 
 def write(folder, receipt, profile, factor, seconds):
     """Write files until the time is over. Each line of the receipt is one file, with the
-    moment at which it got its name on the clock that all processes share. The file next to it
-    has a line for each poll. Nothing in them comes from the programs that are checked."""
+    moment at which it got its name on the clock that all processes share. The folder next to it
+    has the lists of records, connections and messages. Nothing in them comes from the programs
+    that are checked."""
     length = profile["file_seconds"]
     files = max(2, round(seconds / length))
     traffic = Traffic(profile, factor, time.time_ns())
@@ -236,7 +224,13 @@ def write(folder, receipt, profile, factor, seconds):
         last = files - (GIVE_UP if name == "missing_every" else 1)
         return bool(every) and n % every == 0 and n <= last
 
-    with receipt.open("w") as out, polls_of(receipt).open("w") as polls:
+    lists = book_of(receipt)
+    lists.mkdir()
+    with (
+        receipt.open("w") as out,
+        (lists / "messages").open("w") as messages,
+        (lists / "connections").open("w") as connections,
+    ):
 
         def deliver(n, raw):
             part = folder / f"{n}.part"
@@ -257,8 +251,9 @@ def write(folder, receipt, profile, factor, seconds):
             end = traffic.begin + round(n * length * SECOND)
             before = traffic.taken[:]
             raw, packets = traffic.until(end, last=n == files)
-            for poll in traffic.polls():
-                polls.write(json.dumps(poll) + "\n")
+            (lists / f"{n}.records").write_bytes(traffic.records)
+            messages.writelines(map(book.line, traffic.messages))
+            connections.writelines(json.dumps(one) + "\n" for one in traffic.ended)
             behind = time.monotonic() - start - n * length
             time.sleep(max(0, -behind))
             fault = next(
@@ -284,6 +279,7 @@ def write(folder, receipt, profile, factor, seconds):
                 sealed=when,
                 behind=max(0, behind),
                 taken=taken,
+                messages=len(traffic.messages),
             )
             for item in [item for item in waiting if item[0] <= n or n == files]:
                 waiting.remove(item)

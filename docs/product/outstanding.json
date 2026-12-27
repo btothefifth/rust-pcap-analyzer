@@ -113,8 +113,15 @@
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "test_recorder_messages: every message and point of synthetic DNP3 and IEC 104 against a list of what was sent",
+     "fixture": null
+    }
+   ],
+   "left": "Values on public captures and of real stations. IPv6, two VLAN tags and tunnels in the random test of pairs."
   },
   {
    "id": "A7",
@@ -160,17 +167,25 @@
    "step": "acceptance",
    "priority": "P1",
    "needs": [
-    "code"
+    "code",
+    "owner"
    ],
    "offline_goal": "Extend independent ledgers and TShark sample contract; real unknown remains not_qualified; no site dependency for synthetic.",
-   "implemented": false,
-   "tested": false,
-   "measured": false,
+   "implemented": true,
+   "tested": true,
+   "measured": true,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "test_recorder_messages, test_recorder_ledger, test_recorder_reader, test_qualify_recorder; the profiles dnp3, iec104 and three-protocols with a release build",
+     "fixture": null
+    }
+   ],
+   "left": "A real recorder has no list of what was sent, so it stays not_qualified. The sample of TShark was tried on made-up files only."
   },
   {
    "id": "A10",
