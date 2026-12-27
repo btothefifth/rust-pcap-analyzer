@@ -202,6 +202,12 @@ same snapshot. The export names them and does not contain them.
 | JSON, NDJSON | All fields and links of the [export schema](../schemas/evidence-export.v2.schema.json). NDJSON has the header on the first line. |
 | CSV | One kind and the flat columns you list in `fields`. The first row holds the format and its metadata, the second the column names. Each cell is a JSON value, so text is quoted. Nested columns are refused. |
 
+Beside each transaction `no_reply` says until when nobody replied, as in a
+[search](../search/TRANSACTIONS.md#what-became-of-a-request), or null. In CSV these are the columns
+`no_reply_until_ns`, `no_reply_until` and `no_reply_waited_ns`. `read-evidence-export` also reads exports of
+version 1. Their rows keep the words of that time, in which `unanswered` can also mean that the connection had
+not ended, and an outcome can rest on a reply that belongs to another request.
+
 [This table](../../tools/tests/fixtures/interop/fields.json) lists the columns
 CSV can carry for each record type.
 
