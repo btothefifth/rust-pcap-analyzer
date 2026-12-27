@@ -199,7 +199,7 @@ same snapshot. The export names them and does not contain them.
 
 | Format | Contents |
 | --- | --- |
-| JSON, NDJSON | All fields and links of the [export schema](../schemas/evidence-export.v1.schema.json). NDJSON has the header on the first line. |
+| JSON, NDJSON | All fields and links of the [export schema](../schemas/evidence-export.v2.schema.json). NDJSON has the header on the first line. |
 | CSV | One kind and the flat columns you list in `fields`. The first row holds the format and its metadata, the second the column names. Each cell is a JSON value, so text is quoted. Nested columns are refused. |
 
 [This table](../../tools/tests/fixtures/interop/fields.json) lists the columns

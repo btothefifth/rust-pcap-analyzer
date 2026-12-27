@@ -352,8 +352,8 @@ class SemanticSearch(unittest.TestCase):
     def test_result_contract(self):
         from tools.schemas import Validator
 
-        validator = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
-        example = ROOT / "tools/tests/fixtures/schema_samples/search-result.v1.json"
+        validator = Validator(read(ROOT / "docs/schemas/search-result.v3.schema.json"))
+        example = ROOT / "tools/tests/fixtures/schema_samples/search-result.v3.json"
         for result in [
             self.query(include_quality=False),
             self.query("complete", page_size=2, include_quality=False),

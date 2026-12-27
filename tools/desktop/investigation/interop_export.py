@@ -25,7 +25,7 @@ from . import (
 from .common import MAX_DOC, Problem, canonical, check_cancel, checked, digest, need, parse
 from .interop import LINK, link, projected, publish
 
-SCHEMA = "pcap-evidence.evidence-export.v1"
+SCHEMA = "pcap-evidence.evidence-export.v2"
 FORMATS = ("json", "ndjson", "csv")
 KINDS = {
     "session": ("pcap-evidence.session-record.v1", "pcap-evidence.session-segment.v1"),
@@ -33,8 +33,12 @@ KINDS = {
     "coverage": (predicate.SCHEMA,),
     "quality": (quality.SCHEMA,),
 }
-# Workspaces also have exports with these rows. They are read as they are.
-_EARLIER = {"transaction": ("pcap-evidence.transaction-row.v1",)}
+# Workspaces also have exports of an earlier program. They are read as they are.
+_EARLIER = {
+    "pcap-evidence.evidence-export.v1": KINDS
+    | {"transaction": ("pcap-evidence.transaction-row.v1",)}
+}
+_READABLE = {SCHEMA: KINDS, **_EARLIER}
 CSV_FIELDS = {
     "session": frozenset(
         """
@@ -341,7 +345,7 @@ def encode(header, rows, fmt):
         return b"".join(canonical(item) + b"\n" for item in [header, *rows])
     stream = io.StringIO(newline="")
     writer = csv.writer(stream, lineterminator="\n")
-    writer.writerow([SCHEMA, canonical(header).decode()])
+    writer.writerow([header["schema"], canonical(header).decode()])
     fields = header["query"]["fields"]
     writer.writerow(fields)
     for row in rows:
@@ -364,8 +368,8 @@ def _decode(raw, fmt, limits):
         return header, rows
     reader = csv.reader(io.StringIO(raw.decode(), newline=""), strict=True)
     marker, meta = next(reader)
-    need(marker == SCHEMA, "schema")
     header = parse(meta.encode(), MAX_DOC)
+    need(marker == header["schema"], "schema")
     fields = next(reader)
     need(fields == header["query"]["fields"], "csv_fields")
     rows = []
@@ -386,7 +390,7 @@ def decode(raw, fmt, limits):
             limits.check("rows", len(rows))
         need(
             header.keys() == HEADER
-            and header["schema"] == SCHEMA
+            and header["schema"] in _READABLE
             and header["case_dependency_closure"] is False
             and header["third_party_equivalence"] is False
             and isinstance(rows, list)
@@ -400,7 +404,7 @@ def decode(raw, fmt, limits):
         if fmt != "csv":
             for row in rows:
                 kind = row["kind"]
-                known = KINDS.get(kind, ()) + _EARLIER.get(kind, ())
+                known = _READABLE[header["schema"]].get(kind, ())
                 need(
                     kind in header["query"]["kinds"] and row["record"]["schema"] in known,
                     "record",
