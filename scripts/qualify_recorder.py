@@ -702,7 +702,7 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
         )
         seconds_of = dict(packets_given_back=time.monotonic() - asked, messages=0)
         found = dict(compared=compared, stored=stored, waits={}, tally=None, search=None)
-        found["second"] = second and second.agreement.verdict()
+        found["second"] = second and second.verdict()
         found["second_reader"] = told
         for name, seen in (("searchable", watch.searchable), ("decoded", watch.decoded)):
             arrived = recorder_ledger.arrivals(repo, manifest, recorder, seen)

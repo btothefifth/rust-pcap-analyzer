@@ -33,7 +33,8 @@ class Sample(unittest.TestCase):
         for names, expected in (
             ([], None),
             (["not_compared"], None),
-            (["agree", "not_compared"], True),
+            (["agree", "not_compared"], None),
+            (["agree", "not_shown"], True),
             (["agree", "differ"], False),
             (["agree", "only_tshark"], False),
             (["agree", "only_workspace"], False),
@@ -42,6 +43,23 @@ class Sample(unittest.TestCase):
             for name in names:
                 agreement.add("dnp3", "messages", (1, 2), name)
             self.assertIs(agreement.verdict(), expected, names)
+
+    def test_too_little_that_was_compared_decides_nothing(self):
+        """The least share counts, and what TShark never shows is no part of it."""
+        for agree, not_compared, not_shown, expected in (
+            (1, 9999, 0, None),
+            (89, 11, 0, None),
+            (90, 10, 0, True),
+            (90, 10, 500, True),
+        ):
+            with self.subTest(agree=agree, not_compared=not_compared):
+                agreement = Agreement()
+                agreement.counts["dnp3", "points"].update(
+                    agree=agree, not_compared=not_compared, not_shown=not_shown
+                )
+                agreement.counts["modbus", "messages"].update(agree=100)
+                self.assertIs(agreement.verdict(), expected)
+                self.assertAlmostEqual(agreement.share(), agree / (agree + not_compared))
 
     def test_a_difference_does_not_name_a_file(self):
         for places, place, expected in (
@@ -61,7 +79,12 @@ class Sample(unittest.TestCase):
         second = Second([1], SERVICES, broken)
         second.file(None, one, None)
         self.assertEqual((second.told()["files"], second.told()["why"]), (0, ["tshark_failed"]))
-        self.assertIsNone(second.agreement.verdict())
+        self.assertIsNone(second.verdict())
+        # The other files of the sample say the same, and that is not all of it.
+        second.agreement.add("dnp3", "messages", (2, 1), "agree")
+        self.assertIsNone(second.verdict())
+        second.read = 1
+        self.assertIs(second.verdict(), True)
 
 
 class Edges(unittest.TestCase):
@@ -160,7 +183,8 @@ class Compared(unittest.TestCase):
     def test_two_readers_say_the_same(self):
         second = self.compare()
         self.assertEqual(second.agreement.differences, [])
-        self.assertIs(second.agreement.verdict(), True)
+        self.assertIs(second.verdict(), True)
+        self.assertGreater(second.told()["share_compared"], recorder_reader.ENOUGH)
         for protocol in PORTS:
             self.assertGreater(second.agreement.counts[protocol, "messages"]["agree"], 50)
         for protocol in ("dnp3", "iec104"):
