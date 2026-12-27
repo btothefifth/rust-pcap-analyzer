@@ -26,6 +26,10 @@ them. Each gate writes its log to `out/check/<commit>/<gates>/`, which git ignor
 `python3 scripts/check.py --list` prints the gates, and any gate can be run by
 name.
 
+The Python tests run one module per processor at the same time, each in a process
+of its own (`scripts/run_tests.py`). So a test must not depend on another module, on
+a fixed name in a shared folder, or on how fast the computer is.
+
 Two development-only Python packages are needed: `ruff` (the `python-lint`
 gate), looked for in the ignored `.local-tooling/venv` first, then on `PATH`,
 and PyYAML (the `workflows` gate), imported by the Python that runs the gate.

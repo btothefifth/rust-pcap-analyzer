@@ -149,13 +149,16 @@ RESEARCH_TESTS = frozenset(
 )
 
 
-def python_tests(*, research: bool) -> Command:
+def python_tests(*, research: bool, seconds: int) -> Command:
+    """`seconds` is less than the time of the gate, which could not say which module hangs."""
     names = sorted(path.stem for path in (ROOT / "tools" / "tests").glob("test_*.py"))
     missing = RESEARCH_TESTS - set(names)
     if missing:
         raise SystemExit("RESEARCH_TESTS names missing modules: " + ", ".join(sorted(missing)))
     chosen = [name for name in names if (name in RESEARCH_TESTS) == research]
-    return [PYTHON, "-m", "unittest", *(f"tools.tests.{name}" for name in chosen)]
+    return script(
+        "run_tests", "--seconds", str(seconds), *(f"tools.tests.{name}" for name in chosen)
+    )
 
 
 # Every fixture generator. `--check` regenerates in memory and compares with the
@@ -282,8 +285,8 @@ GATES: tuple[Gate, ...] = (
         cargo("test", "--workspace", "--all-targets", *CARGO_FLAGS))),
     Gate("fixtures", "quick", fixture_steps, needs=("test",)),
     Gate("python-lint", "quick", lambda c: ok(ruff("format", "--check", "."), ruff("check", "."))),
-    Gate("script-tests", "quick", lambda c: ok(python_tests(research=False)), needs=("test",),
-         timeout=1800),
+    Gate("script-tests", "quick", lambda c: ok(python_tests(research=False, seconds=1740)),
+         needs=("test",), timeout=1800),
     Gate("web-tests", "quick", lambda c: ok(
         ["node", "--test", *sorted(
             str(path.relative_to(ROOT)) for path in (ROOT / "desktop/web").glob("*.test.mjs"))])),
@@ -320,7 +323,7 @@ GATES: tuple[Gate, ...] = (
         script("validate_semantic_product", "--binary",
                c.binary("release", "pcap-product"), "--output-dir", str(c.out / "output-parity"))),
          needs=("build-release",)),
-    Gate("research-tests", "research", lambda c: ok(python_tests(research=True))),
+    Gate("research-tests", "research", lambda c: ok(python_tests(research=True, seconds=840))),
     Gate("research-audit", "research", lambda c: ok(
         [PYTHON, "-m", "tools.research", "audit", "--root", str(ROOT)])),
     Gate("linked-abi", "full", lambda c: ok(

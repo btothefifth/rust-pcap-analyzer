@@ -2006,20 +2006,24 @@ class DecodingWithHelpers(Decoding):
                     pass
             return ask(helper, work)
 
-        def stopping(service, *rest):
-            if len(asked) == self.decoders:
-                with workspace.control:
-                    self.assertTrue(workspace.yields)
-                    workspace._interrupt()
-            elif service.ahead.works:
-                time.sleep(0.05)
-            return project(service, *rest)
+        def stopping(*request):
+            # However long it takes on a busy computer until all of them have begun.
+            limit = time.monotonic() + 60
+            while len(asked) < self.decoders and time.monotonic() < limit:
+                time.sleep(0.01)
+            self.assertEqual(len(asked), self.decoders, "not all helpers began")
+            with workspace.control:
+                self.assertTrue(workspace.yields)
+                workspace._interrupt()
+            return project(*request)
 
         patcher = patch.object(helpers._Helper, "_ask", slow)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(go.set)
-        with patch.object(semantic_search, "project", stopping):
+        # The step waits for the first of them, and a person stops it only while it does.
+        waiting = patch.object(follow, "GLANCE_MS", 60_000)
+        with patch.object(semantic_search, "project", stopping), waiting:
             report = self.step()
         self.assertIsNone(report["decoded_through"])
         self.assertIsNone(report["decode_error"])
