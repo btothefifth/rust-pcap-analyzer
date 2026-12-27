@@ -224,7 +224,7 @@ class Helpers:
     def __init__(self, root, bin_dir, size):
         if type(size) is not int or not 1 <= size <= MOST:
             raise Problem("invalid_request", "decoders", "check_request")
-        self.command = [sys.executable, "-m", __name__, str(root), str(bin_dir)]
+        self.command = [sys.executable, "-m", f"{__package__}.helper", str(root), str(bin_dir)]
         self.size = size
         # Enough that none has to wait while the search takes in a result.
         self.ahead = 2 * size
@@ -546,26 +546,13 @@ def _make(service, job, stage, *, whole=False, end=math.inf):
     return dict(code=_CODE, details=details, manifest=digest(manifest))
 
 
-def _receive(stream, works):
-    """Read what the search wants. When it is gone, end at once, with everything started here."""
-    try:
-        for line in stream:
-            works.put(json.loads(line))
-    finally:
-        if os.name == "posix":
-            os.killpg(0, signal.SIGKILL)
-        os._exit(0)
-
-
-def main():
-    root, bin_dir, held = sys.argv[1:]
+def serve(works, root, bin_dir, held):
+    """Do the work that comes, in the process of a helper."""
     # What this process starts keeps the workspace too, like the children of its owner.
     Owner.held.update((int(fd), None) for fd in held.split(",") if fd)
     private_files()
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
-    works = queue.SimpleQueue()
-    threading.Thread(target=_receive, args=(sys.stdin.buffer, works), daemon=True).start()
     workspace = SimpleNamespace(repo=Repository(root), native=Native(bin_dir, threading.Event()))
     service = replay.Replay(workspace, read_only=True)
     while True:
@@ -579,7 +566,3 @@ def main():
         if not (answer and whole):
             shutil.rmtree(stage, ignore_errors=True)
         _tell(out, answer)
-
-
-if __name__ == "__main__":
-    main()
