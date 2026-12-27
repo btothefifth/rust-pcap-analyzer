@@ -112,6 +112,10 @@ something **is so**, in a case, an answer, a finding of a baseline or an alert, 
 again and the rule was applied to that evidence. If there are too many, the program says how many were checked
 and calls the others candidates. This replaces the exception for alerts in ADR 0007.
 
+An alert says that something is new or more than before. So its evidence is every connection that can have a message
+with its key, in the baseline and in its own time, and not only the messages that it names. The check reads
+up to 256 of them for each run.
+
 ### 6. Groups are only places on the disk
 
 A new group of the same recording names the last file of the group before it. If nothing is missing between
@@ -131,8 +135,9 @@ look like that. It never joins them by itself.
 | Part | State |
 | --- | --- |
 | 2. Silence | Planned first |
-| 3 and 4. Outcomes and statements | Planned, together in one change of the row format |
-| 5. Claims | Planned |
+| 3. Outcomes | Built, in version 2 of the rows. The random test in `crates/bundle/tests/it/truth/points.rs` compares them with what was said |
+| 4. Statements | Built for rows, answers, exports, the timeline and the pages |
+| 5. Claims | Built for answers, cases and alerts. What a device sent outside of every connection, and what the quality view counts, still come from one program |
 | 6. Groups | Planned after 2 |
 | 4. Proof after a loss | Planned after 3 and 6 |
 | 7. Two cables | Planned |

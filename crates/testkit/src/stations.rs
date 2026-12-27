@@ -6,6 +6,7 @@
 //! of the requests.
 pub mod dnp3;
 pub mod iec104;
+pub mod modbus;
 
 use crate::talk::{Captured, Network, Random, Wire};
 use std::collections::BTreeMap;
@@ -61,6 +62,10 @@ pub struct Habits {
     /// The capture lacks so many packets at the start, and the end of the last message.
     pub skipped: usize,
     pub cut: bool,
+    /// There are so many exchanges.
+    pub exchanges: usize,
+    /// The connection is closed or broken off, perhaps while somebody waits.
+    pub ends: bool,
 }
 
 /// A connection while it goes on.
@@ -69,6 +74,7 @@ struct Talk<'a, E> {
     random: &'a mut Random,
     wire: Wire,
     said: Vec<(usize, Range<u32>, What)>,
+    refusals: Vec<At>,
     /// The number of exchanges so far.
     asked: usize,
     now: u64,
@@ -85,6 +91,7 @@ impl<'a, E> Talk<'a, E> {
             random,
             wire: Wire::default(),
             said: Vec::new(),
+            refusals: Vec::new(),
             asked: 0,
             now: 0,
             due: BTreeMap::new(),
@@ -118,9 +125,19 @@ impl<'a, E> Talk<'a, E> {
     }
 
     fn next(&mut self) -> Option<E> {
+        let tired = self.habits.ends && self.asked >= self.habits.exchanges;
+        if tired && self.random.chance(100) {
+            return None;
+        }
         let ((now, _), event) = self.due.pop_first()?;
         self.now = now;
         Some(event)
+    }
+
+    /// As [`Self::say`] for an answer that refuses.
+    fn refuse(&mut self, bytes: Vec<u8>, what: What, spoil: Spoil) -> bool {
+        self.refusals.push((1, self.wire.next[1]));
+        self.say(1, bytes, what, spoil)
     }
 
     /// Whether the other side can read it.
@@ -144,6 +161,13 @@ impl<'a, E> Talk<'a, E> {
             self.wire.send(1, &last[..last.len() / 2]);
             self.said.push((1, from..self.wire.next[1], what));
         }
+        if self.habits.ends {
+            let side = self.random.below(2) as usize;
+            match self.random.below(3) {
+                0 => self.wire.close(side),
+                kind => self.wire.reset(side, kind == 1),
+            }
+        }
         let network = self.habits.network;
         let skipped = self.habits.skipped;
         let port = if self.habits.foreign { 40404 } else { port };
@@ -151,6 +175,7 @@ impl<'a, E> Talk<'a, E> {
         let truth = Truth {
             asked: self.asked,
             said: self.said,
+            refusals: self.refusals,
         };
         (captured, truth)
     }
@@ -173,8 +198,20 @@ type Spoil = fn(&[u8], &mut Random) -> usize;
 pub struct Truth {
     pub asked: usize,
     pub said: Vec<(usize, Range<u32>, What)>,
+    /// The answers that refuse what was asked.
+    pub refusals: Vec<At>,
 }
 impl Truth {
+    /// Whether the capture has all of an answer that refuses the request, or of one that does not.
+    pub fn answers(&self, captured: &Captured, request: usize, refuses: bool) -> bool {
+        let said = self.said.iter();
+        let mut said = said.filter(|(_, _, what)| *what == What::Answer(request));
+        said.any(|(side, range, _)| {
+            let bytes = &captured.held[*side][range.start as usize..range.end as usize];
+            bytes.iter().all(|h| *h) && self.refusals.contains(&(*side, range.start)) == refuses
+        })
+    }
+
     pub fn at(&self, at: &At) -> What {
         let mut said = self.said.iter();
         let found = said.find(|(side, range, _)| (*side, range.start) == *at);
@@ -237,8 +274,6 @@ impl Truth {
 /// to the rules: `TRUTH_RUNS=60 TRUTH_SEED=7 cargo test -p pcap-evidence-stream truth`
 pub const RUNS: u64 = 3;
 pub const SEED: u64 = 0x5bd1_e995_9e37_79b9;
-/// So many exchanges in a connection.
-const EXCHANGES: usize = 60;
 
 pub fn setting(name: &str, usual: u64) -> u64 {
     std::env::var(name).map_or(usual, |text| text.parse().unwrap())
@@ -260,6 +295,8 @@ const CALM: Habits = Habits {
     damaged: 0,
     skipped: 0,
     cut: false,
+    exchanges: 60,
+    ends: false,
 };
 const ORDERLY: Network = Network {
     split: [0, 0],

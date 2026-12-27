@@ -55,7 +55,8 @@ Options: --session SESSION (repeatable), --include-ambiguous, --with-predecessor
          replay then knows where the first message begins and which requests
          have no response yet, and is as certain as one of the whole session
          --later LATER is what `parts` says of the packets after that part:
-         which of its requests got a response there. The manifest passes it on
+         which of its requests got a response there, and whether the connection
+         ended while one waited. The manifest passes it on
 Parts:   divides each session into runs of at most 4096 packets and 14000
          payload bytes, or the numbers given, with the times of each run. A
          single larger packet is its own part. For Modbus on its usual ports

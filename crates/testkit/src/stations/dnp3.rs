@@ -1,10 +1,10 @@
 //! A DNP3 master that polls its stations, one request at a time for each.
-use super::{Captured, Habits, Random, Talk, Truth, What, EXCHANGES, SILENCE};
+use super::{Captured, Habits, Random, Talk, Truth, What, SILENCE};
 use crate::dnp3::link_frame;
 
 /// The function codes of READ, DIRECT OPERATE, and DIRECT OPERATE without an answer.
 const FUNCTIONS: [u8; 3] = [1, 5, 6];
-/// One that the standard does not have. A station answers it all the same.
+/// One that the standard does not have. A station answers that it does not know it.
 const UNKNOWN: u8 = 0x70;
 /// RESPONSE, and the answer of a station that wants to know who asks.
 const ANSWERS: [u8; 2] = [0x81, 0x83];
@@ -69,6 +69,9 @@ fn answer(poll: Poll, part: u8, more: bool, confirm: bool, long: bool, function:
     let mut control = (u8::from(part == 0) << 7) | (u8::from(!more) << 6);
     control |= (u8::from(confirm) << 5) | ((poll.sequence + part) % 16);
     let last = if long { 139 } else { 1 };
+    if poll.function == UNKNOWN {
+        return vec![control, function, 0, 1];
+    }
     let mut bytes = vec![control, function, 0, 0, 30, 2, 0, 0, last];
     (0..=last).for_each(|at| bytes.extend([1, at, 0]));
     bytes
@@ -91,7 +94,7 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
         function: 1,
     };
     while let Some(event) = talk.next() {
-        let ended = talk.asked == EXCHANGES;
+        let ended = talk.asked >= habits.exchanges;
         match event {
             Event::Ask(_) | Event::Report(_) | Event::Check(_) if ended => {}
             Event::Ask(station) => {
@@ -137,7 +140,10 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
                 let function = ANSWERS[usize::from(strange)];
                 let bytes = answer(poll, part, more, confirm, long, function);
                 let bytes = frames(1, 10 + poll.station, &bytes);
-                let heard = talk.say(1, bytes, what, anywhere);
+                let heard = match poll.function {
+                    UNKNOWN => talk.refuse(bytes, what, anywhere),
+                    _ => talk.say(1, bytes, what, anywhere),
+                };
                 let sequence = (poll.sequence + part) % 16;
                 if more {
                     talk.plan(6, Event::Answer(poll, part + 1));
