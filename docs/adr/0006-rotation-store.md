@@ -64,12 +64,13 @@ perhaps a record that no manifest cites. The next commit removes that.
   opens such a workspace and works with it, but does not check names and does not write the record.
   After that the record no longer counts, and is made again in the same way.
 - `verify-workspace` and the backup compare the record with all that is kept. A lost or
-  damaged record refuses every import. `discard-snapshots` with an empty list makes it again.
+  damaged record is made again from that, if this gives exactly the same record. Otherwise some names were
+  only in the record, and every import is refused. `discard-snapshots` with an empty list then makes a new one.
 
 The catalog is never evidence. A native command checks what it reads there. If a
-search document is damaged, the snapshot is `pending` instead of answering from it,
-`verify-workspace` reports `projection_pending`, and importing the same or the next
-file makes the catalog again.
+search document is damaged, `verify-workspace` reports `projection_pending`. The next query of the sessions, or the
+import of the same or the next file, makes the catalog again. If that fails, the snapshot is `pending`
+instead of answering from it.
 
 ## Consequences
 
@@ -92,7 +93,9 @@ file makes the catalog again.
   them, and go when those snapshots are discarded.
 - One damaged ledger file affects all versions that include it. Opening a snapshot
   compares the index files with their digests, `verify-workspace` and the backup
-  read the captures too, and nothing is removed while something is missing.
+  read the captures too, and nothing is removed while something is missing. Other inputs are not
+  affected, and the ledger can be [made again](../product/DEPLOYMENT.md#when-a-stored-file-is-damaged) step by
+  step, because the same files and the same program give the same bytes.
 - A pin of a snapshot names the version and its last step instead of every file, so
   the length of a rotation does not count against the limit of a pin.
 

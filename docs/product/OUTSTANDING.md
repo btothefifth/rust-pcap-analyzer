@@ -32,8 +32,7 @@ A few words used below:
 3. On connections that stay open for long, most pairs soon are only possible and not certain. A lost
    packet and the change to a new storage group each have this effect
    ([B2 and B5](#b-pairs-of-request-and-reply)).
-4. One damaged index file can stop the whole workspace ([C4](#c-recordings-that-go-on-for-days)).
-5. A recording that never ends fills the workspace, unless its description says how many files to
+4. A recording that never ends fills the workspace, unless its description says how many files to
    keep ([C1](#c-recordings-that-go-on-for-days)).
 
 ## A. Not tried or not decided
@@ -75,7 +74,6 @@ A few words used below:
 | C1 | **Old recordings go by one rule only, and not on the page.** | The description of a recorder can say how many files to keep. Without that, importing stops at the first of three limits. *Space:* 10 GiB unless set otherwise, which the example plant network uses up in one to two hours (calculated). *Files:* about 10,000 recorder files, a week with one file a minute. *Storage groups:* 64. There is no rule by days or bytes, and none for captures that a person imported. Only the status says that a time is gone because of the rule. The rule was never used for several days. | Decide how much to keep. Add a rule by days and bytes if it is needed ([design](../adr/0009-storage-that-grows.md#rules-by-time-and-bytes)), and one button on the page. | Owner, code |
 | C2 | **If the recorder stops, nobody gets a message.** | The page and the status file show it when no file came for much longer than usual. Somebody has to look there. The warning needs three files before it can work. | Say in the guide how the status file can raise an alarm in the tools that are there already. | Code |
 | C3 | **While "Analyze" runs, imports and searches can be refused.** | A run takes almost all of the free space until it ends. The message then says that the workspace is full, although the disk is nearly empty. | Reserve only a fixed share for a run. | Code |
-| C4 | **One damaged index file stops everything.** | The session list, the transaction search, refresh and all recorders stop for every capture, and the page does not say which capture it is. The way out is to stop the server and remove that input on the command line. A damaged file of decoded results has to be deleted by hand, although it can be made again. | Leave a damaged capture out with a clear note and go on. Make damaged results again without help. | Code |
 | C5 | **The page does not show how close the limits are.** | A workspace may have 262,144 files and directories, and 64 storage groups. The message names the limit once it is reached, and not before. Each file of a recorder takes about 25 files. | Show how much of each limit is used. Then store fewer files for each recorder file. | Code |
 | C7 | **Decoded messages take much room, and only 1 GiB of them is kept.** | About 800,000 requests of one register fit, or 56,000 of 125 registers. At 500 requests a second that is 27 minutes or two minutes. A search further back decodes the traffic again. With all evidence, a workspace was up to 129 times as large as its captures. | Build the compact rows of [ADR 0009](../adr/0009-storage-that-grows.md#2-rows). As a first step, make the size a setting. | Code |
 | C8 | **Dense traffic is decoded only just fast enough.** | With four helpers, 500 and 1,000 requests a second are at the limit of the check, which nobody has agreed to. One of the two runs was a little over it. With twelve helpers there is room. The last part of each open connection is decoded again after every file. | Save the state of the decoder at the end of each file. Decide if checksums may be made faster, with a small exception to the ban on `unsafe` code or with an outside library. | Code, owner |
@@ -136,8 +134,8 @@ new functions. [ADR 0008](../adr/0008-what-is-certain.md) has the rules for the 
 1. **Truth.** A connection does not end because of silence or a new storage group, "no reply" says until
    when, and a pair is certain only by proof (B2, B5, B6, B7, D13, D17). Then the wrong or hidden messages of
    single protocols (B10 to B12, D1, D7, D8, D11, D12).
-2. **Faults stay where they are.** One damaged file must not stop everything (C4), and a recorder that
-   stands still or starts again is handled (C2, C10, C11, D3, A10).
+2. **Faults stay where they are.** A recorder that stands still or starts again is handled, and so are a full
+   disk and a power cut (C2, C10, C11, D3, A10).
 3. **Several observers.** Two network ports for one line, only if somebody declares it (B1, B8, D15).
 4. **Storage.** Compact rows and the saved state of the decoder (C7, C8), removal by a rule (C1), and
    searches that can go on (E1, E2). Work for a new file does not grow with the old ones (C9).
