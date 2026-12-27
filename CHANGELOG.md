@@ -2,10 +2,10 @@
 
 ## Unreleased — workspace refactor and cleanup
 
-- A device that connects again from the same port keeps all its messages. Before, a new connection whose byte numbers
+- A device that connects again from the same port keeps its messages. Before, a new connection whose byte numbers
   started within about 4 million of the old ones was left out as a whole, if the old one had not been closed. Now
-  [the numbers tell](docs/index/CONTRACT.md#two-connections-with-near-numbers) which connection a packet is of, and only one that both can
-  have sent is left out. The first packets of a connection that are captured a second time hide nothing any more, and one byte that a
+  [the numbers tell](docs/index/CONTRACT.md#two-connections-with-near-numbers) which connection a packet is of. Only one that both can
+  have sent is left out, for example behind packets that the recording lost, and the search then says `incomplete`. The first packets of a connection that are captured a second time hide nothing any more, and one byte that a
   client sends to see if the server is still there, before its first question, no longer makes a search `incomplete`. An attempt to
   connect that nobody answered or that was refused ends no connection. What was imported
   before stays as it was.

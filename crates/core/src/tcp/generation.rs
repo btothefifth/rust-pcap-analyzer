@@ -801,16 +801,32 @@ impl GenerationState {
             (within || !unseen).then_some(within)
         });
         let known = [own, acknowledged];
+        let contradicted = known.contains(&Some(false));
         let end = self.frontier[direction].map(|f| f.sequence);
+        // A keep-alive has the number of the byte before, and at most that byte.
+        let asks = segment.payload.len() <= 1 && !segment.syn() && !segment.fin();
+        let next = |at: u32| at == sequence || (asks && at == sequence.wrapping_add(1));
         Fit {
-            sides: if known.contains(&Some(false)) {
+            sides: if contradicted {
                 0
             } else {
                 known.iter().flatten().count()
             },
-            next: end.or(self.anchors[direction]) == Some(sequence)
+            contradicted,
+            next: end.or(self.anchors[direction]).is_some_and(next)
                 || self.fin_next[direction] == Some(sequence),
         }
+    }
+    /// Whether an attempt has the first packets of this connection, which was recorded without
+    /// them. A new connection would begin after them.
+    fn begins_with(&self, attempt: &Self) -> bool {
+        (0..2).all(|side| {
+            attempt.anchors[side].is_none_or(|first| {
+                self.syn[side].is_none()
+                    && self.anchors[side]
+                        .is_some_and(|at| sequence_delta(at, first).is_ok_and(|far| far >= 0))
+            })
+        })
     }
     /// Whether the numbers of a segment lie near where both sides had come to, and not after
     /// the end of one. After a silence only such a segment is one of this connection. A number
@@ -894,6 +910,7 @@ struct Fit {
     /// How many of its two numbers lie within what the generation has shown. None if one
     /// of them lies elsewhere.
     sides: usize,
+    contradicted: bool,
     /// The segment starts where its sender had come to.
     next: bool,
 }
@@ -1462,7 +1479,6 @@ pub fn decide<'a>(
     direction: usize,
 ) -> Result<Decision> {
     let policy = FlowOwnership {
-        current: (0..generations).rev().find(|&g| !state(g).opening()),
         settled: settled(generations, &state),
         state,
         generations,
@@ -1503,8 +1519,6 @@ struct FlowOwnership<'s, F> {
     /// A generation's state, by index in the tuple's history, oldest first.
     state: F,
     generations: usize,
-    /// The latest one that is more than an opening SYN.
-    current: Option<usize>,
     /// The first one that can go on after a silence.
     settled: usize,
     rules: OwnershipRules,
@@ -1515,43 +1529,55 @@ struct FlowOwnership<'s, F> {
 
 impl<'a, F: Fn(usize) -> &'a GenerationState> FlowOwnership<'_, F> {
     /// The one of several `candidates` that the numbers of the segment show to be the owner.
-    /// The current connection is it if no other fits as exactly, or if the segment goes on
-    /// at its very end and no connection opened after it: the endpoints themselves would
-    /// take it for theirs. Another one is it if both numbers show that and the current one never
-    /// had such numbers. It is then a connection whose first packets were captured again. A
-    /// connection that is over never is, because the current one can have lost packets that lay
-    /// there.
+    ///
+    /// Whoever opens a connection has given up the one before on the same ports. So the latest
+    /// one gets what goes on at its very end, what fits it better than any other, and what fits
+    /// none but lies near where it was. An earlier one can have sent the segment too if that fits
+    /// it, and then nobody can tell. It gets nothing that a later one could have, but for one
+    /// case: what looks like a later connection are the first packets of this one, which were
+    /// captured again. A refused attempt has nothing more.
     fn preferred(&self, candidates: &[Candidate<()>], c: &Control) -> Option<usize> {
         let max_span = self.rules.max_stream_span;
-        let fits: Vec<Fit> = candidates
-            .iter()
-            .map(|x| (self.state)(x.generation).fit(c.direction, self.segment, max_span))
-            .collect();
-        let ack = c.ack().then_some(c.acknowledgement);
-        (0..candidates.len()).rev().find(|&at| {
-            let Candidate {
-                generation, closed, ..
-            } = candidates[at];
-            let state = (self.state)(generation);
-            let current = self.current == Some(generation);
-            if closed {
-                return false;
+        let state = |generation: usize| (self.state)(generation);
+        let refused = |g: usize| state(g).closed_at.is_some() && state(g).opening();
+        let last = (0..self.generations).rev().find(|&g| !refused(g))?;
+        let of = |generation: usize| candidates.iter().position(|x| x.generation == generation);
+        // The other side accepts or refuses an attempt with the number of its SYN.
+        let answered = |x: &Candidate<()>| {
+            let state = state(x.generation);
+            (c.syn() || c.rst() && c.ack() && state.opening())
+                && state.acknowledges_syn(c.peer(), c.acknowledgement) == Some(true)
+        };
+        let mut open = (0..candidates.len()).filter(|&at| !candidates[at].closed);
+        if let Some(at) = open.find(|&at| answered(&candidates[at])) {
+            if !open.any(|at| answered(&candidates[at])) {
+                return Some(at);
             }
-            let others = fits.iter().enumerate().filter(|(i, _)| *i != at);
-            let others = others.map(|(_, fit)| fit.sides).max().unwrap_or(0);
-            let fit = fits[at];
-            if !current && !state.opening() {
-                return others == 0 && fit.sides == 2 && fit.next;
+        }
+        let fit = |x: &Candidate<()>| state(x.generation).fit(c.direction, self.segment, max_span);
+        let earlier = candidates.iter().filter(|x| x.generation < last);
+        let others = earlier.clone().map(|x| fit(x).sides).max().unwrap_or(0);
+        if let Some(at) = of(last).filter(|&at| !candidates[at].closed) {
+            let latest = fit(&candidates[at]);
+            let ack = c.ack().then_some(c.acknowledgement);
+            let near = || state(last).goes_on(c.direction, c.data_sequence(), ack, max_span);
+            // The end of a connection has to be told exactly.
+            let ends = c.rst() || c.fin();
+            if latest.sides > others
+                || (latest.next && !latest.contradicted && latest.sides == others)
+                || (others == 0 && !ends && near())
+            {
+                return Some(at);
             }
-            fit.sides > others
-                || (others == 0
-                    && current
-                    && state.goes_on(c.direction, c.data_sequence(), ack, max_span))
-                || (others > 0
-                    && fit.sides == others
-                    && fit.next
-                    && generation + 1 == self.generations)
-        })
+        }
+        // Any other one that is not only an attempt can have sent the segment as well.
+        let mut open = earlier.filter(|x| !x.closed && !state(x.generation).opening());
+        let first = open.next_back().filter(|_| open.next().is_none())?;
+        let fits = fit(first);
+        let later = (first.generation + 1..=last).filter(|&g| !refused(g));
+        let copied =
+            |g: usize| !state(g).settled() && state(first.generation).begins_with(state(g));
+        (fits.sides == 2 && fits.next && later.clone().all(copied)).then(|| of(first.generation))?
     }
 }
 

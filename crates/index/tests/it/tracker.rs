@@ -599,6 +599,7 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
     ];
     // The connection was captured from its middle on, and its first packets come again.
     let copied: &[Said] = &[old[0], old[1]];
+    let refused: &[Said] = &[syn[0], (false, 0, 1051, RST_ACK, b"")];
     let far: &[Said] = &[(true, 9_000_000, 0, SYN, b"")];
     let next_of_old: Said = (true, 1101, 5201, PSH_ACK, &[4; 10]);
     let next_of_new: Said = (true, 1051, 5101, PSH_ACK, &[4; 10]);
@@ -622,16 +623,57 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
             (true, 1300, 5300, PSH_ACK, b"x"),
             6,
         ),
-        ("old-next", &[old, syn], next_of_old, first),
-        ("old-next-answered", &[old, answered], next_of_old, first),
+        // Of the old one only the packets of the client were captured.
+        (
+            "new-both-sides",
+            &[&[old[0], old[2]], begun],
+            (true, 1051, 5101, PSH_ACK, &[3; 10]),
+            3,
+        ),
+        // The new one can have lost as much as the old one had sent.
+        ("old-next", &[old, syn], next_of_old, 0),
+        ("old-next-answered", &[old, answered], next_of_old, 0),
+        ("old-next-refused", &[old, refused], next_of_old, first),
         ("old-next-copied", &[&old[2..], copied], next_of_old, first),
         ("old-next-far", &[old, far], next_of_old, first),
-        // Nobody answered the new one, and the old one lost packets.
         (
-            "old-lost-some",
+            "one-lost-some",
             &[old, syn],
             (true, 1300, 5300, PSH_ACK, b"x"),
+            0,
+        ),
+        // A refused attempt does not take part.
+        (
+            "refused-lost-some",
+            &[old, refused],
+            (true, 1300, 5300, PSH_ACK, b"x"),
             first,
+        ),
+        // Behind its first packets a new one can have sent this. Only the exact end tells.
+        (
+            "old-again-copied",
+            &[&old[2..], copied],
+            (true, 1050, 5201, ACK, b""),
+            0,
+        ),
+        // The new one lost the question to this answer, and the old one waits for an answer.
+        (
+            "answer-to-lost",
+            &[old, begun],
+            (false, 5101, 1101, PSH_ACK, b"x"),
+            0,
+        ),
+        // The answer to a SYN is of the connection of that SYN, also within an earlier one.
+        ("answer-to-syn", &[&old[2..], syn], answered[1], 3),
+        ("answer-to-same", &[old, reset, &old[..1]], old[1], 6),
+        // The new one asks if the other side is still there.
+        ("new-asks", &[old, begun], (true, 1060, 5101, ACK, b""), 5),
+        // An end that is not exactly that of the new one can be that of the old one.
+        (
+            "late-end",
+            &[old, reset, begun],
+            (true, 1300, 0, RST, b""),
+            0,
         ),
         // One that is over takes nothing, and the new one can have lost packets.
         ("old-over", &[old, reset, begun], next_of_old, 0),
@@ -694,6 +736,7 @@ fn late_syn_displacement_refuses_publication_in_tracker_mode() {
         ("before-fin", 10_000, 9_999, FIN_ACK),
         ("past", 10_000, 10_001 + span, PSH_ACK),
         ("wrap", 0, u32::MAX, PSH_ACK),
+        ("keep-alive", 10_000, 9_999, ACK),
     ] {
         let capture = pcap(&[
             tcp(C, S, 100, 0, SYN, b""),
@@ -704,13 +747,25 @@ fn late_syn_displacement_refuses_publication_in_tracker_mode() {
                 bad,
                 101,
                 flags,
-                if flags == FIN_ACK { b"" } else { b"xx" },
+                match flags {
+                    FIN_ACK => b"",
+                    ACK => b"x",
+                    _ => b"xx",
+                },
             ),
             tcp(S, C, start.wrapping_sub(1), 101, SYN_ACK, b""),
         ]);
         let (flows, excluded) = tracker(&capture, cfg.idle_timeout_ns);
-        assert_eq!(flows, [vec![1, 2, 4]], "{label}");
-        assert_eq!(excluded, [3]);
+        // The tracker knows a keep-alive also when it comes first. The index has forgotten by
+        // then that it was one byte.
+        let kept = label == "keep-alive";
+        let expected = if kept {
+            vec![1, 2, 3, 4]
+        } else {
+            vec![1, 2, 4]
+        };
+        assert_eq!(flows, [expected], "{label}");
+        assert_eq!(excluded.is_empty(), kept);
         let error = run(&root, label, &capture, &cfg).err().unwrap();
         assert_eq!(
             (error.field, error.offset),
