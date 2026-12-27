@@ -1,5 +1,7 @@
 """The independent list of what a recorder wrote, and what counts as a difference from it."""
 
+import collections
+import copy
 import hashlib
 import json
 import os
@@ -9,10 +11,12 @@ import time
 import unittest
 from argparse import Namespace
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import fixture_builder as build
 from scripts import qualify_recorder, recorder_ledger, recorder_traffic
-from scripts.recorder_ledger import File, Found, Held, Poll, Survey
+from scripts.recorder_book import RECORD, UNTIMED, Connection, Record
+from scripts.recorder_ledger import File, Held, Survey
 from tools.desktop.investigation import recorder as recorders
 from tools.tests.captures import SECOND, Plant, Site
 
@@ -31,6 +35,17 @@ def block(kind, body):
 
 def option(code, value):
     return struct.pack("<HH", code, len(value)) + value + bytes(-len(value) % 4)
+
+
+def follow(site, searchable=None):
+    """Follow the recorder of a site until everything is imported and decoded."""
+    for _ in range(30):
+        report = site.workspace.follow(dict(path="tap.json"))
+        if searchable is not None and report["snapshot"]:
+            searchable.setdefault(report["snapshot"], time.monotonic())
+        if qualify_recorder.state(report):
+            return report
+    raise AssertionError(report)
 
 
 class Reader(unittest.TestCase):
@@ -78,6 +93,48 @@ class Reader(unittest.TestCase):
         # Counts of an interface that the file does not have.
         unknown = block(5, struct.pack("<III", 2, 0, 0) + option(5, bytes(8)))
         self.assertEqual(self.survey(raw + unknown), (None, None, None))
+
+    def noted(self, raw):
+        """The records of a file as the check reads them itself."""
+        with tempfile.TemporaryDirectory() as folder:
+            path, noted = Path(folder, "a"), []
+            path.write_bytes(raw)
+            recorder_ledger.survey(path, noted.append)
+        found = [Record(*RECORD.unpack(one)) for one in noted]
+        for one in found:
+            told = raw[one.offset : one.offset + one.length]
+            self.assertEqual(hashlib.sha256(told).digest(), one.sha256)
+        return [(one.time, one.kept, one.size) for one in found]
+
+    def test_the_records_of_a_file(self):
+        plant = Plant(start=BEGIN).connect("a")
+        plant.send("a", 1, bytes(500), snap=100)
+        first, *_, last = self.noted(plant.pcap())
+        self.assertEqual((first, last), ((BEGIN, 54, 54), (BEGIN + 3_000_000, 100, 554)))
+        seconds = BEGIN // SECOND
+        # The clock of a file has a unit, and of a PCAPNG file one for each interface.
+        for magic, unit in (("a1b2c3d4", 1000), ("a1b23c4d", 1)):
+            head = bytes.fromhex(magic) + struct.pack(">HHIIII", 2, 4, 0, 0, 99, 1)
+            raw = head + struct.pack(">IIII", seconds, 7, 1, 2) + b"a"
+            self.assertEqual(self.noted(raw), [(BEGIN + 7 * unit, 1, 2)])
+        section = block(0x0A0D0D0A, bytes.fromhex("4d3c2b1a01000000") + b"\xff" * 8)
+        interface = struct.pack("<HHI", 1, 0, 99)
+        for name, options, steps, expected in (
+            ("microseconds", b"", seconds * 10**6 + 7, BEGIN + 7000),
+            ("nanoseconds", option(9, b"\x09"), BEGIN + 7, BEGIN + 7),
+            ("a power of two", option(9, b"\x8a"), seconds * 1024 + 512, BEGIN + SECOND // 2),
+            ("no whole nanosecond", option(9, b"\x8b"), seconds * 2048 + 1, UNTIMED),
+            (
+                "from another beginning",
+                option(9, b"\x09") + option(14, struct.pack("<q", seconds)),
+                7,
+                BEGIN + 7,
+            ),
+        ):
+            with self.subTest(name):
+                packet = struct.pack("<IIIII", 0, steps >> 32, steps & 0xFFFFFFFF, 1, 2) + b"a"
+                raw = section + block(1, interface + options) + block(6, packet + bytes(3))
+                self.assertEqual(self.noted(raw), [(expected, 1, 2)])
 
     def test_what_a_recorder_lost(self):
         a, b = (1, b"eth0", 0), (1, b"eth0", 1)
@@ -226,92 +283,127 @@ class Files(unittest.TestCase):
         self.assertEqual(found, ([1.0], 1))
 
 
-class Polls(unittest.TestCase):
+class Lists(unittest.TestCase):
+    """Records and sessions, held against the list of the writer."""
+
+    ENDS = {n: ("tcp", frozenset({("192.0.2.1", 42000 + n), ("192.0.2.2", 502)})) for n in (1, 2)}
+
     def setUp(self):
-        self.polls = [self.poll(n) for n in range(4)]
+        self.written = [
+            Record(24 + 100 * n, 100, BEGIN + n, 84, 90, 1 + n % 2, bytes([n]) * 32)
+            for n in range(4)
+        ]
+        self.held = Held(
+            *(1, survey("sha 1", 4), [1, 2, 3, 4]),
+            [(n, r.offset, r.length, r.sha256) for n, r in enumerate(self.written, 1)],
+            self.written[:],
+            [self.ends(record) for record in self.written],
+            collections.Counter(),
+        )
 
-    def poll(self, n):
-        ends = "192.0.2.1", 42000, "192.0.2.2", 502
-        return Poll(1000 * n, 1000 * n + 1, *ends, 1, n, 3, 100, (n, n + 1))
+    def ends(self, record):
+        return self.ENDS[record.connection]
 
-    def found(self, poll, **changed):
-        return Found(poll.key, "answered", poll.response, poll.values, True)._replace(**changed)
+    def records(self, held, noted=lambda place: None):
+        found = recorder_ledger.Records(noted, self.ENDS)
+        found.add(held)
+        return {name: n for name, n in found.counts.items() if n}
 
-    def compare(self, found, came=lambda _poll: (True, True)):
-        counts = recorder_ledger.compare_polls([(p, *came(p)) for p in self.polls], found)
-        self.assertEqual(counts.pop("asked"), 4)
-        return {name: n for name, n in counts.items() if n}
+    def compare(self, held):
+        return self.records(held, lambda place: iter(self.written))
 
-    def test_each_kind_of_difference_has_its_own_count(self):
-        first, second, *rest = map(self.found, self.polls)
-        swapped = first._replace(response=second.response), second._replace(response=first.response)
-        other = first._replace(key=(*first.key[:8], 1, first.key[9]))
-        for name, found, expected in (
-            ("right", [first, second], dict(right=4)),
-            # Four were asked and four are found.
-            ("compensated", [first, first], dict(right=3, missing=1, duplicated=1)),
-            ("pairs", swapped, dict(right=2, wrong_pair=2)),
-            ("value", [first, second._replace(values=(1, 3))], dict(right=3, wrong_value=1)),
-            ("quantity", [other, second], dict(right=3, missing=1, unexpected=1)),
+    def test_every_record_as_it_was(self):
+        self.assertEqual(self.compare(self.held), dict(compared=4))
+        # Nobody has a list of this file, for example because the recorder removed it.
+        self.assertEqual(self.records(self.held), dict(not_compared=4))
+
+    def test_one_record_that_is_another(self):
+        for name, change in (
+            ("other_time", dict(time=BEGIN + 9)),
+            ("other_time", dict(time=UNTIMED)),
+            ("other_length", dict(kept=83)),
+            ("other_length", dict(size=91)),
+            ("other_bytes", dict(sha256=bytes(32))),
+        ):
+            with self.subTest(name, change=change):
+                records = self.written[:]
+                records[2] = records[2]._replace(**change)
+                found = self.compare(self.held._replace(records=records))
+                self.assertEqual(found, {"compared": 4, name: 1})
+
+    def test_an_index_that_points_elsewhere(self):
+        first, second, *rest = self.held.index
+        n, at, length, sha = second
+        for name, entries, wrong in (
+            ("place", [first, (n, at + 1, length, sha)], dict(other_place=1)),
+            ("length", [first, (n, at, length - 1, sha)], dict(other_place=1)),
+            ("digest", [first, (n, at, length, first[3])], dict(other_bytes=1)),
+            ("missing", [first], dict(other_place=1, other_bytes=1)),
+            ("twice", [first, second, second], dict(other_place=1)),
+            ("too many", [first, second, (5, *second[1:])], dict(other_place=1)),
+            # One is lost and another one is there twice.
+            ("both", [first, first], dict(other_place=2, other_bytes=1)),
+        ):
+            with self.subTest(name):
+                found = self.compare(self.held._replace(index=[*entries, *rest]))
+                self.assertEqual(found, dict(compared=4) | wrong)
+
+    def test_a_packet_in_the_session_of_another(self):
+        ends = self.held.ends[:]
+        ends[0], ends[1] = ends[1], ends[0]
+        found = self.compare(self.held._replace(ends=ends))
+        self.assertEqual(found, dict(compared=4, other_session=2))
+        # In no session is not in the wrong one. `compare_files` asks for the reason.
+        found = self.compare(self.held._replace(ends=[None, *self.held.ends[1:]]))
+        self.assertEqual(found, dict(compared=4))
+        for reason, count in ((None, 1), ("fragment", 0)):
+            held = self.held._replace(alone=collections.Counter({reason: 1}))
+            _, packets = recorder_ledger.compare_files({1: File(survey("sha 1", 4), 0.0)}, [held])
+            self.assertEqual(packets["without_a_reason"], count)
+
+    def session(self, number, packets, size):
+        row = dict(transport="tcp", frame_count=str(packets), payload_bytes=str(size))
+        row |= dict(initiator_ip="192.0.2.1", initiator_port=42000 + number)
+        return row | dict(responder_ip="192.0.2.2", responder_port=502)
+
+    def sessions(self, *rows, lost=(), cut=lambda one: False):
+        connections = [
+            Connection(
+                *(n, "tcp", (("192.0.2.1", 42000 + n), ("192.0.2.2", 502)), 0, 9),
+                {1: (3, 30), 2: (4, 40)},
+            )
+            for n in (1, 2)
+        ]
+        found = recorder_ledger.compare_sessions(connections, rows, lost, cut)
+        return {name: n for name, n in found.items() if n and name != "held"}
+
+    def test_every_session_as_it_was_sent(self):
+        one, two = self.session(1, 7, 70), self.session(2, 7, 70)
+        right = dict(written=2, right=2)
+        self.assertEqual(self.sessions(one, two), right)
+        for name, rows, wrong in (
+            ("missing", [one], dict(right=1, missing=1, other_packets=1, other_bytes=1)),
+            ("packets", [one, self.session(2, 6, 70)], dict(right=1, other_packets=1)),
+            ("bytes", [one, self.session(2, 7, 69)], dict(right=1, other_bytes=1)),
+            ("unexpected", [one, two, self.session(3, 1, 0)], right | dict(unexpected=1)),
             (
-                "uncertain",
-                [first, second._replace(sure=False)],
-                dict(right=3, uncertain=1, uncertain_without_a_loss=1),
+                "divided",
+                [one, self.session(2, 3, 30), self.session(2, 4, 40)],
+                dict(right=1, divided=1),
+            ),
+            # The totals are right.
+            (
+                "one twice",
+                [one, one],
+                dict(divided=1, other_packets=2, other_bytes=2, missing=1),
             ),
         ):
             with self.subTest(name):
-                self.assertEqual(self.compare([*found, *rest]), dict(answered=4) | expected)
-        unanswered = first._replace(outcome="unanswered", response=None, values=())
-        found = self.compare([unanswered, second, *rest])
-        self.assertEqual(found, dict(answered=3, right=3, missing=1))
-
-    def test_a_late_reply_has_a_row_of_its_own(self):
-        first, *rest = map(self.found, self.polls)
-        request = first._replace(outcome="answered_later", response=None, values=())
-        self.assertEqual(self.compare([request, first, *rest]), dict(answered=4, right=4))
-        wrong = first._replace(values=(9,))
-        found = self.compare([request, wrong, *rest])
-        self.assertEqual(found, dict(answered=4, right=3, wrong_value=1))
-        self.assertEqual(self.compare([request, request, first, *rest])["duplicated"], 2)
-        # The part with the reply can lack the request. Then nobody holds them together.
-        key = (*first.key[:7], None, None, None)
-        reply = first._replace(key=key, outcome="asked_earlier", values=())
-        one = dict(answered=3, right=3, uncertain=1, uncertain_without_a_loss=1)
-        self.assertEqual(self.compare([request, reply, *rest]), one)
-        other = reply._replace(response=first.response + 1)
-        self.assertEqual(self.compare([request, other, *rest]), one | dict(unexpected=1))
-
-    def test_what_was_lost_on_purpose_is_told_apart(self):
-        first, second, third, last = map(self.found, self.polls)
-        third = third._replace(sure=False)
-
-        def came(poll):
-            return (poll.transaction != 1,) * 2
-
-        found = self.compare([first, third, last], came)
-        self.assertEqual(found, dict(answered=3, right=2, uncertain=1, lost_on_purpose=1))
-        # A poll before the gap has no such excuse, and one that was lost cannot be there.
-        found = self.compare([first._replace(sure=False), second, third, last], came)
-        self.assertEqual(found["uncertain_without_a_loss"], 1)
-        self.assertEqual(found["wrong_pair"], 1)
-
-    def test_half_a_poll_at_the_edge_of_a_lost_file(self):
-        first, _second, *rest = map(self.found, self.polls)
-        poll = self.polls[1]
-        alone = first._replace(
-            key=(*poll[2:7], poll.transaction, 3, None, None, None),
-            outcome="unresolved",
-            response=poll.response,
-        )
-        found = self.compare([first, alone, *rest], lambda p: (p.transaction != 1, True))
-        self.assertEqual(found, dict(answered=3, right=3, lost_on_purpose=1))
-
-    def test_another_connection_has_no_excuse(self):
-        self.polls[3] = self.polls[3]._replace(client_port=42001)
-        *rest, _second, last = map(self.found, self.polls)
-        last = last._replace(sure=False)
-        found = self.compare([*rest, last], lambda p: (p.transaction != 2,) * 2)
-        self.assertEqual(found["uncertain_without_a_loss"], 1)
+                self.assertEqual(self.sessions(*rows), dict(written=2) | wrong)
+        # What a lost file had of it is missing on purpose, and only that.
+        rows = self.session(1, 4, 40), self.session(2, 3, 30), self.session(2, 1, 10)
+        self.assertEqual(self.sessions(*rows, lost={1}, cut=lambda one: True), right)
+        self.assertEqual(self.sessions(*rows, lost={1})["divided"], 1)
 
 
 class Followed(unittest.TestCase):
@@ -323,15 +415,16 @@ class Followed(unittest.TestCase):
             dict(kind="short", connections=5, per_second=5),
         ]
         traffic = recorder_traffic.Traffic(dict(traffic=spec, vlans=[7]), 1, BEGIN)
-        self.ends = [BEGIN + n * 2 * SECOND for n in (1, 2, 3)]
-        self.raw = [traffic.until(end, last=end == self.ends[-1])[0] for end in self.ends]
+        self.raw, self.records, self.connections = [], {}, []
+        for n in (1, 2, 3):
+            self.raw.append(traffic.until(BEGIN + n * 2 * SECOND, last=n == 3)[0])
+            self.records[n] = [*map(Record._make, RECORD.iter_unpack(traffic.records))]
+            self.connections += traffic.ended
         self.site = Site(self, {}, max_bytes=1 << 30)
         (self.site.sources / "tap.json").write_text(
             described(first=1, missing_after=1, decode=[502])
         )
         self.recorder = recorders.load(self.site.sources, "tap.json")
-        self.ledger = self.site.root / "polls.jsonl"
-        self.ledger.write_text("".join(json.dumps(poll) + "\n" for poll in traffic.polls()))
         self.given, self.searchable = {}, {}
 
     def write(self, *numbers):
@@ -341,13 +434,7 @@ class Followed(unittest.TestCase):
             self.given[n] = File(recorder_ledger.survey(path), time.monotonic())
 
     def follow(self):
-        for _ in range(30):
-            report = self.site.workspace.follow(dict(path="tap.json"))
-            if report["snapshot"]:
-                self.searchable.setdefault(report["snapshot"], time.monotonic())
-            if qualify_recorder.state(report):
-                return report
-        self.fail(report)
+        return follow(self.site, self.searchable)
 
     def compare(self, report):
         repo = self.site.workspace.repo
@@ -355,23 +442,10 @@ class Followed(unittest.TestCase):
         held = list(recorder_ledger.held(repo, inputs, self.recorder))
         return held, *recorder_ledger.compare_files(self.given, held)
 
-    def found(self, report, lost=()):
-        asked = recorder_ledger.asked(self.ledger, self.ends, lost)
-        found, count, _ = recorder_ledger.search(
-            self.site.workspace, report["decoded_snapshot"], asked, [502]
-        )
-        counts = recorder_ledger.compare_polls(asked, found)
-        self.assertEqual(counts["answered"], count)
-        return asked, found, {name: n for name, n in counts.items() if n}
-
     def test_a_file_that_comes_after_later_ones(self):
         self.write(1, 3)
         report = self.follow()
         self.assertEqual(report["searchable_through"], 3)
-        _, _, counts = self.found(report, lost={2})
-        self.assertNotIn("missing", counts)
-        self.assertNotIn("unexpected", counts)
-        self.assertGreater(counts["lost_on_purpose"], 0)
         time.sleep(0.05)
         self.write(2)
         report = self.follow()
@@ -384,13 +458,6 @@ class Followed(unittest.TestCase):
         self.assertGreater(min(waits), 0)
         _, files, packets = self.compare(report)
         self.assertEqual((files["held"], files["missing"], packets["missing"]), (3, 0, 0))
-
-        asked, found, counts = self.found(report)
-        self.assertEqual(counts, dict(asked=len(asked), answered=len(asked), right=len(asked)))
-        # The list is that of the writer, so another value in it is a difference.
-        poll = asked[0][0]
-        asked[0] = poll._replace(values=(9, 9, 9, 9)), True, True
-        self.assertEqual(recorder_ledger.compare_polls(asked, found)["wrong_value"], 1)
 
     def test_the_files_and_packets_are_compared_one_by_one(self):
         self.write(1, 2, 3)
@@ -407,6 +474,70 @@ class Followed(unittest.TestCase):
         self.given[3] = File(recorder_ledger.survey(path), 0.0)
         files, packets = recorder_ledger.compare_files(self.given, held)
         self.assertEqual((files["changed"], packets["missing"]), (1, 1))
+
+    def test_the_records_and_sessions_are_those_of_the_writer(self):
+        self.write(1, 2, 3)
+        report = self.follow()
+        held, _, _ = self.compare(report)
+        ends = {one.number: (one.transport, frozenset(one.ends)) for one in self.connections}
+        records = recorder_ledger.Records(self.records.get, ends)
+        for one in held:
+            records.add(one)
+        total = sum(map(len, self.records.values()))
+        self.assertEqual({k: n for k, n in records.counts.items() if n}, dict(compared=total))
+
+        rows = qualify_recorder.every_session(self.site.call, report["snapshot"])
+        found = recorder_ledger.compare_sessions(self.connections, rows)
+        self.assertEqual(found["right"], len(self.connections))
+        repo = self.site.workspace.repo
+        _, inputs = repo.open_snapshot(repo.load(), report["snapshot"])
+        places = recorder_ledger.places(inputs, self.recorder)
+
+        def back(change=lambda operation, answer: answer):
+            """What the public list of packets gives, with one thing changed."""
+
+            def call(operation, request):
+                return change(operation, copy.deepcopy(self.site.call(operation, request)))
+
+            found = recorder_ledger.given_back(
+                call, report["snapshot"], rows, places, self.records.get, ends
+            )
+            return {name: n for name, n in found.items() if n and name != "pages"}
+
+        right = dict(all_pages=True, compared=total)
+        self.assertEqual(back(), right)
+        with patch.object(recorder_ledger, "PAGES", 3):
+            some = back()
+        self.assertNotIn("all_pages", some)
+        self.assertLess(some["compared"], total)
+        for name, value in (
+            ("timestamp_ns", "1"),
+            ("timestamp_ns", None),
+            ("captured_bytes", 1),
+            ("original_bytes", 1),
+            ("record_sha256", "00"),
+        ):
+            wrong = dict(timestamp_ns="other_time", record_sha256="other_bytes")
+            seen = []
+
+            def change(_operation, answer, name=name, value=value, seen=seen):
+                if not seen:
+                    seen.append(answer["packets"][0].update({name: value}))
+                return answer
+
+            with self.subTest(name, value=value):
+                self.assertEqual(back(change), right | {wrong.get(name, "other_length"): 1})
+
+        def lose(_operation, answer):
+            """The second packet is the first one again, and the last one is not there."""
+            if len(answer["packets"]) > 8:
+                answer["packets"][1] = answer["packets"][0]
+                answer["packets"].pop()
+            return answer
+
+        found = back(lose)
+        self.assertGreater(found["missing"], 0)
+        self.assertEqual(found["repeated"], found["missing"])
 
     def test_more_packets_in_no_session_than_one_page_has(self):
         plant = Plant().connect("a")
