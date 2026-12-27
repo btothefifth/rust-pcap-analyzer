@@ -277,6 +277,13 @@ fn stopped(protocol: &str, talk: Generator) {
             },
         ),
         (
+            "much lost",
+            Habits {
+                network: with(150, split),
+                ..calm
+            },
+        ),
+        (
             "lost and unruly",
             Habits {
                 network: with(20, unruly),
@@ -318,6 +325,18 @@ fn stopped(protocol: &str, talk: Generator) {
             for packets in 1..=whole.packets.len() {
                 let name = format!("{protocol} {kind} {run}, the first {packets} packets");
                 look(&whole.first(packets), &truth, None, &name);
+            }
+            // The end alone can show that something before it is missing.
+            for n in 0..20 {
+                let tiny = Habits {
+                    exchanges: 3,
+                    ..habits
+                };
+                let (whole, truth) = talk(tiny, &mut random);
+                let name = format!("{protocol} {kind} {run}, tiny {n}");
+                if !whole.packets.is_empty() {
+                    look(&whole, &truth, None, &name);
+                }
             }
             let (whole, truth) = talk(habits, &mut random);
             let packets = whole.packets.len();

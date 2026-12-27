@@ -87,7 +87,11 @@ impl Captured {
         for (time, packet) in &seen {
             let (side, from) = (packet.side, packet.place());
             source = source.packet(0, *time, &packet.frame(port));
-            broken |= packet.flags & RST != 0;
+            if broken {
+                // What comes after that belongs to no connection.
+                continue;
+            }
+            broken = packet.flags & RST != 0;
             closed[side] |= packet.flags & FIN != 0;
             let end = from + packet.bytes.len() as u32;
             if !packet.bytes.is_empty() {
