@@ -47,5 +47,5 @@ const UNTIL = {
 export function noReplyText({outcome, until, until_ns: end, waited_ns: waited}) {
   const when = [end && utcText(end), UNTIL[until]].filter(Boolean).join(', ');
   return `No reply until ${when}` + (waited === null ? '. ' : `, ${spanText(waited)} after the request. `) +
-    (outcome === 'open' ? 'The connection had not ended, so one can still have come.' : 'None can come after that.');
+    (outcome === 'open' ? 'The connection had not ended, so one can still have come.' : 'A packet that came later belongs to no connection.');
 }

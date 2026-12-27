@@ -160,7 +160,10 @@ belongs to: `accepted`, `exception`, or null if there is none.
   (`until_ns`), how long that was (`waited_ns`), and what came then (`until`): `connection_end`, `recording_end`,
   or `not_followed`, if the index stopped following the connection there.
 - To find all requests without a reply, ask for both words, as the desktop does.
-- `unanswered` is a statement about the capture. It does not say that the device got the request.
+- `unanswered` is a statement about the capture. It does not say that the device got the request. If the client
+  breaks off the connection, a reply can still be on its way. It then belongs to no connection, and the search
+  counts its packet under [`left_out`](#what-is-in-no-session) and is incomplete. A reset that does not say
+  what its sender had got also hides that the capture lacks a reply just before it.
 - A row of a reply keeps what its bytes say. If they refuse, its `outcome` is `exception`, whichever request that was.
 
 ## Candidates and coverage

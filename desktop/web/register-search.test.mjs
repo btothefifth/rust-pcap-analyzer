@@ -157,7 +157,7 @@ test('a request without a reply says until when nothing came, and whether one ca
   assert.equal(waited('open', 'recording_end', end, '35000000000'),
     'No reply until 2023-11-14 22:13:20 UTC, the end of the recording, 35 s after the request. The connection had not ended, so one can still have come.');
   assert.equal(waited('unanswered', 'connection_end', end, '7200000000000'),
-    'No reply until 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. None can come after that.');
+    'No reply until 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. A packet that came later belongs to no connection.');
   assert.equal(waited('open', 'not_followed', null, null),
     'No reply until the last packet that was seen of the connection. The connection had not ended, so one can still have come.');
   const asked = row(1, {outcome: 'open', reply: null, association: 'none'});
