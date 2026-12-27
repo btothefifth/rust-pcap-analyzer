@@ -1,4 +1,5 @@
 // Timeline: packet counts in exact capture-time buckets, drawn as an SVG bar chart.
+import {damageNote} from './damage.mjs';
 import {count, serverEndpoint, timestamp, utcPeriod} from './model.mjs';
 import {jobApi} from './api.mjs';
 import {qualityFailure} from './quality.mjs';
@@ -425,7 +426,7 @@ export function timelinePanel({request, current, openSession}) {
         guard();
         if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
         if (data.schema !== 'pcap-evidence.process-timeline.v1') throw Error('Unexpected timeline schema.');
-        output.replaceChildren(processReport(data, {guard, request, openSession}));
+        output.replaceChildren(...[damageNote(data), processReport(data, {guard, request, openSession})].filter(Boolean));
         progress.textContent = data.rows.length + ' observations · ' + data.series.length + ' series';
       } catch (error) {
         guard();

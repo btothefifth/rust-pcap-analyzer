@@ -17,6 +17,7 @@ import {devicePanel, topologyPanel} from './topology.mjs';
 import {registerPanel} from './register-search.mjs';
 import {pointPanel} from './point-search.mjs';
 import {recorderPanel} from './recorders.mjs';
+import {damageNote, damagePanel, damageRefusal} from './damage.mjs';
 
 function investigationInput(key, label, placeholder, attrs = {}) {
   const input = el('input', {id: 'ws-' + key, placeholder, autocomplete: 'off', ...attrs});
@@ -134,7 +135,8 @@ async function workspaceResponse(binding, operation, args, guard) {
   } catch (error) {
     if (error instanceof StaleResponse) throw error;
     const artifact = typeof error.artifact === 'string' ? error.artifact : JSON.stringify(error.artifact);
-    const failure = Error([error.message, artifact, error.action].filter(Boolean).join(' · '));
+    const failure = Error(error.damagedInputs?.length ? damageRefusal(error.damagedInputs)
+      : [error.message, artifact, error.action].filter(Boolean).join(' · '));
     if (operation === 'search-sessions' && error.action === 'publish_sessions') {
       failure.pendingProvider = error.provider;
     }
@@ -217,6 +219,18 @@ export async function investigator(main, binding) {
         current();
         message.replaceChildren(workspaceFailure(error));
       }
+    }
+  });
+
+  const damage = damagePanel({
+    current,
+    request: (op, args) => workspaceRequest(binding, op, args),
+    async repaired() {
+      const data = await workspaceRequest(binding, 'status', {});
+      current();
+      showCatalog(data);
+      // What is on screen can have been made without it.
+      await adopt(snapshot, snapshot === data.snapshot ? data.snapshot_inputs : undefined);
     }
   });
 
@@ -476,6 +490,8 @@ export async function investigator(main, binding) {
       }));
       const title = parent ? 'Sessions · ' + parent.name : data.group_by ? 'Session groups' : 'Sessions';
       results.replaceChildren(panel(title, 'Page ' + (cursors.length + 1)), ...rows, paging);
+      const lost = damageNote(data);
+      if (lost) results.append(lost);
       if (!(indexed ? data.rows : rows).length) results.append(el('p', {class: 'tx-note'}, 'No matching sessions on this page.'));
       if (data.pending?.length) results.append(el('details', {class: 'ws-section tx-caution', open: true},
         el('summary', {}, 'Pending projections · incomplete results'), jsonPreview(data.pending)));
@@ -519,6 +535,8 @@ export async function investigator(main, binding) {
         transactionPages(data.rows, row => el('details', {class: 'ws-section'},
           el('summary', {}, 'Member ', row.member, ' · Frame ', row.frame, ' · ', row.reason), jsonPreview(row))));
       if (!data.rows.length) unassigned.append(el('p', {class: 'tx-note'}, 'No unassigned frames returned.'));
+      const lost = damageNote(data);
+      if (lost) unassigned.append(lost);
       if (data.truncated || data.next_cursor) unassigned.append(el('p', {class: 'tx-note tx-caution'},
         'This list is limited. Additional unassigned frames exist.'));
     } catch (error) {
@@ -531,6 +549,7 @@ export async function investigator(main, binding) {
     catalogInputs = data.inputs.filter(item => workspaceDigest(item.input));
     inputs.replaceChildren(el('details', {},
       el('summary', {}, 'Imported inputs · ', data.inputs.length), jsonPreview(data.inputs)));
+    damage.show(data);
   }
 
   async function adopt(digest, held) {
@@ -672,7 +691,7 @@ export async function investigator(main, binding) {
     }
   });
   ingest.disabled = refresh.disabled = submit.disabled = cancel.disabled = true;
-  workspace.append(recorders.root, panel('Local inputs', 'OFFLINE'),
+  workspace.append(recorders.root, damage.root, panel('Local inputs', 'OFFLINE'),
     el('section', {class: 'ws-section'},
       el('div', {class: 'ws-grid'}, source.control, point.control, gaps.control, map.control, ...ports.map(own => own.control)),
       el('div', {class: 'ws-actions'}, ingest, cancel, refresh), message, inputs),
