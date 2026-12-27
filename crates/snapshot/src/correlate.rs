@@ -302,20 +302,18 @@ pub(crate) fn transactions_with_flows(
         }
     }
     for (ai, application) in applications.iter().enumerate() {
-        let (boundary_verified, loss, anomalous, untimed) = match boundaries {
+        let (boundary_verified, loss, untimed) = match boundaries {
             BoundaryEvidence::Flows(_) => match bound[ai] {
                 Some(flow) => (
                     boundary_verified(application, Some(flow)),
                     flow.has_transport_loss(),
-                    // A capture clock reversal or an unavailable packet time.
-                    !flow.anomalies.is_empty(),
                     flow.has_untimed_packet(),
                 ),
                 // Without its own flow, nothing about the transport is known:
                 // the context is ambiguous and no boundary is verified.
-                None => (false, false, true, true),
+                None => (false, false, true),
             },
-            BoundaryEvidence::AttestedByCaller => (true, false, false, false),
+            BoundaryEvidence::AttestedByCaller => (true, false, false),
         };
         let goes_on = bound[ai].map_or([false; 2], goes_on);
         let context = |protocol: ProtocolId, transport_loss: bool| Context {
@@ -326,11 +324,8 @@ pub(crate) fn transactions_with_flows(
             } else {
                 usize::MAX
             },
-            // A flow anomaly leaves the message order open, as in the stream
-            // engine. A unique Modbus identifier needs no order, so a clock that
-            // ran backwards does not keep those messages from pairing.
-            ambiguous: anomalous && (untimed || protocol != ProtocolId::Modbus),
-            order_uncertain: anomalous,
+            // The rule of the stream engine too.
+            ambiguous: untimed,
             acknowledged: None,
             silent: false,
             missing: None,

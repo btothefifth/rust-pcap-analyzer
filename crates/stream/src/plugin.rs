@@ -104,9 +104,6 @@ pub struct Context {
     /// The bytes are open to more than one interpretation: transport loss, a
     /// flow anomaly or more than one selected analyzer.
     pub ambiguous: bool,
-    /// [`Context::ambiguous`] for a reason other than transport loss: a flow
-    /// anomaly or more than one selected analyzer.
-    pub ambiguous_beyond_loss: bool,
     /// More than one analyzer was selected for these bytes.
     pub competing_analyzers: bool,
     /// A packet of the flow has no exact capture time.
@@ -124,6 +121,13 @@ pub struct Context {
     pub transport_loss: bool,
     /// Whether an earlier window can hold packets of the same connection, and a later one.
     pub goes_on: [bool; 2],
+}
+impl Context {
+    /// Whether nobody can say which messages belong together: another analyzer reads the same
+    /// bytes, or a packet of the flow has no time. After a loss some still can be.
+    pub(crate) fn cannot_pair(&self) -> bool {
+        self.competing_analyzers || self.untimed
+    }
 }
 pub struct StreamInput<'a> {
     pub offset: i64,
@@ -864,7 +868,6 @@ impl Registry {
                     self.selection(ctx, &chunk.bytes, found, &connection, c, output.sink)?;
                 let mut context = ctx.clone();
                 context.ambiguous = ctx.ambiguous || indices.len() > 1;
-                context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
                 context.competing_analyzers = ctx.competing_analyzers || indices.len() > 1;
                 // The runner has already evaluated the complete flow's gaps,
                 // conflicts and SYN anchor. Preserve that verdict for every
@@ -1081,7 +1084,6 @@ impl Registry {
         let indices = self.selection(ctx, bytes, found, &Connection::default(), c, output.sink)?;
         let mut context = ctx.clone();
         context.ambiguous = ctx.ambiguous || indices.len() > 1;
-        context.ambiguous_beyond_loss = ctx.ambiguous_beyond_loss || indices.len() > 1;
         context.competing_analyzers = ctx.competing_analyzers || indices.len() > 1;
         context.boundary_verified = true;
         for index in indices {

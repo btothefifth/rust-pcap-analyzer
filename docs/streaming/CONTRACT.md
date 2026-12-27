@@ -253,7 +253,7 @@ rendered `transaction:unit:function` text.
   answer can have come before the capture. Other ambiguity keeps
   a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
   both engines, or more than one selected analyzer in the stream engine. A capture clock that
-  ran backwards does so too, except for Modbus, whose unique identifiers pair without an order.
+  ran backwards does not: what each packet acknowledges tells which message came first.
 - A response acknowledges the bytes of its request. So one whose packets do not acknowledge
   a request cannot answer it, and one that does can, even if a capture that merges both
   directions holds the request later. A request and a response that are kept apart by this are

@@ -118,7 +118,7 @@ fn a_clock_reversal_or_gap_closes_the_old_identity_and_links_a_midstream_birth()
             &chain,
             &root,
             1,
-            100,
+            300,
             &[
                 tcp(C, S, 100, 0, SYN, b""),
                 tcp(C, S, 101, 0, PSH_ACK, b"x"),
@@ -129,15 +129,13 @@ fn a_clock_reversal_or_gap_closes_the_old_identity_and_links_a_midstream_birth()
             assert!(chain.prepare_gap(2, 10, 10).unwrap().commit().unwrap());
             (3, "chain_gap")
         } else {
-            // The first timestamp equals the previous member's first, but
-            // precedes the previous member's last.
             (2, "time_reversal")
         };
         let after = commit(
             &chain,
             &root,
             next,
-            if gap { 102 } else { 100 },
+            if gap { 302 } else { 180 },
             &[tcp(C, S, 102, 0, PSH_ACK, b"y")],
         );
         let dir = chain
@@ -162,6 +160,73 @@ fn a_clock_reversal_or_gap_closes_the_old_identity_and_links_a_midstream_birth()
         assert_eq!(new.dec_at("birth_frame"), 3);
         assert_eq!(after.frames_of(new), [1]);
     }
+}
+
+/// A recorder can write packets a little out of order, and one packet of anybody can have a wrong
+/// time. The clock was only set back if that is not enough to explain the times.
+#[test]
+fn a_connection_goes_on_if_the_clock_does() {
+    let syn = tcp(C, S, 100, 0, SYN, b"");
+    let next = |n: u32| tcp(C, S, 101 + n, 0, PSH_ACK, b"x");
+    let other = udp((A, 7), (B, 9), b"x");
+    let write = |path: PathBuf, frames: &[(u32, Vec<u8>)]| {
+        let packets: Vec<_> = frames.iter().map(|(_, frame)| frame.clone()).collect();
+        let capture = Pcap::new(1).packets(&packets, |i| (frames[i].0, 0));
+        fs::write(&path, capture.bytes()).unwrap();
+        path
+    };
+    for (before, after, goes_on) in [
+        (&[][..], &[(300, next(1))][..], true),
+        // Two files in the wrong order would look like this.
+        (&[], &[(298, next(1)), (299, next(2))], false),
+        (&[], &[(299, next(1))], false),
+        // The first packets of the file or the last one of the file before are wrong.
+        (&[], &[(5, other.clone()), (302, next(1))], true),
+        (
+            &[],
+            &[(5, other.clone()), (6, other.clone()), (302, next(1))],
+            true,
+        ),
+        (&[(9000, other.clone())], &[(302, next(1))], true),
+        // The clock is far behind for good.
+        (&[], &[(5, other.clone()), (6, next(1))], false),
+        // Nothing else says so, but there were only two packets.
+        (&[(9000, other.clone())], &[(5, other.clone())], false),
+    ] {
+        let root = scratch!("rotation-early");
+        let chain = chain(&root, 2, config("v"));
+        let start = [(300, syn.clone()), (301, next(0))];
+        let first = commit_file(
+            &chain,
+            1,
+            &write(root.join("1.pcap"), &[&start, before].concat()),
+        );
+        let second = commit_file(&chain, 2, &write(root.join("2.pcap"), after));
+        let boundary = second
+            .sessions
+            .iter()
+            .any(|s| s.str_at("end.reason") == "chain_boundary");
+        assert_eq!(boundary, !goes_on, "{before:?} {after:?}");
+        let session = second.sessions.iter().find(|s| {
+            s.str_at("identity") == first.sessions[0].str_at("identity")
+                && s.str_at("coverage") == "observed"
+        });
+        assert_eq!(session.is_some(), goes_on, "{before:?} {after:?}");
+    }
+}
+
+/// A small file has too few packets to show how the time goes on before its end.
+#[test]
+fn what_was_silent_ends_with_a_small_file() {
+    let root = scratch!("rotation-small");
+    let chain = chain(&root, 1, config("v"));
+    let path = root.join("1.pcap");
+    let packets = [1, 2, 2].map(|port| udp((A, port), (B, 9), b"x"));
+    let capture = Pcap::new(1).packets(&packets, |i| ([100, 300, 301][i], 0));
+    fs::write(&path, capture.bytes()).unwrap();
+    let sessions = commit_file(&chain, 1, &path).sessions;
+    let ends: Vec<_> = sessions.iter().map(|s| s.str_at("end.reason")).collect();
+    assert_eq!(ends, ["idle_time", "member_end"]);
 }
 
 #[test]

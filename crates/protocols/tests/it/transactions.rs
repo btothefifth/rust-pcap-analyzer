@@ -824,22 +824,12 @@ fn a_response_captured_first_answers_a_request_from_before_the_capture() {
             ("2>", MissingInTransportLoss(Side::Response))
         ])
     );
-    // A clock that ran backwards does not make the response an answer.
-    let uncertain = |direction| Context {
-        order_uncertain: true,
-        ..context(direction)
-    };
-    assert_eq!(
-        run(false, uncertain),
-        named(&[(">1", Orphan), ("2>", Unanswered)])
-    );
     // Where the capture holds every message, the identifier is enough.
     assert_eq!(run(true, context), named(&[("2>1", Pair)]));
     // The response acknowledges the request, so the capture swapped the two.
     let run = |seen, open: fn(usize) -> Context| one_identifier("sR", seen, open);
     let uncertain_pair = named(&[("2>1", PairUnverifiedBoundary)]);
     assert_eq!(run(false, context), uncertain_pair);
-    assert_eq!(run(false, uncertain), uncertain_pair);
     assert_eq!(run(true, lossy), uncertain_pair);
     assert_eq!(run(true, context), named(&[("2>1", Pair)]));
 }
@@ -941,20 +931,12 @@ fn a_repeated_identifier_stays_ambiguous_when_order_proves_nothing() {
         assert_eq!(found.len(), 1, "{messages}: {found:?}");
         assert_eq!(found[0].1, REUSE, "{messages}");
     }
-    let uncertain = |direction| Context {
-        order_uncertain: true,
-        ..context(direction)
-    };
-    for open in [lossy as fn(usize) -> Context, uncertain] {
-        for (messages, all) in [("RSRS", "1+3>2+4"), ("RRSR", "1+2+4>3"), ("RSS", "1>2+3")] {
-            assert_eq!(one_identifier(messages, true, open), named(&[(all, REUSE)]));
-        }
+    for (messages, all) in [("RSRS", "1+3>2+4"), ("RRSR", "1+2+4>3"), ("RSS", "1>2+3")] {
+        assert_eq!(
+            one_identifier(messages, true, lossy),
+            named(&[(all, REUSE)])
+        );
     }
-    // A unique identifier needs no order.
-    assert_eq!(
-        one_identifier("RS", true, uncertain),
-        named(&[("1>2", Verdict::Pair)])
-    );
 }
 
 /// A client can send all its requests with one identifier for days.

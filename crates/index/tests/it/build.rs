@@ -392,6 +392,70 @@ fn a_busy_network_does_not_cut_a_quiet_connection() {
     );
 }
 
+/// Others have a wrong clock: for some packets, or always because they are on another interface.
+#[test]
+fn the_time_of_others_does_not_cut_a_connection() {
+    let ask = tcp(C, S, 100, 500, PSH_ACK, b"ask");
+    let tell = tcp(S, C, 500, 103, PSH_ACK, b"tell");
+    let other = udp((A, 7), (B, 9), b"x");
+    let second = |n: u64| n * 1_000_000;
+    for (interface, times) in [
+        (0, &[900][..]),
+        (0, &[900; 60]),
+        // Two recorders in one file.
+        (0, &[900, 500].repeat(70)),
+        (1, &[900; 200]),
+        (1, &[0, 0]),
+    ] {
+        let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
+        capture = capture.packet(0, second(500), &ask);
+        for time in times {
+            capture = capture.packet(interface, second(*time), &other);
+        }
+        let capture = capture.packet(0, second(501), &tell);
+        let root = scratch!("clocks");
+        let indexed = run(&root, "c", &capture.bytes(), &config("v1")).unwrap();
+        let tcp = indexed
+            .sessions
+            .iter()
+            .filter(|s| s.str_at("transport") == "tcp");
+        let frames: Vec<_> = tcp.map(|s| indexed.frames_of(s)).collect();
+        assert_eq!(
+            frames,
+            [[1, times.len() as u64 + 2]],
+            "{interface} {times:?}"
+        );
+    }
+}
+
+/// Nothing on that interface shows how the time goes on there.
+#[test]
+fn a_full_ledger_ends_what_was_silent_on_an_interface_without_any_more_packets() {
+    let root = scratch!("silent");
+    let mut c = config("v1");
+    c.max_sessions = 3;
+    for (start, fits) in [(1000, true), (100, false)] {
+        let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
+        for port in [1, 2] {
+            capture = capture.packet(0, 0, &udp((A, port), (B, 9), b"x"));
+        }
+        for n in 0..130 {
+            capture = capture.packet(1, (start + n) * 100_000, &udp((A, 3), (B, 9), b"x"));
+        }
+        let end = (start + 130) * 100_000;
+        let capture = capture.packet(1, end, &udp((A, 4), (B, 9), b"x"));
+        c.idle_timeout_ns = 60_000_000_000;
+        let built = run(&root, &start.to_string(), &capture.bytes(), &c);
+        match built {
+            Ok(built) => {
+                assert!(fits);
+                assert_eq!(built.sessions[0].str_at("end.reason"), "idle_time");
+            }
+            Err(error) => assert_eq!((error.field, fits), ("index_sessions", false)),
+        }
+    }
+}
+
 #[test]
 fn a_full_ledger_fails_by_default_and_cuts_with_a_predecessor_when_asked() {
     let root = scratch!("ledger");

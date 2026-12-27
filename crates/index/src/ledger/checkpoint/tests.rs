@@ -218,9 +218,14 @@ fn preserve_fragment_completion_timer_and_one_way_icmp_order() {
     )
     .unwrap();
     let mut r = resume(&l, &c, 2);
-    r.sweep(3, Some(12)).unwrap();
-    assert_eq!(r.open_sessions(), 1);
-    r.sweep(4, Some(13)).unwrap();
+    let interface = (scope().section, scope().interface);
+    // Some packets can have a wrong time, so many of them have to agree.
+    for frame in 3..130 {
+        let time = if frame < 67 { 12 } else { 13 };
+        r.sweep(frame, interface, Some(time)).unwrap();
+        assert_eq!(r.open_sessions(), 1);
+    }
+    r.sweep(130, interface, Some(13)).unwrap();
     assert_eq!(r.take_ended()[0].end, End::IdleTime);
 }
 

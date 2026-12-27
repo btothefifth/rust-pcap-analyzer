@@ -230,7 +230,7 @@ fn gap_links_survive_repair_at_their_original_revision_and_sequence() {
 fn a_zero_frame_closure_carries_the_time_reversal_boundary() {
     let dir = Scratch::new("selection-reversal");
     let chain = chain(&dir);
-    let a = source(&dir, 1, 2, &data(100));
+    let a = source(&dir, 1, 200, &data(100));
     let b = source(&dir, 2, 1, &data(104));
     assert!(chain.prepare(1, &a).unwrap().commit().unwrap());
     assert!(chain.prepare(2, &b).unwrap().commit().unwrap());
@@ -246,7 +246,7 @@ fn a_zero_frame_closure_carries_the_time_reversal_boundary() {
 fn a_connection_that_was_open_when_the_clock_went_back_has_that_boundary() {
     let dir = Scratch::new("selection-reversal-birth");
     let chain = chain(&dir);
-    let a = source(&dir, 1, 2, &udp(1));
+    let a = source(&dir, 1, 200, &udp(1));
     let b = source(&dir, 2, 1, &data(100));
     assert!(chain.prepare(1, &a).unwrap().commit().unwrap());
     assert!(chain.prepare(2, &b).unwrap().commit().unwrap());

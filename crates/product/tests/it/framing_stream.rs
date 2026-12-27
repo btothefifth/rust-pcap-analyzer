@@ -144,7 +144,6 @@ fn try_run(
         },
         transport: ProbeTransport::Tcp,
         ambiguous: false,
-        ambiguous_beyond_loss: false,
         competing_analyzers: false,
         untimed: false,
         acknowledgements: Default::default(),
