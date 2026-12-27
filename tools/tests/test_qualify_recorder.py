@@ -823,7 +823,9 @@ class Run(unittest.TestCase):
         second = receipt["second_reader"]
         self.assertRegex(second["reader"], r"^TShark \d+\.\d+")
         self.assertIs(second["sample"], True)
-        self.assertEqual((second["files"], second["differences"]), (2, []))
+        self.assertEqual((second["files"], second["of_files"]), (2, 2))
+        self.assertEqual((second["differences"], second["why"]), ([], []))
+        self.assertGreaterEqual(second["share_compared"], second["least_share"])
         self.assertEqual(second["compared"].keys(), {*PORTS.values()})
         self.assertEqual(receipt["correctness"][check], "passed")
         # That is no list of what was sent.

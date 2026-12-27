@@ -4,7 +4,8 @@ Nobody has a list of what the devices of a real network said. So the beginning o
 spread over the run, is read by another decoder that shares nothing with this one, and each
 message and point is held against the rows of the workspace. It is a sample, and no truth: where
 the two differ, one of them is wrong. TShark sees one file and nothing of those around it, so what
-crosses an edge of it, or a gap, is counted as not compared."""
+crosses an edge of it, or a gap, is counted as not compared. If that is more than a small part, or
+a file could not be read, the two have not been compared, whatever the rest says."""
 
 import collections
 import shutil
@@ -18,6 +19,9 @@ from scripts.recorder_rows import RELATIONS
 
 # How many files of a run, how many packets of each, and the most seconds for one.
 FILES, PACKETS, SECONDS = 5, 5000, 300
+# How much of what TShark can show must have been compared, of the messages and of the points of
+# each protocol.
+ENOUGH = 0.9
 # How long before a packet its message, or the request of its message, can have begun.
 BEFORE = 10 * 10**9
 NAMES = dict(modbus="mbtcp", dnp3="dnp3", iec104="iec60870_104")
@@ -320,7 +324,7 @@ class Agreement:
         self.counts[protocol, what][name] += 1
         for field in fields:
             self.counts[protocol, what][f"other_{field}"] += 1
-        if name in ("agree", "not_compared") or len(self.differences) >= SHOWN:
+        if name in ("agree", "not_compared", "not_shown") or len(self.differences) >= SHOWN:
             return
         told = dict(protocol=protocol, of=what, verdict=name, fields=list(fields))
         file, packet = place
@@ -332,12 +336,24 @@ class Agreement:
             found[protocol][what] = dict(counts)
         return dict(found)
 
+    def share(self):
+        """How much of what TShark can show was compared, where that was the least."""
+        shares = []
+        for counts in self.counts.values():
+            compared = sum(counts[name] for name in COMPARED)
+            if total := compared + counts["not_compared"]:
+                shares.append(compared / total)
+        return min(shares, default=0)
+
     def verdict(self):
-        """Whether the two say the same, or None if nothing was compared."""
+        """Whether the two say the same, or None if too little was compared to say so."""
         total = sum(self.counts.values(), collections.Counter())
         if total["differ"] or total["only_tshark"] or total["only_workspace"]:
             return False
-        return True if total["agree"] else None
+        return True if total["agree"] and self.share() >= ENOUGH else None
+
+
+COMPARED = "agree", "differ", "only_tshark", "only_workspace"
 
 
 def _head_differs(told, heads):
@@ -391,6 +407,11 @@ class Second:
         self.packets += len(kept)
         rows = Rows(search, self.ports, place, min(times), max(times) + 1)
         self._compare(packets, rows, one.place, min(times), len(kept))
+
+    def verdict(self):
+        """None if a file of the sample was not read, too."""
+        found = self.agreement.verdict()
+        return None if found and self.read < len(self.places) else found
 
     def _compare(self, packets, rows, file, start, count):
         add, left = self.agreement.add, []
@@ -484,7 +505,7 @@ class Second:
                 verdict = "only_workspace"
                 if kind in tshark_points.UNSHOWN or row["operation"] == "read":
                     # TShark names no single point that a request asks for.
-                    verdict = "not_compared"
+                    verdict = "not_shown"
                 elif loose(protocol, source, int(row["time_ns"])):
                     verdict = "not_compared"
                 add(protocol, "points", (file, n), verdict)
@@ -495,7 +516,10 @@ class Second:
             sample=True,
             files=self.read,
             packets=self.packets,
+            of_files=len(self.places),
             most_packets_of_a_file=PACKETS,
+            share_compared=round(self.agreement.share(), 3),
+            least_share=ENOUGH,
             compared=self.agreement.told(),
             differences=self.agreement.differences,
             why=sorted(set(self.why)),
