@@ -67,7 +67,8 @@ a list can show a row whose check comes when it is opened. Three things make up 
 compare the rows of both ways for every fixture and for random connections. `verify-workspace` makes the
 evidence of a sample again. And no case, and no message that an answer cites, rests on a row alone. An alert
 does until somebody opens what it cites, because a run over a long time would otherwise make the evidence
-of every alert.
+of every alert. (Replaced by [ADR 0008](0008-what-is-certain.md#5-a-claim-rests-on-evidence-that-was-made-again): an
+alert whose evidence was not made again is a candidate.)
 
 ### 3. Go on instead of starting again
 

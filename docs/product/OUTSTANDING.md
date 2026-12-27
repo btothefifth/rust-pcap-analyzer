@@ -7,6 +7,9 @@ for today, and [Status](../STATUS.md) describes the parts that work.
 Each entry was checked against the code or the documents, and many by running the program with small
 made-up captures. An entry leaves this list when it is solved, and its number is not used again.
 
+`python3 -B -m scripts.outstanding` shows for each entry how far it is: built, tested, measured, and
+checked offline or on a real network, with the change that did it.
+
 **Who can solve it:** *code* means a developer can do it now. *Owner* means somebody has to decide
 first. *Outside* means it needs a real network, another computer or another person.
 
@@ -132,17 +135,21 @@ A few words used below:
 
 ## In which order
 
-Without an owner, a developer can go on in this order:
+Without an owner, a developer can go on in this order. The first four are about evidence and come before
+new functions. [ADR 0008](../adr/0008-what-is-certain.md) has the rules for the first and the third.
 
-1. Continuity: go on with a connection after a pause and across storage groups, and make it certain
-   again after a loss (B3, B5, B2). These belong together, and D4, D13 and D17 are solved with them. The
-   reconnection from the same port (B9) and the hidden messages (D7) come next. This concerns every
-   long recording.
-2. One damaged file must not stop everything (C4).
-3. Two network ports for one line (B1): first notice it and say so, then join them if the description
-   of the recorder asks for it.
-4. Compact rows and the saved state of the decoder (C7, C8), which also help C9, E1 and E3.
-5. Longer runs and a smaller computer (A3), and the comparison with other tools (A5, A6).
+1. **Truth.** A connection does not end because of silence or a new storage group, "no reply" says until
+   when, and a pair is certain only by proof (B2, B3, B5, B6, B7, D4, D13, D17). Then the wrong or hidden messages of
+   single protocols (B9 to B12, D1, D5, D7, D8, D11, D12, D14, D16).
+2. **Faults stay where they are.** One damaged file must not stop everything (C4), and a recorder that
+   stands still or starts again is handled (C2, C10, C11, D3, A10).
+3. **Several observers.** Two network ports for one line, only if somebody declares it (B1, B8, D15).
+4. **Storage.** Compact rows and the saved state of the decoder (C7, C8), removal by a rule (C1), and
+   searches that can go on (E1, E2). Work for a new file does not grow with the old ones (C9).
+5. **Investigation.** The other protocols in every view (F1, F2, E3, E4), names and counts (F5), cases with several
+   findings (F3, F4), and messages that say what to do (E5, E9).
+6. **Acceptance.** Independent checks of every value (A6, A9, A5), longer runs and a smaller computer
+   (A3), a real browser (A7), attacks (A4), and a package for Linux (F6).
 
 The owner of a network can help most with the four answers in A2, with one sentence on how the
 traffic is copied for the recorder (B1), and with a few hours of approved traffic (A1).

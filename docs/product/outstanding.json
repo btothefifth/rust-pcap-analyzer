@@ -1,0 +1,1339 @@
+{
+ "schema": "pcap-evidence.outstanding.v1",
+ "baseline": "3b954c5df992f06958f87843685f5529ad4f5c52",
+ "entries": [
+  {
+   "id": "A1",
+   "title": "Never used with a real recorder on a real network",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "outside"
+   ],
+   "offline_goal": "Build complete harness/passive follower, synthetic sealed streams and offline reference captures; actual authorized network external only, do not claim.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A2",
+   "title": "Nobody has agreed what is good enough",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Validate complete owner-schema; leave fields unknown; use provisional scoped targets including decode lag and documented alternatives.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A3",
+   "title": "Speed was measured on one fast computer only",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "outside"
+   ],
+   "offline_goal": "Local constrained modest host simulation & 24h bounded soak, multi-feeds/slower disk; actual second host/network disk separate if unavailable.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A4",
+   "title": "No independent security review",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Linux parser isolation, resource limits, adversarial corpus + threat model and release tests now; independent specialist review external.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A5",
+   "title": "No comparison with Arkime and Zeek in daily use",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Actual pinned offline reference suite where available, workflow/query/packet/log crosswalk and discrepancy inventory; owner-specific queries later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A6",
+   "title": "DNP3 and IEC 104 values were not checked on traffic of real stations",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "outside"
+   ],
+   "offline_goal": "Exact DNP3/IEC104 quality/time/commands oracle, public captures if available; IPv6/QinQ/tunnel random tests; real station data later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A7",
+   "title": "The newest pages were never opened in a real browser, and no user has tried the program",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Actual new-page real-browser coverage, fresh offline scripted workflow now; two authorized human users later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A8",
+   "title": "Windows and macOS were not tried since the workspace was rebuilt",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "owner",
+    "outside"
+   ],
+   "offline_goal": "Linux supported target; Windows/macOS explicitly unqualified scope, no untested promise.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": true,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A9",
+   "title": "The check of a recorder cannot give a clear yes for a real network",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Extend independent ledgers and TShark sample contract; real unknown remains not_qualified; no site dependency for synthetic.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A10",
+   "title": "A full disk and a power cut were only imitated",
+   "step": "containment",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Safe isolated ENOSPC/inode/crash/fsync/pointer drills, VM power cut if local permitted; stale marker repair runbook.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A11",
+   "title": "Rows in lists are not checked by the second program until somebody opens them",
+   "step": "investigation",
+   "priority": "P0",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Accept index-only discoverability with separate verification, independent proof for every asserted finding/answer/case, no alert exception.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "A12",
+   "title": "No person is named who has read the code",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Request independent specialist review before operational release; independent agent review + executable tests now do not replace human.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B1",
+   "title": "Two network ports, one for each direction, give no pairs",
+   "step": "observers",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Detect warning, explicit versioned mapping, both directions and 20/20 oracle, retain scope, no auto join.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B2",
+   "title": "A connection that was open before the recording, or that lost a packet, does not become certain again",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Protocol-specific proven resync; alternatives & ambiguity. No heuristic certainty.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B3",
+   "title": "A pause of more than two minutes cuts a connection",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Persistent generation/pending state, >2m/long request/late response/restarts; inactivity not closure.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B4",
+   "title": "Many packets of other devices cut a quiet connection",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": null,
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 98,
+     "commit": "8e33a5390c2942d77739142cfdbab7ef60ce0967",
+     "check": "full local gate: 28 of 28",
+     "fixture": null
+    }
+   ],
+   "left": null
+  },
+  {
+   "id": "B5",
+   "title": "Each new storage group cuts all open connections",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Physical shards only, stable member/flow identity + checked predecessor checkpoint/late repair, old pins.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B6",
+   "title": "A device that leaves one request unanswered makes later pairs uncertain",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Expose plausible alternative request(s) with timing ranking candidate only and proof rules; missing vs open.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B7",
+   "title": "Between the parts of a long connection a few things get lost or appear twice",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Independent whole/split exact message IDs and spans, persistent pending/retransmit, cross-sensor comparison on canonical parts.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B8",
+   "title": "Traffic that is seen twice, with and without a VLAN mark, is counted twice",
+   "step": "observers",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Diagnostic possible duplicate; declared normalization only; preserve separate raw observations.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B9",
+   "title": "A device that connects again from the same port can lose all messages of the new connection",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Validated new SYN/ACK generation esp reset/close and nearby seq; reject ambiguity instead of lose true new messages.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B10",
+   "title": "An IEC 104 command is called unanswered if the station leaves out one address in its confirmation",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit nonconformant possible association; no wrong definitive closed/no-response.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B11",
+   "title": "Some correct Modbus messages count as unresolved",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Header-only qualified matches, content unknown; functions 7/8/11/12/17.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B12",
+   "title": "A device that breaks the rules can still cause a wrong certain pair",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code",
+    "outside"
+   ],
+   "offline_goal": "Synthetic adversarial exact pairs and alternatives; no false certainty under indistinguishable application repeat; real prevalence external.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C1",
+   "title": "Old recordings go by one rule only, and not on the page",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Per-class day/byte/member/manual import policy, preview+holds/pins/tombstones/member compaction, safe defaults and bounded soak.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C2",
+   "title": "If the recorder stops, nobody gets a message",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Scoped status/coverage and machine-readable local health/cadence docs; production alerting deferred.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C3",
+   "title": "While \"Analyze\" runs, imports and searches can be refused",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit foreground/background disk/resource reserve and bounded admission/cancellation.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C4",
+   "title": "One damaged index file stops everything",
+   "step": "containment",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Isolate bad member/artifact, unaffected reads/import, staged repair, no pin mutation/false complete, damaged cache auto rebuild.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C5",
+   "title": "The page does not show how close the limits are",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Actual allocated/class usage, peak/reservations, forecast/headroom UI, fewer artifacts/member, actionable refusal.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C6",
+   "title": "After 4,096 removed views no further view can be removed",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": null,
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 95,
+     "commit": "0deda0bf3533846c0b49b4378fa49e980d2b2f0d",
+     "check": "full local gate: 28 of 28",
+     "fixture": null
+    }
+   ],
+   "left": null
+  },
+  {
+   "id": "C7",
+   "title": "Decoded messages take much room, and only 1 GiB of them is kept",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Typed segmented fact store separate from cache, configurable retention/caps, bytes per fact and historical query.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C8",
+   "title": "Dense traffic is decoded only just fast enough",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Persist exact transport/protocol state and checkpoint, profile native/serialization/concurrency; no unsafe shortcut.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C9",
+   "title": "Work still grows with the length of a recording",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Incremental catalogs/manifests, pushed-down SQL/keyset, selective evidence, compare marginal costs.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C10",
+   "title": "A restarted recorder has to be described again by hand",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit new epoch/identity proposal and validation, original numbering, restart tests including late members.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "C11",
+   "title": "One missing or refused file holds back all later ones, unless a setting was made",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Explain configurable safe wait vs skip-with-marked-gap, unaffected feeds continue.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D1",
+   "title": "Packets that belong to no connection are counted, but not read",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Paginated packet-linked safe candidate fields, quality/timeline scope incl benign retransmit and actual ambiguity.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D2",
+   "title": "Modbus and DNP3 over UDP are not decoded",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Supported standards/fixtures bounded decode; explicit unsupported variant/coverage, site priorities later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D3",
+   "title": "A pause of the recorder between two files is not named",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Cadence/time metadata and clock uncertainty, correct time gap scope; silent network vs stopped producer separate.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D4",
+   "title": "A reply after more than two minutes counts as no reply",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "B3 fix + pending vs actual closed/no response status in every consumer.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D5",
+   "title": "One missing file makes every search in its group \"incomplete\"",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Actual recorder epoch/member and relevant scope/time/crossing flow; avoid blanket group taint.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D6",
+   "title": "The timeline leaves out DNP3 connections without saying so",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": null,
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 99,
+     "commit": "c65ed9b3b470a2adb4a42043f1ec9e38ba129374",
+     "check": "full local gate: 28 of 28",
+     "fixture": null
+    }
+   ],
+   "left": null
+  },
+  {
+   "id": "D7",
+   "title": "After a damaged header or an unlucky loss, intact DNP3 and IEC 104 messages are hidden",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Bounded protocol-specific resync, skipped explicit, no proof from plausible bytes; compare intact suffix.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D8",
+   "title": "A wrong port setting can swap client and device",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Role contradiction warning/config validation/suggestions not auto mutate, unsupported scope.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D9",
+   "title": "One lost byte can go unnoticed",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit inherent observability/coverage limit; never claim no loss without authority.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D10",
+   "title": "Some guides contradict the program",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": null,
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 107,
+     "commit": "e456bf79f46e2f70447a360905395a1996cf4299",
+     "check": "full local gate: 28 of 28",
+     "fixture": null
+    }
+   ],
+   "left": null
+  },
+  {
+   "id": "D11",
+   "title": "A damaged packet can give a certain pair with a wrong value",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Offload-aware integrity evidence & policy; candidate/invalid distinction; adversarial bad values.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D12",
+   "title": "A packet that the recorder cut short is not compared with its repeat",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Compare captured prefix, mark conflict and affected messages, no invented bytes.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D13",
+   "title": "A missing file can still leave a wrong \"no request\"",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Persist gap state until affected flow resumes; repair and tests.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D14",
+   "title": "A repeated first packet can hide messages",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Generation/wrap/duplicate ownership correctness, retain evidence.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D15",
+   "title": "The comparison with normal behavior does not tell all networks apart",
+   "step": "observers",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Full capture/interface/logical/network/VLAN/tunnel key; no cross-scope taint/merge.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D16",
+   "title": "A search can say \"incomplete\" although nothing is missing",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Recognize initial seq keepalive consistent with evidence; no false missing.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D17",
+   "title": "A wrong time can still cut a connection",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit clock domain, seq-aware generation, time inversion and late-file ordering tests.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E1",
+   "title": "A long transaction search stops at fixed limits and cannot be continued",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Typed indexed pages, background decode for manual inputs, resumable budgets + no false exhaustion completeness.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E2",
+   "title": "One large task at a time",
+   "step": "storage",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Multiple safe pinned read jobs + fair writer/ingest, per-job cancellation and UI concurrency.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E3",
+   "title": "A timeline fails as a whole if one connection cannot be decoded",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Partial scope/time from durable rows; failed segment unknown, retain functioning data and cursor.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E4",
+   "title": "The view of lost packets is refused above 4,096 connections or 1 GiB",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Scoped period/device/recording, native incremental quality projection & paging.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E5",
+   "title": "Many errors on the page are internal codes",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Code plus specific plain language limit, file/time, action, retry and scope.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E6",
+   "title": "After an update, older views no longer open, and the message sounds like lost data",
+   "step": "containment",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Explicit compatibility diagnosis + safe refresh/rebuild, old cases/pins maintained or versioned offline reader.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E7",
+   "title": "Captures without times give no rows",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Actual unknown timestamp semantics and reason, searchable by supported non-time scope.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E8",
+   "title": "Some content is not read",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Bounded pattern commands, >1000 values cursor, RTU detection/support where valid, encryption and compression explicit.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E9",
+   "title": "Some lists show only their first entries",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Paginate unassigned and runs; safe explicit delete disposable runs, not retained evidence.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E10",
+   "title": "Fixed sizes",
+   "step": "storage",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Bounded streaming index, evidence/packet export arbitrary sessions, scoped graph/search pages, informative limits; no cap inflation.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "E11",
+   "title": "Point searches in captures with times before 1970 are slow",
+   "step": "storage",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Correct exact timestamps, index/benchmark or clearly named slow fallback; no coercion.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F1",
+   "title": "More industrial protocols in the workspace",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Existing decoder metadata into workspace vertical slices with fixture-tested fields & unsupported matrix; site-specific prioritization later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F2",
+   "title": "Timeline, comparison with normal behavior and written answers for DNP3 and IEC 104",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "DNP3+IEC104 timeline/baseline/question/export/topology/compare on common typed facts, independent evidence.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F3",
+   "title": "More than one exchange in a case, and saving packets from the page",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Multiple heterogeneous findings, session/raw-only/selected packets; inventory/consent and independent reopen.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F4",
+   "title": "A signature and a lasting format for cases",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Versioned compatible reader/migration, privacy minimization + explicit optional offline signature/trust contract; owner identity policy later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F5",
+   "title": "Search for names, and counts over time",
+   "step": "investigation",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Typed DNS/TLS/HTTP/etc metadata search + scoped time bucketing and exact vs partial counts.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F6",
+   "title": "A released version",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code",
+    "owner"
+   ],
+   "offline_goal": "Version-consistent Linux archive/checksum/SBOM install/rollback and consistent local backup/restore; owner publishes later.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F7",
+   "title": "A server for several people, and capture without a separate recorder",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "owner"
+   ],
+   "offline_goal": "Explicitly deferred; safe loopback local read concurrency now; #12/#16 preserved.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": true,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "F8",
+   "title": "Faster tests",
+   "step": "acceptance",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": null,
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 108,
+     "commit": "f0aa58bb89a2e565f93c2741fe3a361bfd290667",
+     "check": "full local gate: 28 of 28",
+     "fixture": null
+    }
+   ],
+   "left": null
+  }
+ ]
+}
