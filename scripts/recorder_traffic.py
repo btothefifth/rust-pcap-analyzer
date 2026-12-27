@@ -6,9 +6,11 @@ import json
 import os
 import resource
 import struct
+import tempfile
 import time
 from heapq import merge
 from itertools import count
+from pathlib import Path
 
 from scripts import recorder_book as book
 from scripts.recorder_stations import (
@@ -187,6 +189,21 @@ class Traffic:
         self.ended = list(wire.book.ended(None if last else end))
         wire.records = records[cut:]
         return raw, cut
+
+
+# So much traffic says how large the lists of a run will be. The first second has none.
+TRIED = 4
+
+
+def size_of_lists(profile, factor, seconds):
+    """How many bytes the lists of the writer take, by those of its first seconds."""
+    traffic = Traffic(profile, factor, 0)
+    traffic.until(TRIED * SECOND, last=True)
+    with tempfile.TemporaryDirectory() as folder:
+        book.note(Path(folder), traffic.messages)
+        size = sum(path.stat().st_size for path in Path(folder).iterdir())
+    size += len(traffic.records) + sum(len(json.dumps(one)) for one in traffic.ended)
+    return round(size * seconds / (TRIED - 1))
 
 
 def book_of(receipt):

@@ -918,9 +918,24 @@ def lost_by_recorder(site, written, offered, dropped):
     )
 
 
+def room_for_lists(profile, factor, seconds, budget):
+    """How much of the budget is for the lists of what was written. Nobody knows before how many
+    packets a real recorder writes, so they get a tenth of it."""
+    if not profile:
+        return budget // 10
+    room = recorder_traffic.size_of_lists(profile, factor, seconds)
+    if room > budget // 2:
+        raise SystemExit(
+            f"The lists of what is written need about {room} bytes in this run. That is more than "
+            "half of --disk-budget. Choose a shorter run or a larger budget."
+        )
+    return room
+
+
 def run(args, contract, root):
     site = prepare(args, contract, root)
     factor = args.factor or contract["headroom"]
+    room = room_for_lists(site.profile, factor, args.seconds, args.disk_budget)
     receipt = root / "written.jsonl"
     writer = inventory = None
     if site.synthetic:
@@ -932,7 +947,7 @@ def run(args, contract, root):
         # It must see each file no later than the follower.
         lists = root / "records"
         lists.mkdir()
-        inventory = recorder_ledger.Inventory(site.captures, site.recorder, lists)
+        inventory = recorder_ledger.Inventory(site.captures, site.recorder, lists, room)
         inventory.start()
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     server = Server(
@@ -940,7 +955,7 @@ def run(args, contract, root):
         root,
         site.captures,
         site.description,
-        args.disk_budget,
+        args.disk_budget - room,
         args.decoders,
     )
     watch, stopped = Watch(server, site.file_seconds, inventory), threading.Event()
@@ -1026,6 +1041,8 @@ def run(args, contract, root):
         )
         timely["the_recorder_went_on"] = went_on(came, seconds, site.file_seconds)
         gaps, dropped = inventory.gaps(), recorder_ledger.dropped(there)
+    noted = recorder_traffic.book_of(receipt) if site.synthetic else root / "records"
+    offered["bytes_of_the_lists"] = sum(path.stat().st_size for path in noted.iterdir())
     correct["the_workspace_is_intact"] = intact(args, root, site)
     try:
         found = audit(
@@ -1164,7 +1181,12 @@ def main():
     p.add_argument("--recorder", help="description of a real recorder, below --capture-root")
     p.add_argument("--readers", type=int, default=1, help="people, with --recorder")
     p.add_argument("--seconds", type=float, default=120)
-    p.add_argument("--disk-budget", type=int, default=20 << 30)
+    p.add_argument(
+        "--disk-budget",
+        type=int,
+        default=20 << 30,
+        help="for the workspace and for the lists of what was written",
+    )
     p.add_argument("--seed", type=int, help="chooses the sample of messages of a long run")
     p.add_argument("--receipt", type=Path)
     helpers.option(p)
