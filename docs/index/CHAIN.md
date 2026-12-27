@@ -125,6 +125,9 @@ Normal resume trusts the committed checkpoint and needs no earlier capture.
 artifacts. `verify-chain` reads the current revision's sources in order,
 regenerates the outputs and checkpoints in scratch, and compares the sealed
 digests without creating source bindings or publishing cursor changes.
-A divergence during replay reports the member in the error offset. Hashes
+A divergence during replay reports the member in the error offset. A chain
+diverges without any damage if an earlier program of the same format revision
+made it and that program [ended a session differently](CONTRACT.md#known-limits):
+it cut sessions with packet times after `--idle-frames` packets of others. Hashes
 detect changes relative to trusted inputs. They cannot establish capture
 completeness or the identity of the party that supplied the files.

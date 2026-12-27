@@ -330,16 +330,16 @@ fn each_cutoff_names_why_a_session_ended() {
     c.idle_timeout_ns = 10_000_000_000;
     c.idle_frames = 3;
     let u = |port| udp((A, port), (B, 9), b"x");
-    let capture = Pcap::new(1)
-        .packet(0, 0, &u(1))
-        .packet(100, 0, &u(1))
-        .packet(101, 0, &u(2))
-        .packet(102, 0, &u(3))
-        .packet(103, 0, &u(3))
-        .packet(104, 0, &u(3))
-        .packet(105, 0, &u(3))
-        .bytes();
-    let indexed = run(&root, "c", &capture, &c).unwrap();
+    let untimed = |capture: PcapNg, port| capture.simple_packet(u(port).len() as u32, &u(port));
+    let mut capture =
+        PcapNg::new()
+            .interface(1, 0)
+            .packet(0, 0, &u(1))
+            .packet(0, 100_000_000, &u(1));
+    for port in [2, 3, 3, 3, 3] {
+        capture = untimed(capture, port);
+    }
+    let indexed = run(&root, "c", &capture.bytes(), &c).unwrap();
     let ends: Vec<(Vec<u64>, &str)> = indexed
         .sessions
         .iter()
@@ -349,9 +349,45 @@ fn each_cutoff_names_why_a_session_ended() {
         ends,
         [
             (vec![1], "idle_time"),
-            (vec![2], "idle_frames"),
+            // Its time is known, and no later packet says that much time has passed.
+            (vec![2], "capture_end"),
             (vec![3], "idle_frames"),
             (vec![4, 5, 6, 7], "capture_end"),
+        ]
+    );
+}
+
+/// A device that is asked every ten seconds, while others send very many packets.
+#[test]
+fn a_busy_network_does_not_cut_a_quiet_connection() {
+    let root = scratch!("busy");
+    let mut c = config("v1");
+    c.idle_frames = 3;
+    c.idle_timeout_ns = 10_000_000_000;
+    let (request, reply) = (b"ask".as_slice(), b"tell".as_slice());
+    let mut capture = Pcap::new(1);
+    for (poll, seconds) in [0, 10, 20, 31].into_iter().enumerate() {
+        let (client, server) = (100 + 3 * poll as u32, 500 + 4 * poll as u32);
+        capture = capture
+            .packet(seconds, 0, &tcp(C, S, client, server, PSH_ACK, request))
+            .packet(seconds, 1, &tcp(S, C, server, client + 3, PSH_ACK, reply));
+        for n in 0..20 {
+            capture = capture.packet(seconds, 2 + n, &udp((A, 7), (B, 9), b"x"));
+        }
+    }
+    let indexed = run(&root, "c", &capture.bytes(), &c).unwrap();
+    let polls: Vec<(Vec<u64>, &str)> = indexed
+        .sessions
+        .iter()
+        .filter(|s| s.str_at("transport") == "tcp")
+        .map(|s| (indexed.frames_of(s), s.str_at("end.reason")))
+        .collect();
+    // Only the pause of eleven seconds is longer than allowed.
+    assert_eq!(
+        polls,
+        [
+            (vec![1, 2, 23, 24, 45, 46], "idle_time"),
+            (vec![67, 68], "capture_end"),
         ]
     );
 }

@@ -33,8 +33,11 @@ fn source(root: &Path, n: u32, start: u32, frames: &[Vec<u8>]) -> PathBuf {
 }
 
 fn commit(chain: &Chain, root: &Path, n: u32, start: u32, frames: &[Vec<u8>]) -> Indexed {
-    let path = source(root, n, start, frames);
-    let worker = chain.prepare(n, &path).unwrap();
+    commit_file(chain, n, &source(root, n, start, frames))
+}
+
+fn commit_file(chain: &Chain, n: u32, path: &Path) -> Indexed {
+    let worker = chain.prepare(n, path).unwrap();
     let revision = worker.entry().revision;
     assert!(worker.commit().unwrap());
     let directory = chain.resolve(revision, n).unwrap().directory;
@@ -202,10 +205,22 @@ fn both_idle_horizons_apply_across_files_despite_local_frame_numbers_restarting(
             cfg.idle_timeout_ns = 1_000_000_000;
         }
         let chain = chain(&root, 3, cfg);
-        let first = commit(&chain, &root, 1, 100, &[datagram(1)]);
-        let at_limit = commit(&chain, &root, 2, 101, &[datagram(2)]);
+        let commit = |n, port| {
+            let frame = datagram(port);
+            if reason == "idle_time" {
+                return commit(&chain, &root, n, 100 + n, &[frame]);
+            }
+            // Frames only count for packets without a time.
+            let path = root.join(format!("{n}.pcapng"));
+            let capture = pcap_evidence_testkit::capture::PcapNg::new().interface(1, 0);
+            let capture = capture.simple_packet(frame.len() as u32, &frame);
+            fs::write(&path, capture.bytes()).unwrap();
+            commit_file(&chain, n, &path)
+        };
+        let first = commit(1, 1);
+        let at_limit = commit(2, 2);
         assert_eq!(at_limit.sessions.len(), 1);
-        let past_limit = commit(&chain, &root, 3, 102, &[datagram(1)]);
+        let past_limit = commit(3, 1);
         assert_eq!(past_limit.partition(), [vec![], vec![1]]);
         let old = &past_limit.sessions[0];
         let new = &past_limit.sessions[1];

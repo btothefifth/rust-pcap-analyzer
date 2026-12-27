@@ -45,14 +45,16 @@ time range, which is what a declaration has to say about the file.
   --object-store NAME       Store the object version belongs to (default local).
   --capture-point NAME      Capture point the sessions belong to (default: the object).
   --source-bytes N          Source bytes read at most (default 1073741824).
-  --max-sessions N          Sessions held open at once (default 262144).
+  --max-sessions N          Sessions held open at once: those of the last
+                            --idle-ns of packet time (default 262144).
   --ledger-full fail|cut    A full ledger fails the run (default) or ends the
                             least recently seen session, marked ledger_cut.
   --tcp-policy POLICY       frontier (default) or tracker. Tracker keeps TCP
                             generations across idle sweeps, uses a fixed span
                             and requires --ledger-full fail.
   --idle-ns N               Packet-time idle limit (default 120000000000).
-  --idle-frames N           Frame idle limit (default 100000).
+  --idle-frames N           Idle limit in frames for packets without a time
+                            (default 100000).
   --stream-span N           Bytes a TCP segment may sit outside the sequence
                             extent its direction has covered; further is
                             unassigned (default 4194304, below 1073741824).

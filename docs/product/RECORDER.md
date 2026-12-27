@@ -290,7 +290,9 @@ then decode what they need.
 - A connection is cut where one input ends and the next begins. A request at the end of one
   input and its response at the start of the next are not paired.
 - An input holds 1,024 files, 65,536 pairs of a connection and a file, and the workspace 64
-  inputs. A new input starts by itself when one of the first two is reached.
+  inputs. A new input starts by itself when one of the first two is reached. A connection has
+  one more pair if a later file begins before its two minutes without a packet are over. Most short
+  connections so make two pairs, and an input holds about 32,000 of them.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
   of a recorder takes about 25 of them. That is about 10,000 files.
 - A new input also starts when the interfaces of a file differ from those before.
