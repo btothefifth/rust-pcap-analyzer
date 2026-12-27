@@ -314,8 +314,11 @@ class Sessions(unittest.TestCase):
         dataset = next(iter(inputs.values()))
         path = dataset["directory"] / next(iter(dataset["dependencies"]))
         path.write_bytes(path.read_bytes() + b"x")
-        with self.assertRaisesRegex(Problem, "identity_mismatch"):
-            self.search(old)
+        key = next(iter(inputs))
+        found = self.search(old)
+        self.assertEqual((found["rows"], found["damaged_inputs"][0]["input"]), ([], key))
+        with self.assertRaisesRegex(Problem, "input_damaged"):
+            self.call("query", dict(snapshot=old, input=key))
 
 
 class ExactNumbers(unittest.TestCase):

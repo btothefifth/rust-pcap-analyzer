@@ -9,8 +9,8 @@ import re
 import shutil
 from collections import defaultdict
 
-from ..storage import census
-from . import identities, job_key, job_store, retention, rotation
+from ..storage import loose
+from . import identities, job_key, job_store, retention
 from .common import HEX, Problem, checked, read, sync
 from .repository import versions
 
@@ -46,26 +46,17 @@ def holders(repo, state):
 
 
 def _size(paths):
-    return sum(census(path).bytes for path in paths)
+    return sum(loose(path).bytes for path in paths)
 
 
 def _look(repo, state):
-    """The directories of each version, and what is wrong with it as far as names and sizes
-    tell. `verify-workspace` reads the files."""
-    places, damage = {}, {}
+    """The directories of each version, and the report on each damaged one."""
+    places, damage = {}, repo.damaged(state)
     for version in versions(state):
         try:
-            places[version] = repo.places(version)
-        except Problem as problem:
+            places[version] = {path for path in repo.places(version) if path.is_dir()}
+        except (Problem, OSError):
             places[version] = set()
-            damage[version] = problem.as_dict()
-    for lineage in repo.lineages(places.keys() - damage.keys()):
-        for version in lineage:
-            try:
-                rotation.leftovers(repo.dataset(version))
-                break  # An earlier version needs only files that this one needs too.
-            except Problem as problem:
-                damage[version] = problem.as_dict()
     return places, damage
 
 
@@ -122,6 +113,14 @@ def _evict(repo, state):
     return evicted
 
 
+def remove_all(path):
+    """Remove a directory, or what has taken its place."""
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(path)
+
+
 def discard(repo, state, chosen):
     held = holders(repo, state)
     for pin in chosen:
@@ -129,28 +128,26 @@ def discard(repo, state, chosen):
             raise Problem("snapshot_missing", pin, "list_snapshots")
         if held[pin]:
             raise Problem("snapshot_in_use", pin, "keep_snapshot", held_by=held[pin])
-    before = census(repo.path).bytes
+    before = loose(repo.path).bytes
     for pin in chosen:
         del state["snapshots"][pin]
     if chosen:
         gone = state.get("discarded", {}) | dict.fromkeys(chosen, state["revision"] + 1)
         # The sort keeps the order of those with the same revision, the last of which are newest.
         state["discarded"] = dict(sorted(gone.items(), key=lambda row: row[1])[-REMEMBERED:])
-    # This looks at every store that stays, and refuses before anything has changed.
-    repo.unfinished(state)
+    # Refuse before anything has changed. One that is damaged can go if nothing else needs it.
+    repo.reachable(state)
+    records = [repo.record("snapshots", pin) for pin in state["snapshots"]]
     unused = repo.unused(state)
     names, freed, unclear = identities.settle(repo, state)
     if chosen or names is not None:
         # From here on nothing opens them. A later run finishes an interrupted cleanup.
         repo.commit(state, names)
     for path in unused:
-        shutil.rmtree(path)
+        remove_all(path)
     # A store that only older snapshots need gives up what came after them.
     unfinished, _, _ = repo.rewind(state)
-    kept = {
-        repo.record("snapshots", pin)["analysis"]["annotation_revision"]
-        for pin in state["snapshots"]
-    }
+    kept = {record["analysis"]["annotation_revision"] for record in records}
     for path in (repo.path / "annotations").glob("*.json"):
         # The digest beside it stays, so the revision number is never used again.
         if path.stem not in kept:
@@ -167,7 +164,7 @@ def discard(repo, state, chosen):
         replay_results=evicted,
         freed_names=freed,
         names_kept=unclear,
-        freed_bytes=before - census(repo.path).bytes,
+        freed_bytes=before - loose(repo.path).bytes,
     )
 
 

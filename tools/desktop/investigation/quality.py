@@ -6,6 +6,7 @@ from functools import partial
 from pathlib import Path
 
 from . import (
+    health,
     job_key,
     part_streams,
     quality_evidence,
@@ -295,12 +296,11 @@ def build(
 
 
 def _selection(workspace, pin, name):
-    snapshot, inputs = workspace.repo.open_snapshot(workspace.repo.load(), pin)
-    if name is None and len(inputs) == 1:
-        name = next(iter(inputs))
-    if checked(name) not in inputs:
-        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
-    return snapshot, inputs[name], name
+    snapshot, inputs = workspace.repo.open_snapshot(workspace.repo.load(), pin, partial=True)
+    names = [*inputs, *inputs.damaged]
+    if name is None and len(names) == 1:
+        (name,) = names
+    return snapshot, health.chosen(inputs, name), name
 
 
 def _witness_row(row, link_page):

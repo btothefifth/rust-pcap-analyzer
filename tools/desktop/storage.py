@@ -23,7 +23,7 @@ import threading
 import time
 from bisect import bisect_right, insort
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 
@@ -56,6 +56,13 @@ class StorageDenied(ValueError):
 
 class TooManyEntries(StorageDenied):
     """The number of files and directories is the limit. More disk space does not help."""
+
+
+class Unsafe(StorageDenied):
+    """Something in the workspace that no program should follow or could measure."""
+
+    def __init__(self, path, root, kind):
+        super().__init__(f"{kind} in the workspace: {Path(path).relative_to(root)}")
 
 
 class WorkspaceBusy(FileExistsError):
@@ -291,6 +298,7 @@ class Census:
 
     names: dict
     entries: int
+    unsafe: dict = field(default_factory=dict)
 
     @cached_property
     def files(self):
@@ -307,10 +315,51 @@ class Census:
         return whole + sum(n for name, n in self.names.items() if name.startswith(start))
 
 
-def census(directory, max_entries=MAX_ENTRIES, note=None):
-    """Bounded recursive traversal; reject unsafe or unmeasurable retained state. It tells
-    `note` each file and directory with what the system says about it."""
+# In these places it is the damage of one input, or of a file that can be made again, or was put
+# aside. The module investigation.health tells of it, and nothing there is used before somebody has
+# asked it.
+_APART = ("work", "datasets", "quarantine"), ("search.v1", "plans.v1")
+
+
+def _apart(path, root):
+    """Whether what is wrong at a place of the workspace `root` concerns only a part of it."""
+    top, *names = Path(path).relative_to(root).parts
+    folders, files = _APART
+    if top != "investigation" or not names:
+        return False
+    return len(names) > 1 and names[0] in folders or names[0].partition("-")[0] in files
+
+
+def loose(directory):
+    """A census that skips what no program should follow, for a directory that will go or whose
+    damage is known already."""
+    return census(directory, unsafe={})
+
+
+def survey(root, directory=None, max_entries=MAX_ENTRIES, note=None):
+    """A census of a workspace, or of a directory in it, that goes on past what is unsafe in a
+    part of it. That part does not count, and is in `unsafe`."""
+    unsafe = {}
+    found = census(directory or root, max_entries, note, unsafe)
+    for path, kind in unsafe.items():
+        if not _apart(path, root):
+            raise Unsafe(path, root, kind)
+    found.unsafe = unsafe
+    return found
+
+
+def census(directory, max_entries=MAX_ENTRIES, note=None, unsafe=None):
+    """Bounded recursive traversal; reject unsafe or unmeasurable retained state, or put it into
+    `unsafe` with its kind. It tells `note` each file and directory with what the system says
+    about it."""
+
     root = os.fspath(directory)
+
+    def refuse(path, kind):
+        if unsafe is None:
+            raise Unsafe(path, root, kind)
+        unsafe[path] = kind
+
     files = {}
     entries = 0
     pending = [root]
@@ -322,6 +371,9 @@ def census(directory, max_entries=MAX_ENTRIES, note=None):
             if parent == root:
                 raise
             continue  # A running program just removed its scratch directory.
+        except PermissionError:
+            refuse(parent, "unreadable directory")
+            continue
         with found as iterator:
             for entry in iterator:
                 entries += 1
@@ -334,13 +386,15 @@ def census(directory, max_entries=MAX_ENTRIES, note=None):
                 except FileNotFoundError:
                     continue  # Atomic worker state staging may have just moved.
                 if stat.S_ISLNK(info.st_mode):
-                    raise StorageDenied("workspace symlink rejected")
+                    refuse(entry.path, "link")
+                    continue
                 if stat.S_ISDIR(info.st_mode):
                     pending.append(entry.path)
                 elif stat.S_ISREG(info.st_mode):
                     files[entry.path] = info.st_size
                 else:
-                    raise StorageDenied("workspace special file rejected")
+                    refuse(entry.path, "special file")
+                    continue
                 if note is not None:
                     note(entry.path, info)
     return Census(files, entries)
@@ -393,7 +447,7 @@ class WorkspaceBudget:
         self.research = {}
         # The most bytes that were there whenever this program looked.
         self.highest = 0
-        initial = census(self.root, max_entries)
+        initial = survey(self.root, max_entries=max_entries)
         # Legacy over-budget evidence stays readable. New writes are denied.
         for path in initial.files:
             if (
@@ -408,7 +462,7 @@ class WorkspaceBudget:
             keys.sort()
 
     def count(self):
-        current = census(self.root, self.max_entries)
+        current = survey(self.root, max_entries=self.max_entries)
         self.highest = max(self.highest, current.bytes)
         return current
 

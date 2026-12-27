@@ -7,7 +7,7 @@ from itertools import groupby
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import closure, retention, sensor_groups, sensor_observations, snapshots
+from . import closure, health, retention, sensor_groups, sensor_observations, snapshots
 from .common import MIB, Problem, canonical, checked, digest, need, parse, read, seal, sync
 from .repository import file_hash
 from .sensor_groups import CLOCK, PROFILE, RESULT, Budget, Plan, exceeded
@@ -112,9 +112,14 @@ def _run(workspace, request, scratch):
     need(request.keys() == {"snapshot", "profile", "clocks"}, "request")
     repo = workspace.repo
     pin = checked(request["snapshot"])
-    snapshot, inputs = repo.open_snapshot(repo.load(), pin)
+    snapshot, inputs = repo.open_snapshot(repo.load(), pin, partial=True)
     entries = {k: v["entry"] for k, v in inputs.items()}
-    plan = Plan(request["profile"], request["clocks"], entries)
+    try:
+        plan = Plan(request["profile"], request["clocks"], entries)
+    except Problem as problem:
+        if problem.artifact != "inputs":
+            raise
+        raise health.otherwise(inputs, problem) from None
     if snapshots.executable_hashes(workspace.native.paths) != snapshot["analysis"]["executables"]:
         raise Problem("snapshot_dependency_missing", "analysis", "restore_dependency")
     budget = Budget(workspace.native.flag)

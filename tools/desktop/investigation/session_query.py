@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 from dataclasses import dataclass
 
-from . import predicate
+from . import health, predicate
 from .common import Problem, checked, digest, need
 from .views import MAX_ROWS, PAGE_SIZE, Filters
 
@@ -162,8 +162,9 @@ class Within:
         if point is None:
             return inputs
         chosen = {k: d for k, d in inputs.items() if d["entry"]["capture_point"] == point}
-        need(chosen, "capture_point")
-        return chosen
+        damaged = health.missed(inputs, self.wanted)
+        need(chosen or damaged, "capture_point")
+        return health.Inputs(chosen, {row["input"]: row for row in damaged})
 
     def matches(self, row):
         wanted, scope = self.wanted, row["scope"]

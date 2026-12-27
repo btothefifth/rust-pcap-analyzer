@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from functools import partial
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from .investigation import (
     case_operations,
     drilldown,
     follow,
+    health,
     helpers,
     job_store,
     parts,
@@ -22,6 +23,7 @@ from .investigation import (
     quality,
     quality_replay,
     recovery,
+    renewal,
     replay,
     repository,
     service_ports,
@@ -55,13 +57,14 @@ from .storage import (
     Look,
     StorageDenied,
     TooManyEntries,
+    Unsafe,
     WorkspaceBudget,
     WorkspaceBusy,
-    census,
     interruptible,
     ownership,
     private,
     private_files,
+    survey,
 )
 
 PROFILE = dict(name="offline", search=SEARCH_FLAGS, export=drilldown.LIMITS)
@@ -147,6 +150,8 @@ class Workspace:
         # Whether the last operation was for a person. Then a program is next.
         self.served = False
         self.withdrawn = 0
+        # Whether this one only reads, beside the step of a program.
+        self.aside = False
         self.yields = False
         self.interrupted = False
         # How often in a row decoding stopped for somebody before it had made anything, and
@@ -269,6 +274,8 @@ class Workspace:
             if not frees and self._free() < peak:
                 raise StorageDenied("disk")
             claim = self.budget.reserve(self.repo.path, peak, entries=entries, frees=frees)
+        except Unsafe as error:
+            raise trouble(error) from error
         except StorageDenied as error:
             crowded = not frees and self._crowded(entries + spare[1], rows)
             raise denied(TooManyEntries() if crowded else None) from error
@@ -276,7 +283,7 @@ class Workspace:
         def check_space():
             check_cancel(self.native.flag)
             if self.repo.path.exists():
-                now = census(self.repo.path)
+                now = survey(self.budget.root, self.repo.path)
                 self.budget.highest = max(self.budget.highest, now.bytes)
                 if now.bytes > claim.basis + peak - 256:
                     raise denied()
@@ -515,6 +522,7 @@ class Workspace:
                 budget=self.budget,
                 session_provider=self.session_provider,
             )
+            self.beside.aside = True
         return self.beside
 
     def follow(self, request):
@@ -617,14 +625,37 @@ class Workspace:
         try:
             if self.helpers is not None and operation not in WITH_HELPERS:
                 self.helpers.forget()
-            with self.repo.held():
-                return self._run(operation, request)
+            for left in reversed(range(renewal.AGAIN)):
+                with self.repo.held():
+                    self.repo.news = False
+                    try:
+                        return self._run(operation, request)
+                    except Problem as problem:
+                        # Something that is made from the rest can be made again, once nobody
+                        # reads beside a recorder.
+                        if left and not self.aside and renewal.renewed(self, problem):
+                            continue
+                        problem = self._explained(problem)
+                        # The operation found damage. Now it is known, so do without that input.
+                        if not left or not self.repo.news:
+                            raise problem from None
         except Problem:
             raise
         except (StorageDenied, OSError) as exc:
             raise trouble(exc) from exc
         except (TypeError, ValueError, KeyError, IndexError, AttributeError) as exc:
             raise Problem("invalid_request", "request", "check_request") from exc
+
+    def _explained(self, problem):
+        """If a program says that the files of an input do not fit together, find out which ones,
+        and say that instead."""
+        if problem.code not in health.SUSPICIOUS or problem.code == "input_damaged":
+            return problem
+        with suppress(Problem, OSError):
+            found = self.repo.suspect(self.named, self.native.flag)
+            if found:
+                return health.refusal(found)
+        return problem
 
     def _run(self, op, request):
         if op in ("init", "status") and request:
@@ -635,8 +666,11 @@ class Workspace:
         if op == "storage":
             # Also if something in the workspace is damaged.
             return usage.operate(self, request)
-        # Reject links and nonregular dependencies before reading any workspace file.
-        census(self.budget.root)
+        # Reject links and nonregular files before reading any workspace file. Those in an input
+        # are its damage.
+        repo.unsafe = survey(self.budget.root).unsafe
+        if not self.aside:
+            renewal.sweep(repo, self.parts.store)
         # The results which the request names stay while others make room.
         self.named = frozenset(sha.decode() for sha in _DIGEST.findall(canonical(request)))
         manifest = repo.load()
@@ -655,9 +689,14 @@ class Workspace:
                 profile=manifest["profile"],
                 revision=manifest["revision"],
                 inputs=[
-                    dict(input=key, **repo.dataset(version)["entry"])
-                    for key, version in sorted(manifest["inputs"].items())
+                    dict.fromkeys(snapshots.ENTRY)
+                    | (repo.cited(manifest, row["input"], version) or {})
+                    | row
+                    for (_, version), row in zip(
+                        sorted(manifest["inputs"].items()), repo.health(manifest), strict=True
+                    )
                 ],
+                made_again=renewal.report(repo),
                 snapshot=manifest["current_snapshot"],
                 # An import comes into the next one.
                 snapshot_inputs=sorted(manifest["snapshots"].get(manifest["current_snapshot"], ())),
@@ -681,10 +720,14 @@ class Workspace:
             if self.shared is not None:
                 raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
             return follow.operate(self, op, request)
-        from .investigation import discard, integrity
+        from .investigation import discard, integrity, repair
 
         if op == "verify-workspace":
             return integrity.operate(self, request)
+        if op in repair.OPERATIONS:
+            if self.shared is not None:
+                raise Problem("invalid_operation", "shared_workspace", "use_local_workspace")
+            return repair.operate(self, op, request)
         if op in discard.OPERATIONS:
             if self.shared is not None:
                 # The shared state names every snapshot its readers may still open.
@@ -803,7 +846,10 @@ class Workspace:
             from .investigation import session_index, session_query
 
             plan = session_query.Plan.parse(request)
-        snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"])
+        snapshot, inputs = repo.open_snapshot(manifest, request["snapshot"], partial=True)
+        if isinstance(link := request.get("link"), dict) and "input" in link:
+            data = health.chosen(inputs, link["input"])
+            repo.vouch(link["input"], data, self.native.flag)
         current = self.analysis(snapshot, snapshots.executable_hashes(self.native.paths))
         if current != snapshot["analysis"]:
             raise Problem(
@@ -821,6 +867,8 @@ class Workspace:
 
             if set(request) != {"snapshot"}:
                 raise Problem("invalid_request", op, "check_request")
+            if inputs.damaged:
+                raise health.refusal(inputs.missed())
             with self.reserve(session_files.MAX_FILE + 32 * MIB):
                 return session_index.publish(self, inputs, request["snapshot"])
         if op == "search-sessions":
@@ -840,7 +888,12 @@ class Workspace:
             # A small workspace has no room for the largest result, and most are far smaller.
             return reserved(case_operations.PEAK)
         if op in ("query", "unassigned"):
-            return views.query(self.native, snapshot, inputs, request, op == "unassigned")
+            unassigned = op == "unassigned"
+            found = views.query(self.native, snapshot, inputs, request, unassigned)
+            lacking = {key: inputs[key] for key in found["pending"]}
+            if lacking and renewal.documents(self, lacking):
+                found = views.query(self.native, snapshot, inputs, request, unassigned)
+            return found
         if op == "session-packets":
             return session_packets.listing(self, snapshot, inputs, request)
         with self.reserve(EXPORT_PEAK):

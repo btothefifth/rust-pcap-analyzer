@@ -186,7 +186,7 @@ def clean(workspace, path, mine, find, *, urgent=False):
     removed = _removed(state)
     # Look at all of them again. The notes can be lost, and a person can have removed one, or
     # others that were newer, or changed the rule.
-    past = {key: one for key in removed if (one := find(key, repo.latest(state, key)))}
+    past = {key: one for key in removed if (one := _newest(repo, state, key, find))}
     for key in past.keys() - kept["left"].keys():
         _keep(kept, past[key])
     kept["left"] = {key: row for key, row in kept["left"].items() if key in past}
@@ -215,6 +215,15 @@ def clean(workspace, path, mine, find, *, urgent=False):
     return dict(discarded=len(chosen), freed_bytes=found["freed_bytes"])
 
 
+def _newest(repo, state, key, find, *stay):
+    """What `find` tells of the newest version. While its record is damaged that is nothing."""
+    try:
+        version = repo.latest(state, key)
+    except (Problem, OSError):
+        return None
+    return find(key, version, *stay)
+
+
 def _removed(state):
     """The inputs that only earlier snapshots have."""
     kept = {key for inputs in state["snapshots"].values() for key in inputs}
@@ -230,7 +239,7 @@ def report(kept, keep, inputs, repo, state, find):
     forgotten = [
         one
         for key in removed - kept["left"].keys()
-        if (one := find(key, repo.latest(state, key), stay))
+        if (one := _newest(repo, state, key, find, stay))
     ]
     there = [(key, row) for key, row in kept["left"].items() if key in removed]
     left = sorted(there, key=lambda item: item[1]["since"])

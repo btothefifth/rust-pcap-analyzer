@@ -184,7 +184,7 @@ def operate(workspace, op, request):
     if op == "read-evidence-export":
         return interop_export.read_export(workspace, request, limits)
     pin = checked(request["snapshot"])
-    snapshot, inputs = workspace.repo.open_snapshot(workspace.repo.load(), pin)
+    snapshot, inputs = workspace.repo.open_snapshot(workspace.repo.load(), pin, partial=True)
     if op == "resolve-evidence-link":
         result = resolve(workspace, snapshot, inputs, request)
         limits.charge(result)

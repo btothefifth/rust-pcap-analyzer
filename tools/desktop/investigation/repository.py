@@ -4,7 +4,9 @@ own that never changes. All versions of one rotation share a store that only gro
 import hashlib
 import os
 import shutil
-from collections import namedtuple
+import time
+import uuid
+from collections import Counter, namedtuple
 from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
@@ -13,7 +15,7 @@ from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
 from ..storage import MAX_ENTRIES, census
-from . import identities, rotation, service_ports, snapshots, views
+from . import health, identities, rotation, service_ports, snapshots, views
 from . import ingest as producers
 from .common import (
     HEX,
@@ -22,12 +24,12 @@ from .common import (
     MAX_DOC,
     MAX_MEMBERS,
     MAX_SOURCE,
+    MIB,
     Problem,
     check_cancel,
     checked,
     digest,
     incoming,
-    named,
     opened,
     patience,
     read,
@@ -117,12 +119,34 @@ def _named(path, key, artifact):
     return found
 
 
+def _bind(snapshot, cited, known):
+    """Find the entry of a snapshot for each input that it has. `known` has those that a record of
+    the input tells. For the others the snapshot itself does, as far as a name can be told."""
+    left = Counter(map(digest, snapshot["inputs"]))
+    left.subtract(map(digest, known.values()))
+    lost = cited.keys() - known.keys()
+    if min(left.values(), default=0) < 0 or left.total() != len(lost):
+        raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
+    rest = [entry for entry in snapshot["inputs"] if left[digest(entry)]]
+    found = {health.lone_key(entry): entry for entry in rest}
+    if len(lost) == 1:
+        found = dict.fromkeys(lost, rest[0])
+    return known | {key: found[key] for key in lost & found.keys()}
+
+
 class Repository:
     def __init__(self, root):
         self.path = Path(root) / "investigation"
         self.pointer = self.path / "current"
         self.before_publish = lambda: None
         self._opened = None
+        self._examined = None
+        # What no program may follow, as the operation found it when it began.
+        self.unsafe = {}
+        # When inputs were found sound after a program had said something else.
+        self.trusted = {}
+        # Those whose captures have all been read.
+        self.vouched = set()
         # All of them hold facts about files that no longer change.
         self._steps = {}
         self._hashes = {}
@@ -131,18 +155,23 @@ class Repository:
     @contextmanager
     def held(self):
         """Check the files of a snapshot once in one operation, however often it is opened."""
-        previous, self._opened = self._opened, {}
+        previous = self._opened, self._examined
+        self._opened, self._examined = {}, {}
         try:
             yield
         finally:
-            self._opened = previous
+            self._opened, self._examined = previous
 
     def prepare(self):
         for name in ("manifests", "identities", "datasets", "snapshots", "work"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
 
     def record(self, kind, key):
-        return _named(self.path / kind / checked(key), key, kind)
+        try:
+            return _named(self.path / kind / checked(key), key, kind)
+        except Problem as error:
+            error.details.setdefault("record", f"{kind}/{key}")
+            raise
 
     def load(self):
         return self.published() or self._first()
@@ -214,10 +243,29 @@ class Repository:
         key = manifest.get("identities")
         if key is None:
             return identities.gather(self, manifest)
-        names = self._names
-        if names[0] != key:
-            names = self._names = key, identities.unpack(self.record("identities", key))
-        return names[1]
+        if self._names[0] != key:
+            try:
+                names = identities.unpack(self.record("identities", key))
+            except (Problem, ValueError, KeyError, TypeError) as error:
+                names = self._gathered(manifest, key, error)
+            self._names = key, names
+        return self._names[1]
+
+    def _gathered(self, manifest, key, error):
+        """Make the damaged record of names again, if what is kept gives exactly the same one."""
+        from . import renewal
+
+        names = identities.gather(self, manifest)
+        packed = identities.pack(names)
+        if digest(packed) != key:
+            raise error  # Some of the names were only in the record.
+        path = self.path / "identities" / key
+        if os.path.lexists(path):
+            set_aside(self, path)
+        path.parent.mkdir(exist_ok=True)
+        seal(path, packed)
+        renewal.note(self, renewal.NAMES, "content_changed")
+        return names
 
     def commit(self, manifest, names=None):
         """Publish a state, and with it the names in use if they are given."""
@@ -246,32 +294,59 @@ class Repository:
                     with suppress(OSError):
                         (self.path / folder / name).unlink()
 
-    def _described(self, version):
+    def described(self, version):
         path = self.path / "datasets" / checked(version) / "descriptor.json"
+        if path.parent.is_symlink():
+            raise Problem("identity_mismatch", "descriptor", "restore_dependency")
         data = _named(path, version, "descriptor")
+        if "step" in data and data["schema"] != rotation.VERSION:
+            raise Problem("unknown_record", "descriptor", "update_program")
         return dict(data, directory=self.path / "work" / checked(data["generation"]))
 
+    def examined(self, key, version, **options):
+        """A version of an input and the report on its health. See `health.examine`."""
+        if self._examined is None or options:
+            return health.examine(self, key, version, **options)
+        if version not in self._examined:
+            self._examined[version] = key, health.examine(self, key, version)
+        return self._examined[version][1]
+
+    def changed(self):
+        """Look again at files that were repaired or found damaged in this operation."""
+        self.news = True
+        for known in (self._opened, self._examined):
+            if known is not None:
+                known.clear()
+
     def dataset(self, version):
-        data = self._described(version)
+        data = self.described(version)
         return rotation.expand(data, self._steps) if "step" in data else data
 
-    def file_hash(self, path):
-        """Hash a stored file once for as long as the system reports it as untouched.
+    def file_hash(self, path, info=None):
+        """Hash a stored file once for as long as the system reports it as untouched. `info` is
+        what the system says of it, if the caller has asked. Then the path may be a plain name,
+        because a long recording has thousands of files and a `Path` for each takes time.
 
         The workspace has one owner, and its files are not written again. A backup reads
         everything afresh."""
-        now = rotation.signature(path)
-        found = self._hashes.get(path)
+        now = rotation.numbers(path.stat() if info is None else info)
+        found = self._hashes.get(os.fspath(path))
         if found is None or found[0] != now:
-            if len(self._hashes) >= MAX_ENTRIES:
-                self._hashes.clear()
-            found = self._hashes[path] = now, file_hash(path)
+            return self.hashed(Path(path))
+        return found[1]
+
+    def hashed(self, path, check=lambda: None):
+        """Hash a stored file whatever is known of it."""
+        now = rotation.signature(path)
+        if len(self._hashes) >= MAX_ENTRIES:
+            self._hashes.clear()
+        found = self._hashes[os.fspath(path)] = now, file_hash(path, check)
         return found[1]
 
     def places(self, version):
         """The directories an input version needs. Two versions share one copy of the captures
         when a recording was imported as a file first and as a verified recording later."""
-        directory = self._described(version)["directory"]
+        directory = self.described(version)["directory"]
         if not directory.is_dir():
             raise Problem("snapshot_dependency_missing", version, "restore_dependency")
         return {self.path / "datasets" / version, directory}
@@ -296,16 +371,30 @@ class Repository:
         kept = {inputs[key] for inputs in manifest["snapshots"].values() if key in inputs}
 
         def age(version):
-            data = self._described(version)
+            data = self.described(version)
             return data.get("step", 0), len(data.get("objects", ())), "live" in data, version
 
         return max(kept, key=age, default=None)
+
+    def newest(self, manifest, key):
+        """The record of that version, if it can go on. None if there is none."""
+        try:
+            version = self.latest(manifest, key)
+        except (Problem, OSError):
+            rows = [row for row in self.damaged(manifest).values() if row["input"] == key]
+            raise health.refusal(rows) from None
+        if version is None:
+            return None
+        data, report = self.examined(key, version)
+        if report["state"] != health.INTACT:
+            raise health.refusal([report])
+        return data
 
     def lineages(self, found):
         """The versions in each store of a rotation, the newest first."""
         steps = {}
         for version in found:
-            data = self._described(version)
+            data = self.described(version)
             if "step" in data:
                 steps.setdefault(data["generation"], []).append((data["step"], version))
         return [[version for _, version in sorted(rows, reverse=True)] for rows in steps.values()]
@@ -337,55 +426,178 @@ class Repository:
             manifest["snapshots"][key] = inputs.copy()
             manifest["current_snapshot"] = key
             manifest.get("discarded", {}).pop(key, None)
-            self.open_snapshot(manifest, key)
+            self.open_snapshot(manifest, key, partial=True)
             self.commit(manifest)
         else:
-            self.open_snapshot(manifest, key)
+            self.open_snapshot(manifest, key, partial=True)
         return key
 
-    def open_snapshot(self, manifest, key):
+    def open_snapshot(self, manifest, key, *, partial=False):
+        """A snapshot and its inputs by name. If one of them is damaged, that is refused, unless
+        the caller takes a `partial` answer: then it is in `damaged` of the inputs instead, and
+        the caller says so in whatever it makes of the others."""
         if revision := manifest.get("discarded", {}).get(checked(key)):
             raise Problem("snapshot_discarded", key, "choose_snapshot", revision=revision)
         if key not in manifest["snapshots"]:
             raise Problem("snapshot_dependency_missing", "snapshot", "restore_dependency")
-        if self._opened is None:
-            return self._open(manifest, key)
-        if key not in self._opened:
-            self._opened[key] = self._open(manifest, key)
-        snapshot, datasets = self._opened[key]
-        return snapshot, datasets.copy()
+        opened = {} if self._opened is None else self._opened
+        if key not in opened:
+            opened[key] = self._open(manifest, key)
+        snapshot, inputs = opened[key]
+        if inputs.damaged and not partial:
+            raise health.refusal(inputs.missed())
+        return snapshot, inputs.copy()
 
     def _open(self, manifest, key):
         snapshot = self.record("snapshots", key)
-        datasets = {}
-        missing = []
-        for name, version in manifest["snapshots"][key].items():
-            data = self.dataset(version)
-            data = data | service_ports.member(snapshot["analysis"].get("ports"))
-            datasets[name] = data
-            for row in data["objects"]:
-                source = f"sources/{row['member']}.pcap"
-                if row["status"] == "committed" and not (data["directory"] / source).is_file():
-                    missing.append(f"{name}/{source}")
-            rotation.declare(data)
-            for path, expected in data["dependencies"].items():
-                # The operation refused links in the workspace before it came here.
-                file = data["directory"] / named(path)
-                if not file.is_file():
-                    missing.append(f"{name}/{path}")
-                elif self.file_hash(file) != expected:
-                    raise Problem("identity_mismatch", path, "restore_dependency", input=name)
-        if missing:
-            raise Problem(
-                "snapshot_dependency_missing", "receipts", "restore_dependency", missing=missing
-            )
-        if sorted(digest(d["entry"]) for d in datasets.values()) != sorted(
-            digest(entry) for entry in snapshot["inputs"]
-        ):
-            raise Problem("snapshot_mismatch", "inputs", "reopen_under_snapshot")
-        if snapshot["projections"]["derived"].get("live") != _live_binding(datasets.values()):
+        cited = manifest["snapshots"][key]
+        ports = service_ports.member(snapshot["analysis"].get("ports"))
+        found = {name: self.examined(name, version) for name, version in cited.items()}
+        inputs, records = health.Inputs(), {}
+        for name, (data, report) in found.items():
+            if data is not None:
+                records[name] = data
+            if report["state"] == health.INTACT:
+                inputs[name] = data | ports
+                rotation.declare(data)
+            else:
+                inputs.damaged[name] = report
+        entries = _bind(snapshot, cited, {name: data["entry"] for name, data in records.items()})
+        for name in cited.keys() - records.keys():
+            point = entries[name]["capture_point"] if name in entries else None
+            inputs.damaged[name] = dict(inputs.damaged[name], capture_point=point)
+        live = snapshot["projections"]["derived"].get("live")
+        if len(records) == len(cited) and live != _live_binding(records.values()):
             raise Problem("snapshot_mismatch", "live", "reopen_under_snapshot")
-        return snapshot, datasets
+        return snapshot, inputs
+
+    def health(self, manifest, inputs=None):
+        """A report on each of these inputs, or on those of the workspace. One whose record is
+        damaged gets its capture point from the last snapshot that had it."""
+        rows = []
+        for key, version in sorted((manifest["inputs"] if inputs is None else inputs).items()):
+            data, report = self.examined(key, version)
+            if data is None and (entry := self.cited(manifest, key, version)):
+                report = dict(report, capture_point=entry["capture_point"])
+            rows.append(report)
+        return rows
+
+    def vouch(self, key, data, flag):
+        """Before evidence is made from the captures of an input: read those once that nobody
+        has read since there are notes. From then on the system tells of a change. The programs
+        check the packets that they use in any case."""
+        if data["generation"] in self.vouched:
+            return
+        more, found = health.vouch(self, key, data, lambda: check_cancel(flag))
+        if found:
+            self.changed()
+            raise health.refusal([found])
+        if not more:
+            self.vouched.add(data["generation"])
+
+    def suspect(self, asked, flag):
+        """Read the files again of the inputs that this operation has opened, or of those of them
+        that it was `asked` for. Return the reports on those that are damaged."""
+        rows = {}
+        for key, (data, report) in list((self._examined or {}).values()):
+            if data is None or report["state"] != health.INTACT:
+                continue
+            since = time.monotonic() - self.trusted.get(data["generation"], -health.TRUSTED)
+            if since >= health.TRUSTED:
+                rows[key] = data
+        if rows.keys() & asked:
+            rows = {key: rows[key] for key in rows.keys() & asked}
+        found = []
+        for key, data in rows.items():
+            wrong, _ = health.inspect(self, data, lambda: check_cancel(flag))
+            if wrong:
+                found.append(health.summed(key, data, wrong))
+            else:
+                self.trusted[data["generation"]] = time.monotonic()
+        if found:
+            self.changed()
+        return found
+
+    def doubt(self, asked, flag):
+        """Refuse the work on inputs whose files contradict themselves. If that is new, the
+        operation begins again and does without them."""
+        if found := self.suspect(asked, flag):
+            raise health.refusal(found)
+
+    def cited(self, manifest, key, version):
+        """The entry of a version of an input, from its record or from a snapshot that has it.
+        None if nothing tells it."""
+        with suppress(Problem, OSError):
+            return self.described(version)["entry"]
+        for pin, inputs in reversed(manifest["snapshots"].items()):
+            if inputs.get(key) != version:
+                continue
+            known = {}
+            for name, other in inputs.items():
+                with suppress(Problem, OSError):
+                    known[name] = self.described(other)["entry"]
+            with suppress(Problem, OSError):
+                return _bind(self.record("snapshots", pin), inputs, known).get(key)
+        return None
+
+    def citable(self, manifest):
+        """The inputs that the next snapshot can have. One without a record that no snapshot had
+        yet cannot be named in it."""
+        return {
+            key: version
+            for key, version in manifest["inputs"].items()
+            if self.cited(manifest, key, version)
+        }
+
+    def reachable(self, manifest):
+        """Refuse whatever deletes, unless every input that a state needs is sound. Only then it
+        is sure what belongs to nobody."""
+        if damaged := self.damaged(manifest):
+            rows = {}
+            for report in damaged.values():
+                rows.setdefault(report["input"], report)
+            raise health.refusal([*rows.values()])
+
+    def damaged(self, manifest):
+        """A report on each version that is not sound. Of a rotation the newest one tells, because
+        an earlier one needs only files that this one needs too."""
+        keys = {
+            version: key
+            for inputs in (*manifest["snapshots"].values(), manifest["inputs"])
+            for key, version in inputs.items()
+        }
+        damaged, whole = {}, []
+        for version, key in keys.items():
+            try:
+                self.described(version)
+                whole.append(version)
+            except (Problem, OSError):
+                damaged[version] = self.examined(key, version)[1]
+        grown = self.lineages(whole)
+        for versions in [*grown, *([one] for one in set(whole).difference(*grown))]:
+            for version in versions:
+                _, report = self.examined(keys[version], version)
+                if report["state"] == health.INTACT:
+                    break
+                damaged[version] = report
+        return damaged
+
+    def _live(self, manifest, previous, records):
+        """What a new snapshot says of verified recordings. An input without a record may be one,
+        and then only the snapshot before tells."""
+        now = _live_binding(d for d in records.values() if d)
+        lost = [key for key, data in records.items() if data is None]
+        if not lost or not previous or "live" not in previous["projections"]["derived"]:
+            return now
+        cited = manifest["snapshots"][manifest["current_snapshot"]]
+        same = [records[k] for k, v in cited.items() if manifest["inputs"].get(k) == v]
+        before = previous["projections"]["derived"]["live"]
+        known = _live_binding(d for d in same if d)
+        if len(same) == len(cited) and known == before:
+            return now
+        if len(same) == len(cited) and known == now:
+            return before
+        raise health.refusal([self.examined(k, manifest["inputs"][k])[1] for k in lost])
 
     def ports(self, manifest):
         """Where the devices of the current snapshot listen."""
@@ -394,12 +606,14 @@ class Repository:
         return service_ports.of(analysis)
 
     def refresh(self, manifest, native, profile, maps=None, ports=()):
-        data = [self.dataset(v) for v in manifest["inputs"].values()]
-        if not data:
+        if not manifest["inputs"]:
             raise Problem("no_inputs", "workspace", "import_capture")
         from . import replay, topology
 
-        annotations = None
+        inputs = self.citable(manifest)
+        data = [self.examined(key, version)[0] for key, version in inputs.items()]
+        entries = [self.cited(manifest, key, version) for key, version in inputs.items()]
+        annotations = previous = None
         if current := manifest["current_snapshot"]:
             previous = self.record("snapshots", current)
             annotations = topology.load(self, previous)
@@ -415,26 +629,37 @@ class Repository:
             annotation_revision=annotations["revision"] if annotations else "0",
             ports=ports,
         )
-        projections = [snapshots.search_identity(d["projection"]) for d in data if d["projection"]]
+        # A damaged input does not say it, but the snapshot before does.
+        projections = [
+            snapshots.search_identity(d["projection"]) for d in data if d and d.get("projection")
+        ]
+        if not projections and previous and any(entry["header_sha256"] for entry in entries):
+            projections = [previous["projections"]["session_search"]]
         if any(p != projections[0] for p in projections):
             raise Problem("projection_mismatch", "session_search", "rebuild")
         snapshot = snapshots.build(
-            [d["entry"] for d in data],
+            entries,
             analysis,
             projections[0] if projections else None,
             derived=derived(),
         )
         if annotations:
             snapshot["projections"]["derived"]["annotations"] = topology.binding(annotations)
-        if live := _live_binding(data):
+        if live := self._live(manifest, previous, dict(zip(inputs, data, strict=True))):
             snapshot["projections"]["derived"]["live"] = live
-        key = self.publish_snapshot(manifest, snapshot, manifest["inputs"])
-        return dict(snapshot=key, **snapshot)
+        key = self.publish_snapshot(manifest, snapshot, inputs)
+        result = dict(snapshot=key, **snapshot)
+        damaged = [row for row in self.health(manifest) if row["state"] != health.INTACT]
+        return dict(result, damaged_inputs=damaged) if damaged else result
 
 
-def file_hash(path):
+def file_hash(path, check=lambda: None):
+    sha = hashlib.sha256()
     with opened(path) as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(MIB):
+            check()
+            sha.update(chunk)
+    return sha.hexdigest()
 
 
 def inspect_file(path, flag, destination=None, *, maximum=MAX_SOURCE):
@@ -487,9 +712,8 @@ def size(repo, root, request, maximum):
     moved = 0
     if path.suffix.lower() == ".json" and path.is_file():
         declaration = read(path, 1 << 20)
-        version = repo.latest(repo.load(), rotation.key(declaration["header"]))
-        if version is not None:
-            data = repo.dataset(version)
+        data = repo.newest(repo.load(), rotation.key(declaration["header"]))
+        if data is not None:
             stored = {
                 row["member"]: row["bytes"]
                 for row in data["objects"]
@@ -608,8 +832,7 @@ def collect(root, request, flag, maximum=MAX_SOURCE, imported=lambda key: ([], {
 def _check(manifest, repo, found):
     """One object name means the same bytes in all that is kept. Return the stored version and
     the names with those of this import."""
-    version = repo.latest(manifest, found.key)
-    previous = None if version is None else repo.dataset(version)
+    previous = repo.newest(manifest, found.key)
     names = repo.identities(manifest).copy()
     live = None if found.receipt is None else digest(found.receipt)
     for row in found.objects:
@@ -635,12 +858,31 @@ def _check(manifest, repo, found):
 
 def _clear(repo, manifest, directory):
     """Make room for an import that was started before and never published."""
-    if directory.exists():
-        unused = repo.unused(manifest)
-        if directory not in unused:
-            raise Problem("interrupted_generation", "generation", "inspect_workspace")
-        for path in unused:
-            shutil.rmtree(path)
+    if not directory.exists():
+        return
+    if repo.damaged(manifest):
+        # Its name says that it belongs to this import alone. But nothing is deleted while an
+        # input is damaged.
+        set_aside(repo, directory)
+        return
+    unused = repo.unused(manifest)
+    if directory not in unused:
+        raise Problem("interrupted_generation", "generation", "inspect_workspace")
+    for path in unused:
+        shutil.rmtree(path)
+
+
+def set_aside(repo, path):
+    """Move something out of the way that nobody can use, for whoever wants to look at it. A link
+    has nothing to look at, and a copy of the workspace could not take it."""
+    if path.is_symlink():
+        path.unlink()
+    else:
+        folder = repo.path / "quarantine"
+        folder.mkdir(exist_ok=True)
+        os.rename(path, folder / f"{path.name}-{uuid.uuid4().hex}")
+        sync(folder)
+    sync(path.parent)
 
 
 def ingest_capture(repo, manifest, found, point, native, call):
@@ -681,7 +923,12 @@ def ingest_rotation(repo, manifest, found, previous, native, call):
     directory = rotation.place(repo, found.key)
     if previous and "step" in previous:
         undo = partial(rotation.rewind, previous)
-        undo()
+        if (extra := rotation.leftovers(previous)) and repo.damaged(manifest):
+            for path in extra:
+                set_aside(repo, path)
+            rotation.forget(previous)
+        else:
+            undo(extra)
     else:
         undo = partial(shutil.rmtree, directory)
         _clear(repo, manifest, directory)
@@ -735,6 +982,7 @@ def add(repo, manifest, found, native, point=None):
     else:
         data, undo = ingest_rotation(repo, manifest, found, previous, native, call)
     result = _publish(repo, manifest, key, data, found.receipt, native.flag, undo, names)
+    health.imported(repo, repo.dataset(manifest["inputs"][key]), previous)
     if found.declaration is not None:
         rotation.remember(repo, key, found.seen)
     return result

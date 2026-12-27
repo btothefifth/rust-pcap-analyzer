@@ -15,6 +15,7 @@ from . import service_ports
 from .common import Problem, canonical, digest
 
 SCHEMA = "pcap-evidence.investigation-snapshot.v1"
+ENTRY = ("capture_point", "epoch", "header_sha256", "revision", "head", "receipts_sha256")
 _HASH = re.compile("[0-9a-f]{64}")
 _ROLE = re.compile("[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 

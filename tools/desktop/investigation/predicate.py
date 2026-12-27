@@ -508,19 +508,24 @@ class Summary:
             counts[label] += 1
             reasons.add(label)
 
-    def result(self, *, exhausted=False, gaps=False, beside=()):
+    def result(self, *, exhausted=False, gaps=False, damaged=False, beside=()):
         """`beside` are the reasons why the sessions are not all that was sent."""
         counts = self.counts
         reasons = self.reasons.union(beside, {"budget_exhausted"} if exhausted else ())
         if gaps:
             reasons.add("chain_member_missing")
+        if damaged:
+            reasons.add("input_damaged")
         # Five questions, because a search can do all of its work and still leave doubts.
         incomplete = dict(
             execution=exhausted or counts["pending"] or counts["stale_excluded"],
-            decoding=gaps or counts["unavailable"] or counts["evaluated_with_undecoded_regions"],
+            decoding=gaps
+            or damaged
+            or counts["unavailable"]
+            or counts["evaluated_with_undecoded_regions"],
             predicate=counts["unknown_predicate"],
             association=counts["candidate_pairs"] or counts["ambiguous_pairs"],
-            capture=beside,
+            capture=damaged or beside,
         )
         return dict(
             counts=dict(counts),

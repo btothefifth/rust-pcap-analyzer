@@ -2517,7 +2517,7 @@ class Decoding(Following):
     def test_what_stops_the_decoding_does_not_hold_up_the_files(self):
         self.describe(decode=[502])
         self.write(1)
-        broken = Problem("invalid_projection", "search.v1", "rebuild")
+        broken = Problem("invalid_projection", "decoder_result", "rebuild")
         with patch.object(follow.decoding, "advance", side_effect=broken):
             self.step()
             report = self.step()

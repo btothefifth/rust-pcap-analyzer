@@ -237,7 +237,7 @@ class Session:
             checked(self.approved)
         self.pin = checked(request["snapshot"])
         repo = workspace.repo
-        self.snapshot, self.inputs = repo.open_snapshot(repo.load(), self.pin)
+        self.snapshot, self.inputs = repo.open_snapshot(repo.load(), self.pin, partial=True)
         self.prompt = dict(
             question=text,
             snapshot=self.pin,
@@ -271,6 +271,9 @@ class Session:
         )
         if self.provider is Builtin:
             self.answer["schema"] = SCHEMA
+        if self.inputs.damaged:
+            self.answer["damaged_inputs"] = self.inputs.missed()
+            self.answer["reasons"].append("input_damaged")
         self.context = None
         self.rows = self.waited = None
         self.gathered = set()

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from ipaddress import ip_address
 from itertools import accumulate, pairwise
 
-from tools.desktop.investigation import quality_frames, semantic_search, sensor_observations
+from tools.desktop.investigation import health, quality_frames, semantic_search, sensor_observations
 from tools.desktop.investigation.common import MAX_BYTES, Problem, canonical
 from tools.evidence.containers import Reader, unix_ns
 
@@ -164,6 +164,7 @@ class Sessions:
         self.traffic = defaultdict(_Traffic)
         self.all = []
         self.others = []
+        self.damaged = {canonical(row["capture_point"]) for row in health.missed(inputs)}
         for key, data in sorted(inputs.items()):
             rows = semantic_search.sessions(data)
             sessions = [Session(key, data, rows[name]) for name in sorted(rows)]
@@ -182,6 +183,10 @@ class Sessions:
         for points in self.buckets.values():
             for bucket in points.values():
                 bucket.close()
+
+    def lacks(self, point):
+        """Whether an input of this capture point is damaged. That of a lost record can be any."""
+        return not self.damaged.isdisjoint((point, canonical(None)))
 
     def at(self, point):
         point = canonical(point)
@@ -205,8 +210,16 @@ def outside(workspace, inputs):
     def sessions():
         if not kept:
             versions = workspace.repo.load()["inputs"]
-            data = {k: workspace.repo.dataset(v) for k, v in versions.items() if k not in inputs}
-            kept.append(Sessions(data) if data else None)
+            known = {*inputs, *(row["input"] for row in health.missed(inputs))}
+            others = {k: workspace.repo.examined(k, v) for k, v in versions.items()}
+            data = health.Inputs()
+            for key in others.keys() - known:
+                record, report = others[key]
+                if report["state"] == health.INTACT:
+                    data[key] = record
+                else:
+                    data.damaged[key] = report
+            kept.append(Sessions(data) if data or data.damaged else None)
         return kept[0]
 
     return sessions
@@ -395,6 +408,8 @@ def _judge(claims, sessions, sources, tolerance):
         low, high = min(w.low for w in windows), max(w.high for w in windows)
         if any(sources.traffic[s.point].misses(low, high) for s in sessions):
             reason = "chain_member_missing"
+        elif any(sources.lacks(s.point) for s in sessions):
+            reason = "input_damaged"
     return Result(
         "different" if differences else "matched",
         reason,
@@ -409,8 +424,12 @@ def _miss(sources, elsewhere, claim, point, window, overlapping):
     if overlapping:
         return Result("not_found", "vlan_mismatch")
     outside = elsewhere()
+    if sources.lacks(point):
+        return Result("not_comparable", "input_damaged")
     if point not in sources.traffic:
         known = outside is not None and point in outside.traffic
+        if not known and outside is not None and outside.lacks(point):
+            return Result("not_comparable", "input_damaged")
         return Result("not_comparable", "outside_snapshot" if known else "capture_not_imported")
     if outside is not None:
         found = window.near(outside.points(claim)[point])

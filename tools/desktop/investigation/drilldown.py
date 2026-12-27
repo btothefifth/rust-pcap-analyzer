@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .. import transactions
-from . import basis, job_key, rotation, service_ports, snapshots, views
+from . import basis, health, job_key, rotation, service_ports, snapshots, views
 from .common import MAX_BYTES, MAX_DOC, MAX_REPLAY, MIB, Problem, canonical, checked, digest
 from .ingest import INDEX_FLAGS
 
@@ -198,9 +198,7 @@ def linked(call, snapshot, inputs, link):
     snapshots.require_snapshot(digest(snapshot), link["snapshot"], "link")
     # The envelope checks the part before any of it reaches a command line.
     session = checked(link["session"])
-    data = inputs.get(checked(link["input"]))
-    if data is None:
-        raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
+    data = health.chosen(inputs, link["input"])
     if not views.matches_projection(call, snapshot, data):
         raise Problem("projection_pending", "session_search", "rebuild")
     return session, data
