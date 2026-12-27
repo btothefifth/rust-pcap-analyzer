@@ -2,6 +2,7 @@
 import {count} from './model.mjs';
 import {S, StaleResponse} from './state.mjs';
 import {button, el, facts, panel} from './ui.mjs';
+import {damagedName} from './damage.mjs';
 
 const RECORDER_PAUSE = 5000;
 const RECORDER_SILENCE = 120;
@@ -96,6 +97,9 @@ function recorderTrouble(report) {
       : `It goes on after ${stop.goes_on_after} later files. ${stop.later_files} came.`;
     found.push(`Stopped at ${stop.place}: ${RECORDER_STOPS[stop.reason] ?? stop.reason}. ` +
       (stop.later_files == null ? 'It needs a decision.' : after));
+  }
+  for (const row of report.damaged_inputs ?? []) {
+    found.push(`${damagedName(row)} is damaged. New files go on in another input. See Damaged captures.`);
   }
   if (missing?.count) found.push(`Given up: ${count(missing.count)} (${missing.first.join(', ')})`);
   for (const row of refused?.first ?? []) found.push(`Refused: ${row.file} · ${row.error} · ${row.action}`);

@@ -84,6 +84,7 @@ PAGE_FILES = (
     "topology.mjs",
     "transactions.mjs",
     "witnesses.mjs",
+    "damage.mjs",
     "app.js",
     "model.mjs",
     "state.mjs",

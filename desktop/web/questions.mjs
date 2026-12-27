@@ -1,4 +1,5 @@
 // Ask which writes a device received before a time, and read the checked answer.
+import {damageNotes} from './damage.mjs';
 import {utcNs, utcText} from './model.mjs';
 import {button, el} from './ui.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
@@ -49,7 +50,7 @@ function questionAnswer(data, open, more) {
   const stopped = data.reasons.filter(reason => REASON_WORDS[reason]).map(reason => REASON_WORDS[reason]);
   const matched = coverage?.counts.matched ?? 0;
   const earlier = matched - data.evidence.length;
-  const notes = [...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
+  const notes = [...damageNotes(data), ...stopped, ...(coverage ? coverageNotes(coverage) : []), ...excludedNotes(data.excluded)];
   const candidates = data.claims.filter(claim => claim.asserted?.outcome === 'candidate').length;
   if (candidates) {
     notes.push(`Writes of which it is not certain whether the device accepted them: ${candidates}. ` +

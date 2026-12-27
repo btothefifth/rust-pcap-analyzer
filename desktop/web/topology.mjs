@@ -1,4 +1,5 @@
 // Communication observed in one investigation. Layout is a display choice only.
+import {damageNote} from './damage.mjs';
 import {utcPeriod} from './model.mjs';
 import {StaleResponse} from './state.mjs';
 import {button, el, facts} from './ui.mjs';
@@ -292,8 +293,8 @@ export function topologyPanel({request, current, openSession}) {
         if (data.schema !== 'pcap-evidence.topology-export.v1' ||
             data.nodes.length > TOPOLOGY_PAGE.max_nodes || data.edges.length > TOPOLOGY_PAGE.max_edges ||
             data.sessions.length + data.rows.length > TOPOLOGY_PAGE.page_size) throw Error('Invalid topology page');
-        target.replaceChildren(args ? drill(data, args, load, guard)
-          : topologyView(data, load, () => currentView(version)));
+        target.replaceChildren(...[damageNote(data), args ? drill(data, args, load, guard)
+          : topologyView(data, load, () => currentView(version))].filter(Boolean));
         progress.textContent = '';
       } catch (error) {
         guard();
