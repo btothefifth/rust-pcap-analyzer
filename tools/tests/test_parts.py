@@ -838,7 +838,7 @@ class Parts(unittest.TestCase):
         site = Site(self, {("x.pcap", "local"): plant()})
         with small():
             found = open_all(site.call, site.search(include_quality=False))
-        result = Validator(read(ROOT / "docs/schemas/search-result.v1.schema.json"))
+        result = Validator(read(ROOT / "docs/schemas/search-result.v3.schema.json"))
         self.assertEqual(result.errors(found), [])
         self.assertEqual(found["counts"]["parts"], len(found["sessions"]))
         coverage = Validator(read(ROOT / "docs/schemas/search-coverage.v1.schema.json"))

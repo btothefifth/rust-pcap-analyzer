@@ -293,6 +293,14 @@
     "pcap-evidence.search-coverage.v1",
     "pcap-evidence.session-record.v1",
     "pcap-evidence.session-segment.v1",
+    "pcap-evidence.transaction-row.v1"
+  ],
+  "pcap-evidence.evidence-export.v2": [
+    "pcap-evidence.evidence-link.v1",
+    "pcap-evidence.quality-view.v1",
+    "pcap-evidence.search-coverage.v1",
+    "pcap-evidence.session-record.v1",
+    "pcap-evidence.session-segment.v1",
     "pcap-evidence.transaction-row.v2"
   ],
   "pcap-evidence.evidence-link.v1": [],
@@ -346,13 +354,13 @@
   "pcap-evidence.retention-pin.v1": [],
   "pcap-evidence.retention-release.v1": [],
   "pcap-evidence.search-coverage.v1": [],
-  "pcap-evidence.search-result.v1": [
+  "pcap-evidence.search-result.v3": [
     "pcap-evidence.modbus-exchange.v2",
     "pcap-evidence.point-row.v2",
     "pcap-evidence.search-coverage.v1",
     "pcap-evidence.transaction-row.v2"
   ],
-  "pcap-evidence.search-result.v2": [
+  "pcap-evidence.search-result.v4": [
     "pcap-evidence.modbus-exchange.v2",
     "pcap-evidence.point-row.v2",
     "pcap-evidence.search-coverage.v1",

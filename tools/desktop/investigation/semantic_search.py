@@ -639,7 +639,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         page_manifest = digest([manifest, outcomes, exhausted])
         page = _page(hits, limit, pin, page_manifest, query, request.get("cursor"))
         result = dict(
-            schema="pcap-evidence.search-result.v1",
+            schema="pcap-evidence.search-result.v3",
             snapshot=pin,
             manifest=manifest,
             query=query,
@@ -663,7 +663,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         )
         _need(type(with_quality) is bool, "include_quality")
         if with_quality:
-            result["schema"] = "pcap-evidence.search-result.v2"
+            result["schema"] = "pcap-evidence.search-result.v4"
             result["quality"] = quality.context(
                 workspace, snapshot, inputs, result["rows"], selector, kept=tx
             )

@@ -52,8 +52,8 @@ def plant(polls=60, bulk=False):
     return built.read("b", 7, 7).close("a").close("b")
 
 
-def schema(name):
-    return Validator(read(ROOT / f"docs/schemas/{name}.v1.schema.json"))
+def schema(name, version=1):
+    return Validator(read(ROOT / f"docs/schemas/{name}.v{version}.schema.json"))
 
 
 def damaged(seed, quiet=0):
@@ -522,7 +522,7 @@ class Exports(unittest.TestCase):
     def export(self, site, **query):
         receipt = site.call("evidence-export", dict(self.request, **query))
         found = site.call("read-evidence-export", dict(sha256=receipt["sha256"], format="json"))
-        self.assertEqual(schema("evidence-export").errors(found), [])
+        self.assertEqual(schema("evidence-export", 2).errors(found), [])
         for row in found["rows"]:
             for name in ("link", "value_link"):
                 if token := row.get(name):

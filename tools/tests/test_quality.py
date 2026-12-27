@@ -307,8 +307,8 @@ class Quality(unittest.TestCase):
     def test_search_reports_quality_under_a_separate_version(self):
         from tools.schemas import Validator
 
-        spec = Path(__file__).resolve().parents[2] / "docs/schemas/search-result.v2.schema.json"
-        sample = Path(__file__).parent / "fixtures/schema_samples/search-result.v2.json"
+        spec = Path(__file__).resolve().parents[2] / "docs/schemas/search-result.v4.schema.json"
+        sample = Path(__file__).parent / "fixtures/schema_samples/search-result.v4.json"
         validator = Validator(json.loads(spec.read_bytes()))
         doc = json.loads(sample.read_bytes())
         self.assertEqual(validator.errors(doc), [])
@@ -319,5 +319,5 @@ class Quality(unittest.TestCase):
             r["quality"][0]["view_sha256"], self.call("quality", dict(snapshot=pin))["view_sha256"]
         )
         v1 = self.call("search-transactions", dict(snapshot=pin, include_quality=False))
-        self.assertEqual(v1["schema"], "pcap-evidence.search-result.v1")
+        self.assertEqual(v1["schema"], "pcap-evidence.search-result.v3")
         self.assertNotIn("quality", v1)
