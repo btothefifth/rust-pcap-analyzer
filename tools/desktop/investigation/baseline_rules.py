@@ -17,13 +17,16 @@ from .baseline_inputs import Loss
 from .common import MAX_DOC, Problem, canonical, check_cancel, digest, need, read
 
 RULES = "pcap-evidence.baseline-rules.v1"
-RUN = "pcap-evidence.anomaly-run.v1"
+RUN = "pcap-evidence.anomaly-run.v2"
+# Its alerts rest on what one program had read. Nobody had compared that with the packets.
+UNCHECKED = "pcap-evidence.anomaly-run.v1"
 DEFAULTS = dict(
     feature_keys=1024,
     bins=131072,
     state_bytes=4 << 20,
     alerts=1024,
     evidence_links=16,
+    checks=256,
     time_ms=300000,
     output_bytes=MAX_DOC,
 )
@@ -133,19 +136,24 @@ def _touched(bins, start, end):
     return range(lo, hi, bins.step)
 
 
-def _relevant(loss, key, feature):
-    if loss.readings and feature != "process_range":
-        return False
-    if loss.scope is None or "server" not in key:
-        return True
-    if loss.scope != canonical(key["scope"]).decode():
+def _concerns(key, scope, ends):
+    """Whether a connection between these ends can have a message of a key."""
+    if scope != canonical(key["scope"]).decode():
         return False
     server = key["server"]["address"], key["server"]["port"]
     # Each end can be the server, and the other one is its client.
     return any(
         end == server and key.get("client", client) == client
-        for end, (client, _) in zip(loss.ends, reversed(loss.ends), strict=True)
+        for end, (client, _) in zip(ends, reversed(ends), strict=True)
     )
+
+
+def _relevant(loss, key, feature):
+    if loss.readings and feature != "process_range":
+        return False
+    if loss.scope is None or "server" not in key:
+        return True
+    return _concerns(key, loss.scope, loss.ends)
 
 
 class Outside:
@@ -409,7 +417,7 @@ def _proof(rule, rows, baseline, limit):
     )
 
 
-def _result(rule, key, rows, point, losses, outside, unread, run_key, budget):
+def _result(rule, key, rows, point, losses, outside, unread, budget):
     feature, width = rule["feature"], rule["bin_ns"]
     counts, states, doubled = coverage(rule, key, point, [*losses, *unread], outside, budget)
     excluded = [
@@ -464,15 +472,12 @@ def _result(rule, key, rows, point, losses, outside, unread, run_key, budget):
         item = dict(start_ns=str(start), observed=observed, outcome=outcome, reason=reason)
         if outcome in ALERTS:
             budget.charge("alerts")
-            item.update(
-                alert=digest([run_key, rule["id"], rule["version"], key, str(start)]),
-                **_proof(rule, found, basis["baseline"], budget.limits["evidence_links"]),
-            )
+            item.update(_proof(rule, found, basis["baseline"], budget.limits["evidence_links"]))
         bins.append(item)
     return dict(basis, bins=bins)
 
 
-def evaluate(rules, points, run_key, budget):
+def evaluate(rules, points, budget):
     """One result per rule and key, and the observations each rule could not use."""
     results, omitted = [], []
     for rule in rules["rules"]:
@@ -492,10 +497,60 @@ def evaluate(rules, points, run_key, budget):
         everything = [loss for rows in unread.values() for loss in rows]
         for key, rows in groups or [(dict(capture_point=rule["scope"]["capture_point"]), [])]:
             blind = unread.get(_register(key), []) if "address" in key else everything
-            result = _result(rule, key, rows, point, losses, outside, blind, run_key, budget)
+            result = _result(rule, key, rows, point, losses, outside, blind, budget)
             budget.charge("output_bytes", len(canonical(result)))
             results.append(result)
     return results, omitted
+
+
+def check(results, points, again, budget):
+    """An alert is one if what was read from the packets a second time says the same. That takes
+    all connections that can have a message of its key, in the baseline and in its bin: what the
+    baseline did not have, no single message shows. `again` reads one of them. The other alerts
+    are candidates, and each one says how many of its connections were read. So does the result,
+    for all of them."""
+    alerts = []
+    for result in results:
+        rule, key = result["rule"], result["feature_key"]
+        found = [item for item in result["bins"] if item["outcome"] in ALERTS]
+        if not found:
+            continue
+        reads = points[rule["scope"]["capture_point"]].read
+        reads = [read for read in reads if _concerns(key, read.scope, read.ends)]
+        baseline = _bins(rule, "baseline")
+        for item in found:
+            start = int(item["start_ns"])
+            bins = baseline, range(start, start + rule["bin_ns"], rule["bin_ns"])
+            needed = {
+                read.job["key"]: read.job
+                for read in reads
+                if any(_touched(some, read.start, read.end) for some in bins)
+            }
+            alerts.append((rule, item, needed))
+    done = set()
+    until = budget.remaining_ms() // 2
+    # A rule that uses what is not certain has only candidates.
+    for _, _, needed in sorted(alerts, key=lambda alert: candidate(alert[0])):
+        missing = needed.keys() - done
+        if len(done) + len(missing) > budget.limits["checks"]:
+            continue
+        for name in sorted(missing):
+            budget.check()
+            if budget.remaining_ms() < until:
+                break
+            again(needed[name])
+            done.add(name)
+    for _, item, needed in alerts:
+        count = len(needed.keys() & done)
+        item["checked"] = dict(connections=count, of=len(needed))
+        if count < len(needed):
+            item["outcome"] = "candidate_alert"
+    every = set().union(*(needed for _, _, needed in alerts))
+    return dict(connections=len(done), of=len(every))
+
+
+def alert(run_key, rule, key, start_ns):
+    return digest([run_key, rule["id"], rule["version"], key, start_ns])
 
 
 def comparisons(run):

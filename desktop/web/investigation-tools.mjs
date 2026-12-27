@@ -468,11 +468,12 @@ function baselineValues({rule, feature_key: key, observed, baseline}) {
   return `${noun} in this bin: ${observed ?? 'unknown'}; ${before}: ${baseline ?? 'unknown'}`;
 }
 
-function baselineWitness({time_ns: time, client, server, function: code, read, write, written, value, outcome, exception_code: exception}) {
+function baselineWitness({time_ns: time, client, server, function: code, read, write, written, value, outcome, reply, exception_code: exception}) {
   const part = (name, range) => range && `${name} ${range.start}${range.quantity > 1 ? '–' + (range.start + range.quantity - 1) : ''}`;
   return [sessionWhen(time), modbusEnd(client) + ' → ' + modbusEnd(server), 'function ' + code, part('read', read),
     part('write', write) && part('write', write) + (written.length ? ' = ' + written.join(', ') : ''),
-    value !== null && 'value ' + decimal(value), outcome + (exception ? ' ' + exception : '')].filter(Boolean).join(' · ');
+    value !== null && 'value ' + decimal(value),
+    (outcome === 'candidate' ? 'possibly ' + reply : outcome.replaceAll('_', ' ')) + (exception ? ' ' + exception : '')].filter(Boolean).join(' · ');
 }
 
 // Everything the run could not use, next to what it did use.
@@ -500,6 +501,16 @@ function baselineCoverage(row) {
     (gaps.length > 3 ? `; and ${gaps.length - 3} more` : '');
 }
 
+// An alert is one only if all that it rests on was read from the packets a second time.
+function baselineChecked({checked, rule}) {
+  if (!checked) return 'An earlier version made this run. Nobody read its connections a second time.';
+  const {connections, of} = checked;
+  const all = connections === of;
+  return `${all ? 'All' : `${connections} of`} ${of} connections or parts that it rests on were read again from the packets.` +
+    (rule.certainty === 'candidate' ? ' Its rule also uses messages that are not verified, so it could be wrong.'
+      : all ? '' : ' So it is only a candidate. Open its transactions, or compare fewer devices or a shorter time.');
+}
+
 function baselineReview(row, run, {snapshot, send, action, session}) {
   const manifest = taskInput('Citing case · manifest SHA-256');
   const label = taskInput('Review label', {choices: [['unknown', 'Unknown'], ['useful', 'Useful'],
@@ -519,7 +530,7 @@ function baselineReview(row, run, {snapshot, send, action, session}) {
     note.replaceChildren(facts({'Review saved': label.read(), 'New case revision': result.file, 'Previous': manifest.read()}));
     manifest.field.value = result.manifest_sha256;
   }
-  return el('div', {}, taskHint(`${row.evidence.length} of ${row.evidence_count} contributing transactions. Clients: ` +
+  return el('div', {}, taskHint(baselineChecked(row)), taskHint(`${row.evidence.length} of ${row.evidence_count} contributing transactions. Clients: ` +
     row.clients.map(client => `${client.address} (${client.count})`).join(', ')),
   transactionPages(row.evidence, e => taskLine(session(baselineWitness(e), e.link)), 3),
   el('details', {}, el('summary', {}, 'Review this alert in a case'),
@@ -572,7 +583,7 @@ export function baselinePanel(context) {
       const sure = alerts.filter(r => r.outcome === 'alert').length;
       output.replaceChildren(facts({'Run': data.run, 'Alerts': sure,
         'Candidate alerts': alerts.length - sure, 'Compared bins': rows.length}),
-        ...(alerts.length > sure ? [taskHint('A candidate alert rests on a connection of which packets are missing, so it could be wrong.')] : []),
+        ...(alerts.length > sure ? [taskHint('A candidate alert could be wrong: packets of a connection are missing, or not all that it rests on was read a second time. Each one says why.')] : []),
         baselineSources(data), taskDetails('Applied rules and inputs', {rules: data.rules, basis: data.basis}),
         transactionPages(rows, row => el('article', {class: 'ws-detail'},
           el('strong', {class: row.alert ? 'tx-caution' : ''}, row.outcome), ' · ', row.rule.id, ' · ', el('span', {}, row.reason),

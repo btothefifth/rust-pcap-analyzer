@@ -278,6 +278,14 @@ class Replay:
                 raise
             return self._remake(job, manifest, problem)
 
+    def agree(self, job):
+        """Read a result a second time, packet by packet, and compare it with all rows that
+        searches have of it. That they have some is part of it."""
+        self.reopen(job)
+        with self._kept(job) as rows:
+            if not rows or rows.source(job) is None:
+                raise _mismatch(job)
+
     def _remake(self, job, manifest, problem):
         with self._kept(job) as rows:
             manifest = self.jobs.expected(job["key"]) or manifest or rows and rows.source(job)

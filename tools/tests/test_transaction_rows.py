@@ -206,6 +206,35 @@ class TransactionRowsTests(unittest.TestCase):
         self.assertEqual(self.validator.errors(wire), [])
 
 
+class Association(unittest.TestCase):
+    """How sure a pair is comes from the reason that the correlator gives."""
+
+    known = read(ROOT / "tools/tests/fixtures/pair_reasons.json")
+
+    def test_the_reasons_are_those_of_the_correlator(self):
+        # A test of the correlator writes the same file from its own list.
+        self.assertEqual(transaction_rows.PAIRED, self.known["paired"])
+        self.assertEqual(transaction_rows.SEVERAL, {*self.known["ambiguous"]})
+        for reason, sure in self.known["paired"].items():
+            pair = dict(status="paired", reason=reason)
+            self.assertEqual(transaction_rows.association(pair), sure)
+        for reason in self.known["ambiguous"]:
+            pair = dict(status="ambiguous", reason=reason)
+            self.assertEqual(transaction_rows.association(pair), "ambiguous")
+
+    def test_a_reason_that_nobody_knows_is_refused_and_not_taken_for_a_certain_one(self):
+        for status, reason in (
+            ("paired", "matched_by_something_new"),
+            ("paired", "new_unverified_boundary"),
+            ("paired", "identifier_reuse"),
+            ("ambiguous", "another_reason"),
+            ("unpaired", "matched_by_order"),
+            ("likely", "response_not_observed"),
+        ):
+            with self.subTest(reason), self.assertRaises(Problem):
+                transaction_rows.association(dict(status=status, reason=reason))
+
+
 class ExchangeTests(unittest.TestCase):
     """Requests without a register value are the ones a value list cannot show."""
 

@@ -17,7 +17,17 @@ from . import (
     retention,
     snapshots,
 )
-from .baseline_rules import ALERTS, RUN, SCHEMAS, Budget, comparisons, evaluate, overlaps, validate
+from .baseline_rules import (
+    ALERTS,
+    RUN,
+    SCHEMAS,
+    UNCHECKED,
+    Budget,
+    comparisons,
+    evaluate,
+    overlaps,
+    validate,
+)
 from .common import Problem, canonical, checked, digest, need, read, seal, sync
 from .repository import file_hash
 
@@ -55,7 +65,13 @@ def _run(workspace, request, budget):
     if snapshots.executable_hashes(workspace.native.paths) != snapshot["analysis"]["executables"]:
         raise Problem("snapshot_dependency_missing", "analysis", "restore_dependency")
     points = _points(workspace, pin, snapshot, inputs, rules["rules"], budget)
+    results, skipped = evaluate(rules, points, budget)
+    # Only a search gives rows, and it has made the service of the replays.
+    checked_again = baseline_rules.check(
+        results, points, lambda job: workspace.replays.agree(job), budget
+    )
     sources = dict(
+        checked=checked_again,
         captures=[_span(k, row) for k, p in points.items() for row in p.captures],
         overlaps=[_span(k, row) for k, p in points.items() for row in overlaps(p.captures)],
         missing_files=[dict(row, capture_point=k) for k, p in points.items() for row in p.missing],
@@ -74,7 +90,12 @@ def _run(workspace, request, budget):
         sources_sha256=digest(sources),
     )
     key = digest(basis)
-    results, skipped = evaluate(rules, points, key, budget)
+    for result in results:
+        for item in result["bins"]:
+            if item["outcome"] in ALERTS:
+                item["alert"] = baseline_rules.alert(
+                    key, result["rule"], result["feature_key"], item["start_ns"]
+                )
     body = dict(
         schema=RUN,
         basis=basis,
@@ -89,11 +110,14 @@ def _run(workspace, request, budget):
 
 def _check(run, version):
     body = run.copy()
-    sources = {k: run[k] for k in ("captures", "overlaps", "missing_files", "not_evaluated")}
+    names = ["captures", "overlaps", "missing_files", "not_evaluated"]
+    if run.get("schema") == RUN:
+        names.append("checked")
+    sources = {k: run[k] for k in names}
     if (
         body.pop("run") != checked(version)
         or digest(body) != version
-        or run["schema"] != RUN
+        or run["schema"] not in (RUN, UNCHECKED)
         or run["key"] != digest(run["basis"])
         or run["basis"]["rules_sha256"] != digest(run["rules"])
         or run["basis"]["sources_sha256"] != digest(sources)
@@ -105,11 +129,11 @@ def _check(run, version):
         need(rule == rules[rule["id"]], "rule")
         need(("alert" in row) == (row["outcome"] in ALERTS), "alert")
         if "alert" in row:
-            expected = digest(
-                [run["key"], rule["id"], rule["version"], row["feature_key"], row["start_ns"]]
-            )
+            expected = baseline_rules.alert(run["key"], rule, row["feature_key"], row["start_ns"])
             need(row["alert"] == expected, "alert")
             need(1 <= len(row["evidence"]) <= row["evidence_count"], "evidence")
+            if run["schema"] == RUN and row["outcome"] == "alert":
+                need(row["checked"]["connections"] == row["checked"]["of"], "checked")
     return run
 
 
@@ -264,9 +288,10 @@ def verify_citation(files, claim, snapshot):
         ids = claim["extensions"]["baseline"]
         docs = [casefile.document(files, "attachments/" + checked(sha)) for sha in ids]
         (choice,) = [d for d in docs if d.keys() == {"run", "alert"}]
-        (run,) = [d for d in docs if d.get("schema") == RUN]
+        (run,) = [d for d in docs if d.get("schema") in (RUN, UNCHECKED)]
         _check(run, choice["run"])
-        need(not Validator(read(SCHEMAS / "anomaly-run.v1.schema.json")).errors(run), "run")
+        name = run["schema"].removeprefix("pcap-evidence.") + ".schema.json"
+        need(not Validator(read(SCHEMAS / name)).errors(run), "run")
         validate(run["rules"])
         need(
             run["basis"]["snapshot"] == digest(snapshot)
