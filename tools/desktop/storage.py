@@ -48,6 +48,8 @@ OWNER = ".owner.lock"
 UNKNOWN = 0
 # Seconds that a process may take from making its marker to writing it.
 WRITING = 0.05
+# Seconds that the helpers of a process that was killed may take until they have ended too.
+ENDING = 5.0
 
 
 class StorageDenied(ValueError):
@@ -76,24 +78,33 @@ class WorkspaceBusy(FileExistsError):
             self.pid, self.locked = None, False
         super().__init__(f"{path} marks the workspace as in use{self._owner()}")
 
-    def _owner(self):
+    @property
+    def ended(self):
+        """Whether the owner is known to have ended."""
         if not self.pid or os.name != "posix":
-            return f" by process {self.pid}" if self.pid else ""
+            return False
         try:
             os.kill(self.pid, 0)
         except ProcessLookupError:
-            if self.locked:
-                return (
-                    f" by process {self.pid}, which has ended. A program that it started"
-                    " still runs. Retry when that has ended"
-                )
-            return (
-                f" by process {self.pid}, which has ended. Check that no worker still"
-                " uses the workspace, then delete this file"
-            )
+            return True
         except OSError:
             pass
-        return f" by process {self.pid}"
+        return False
+
+    def _owner(self):
+        if not self.pid:
+            return ""
+        if not self.ended:
+            return f" by process {self.pid}"
+        if self.locked:
+            return (
+                f" by process {self.pid}, which has ended. A program that it started"
+                " still runs. Retry when that has ended"
+            )
+        return (
+            f" by process {self.pid}, which has ended. Check that no worker still"
+            " uses the workspace, then delete this file"
+        )
 
 
 def _marker(raw):
@@ -160,7 +171,9 @@ def _current(path, fd):
 
 
 def _lock(path, fd, new):
-    """Lock a marker, or raise `WorkspaceBusy` if another process has it."""
+    """Lock a marker, or raise `WorkspaceBusy` if another process has it. If its owner has ended,
+    what it started ends soon too, so wait for that."""
+    limit = time.monotonic() + ENDING
     while True:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -169,8 +182,12 @@ def _lock(path, fd, new):
             # Whoever only looks at a new marker lets go of it at once. One who takes it, because
             # it is empty, writes there.
             if not new or os.fstat(fd).st_size:
-                raise WorkspaceBusy(path) from None
-            time.sleep(0.001)
+                busy = WorkspaceBusy(path)
+                if not busy.locked or not busy.ended or time.monotonic() > limit:
+                    raise busy from None
+                time.sleep(0.01)
+            else:
+                time.sleep(0.001)
 
 
 def _found(fd):

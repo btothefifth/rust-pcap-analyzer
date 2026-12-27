@@ -403,8 +403,9 @@ class Ownership(unittest.TestCase):
         self.addCleanup(lambda: _end(pid))
         child.kill()
         child.wait()
-        with self.assertRaisesRegex(WorkspaceBusy, "still runs"):
-            take(self.root)
+        with patch.object(storage, "ENDING", 0.1):
+            with self.assertRaisesRegex(WorkspaceBusy, "still runs"):
+                take(self.root)
         _end(pid)
         deadline = time.monotonic() + 10
         while True:
@@ -414,6 +415,22 @@ class Ownership(unittest.TestCase):
             except WorkspaceBusy:
                 self.assertLess(time.monotonic(), deadline)
                 time.sleep(0.01)
+
+    def test_what_a_killed_owner_started_may_take_a_moment_to_end(self):
+        child, pid = self.start(
+            "work = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],"
+            " stdin=subprocess.PIPE, **inherited())\nprint(work.pid, flush=True)\ntime.sleep(60)\n"
+        )
+        self.addCleanup(lambda: _end(pid))
+        os.kill(pid, signal.SIGSTOP)
+        child.kill()
+        child.wait()
+        # On a busy computer it does not come to its end at once.
+        later = threading.Timer(0.5, os.kill, (pid, signal.SIGCONT))
+        later.start()
+        self.addCleanup(later.join)
+        with ownership(self.root) as owner:
+            self.assertEqual(owner.ended, child.pid)
 
     def test_markers_without_a_known_locked_owner_are_never_taken_over(self):
         marker = self.root / OWNER

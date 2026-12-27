@@ -45,6 +45,17 @@ with ownership(sys.argv[1]):
     print(Helpers(sys.argv[1], sys.argv[1], 2).start().pid, flush=True)
     time.sleep(60)
 """
+# A helper on a computer that takes for ever to load the program.
+SLOW = """
+import runpy, sys, time
+class Slow:
+    def find_spec(self, name, path, target=None):
+        if name.endswith("investigation.helpers"):
+            print("loads", flush=True)
+            time.sleep(60)
+sys.meta_path.insert(0, Slow())
+runpy.run_module("tools.desktop.investigation.helper", run_name="__main__")
+"""
 
 
 def plant(connections=6, polls=12):
@@ -127,6 +138,21 @@ class Answers(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == "linux", "looks at processes in /proc")
 class Failures(unittest.TestCase):
+    def test_a_helper_that_still_loads_ends_with_its_owner(self):
+        """Until it ends it keeps the workspace, and nobody can take that over."""
+        slow = subprocess.Popen(
+            [sys.executable, "-B", "-c", SLOW],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        )
+        self.addCleanup(slow.stdout.close)
+        self.addCleanup(slow.kill)
+        self.assertEqual(slow.stdout.readline(), b"loads\n")
+        slow.stdin.close()
+        self.assertEqual(slow.wait(10), -signal.SIGKILL)
+
     def setUp(self):
         self.site = Site(self, {("x.pcap", "local"): plant()}, max_bytes=4 * GIB, decoders=2)
         self.helpers = self.site.workspace.helpers
