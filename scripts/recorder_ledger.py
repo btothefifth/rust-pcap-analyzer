@@ -1,44 +1,43 @@
 """What a recorder wrote, and whether a workspace holds exactly that.
 
-One side of each comparison is the list of the writer of synthetic traffic, or what this module
+One side of each comparison is the book of the writer of synthetic traffic, or what this module
 reads from the files of a real recorder itself. It never comes from the programs that are checked.
 Totals are not enough: one lost and one doubled record have the right sum. So everything here goes
-by the identity of a file, a packet or a poll. The results are counts, without address or name."""
+by the identity of a file, a packet or a connection. The results are counts, without address or
+name. The messages have a module of their own, `recorder_messages`."""
 
 import collections
 import hashlib
 import json
-import math
 import os
 import queue
 import struct
 import threading
 import time
 from array import array
-from bisect import bisect_right
-from itertools import pairwise
 from operator import itemgetter
+from pathlib import Path
 from typing import NamedTuple
 
-from tools.desktop.investigation import semantic_search
+from scripts.recorder_book import NOBODY, RECORD, UNTIMED, Record, records
 from tools.desktop.investigation.recorder import CHECKSUM
 
 # How often the folder of a real recorder is listed.
 GLANCE = 0.5
-# A search takes no more polls than this at a time, because it counts so many rows at most.
-WINDOW = 8000
+# The byte order of a classic file, and how many nanoseconds one step of its clock has.
 _PCAP = {
-    bytes.fromhex(magic): endian
-    for magic, endian in (
-        ("d4c3b2a1", "<"),
-        ("4d3cb2a1", "<"),
-        ("a1b2c3d4", ">"),
-        ("a1b23c4d", ">"),
+    bytes.fromhex(magic): of_file
+    for magic, of_file in (
+        ("d4c3b2a1", ("<", 1000)),
+        ("4d3cb2a1", ("<", 1)),
+        ("a1b2c3d4", (">", 1000)),
+        ("a1b23c4d", (">", 1)),
     )
 }
 _PCAPNG = bytes.fromhex("0a0d0d0a")
 _SECTION, _INTERFACE, _OLD, _SIMPLE, _STATISTICS, _ENHANCED = 0x0A0D0D0A, 1, 2, 3, 5, 6
 _NAME, _DROPS = 2, (5, 7)  # By the interface and by the system.
+_RESOLUTION, _OFFSET = 9, 14
 
 
 class Survey(NamedTuple):
@@ -72,15 +71,23 @@ def _exactly(stream, count):
     return data
 
 
-def _pcap(stream, endian):
+def _record(offset, raw, time, kept, size):
+    return RECORD.pack(offset, len(raw), time, kept, size, NOBODY, hashlib.sha256(raw).digest())
+
+
+def _pcap(stream, of_file, note):
+    endian, step = of_file
     _exactly(stream, 20)
-    record = struct.Struct(endian + "8xII")
+    record = struct.Struct(endian + "IIII")
     packets = cut = 0
+    at = 24
     while head := stream.read(16):
         if len(head) < 16:
             raise _Damaged
-        kept, size = record.unpack(head)
-        _exactly(stream, kept)
+        seconds, fraction, kept, size = record.unpack(head)
+        raw = head + _exactly(stream, kept)
+        note(_record(at, raw, seconds * 10**9 + fraction * step, kept, size))
+        at += len(raw)
         packets += 1
         cut += kept < size
     return packets, cut, None
@@ -96,15 +103,28 @@ def _options(body, endian):
         at += 4 + (size + 3) // 4 * 4
 
 
-def _pcapng(stream):
-    packets = cut = section = 0
-    endian, limits, names, drops = "<", [], [], {}
+def _clock(options, endian):
+    """How many steps of its clock an interface has in a second, and where that begins."""
+    code = options.get(_RESOLUTION, b"\x06")[0]
+    (begin,) = struct.unpack(endian + "q", options.get(_OFFSET, bytes(8)))
+    return (2 if code & 128 else 10) ** (code & 127), begin
+
+
+def _nanoseconds(clock, high, low):
+    steps, begin = clock
+    time, rest = divmod((high << 32 | low) * 10**9, steps)
+    return UNTIMED if rest else time + begin * 10**9
+
+
+def _pcapng(stream, note):
+    packets = cut = section = at = 0
+    endian, limits, names, clocks, drops = "<", [], [], [], {}
     stream.seek(0)
     while head := stream.read(8):
         if head[:4] == _PCAPNG:
             order = _exactly(stream, 4)
             endian = "<" if order == bytes.fromhex("4d3c2b1a") else ">"
-            section, limits, names = section + 1, [], []
+            section, limits, names, clocks = section + 1, [], [], []
             head += order
         if len(head) < 8:
             raise _Damaged
@@ -114,18 +134,30 @@ def _pcapng(stream):
         body = _exactly(stream, size - len(head) - 4)
         if _exactly(stream, 4) != head[4:8]:
             raise _Damaged
+        raw, begin = head + body + head[4:8], at
+        at += size
         if kind == _INTERFACE:
             link, limit = struct.unpack_from(endian + "H2xI", body)
             limits.append(limit)
-            name = link, dict(_options(body[8:], endian)).get(_NAME)
+            options = dict(_options(body[8:], endian))
+            clocks.append(_clock(options, endian))
+            name = link, options.get(_NAME)
             # Several can have the same name, and then their order tells them apart.
             names.append((*name, sum(known[:2] == name for known in names)))
         elif kind in (_ENHANCED, _OLD):
-            kept, whole = struct.unpack_from(endian + "12xII", body)
+            n, high, low, kept, whole = struct.unpack_from(endian + "IIIII", body)
+            if kind == _OLD:
+                # Its second half says how many packets were lost.
+                (n,) = struct.unpack_from(endian + "H", body)
+            if n >= len(clocks):
+                raise _Damaged
+            note(_record(begin, raw, _nanoseconds(clocks[n], high, low), kept, whole))
             packets += 1
             cut += kept < whole
         elif kind == _SIMPLE:
             (whole,) = struct.unpack_from(endian + "I", body)
+            most = limits[0] if limits and limits[0] else whole
+            note(_record(begin, raw, UNTIMED, min(most, whole), whole))
             packets += 1
             cut += bool(limits and 0 < limits[0] < whole)
         elif kind == _STATISTICS:
@@ -143,8 +175,8 @@ def _pcapng(stream):
     return packets, cut, tuple(drops.values()) or None
 
 
-def survey(path):
-    """Read one file without the programs that are checked."""
+def survey(path, note=lambda record: None):
+    """Read one file without the programs that are checked. `note` gets each of its records."""
     with path.open("rb") as stream:
         sha = hashlib.file_digest(stream, "sha256").hexdigest()
         size = stream.tell()
@@ -152,9 +184,9 @@ def survey(path):
         magic = stream.read(4)
         try:
             if magic == _PCAPNG:
-                found = _pcapng(stream)
+                found = _pcapng(stream, note)
             elif magic in _PCAP:
-                found = _pcap(stream, _PCAP[magic])
+                found = _pcap(stream, _PCAP[magic], note)
             else:
                 found = None, None, None
         except (_Damaged, struct.error):
@@ -181,9 +213,11 @@ def finished(folder, recorder):
 class Inventory(threading.Thread):
     """The files of a real recorder, as this check sees and reads them itself."""
 
-    def __init__(self, root, recorder):
+    def __init__(self, root, recorder, lists=None):
         super().__init__(name="inventory", daemon=True)
         self.folder, self.recorder = root / recorder.folder, recorder
+        # Where the records of each file are noted, because the recorder can remove it.
+        self.lists, self.noted = lists, {}
         self.before = time.monotonic()
         self.since, self.seen, self.surveys = {}, {}, {}
         self.names = queue.SimpleQueue()
@@ -208,9 +242,20 @@ class Inventory(threading.Thread):
         while item := self.names.get():
             place, name = item
             try:
-                self.surveys[place] = survey(self.folder / name)
+                self.surveys[place] = self._read(place, self.folder / name)
             except OSError:
                 self.surveys[place] = None  # The recorder removed it, or nobody may read it.
+
+    def _read(self, place, path):
+        if self.lists is None:
+            return survey(path)
+        self.noted[place] = self.lists / f"{len(self.noted)}.records"
+        with self.noted[place].open("wb") as out:
+            return survey(path, out.write)
+
+    def records(self, place):
+        """What was read of a file, record by record."""
+        return records(self.noted[place]) if place in self.noted else None
 
     def files(self, end):
         """Those that were seen until the end of the run, and the places of the later ones."""
@@ -260,6 +305,16 @@ class Held(NamedTuple):
     survey: Survey
     # The number of each packet that is in a session or on the list of those that are in none.
     frames: array
+    # Of each record, where the index has it, how long it is there and its digest.
+    index: list | None = None
+    # The records of the copy that the workspace keeps, as this module reads them.
+    records: list | None = None
+    # The two ends of the session of each packet, in the order of `frames`, or None.
+    ends: list | None = None
+    # How many packets are in no session, by the reason for that, or None without one.
+    alone: dict | None = None
+    # The copy itself.
+    source: Path | None = None
 
 
 def _lines(path):
@@ -267,17 +322,36 @@ def _lines(path):
         yield from map(json.loads, stream)
 
 
-def _frames(run):
+def _sessions(run):
     """The packets of each session, and those in none. They are the numbers in the file."""
     numbers = array("Q", (run / "session-frames.bin").read_bytes())
     if struct.pack("=H", 1) != struct.pack("<H", 1):
         numbers.byteswap()
-    found = array("Q")
+    found, ends, alone = array("Q"), [], collections.Counter()
     for row in _lines(run / "sessions.ndjson"):
         at, count = (int(row["frames"][name]) for name in ("offset", "count"))
         found += numbers[at : at + count]
-    found.extend(int(row["frame"]) for row in _lines(run / "unassigned-frames.ndjson"))
-    return found
+        two = frozenset(
+            (row[side]["address"], row[side]["port"]) for side in ("initiator", "responder")
+        )
+        ends += [(row["transport"], two)] * count
+    for row in _lines(run / "unassigned-frames.ndjson"):
+        found.append(int(row["frame"]))
+        ends.append(None)
+        alone[row.get("reason")] += 1
+    return found, ends, alone
+
+
+# One entry of the index, and what is around all of them. See crates/index/src/range.rs.
+_ENTRY, _HEAD, _FOOT = struct.Struct("<QQIIII32s"), 10, 48
+
+
+def index(path):
+    """Where the index of the workspace has each record, by its number."""
+    raw = path.read_bytes()
+    (count,) = struct.unpack_from("<Q", raw, len(raw) - _FOOT + 8)
+    entries = memoryview(raw)[_HEAD : _HEAD + count * _ENTRY.size]
+    return [(n, at, size, sha) for n, at, size, _, _, _, sha in _ENTRY.iter_unpack(entries)]
 
 
 def _committed(data):
@@ -288,20 +362,37 @@ def _place(recorder, row):
     return recorder.names.place(row["object"]["key"].rpartition("/")[2])
 
 
+def places(inputs, recorder):
+    """The number of a file in the recording, by its number in an input and the name of that: a
+    row of a search has its epoch, and a session its key."""
+    return {
+        (name, row["member"]): _place(recorder, row)
+        for key, data in inputs.items()
+        for row in _committed(data)
+        for name in (key, data["entry"]["epoch"])
+    }
+
+
 def held(repo, inputs, recorder):
     """One file after the other, because a long run has too many packets for the memory."""
     for data in inputs.values():
         for row in _committed(data):
             n, folder = row["member"], data["directory"]
-            stored = survey(folder / f"sources/{n}.pcap")
-            yield Held(_place(recorder, row), stored, _frames(folder / data["runs"][str(n)]))
+            run, noted = folder / data["runs"][str(n)], bytearray()
+            source = folder / f"sources/{n}.pcap"
+            stored = survey(source, noted.extend)
+            frames, ends, alone = _sessions(run)
+            yield Held(
+                *(_place(recorder, row), stored, frames, index(run / "range-index.bin")),
+                *(list(map(Record._make, RECORD.iter_unpack(noted))), ends, alone, source),
+            )
 
 
 def compare_files(given, held, lost=(), later=()):
     """Hold each file and each packet that was written against what the workspace has. `lost`
     are the places of the files that never came on purpose."""
     files = dict.fromkeys(("missing", "changed", "duplicated", "unexpected", "unread"), 0)
-    packets = dict.fromkeys(("missing", "repeated", "unexpected"), 0)
+    packets = dict.fromkeys(("missing", "repeated", "unexpected", "without_a_reason"), 0)
     files = dict(written=len(given), held=0) | files | dict(lost_on_purpose=len(lost))
     packets = dict(written=0, held=0) | packets
     seen, digests = set(), {found.survey.sha256 for found in given.values() if found.survey}
@@ -328,6 +419,7 @@ def compare_files(given, held, lost=(), later=()):
         beyond = sum(not 1 <= n <= count for n in numbers)
         packets["held"] += len(one.frames)
         packets["repeated"] += len(one.frames) - len(numbers)
+        packets["without_a_reason"] += (one.alone or {}).get(None, 0)
         if expected and first:
             packets["unexpected"] += beyond
             packets["missing"] += count - (len(numbers) - beyond)
@@ -337,6 +429,138 @@ def compare_files(given, held, lost=(), later=()):
         files["missing"] += 1
         packets["missing"] += (given[place].survey and given[place].survey.packets) or 0
     return files, packets
+
+
+class Records:
+    """Each record that was written, held against the one that the workspace has under its number:
+    where it is, its time, its two lengths, all its bytes, and the session that it is in."""
+
+    def __init__(self, noted, ends=None):
+        # `noted` gives the records of a file by its place, or None if nobody noted them. `ends`
+        # has the transport and the two ends of each connection, if they are known.
+        self.noted, self.ends = noted, ends
+        names = "compared", "other_place", "other_bytes", "other_time", "other_length"
+        self.counts = dict.fromkeys(names, 0) | dict(not_compared=0)
+        if ends is not None:
+            self.counts["other_session"] = 0
+
+    def add(self, one):
+        written = self.noted(one.place)
+        if written is None or one.index is None:
+            self.counts["not_compared"] += len(one.frames)
+            return
+        written = list(written)
+        entries = {n: rest for n, *rest in one.index}
+        # Two entries of one number, or numbers that the file does not have.
+        self.counts["other_place"] += len(one.index) - len(entries)
+        self.counts["other_place"] += len(entries.keys() - range(1, len(written) + 1))
+        for n, record in enumerate(written, 1):
+            self.counts["compared"] += 1
+            at, length, sha = entries.get(n, (None, None, None))
+            self.counts["other_place"] += (at, length) != (record.offset, record.length)
+            copy = one.records[n - 1] if n <= len(one.records) else None
+            self.counts["other_bytes"] += not (copy and sha == copy.sha256 == record.sha256)
+            self.counts["other_time"] += not (copy and copy.time == record.time)
+            self.counts["other_length"] += not (
+                copy and (copy.kept, copy.size) == (record.kept, record.size)
+            )
+        if self.ends is not None:
+            for n, ends in zip(one.frames, one.ends, strict=True):
+                if ends and 1 <= n <= len(written):
+                    owner = written[n - 1].connection
+                    self.counts["other_session"] += ends != self.ends.get(owner)
+
+
+# How many pages of packets a check asks for at most, and how many packets one has.
+PAGES, EACH = 300, 100
+
+
+def _pages(rows):
+    """Some pages of the packets of these sessions, spread over all of them, and whether they
+    are all."""
+    pages = [(row, at) for row in rows for at in range(0, int(row["frame_count"]), EACH)]
+    if len(pages) <= PAGES:
+        return pages, True
+    return [pages[n * len(pages) // PAGES] for n in range(PAGES)], False
+
+
+def given_back(call, snapshot, rows, place, noted, ends=None):
+    """Hold packets as the public list of a session gives them against the records that were
+    written. `rows` are the sessions, and `place` gives the file of an input and its member."""
+    names = "compared", "missing", "repeated", "other_time", "other_length", "other_bytes"
+    counts = dict.fromkeys(names, 0) | dict(not_compared=0)
+    if ends is not None:
+        counts["other_session"] = 0
+    pages, whole = _pages(rows)
+    found = collections.defaultdict(list)
+    for row, at in pages:
+        page = call("session-packets", dict(snapshot=snapshot, link=row["link"], offset=at))
+        counts["missing"] += min(EACH, int(row["frame_count"]) - at) - len(page["packets"])
+        two = frozenset((row[s + "_ip"], row[s + "_port"]) for s in ("initiator", "responder"))
+        for packet in page["packets"]:
+            file = place[row["link"]["input"], packet["member"]]
+            found[file].append((int(packet["frame"]), packet, (row["transport"], two)))
+    for file, packets in found.items():
+        written = noted(file)
+        if written is None:
+            counts["not_compared"] += len(packets)
+            continue
+        packets.sort(key=itemgetter(0))
+        counts["repeated"] += len(packets) - len({n for n, _, _ in packets})
+        wanted, records = {n for n, _, _ in packets}, {}
+        for n, record in enumerate(written, 1):
+            if n in wanted:
+                records[n] = record
+        for n, packet, two in packets:
+            record = records.get(n)
+            counts["compared"] += 1
+            sizes = packet["captured_bytes"], packet["original_bytes"]
+            time = packet["timestamp_ns"]
+            time = UNTIMED if time is None else int(time)
+            faults = dict(
+                other_time=not record or time != record.time,
+                other_length=not record or sizes != (record.kept, record.size),
+                other_bytes=not record or packet["record_sha256"] != record.sha256.hex(),
+            )
+            if ends is not None:
+                faults["other_session"] = not record or two != ends.get(record.connection)
+            for name, fault in faults.items():
+                counts[name] += int(fault)
+    return dict(pages=len(pages), all_pages=whole) | counts
+
+
+def compare_sessions(connections, rows, lost=(), cut=lambda connection: False):
+    """Hold each connection against the sessions that a search lists: how many there are, their
+    packets and the bytes of their payload. `cut` says whether something is missing of one on
+    purpose. Then it can be in several sessions, but nothing of it may be missing."""
+    names = "right", "missing", "divided", "other_packets", "other_bytes", "unexpected"
+    counts = dict(written=0, held=len(rows)) | dict.fromkeys(names, 0)
+    there = collections.defaultdict(list)
+    for row in rows:
+        two = frozenset((row[s + "_ip"], row[s + "_port"]) for s in ("initiator", "responder"))
+        there[row["transport"], two].append(row)
+    sent = collections.defaultdict(list)
+    for connection in connections:
+        came = [each for file, each in connection.files.items() if file not in lost]
+        if came:
+            totals = [sum(column) for column in zip(*came, strict=True)]
+            two = connection.transport, frozenset(connection.ends)
+            sent[two].append((totals, cut(connection)))
+    for two, each in sent.items():
+        counts["written"] += len(each)
+        found = there.pop(two, [])
+        packets, size = (sum(totals[n] for totals, _ in each) for n in range(2))
+        faults = dict(
+            missing=max(0, len(each) - len(found)),
+            divided=0 if any(gap for _, gap in each) else max(0, len(found) - len(each)),
+            other_packets=packets != sum(int(row["frame_count"]) for row in found),
+            other_bytes=size != sum(int(row["payload_bytes"]) for row in found),
+        )
+        for name, fault in faults.items():
+            counts[name] += int(fault)
+        counts["right"] += 0 if any(faults.values()) else len(each)
+    counts["unexpected"] = sum(map(len, there.values()))
+    return counts
 
 
 def arrivals(repo, manifest, recorder, seen):
@@ -362,185 +586,3 @@ def waits(given, arrived):
         else:
             found.append(when - file.since)
     return found, never
-
-
-class Poll(NamedTuple):
-    """One poll as it was sent. The times are those of the packets, in nanoseconds."""
-
-    request: int
-    response: int
-    client: str
-    client_port: int
-    server: str
-    server_port: int
-    unit: int
-    transaction: int
-    function: int
-    address: int
-    values: tuple
-
-    @property
-    def key(self):
-        return *self[2:10], len(self.values), self.request
-
-
-def asked(path, ends, lost):
-    """Each poll with whether its request and its response are in files that came. `ends` are the
-    times at which one file ended and the next one began."""
-    found = []
-    for line in path.read_text().splitlines():
-        *rest, values = json.loads(line)
-        poll = Poll(*rest, tuple(values))
-        files = (min(bisect_right(ends, t), len(ends) - 1) + 1 for t in poll[:2])
-        found.append((poll, *(n not in lost for n in files)))
-    return found
-
-
-# A reply that was found for a request. The second one could belong to another request.
-REPLIED = ("answered", "candidate")
-
-
-class Found(NamedTuple):
-    """One exchange as a search gives it."""
-
-    key: tuple
-    outcome: str
-    # The time of the response and what it carries.
-    response: int | None
-    values: tuple
-    # Whether the pair is certain.
-    sure: bool
-
-
-def _number(text):
-    return None if text is None else int(text)
-
-
-def exchanges(projection):
-    """The exchanges of one replay, each with the values that its response carries."""
-    values = collections.defaultdict(list)
-    for row in projection["rows"]:
-        if row["operation"] == "read":
-            start = None if row["address"] is None else row["address"] - row["ordinal"]
-            values[row["bundle_sha256"]].append((row["ordinal"], start, row["value"]))
-    for row in projection["exchanges"]:
-        client, server, span = row["client"], row["server"], row["read"] or row["write"] or {}
-        carried = sorted(values.get(row["bundle_sha256"], ()))
-        # A value at another address than the one that was asked for is a wrong one.
-        right = all(start in (None, span.get("start")) for _, start, _ in carried)
-        yield Found(
-            (
-                *(client["address"], client["port"], server["address"], server["port"]),
-                *(row["unit_id"], row["transaction_id"], row["source_function"]),
-                *(span.get("start"), span.get("quantity"), _number(row["request_time_ns"])),
-            ),
-            row["outcome"],
-            _number(row["response_time_ns"]),
-            tuple(value for _, _, value in carried) if right else (),
-            row["association"] == "verified",
-        )
-
-
-def _search(workspace, snapshot, port, start, end):
-    """The exchanges on a port in a period, and the page of the search."""
-    found = []
-
-    def observe(_unit, _status, _reason, projection):
-        for one in exchanges(projection) if projection else ():
-            at = one.key[-1] if one.key[-1] is not None else one.response
-            if port in (one.key[1], one.key[3]) and (at is None or start <= at < end):
-                found.append(one)
-
-    start_ns, end_ns = str(start), str(end)
-    request = dict(
-        snapshot=snapshot,
-        mode="available",
-        relation="exchanges",
-        page_size=1,
-        include_quality=False,
-        include_sessions=False,
-        limits=semantic_search.MAXIMUM,
-        selector=dict(port=port, time_ns=[start_ns, end_ns]),
-        where={
-            "request_time_ns_ge": start_ns,
-            "request_time_ns_lt": end_ns,
-            "or": [dict(outcome=outcome) for outcome in REPLIED],
-        },
-    )
-    with workspace.repo.held():
-        page = semantic_search.search(workspace, request, read_only=True, observe=observe)
-    return found, page
-
-
-def search(workspace, snapshot, polls, ports):
-    """Every exchange on these ports in the time of the polls, from what is decoded already. Also
-    the number that the search itself counts, and why it says that something is missing."""
-    found, counted, reasons = [], 0, set()
-    if polls:
-        edges = [polls[n][0].request for n in range(0, len(polls), WINDOW)]
-        edges.append(max(poll.response for poll, *_ in polls) + 1)
-        for port in ports:
-            for start, end in pairwise(edges):
-                rows, page = _search(workspace, snapshot, port, start, end)
-                found += rows
-                counted += page["counts"]["matched"]
-                reasons.update(page["reasons"])
-    return found, counted, reasons
-
-
-def _verdict(poll, one):
-    """What became of a poll of which both packets came."""
-    # Several messages can share an identifier, so that nobody can tell which belong together.
-    # Or the reply is in a part of the connection that does not show its request.
-    if one.outcome in ("ambiguous", "unresolved", "answered_later"):
-        return "uncertain"
-    if one.response is None:
-        return "missing"
-    if one.response != poll.response:
-        return "wrong_pair"
-    if one.outcome not in REPLIED or one.values != poll.values:
-        return "wrong_value"
-    return "right" if one.sure else "uncertain"
-
-
-def compare_polls(asked, found):
-    """Hold each poll that was sent against the exchanges that were found."""
-    counts = dict.fromkeys(
-        ("right", "missing", "duplicated", "wrong_pair", "wrong_value", "uncertain"), 0
-    )
-    counts |= dict(uncertain_without_a_loss=0, unexpected=0, lost_on_purpose=0)
-    there = collections.defaultdict(list)
-    for one in found:
-        there[one.key].append(one)
-    # Since when a connection has a gap. After it nobody can be sure where a message begins.
-    gaps, alone = {}, set()
-    for poll, *both in asked:
-        if not all(both):
-            gaps[poll[2:6]] = min(gaps.get(poll[2:6], poll.request), poll.request)
-    for poll, request, response in asked:
-        rows = there.pop(poll.key, [])
-        later = [one for one in rows if one.outcome == "answered_later"]
-        if later:
-            # The reply is a row of its own then, which knows its request or stands alone.
-            alone.add((*poll[2:6], poll.transaction, poll.response))
-            if len(rows) > len(later) == 1:
-                rows.remove(*later)
-        counts["duplicated"] += max(0, len(rows) - 1)
-        if not (request and response):
-            counts["lost_on_purpose"] += 1
-            # Its response stands alone, and a lost one cannot have been found.
-            if response:
-                alone.add((*poll[2:6], poll.transaction, poll.response))
-            counts["missing"] += request and not rows
-            counts["wrong_pair"] += any(one.outcome in REPLIED for one in rows)
-            continue
-        found_as = _verdict(poll, rows[0]) if rows else "missing"
-        counts[found_as] += 1
-        if found_as == "uncertain":
-            counts["uncertain_without_a_loss"] += poll.request < gaps.get(poll[2:6], math.inf)
-    for key, rows in there.items():
-        for one in rows:
-            stands_alone = key[-1] is None and (*key[:4], key[5], one.response) in alone
-            counts["unexpected"] += not stands_alone
-    answered = sum(one.outcome in REPLIED for one in found)
-    return dict(asked=len(asked), answered=answered) | counts

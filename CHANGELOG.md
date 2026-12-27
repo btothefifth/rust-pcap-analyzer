@@ -2,6 +2,14 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- The [check of a recorder](docs/product/READINESS.md#run-the-check) compares every message and every point of Modbus, DNP3 and
+  IEC 104 with a list of what was sent. Before, it did so for Modbus polls only, and had no IEC 104 traffic. It counts apart what is
+  right, uncertain, falsely certain, wrong, missing, there twice and sent by nobody, and names the first ones. Each packet is
+  also compared in time, lengths and bytes, and each session in packets and bytes. New are the profiles `dnp3`, `iec104` and `three-protocols`.
+  With a real recorder TShark reads a sample of the files as a second reader, if it is installed.
+  The receipt is `pcap-evidence.qualification-receipt.v3`: `polls` is gone from `offered` and `compared`, and `messages`, `points`, `records`,
+  `sessions`, `packets_given_back`, `second_reader` and `because` are new. A real recorder without Modbus could be `passed` before.
+  Now it is `not_qualified` at best, because nobody has a list of its sessions. The owner can name `dnp3_ports` and `iec104_ports`.
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.

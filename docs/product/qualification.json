@@ -1,6 +1,6 @@
 {
   "schema": "pcap-evidence.qualification-profile.v1",
-  "version": 2,
+  "version": 3,
   "headroom": 2,
   "owner": {
     "recorder": {
@@ -14,6 +14,8 @@
       "interfaces_vlans_and_tunnels": null,
       "protocols_and_ports": null,
       "modbus_ports": null,
+      "dnp3_ports": null,
+      "iec104_ports": null,
       "simultaneous_feeds": null,
       "average_megabits_per_second": null,
       "average_packets_per_second": null,
@@ -128,6 +130,47 @@
       "traffic": [
         {"kind": "modbus", "connections": 20, "per_second": 40},
         {"kind": "bulk", "connections": 4, "per_second": 900}
+      ]
+    },
+    "dnp3": {
+      "about": "DNP3: polls, events, reports without a request, commands that are accepted or refused, and responses in several parts. Files come late, never or damaged.",
+      "file_seconds": 5,
+      "readers": 1,
+      "decode": true,
+      "late_every": 5,
+      "missing_every": 7,
+      "damaged_every": 11,
+      "traffic": [
+        {"kind": "dnp3-varied", "connections": 4, "per_second": 8},
+        {"kind": "dnp3", "connections": 4, "per_second": 8}
+      ]
+    },
+    "iec104": {
+      "about": "IEC 104: interrogations, spontaneous and cyclic reports, and commands that are accepted or refused. Files come late, never or damaged.",
+      "file_seconds": 5,
+      "readers": 1,
+      "decode": true,
+      "late_every": 5,
+      "missing_every": 7,
+      "damaged_every": 11,
+      "traffic": [
+        {"kind": "iec104-varied", "connections": 4, "per_second": 12}
+      ]
+    },
+    "three-protocols": {
+      "about": "Modbus, DNP3 and IEC 104 beside names, web pages and file transfers of an office. Files come late, never or damaged.",
+      "file_seconds": 5,
+      "readers": 1,
+      "decode": true,
+      "late_every": 5,
+      "missing_every": 7,
+      "damaged_every": 11,
+      "traffic": [
+        {"kind": "modbus-varied", "connections": 4, "per_second": 8},
+        {"kind": "dnp3-varied", "connections": 4, "per_second": 8},
+        {"kind": "iec104-varied", "connections": 4, "per_second": 8},
+        {"kind": "office", "connections": 10, "per_second": 2},
+        {"kind": "bulk", "connections": 1, "per_second": 20}
       ]
     }
   }

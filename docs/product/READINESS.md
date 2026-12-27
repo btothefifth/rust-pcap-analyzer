@@ -107,15 +107,16 @@ measure is `not_measured`, and that is never a pass.
 
 **`correctness`** does not depend on how fast the computer is:
 
-- Each file is compared by name, length and SHA-256, and each packet by its number in the file.
-  The other side of the comparison is not the follower. It is the list of the program that wrote the
-  synthetic traffic. For a real recorder the check reads each finished file once itself.
-- Each synthetic Modbus poll is looked for with its addresses, identifiers, values and times. The
-  receipt counts separately those that are missing, there twice, in a wrong pair, with a wrong value or
-  uncertain. A poll in a file that was lost on purpose is `lost_on_purpose`, and only a connection
-  that lost one may have uncertain polls after it.
-- Nobody has such a list for a real recorder, so there these checks are `not_measured`. With Modbus
-  a real recorder can therefore not get further than `not_qualified`.
+- Each file is compared by name, length and SHA-256, and each packet by its number in the file, its time, its two
+  lengths and the SHA-256 of all its bytes. The other side of the comparison is not the follower. It is the list of
+  the program that wrote the synthetic traffic. For a real recorder the check reads each finished file once itself, with a
+  reader of its own. Some packets, at most 300 pages of 100, are also asked for as
+  [a person does](INVESTIGATOR.md#look-at-the-packets-of-a-session). `packets_given_back` says how many, and whether these were `all_pages`.
+- Each packet must be in one session, and it must be the one it was sent in, or in none with a reason. Each session must have the packets
+  and bytes that were sent. This also holds for names, web pages and file transfers.
+- [Each message](#what-is-said-of-each-message) of Modbus, DNP3 and IEC 104 is looked for, with all its points, by the public search.
+- Nobody has a list of sessions and messages for a real recorder, so there these checks are `not_measured`. A real
+  recorder can therefore not get further than `not_qualified`. [TShark](#a-second-reader-for-a-real-recorder) reads a sample of it.
 - All work must be done at the end. A run also ends when the rest will never be done, for example
   because the room for decoded results is full. Then `left_undone` says what it is, and a check fails.
 - A search must find everything, the second time too and with the same rows. One that stops at a limit
@@ -124,6 +125,8 @@ measure is `not_measured`, and that is never a pass.
 - A file that is missing, refused, changed or late fails a check, and so does anything else that
   holds up the import or the decoding. If the names of the files have no number, nobody can say
   whether one is missing, so this is `not_measured`.
+
+`because` names each check and target that kept the outcome from being `passed`.
 
 **`performance`** and the **`targets`** are about time:
 
@@ -141,12 +144,68 @@ measure is `not_measured`, and that is never a pass.
   says, and the run must be at least two files long. Otherwise `the_recorder_went_on` is
   `not_measured`, because files that were there before do not show that the program can follow.
 
+### What is said of each message
+
+The program that writes the synthetic traffic notes what it decides to send before it makes the bytes: who sends the message and when, the
+file and the number of each of its packets, each point with its number, type, value, quality and time of the station, whether it is
+refused, and which reply belongs to which request. No decoder of this project is asked. TShark reads the same traffic, and agrees.
+
+`compared` has the number of messages and of points for each protocol and each kind of message, such as `refused_command`:
+
+| Word | Meaning | A fault |
+|---|---|---|
+| `right` | Found once, with all that was sent, and certain | no |
+| `uncertain` | The same, but only possible, after a file that was lost on purpose | no |
+| `ambiguous` | Nobody can tell which reply belongs to it, and the search says so. For example two requests with the same number wait at once | no |
+| `lost_on_purpose` | In a file that never came | no |
+| `uncertain_without_a_reason` | Only possible, although nothing was lost before it on this connection | yes |
+| `falsely_certain` | A pair that is called certain and is another one, or that nobody can know. Also "no reply" if there was one | yes |
+| `wrong_partner` | A pair that is called possible, with the reply of another request | yes |
+| `wrong_value`, `wrong_quality`, `wrong_time` | Found, but it says something else than was sent | yes |
+| `missing`, `duplicated`, `unexpected` | Not found, there more than once, or sent by nobody | yes |
+
+One that is missing and another one that is there twice are two faults. `differences` describes the first 20 faults, with the
+protocol, the kind, the field, the number of the file and of the packet, and nothing of the content. The search must also give as many
+rows as it counts.
+
+The profiles `dnp3`, `iec104` and `three-protocols` have the messages of their protocols at a low rate. They lose
+a file, send some late and damage one like `hard-rotation`:
+
+| Protocol | Messages | Objects or types |
+|---|---|---|
+| Modbus | Functions 3, 4, 5, 6, 15, 16 and 23, and refused writes | Registers and coils |
+| DNP3 | Polls of classes and points, events, unsolicited reports, confirmations, responses in two parts, selects, commands with and without a reply, refused commands and reads, setting the clock | `g1v2`, `g2v2`, `g10v2`, `g12v1`, `g20v1`, `g30v1`, `g30v5`, `g32v3`, `g32v7`, `g41v2`, `g41v3`, `g50v1`, `g60` |
+| IEC 104 | Interrogation, spontaneous and cyclic reports, single and double commands and set points with confirmation and termination, refused commands, the clock, starting and testing the connection | 1, 9, 11, 13, 30, 31, 36, 45, 46, 50, 100, 103 |
+
+The other objects and types [were compared with TShark](../search/POINTS.md#compared-with-tshark) only.
+
+Let these three and `hard-rotation` run for 300 seconds. In a run of a minute the files that
+wait for the lost one are still there in its last quarter, and `importing_keeps_up` and `decoding_keeps_up` take that for a program
+that is too slow.
+
+To compare takes time of its own, which `seconds_to_compare` says and no target counts: more than a minute after a minute of
+`three-protocols` on a busy computer, and longer for a longer run, because every page of every search is asked for.
+
+### A second reader for a real recorder
+
+If TShark is installed, it reads the first 5,000 packets of up to five finished files, spread over the run. Function,
+addresses, points, values, quality and times are compared field by field with the rows of the workspace. `second_reader` in the receipt says
+which version it was, that this is a sample (`sample`), how large it was, how many messages and points `agree` or `differ`, in which field, and which ones only one of the
+two has. `the_second_reader_agrees` is `failed` if there is any difference. Then one of the two is wrong, and somebody has to look which.
+
+- TShark sees one file alone. What it cannot know is `not_compared`: a message that crosses the edge of a file, what follows a gap or a packet that was sent
+  again, and what [it does not show](../search/POINTS.md#compared-with-tshark).
+- It says nothing about pairs. It is no list of what was sent, so the outcome stays `not_qualified`.
+- Without TShark, or if it breaks off, the check is `not_measured`.
+
+### What the owner can set
+
 The check reads these fields of the [profile](qualification.json), and only keeps the others:
 
 | Field of `owner` | Use |
 |---|---|
 | `traffic.file_seconds` | Needed for a real recorder. Without it nobody can say whether a file is searchable before the next one. |
-| `traffic.modbus_ports` | A list of ports, if the description of the recorder has no `decode`. With `not_applicable` there is nothing to search for. For another port than 502 the description needs a [`decode` that names the protocol](RECORDER.md#decode-in-advance), or the searches are incomplete and fail. |
+| `traffic.modbus_ports`, `traffic.dnp3_ports`, `traffic.iec104_ports` | A list of ports each, if the `decode` in the description of the recorder does not name the protocol. With `not_applicable` for all three there is nothing to search for. For another port than 502, 20000 and 2404 the description needs a [`decode` that names the protocol](RECORDER.md#decode-in-advance), or the searches are incomplete and fail. |
 | `service.seconds_until_searchable` | A target of its own. |
 | `service.dropped_packets_per_million`, `service.cut_packets_per_million` | How many packets the recorder may lose, or keep only in part. A PCAP file does not say how many were lost, so then it is not known. A PCAPNG file has the losses since the recorder was started, so start it again before the check if it lost many before. |
 | `service.people_at_the_same_time` | At least so many `--readers`. |
@@ -169,7 +228,8 @@ done soon after the end: within a twentieth of the run, or the time of one file 
 
 ## Measured with synthetic traffic
 
-These runs used the check described above, which compares every packet and every Modbus poll one by one.
+These runs used an earlier form of the check, which compared every packet and every Modbus poll one by one, but neither the
+values of DNP3 nor the sessions.
 They were made on one Linux computer with 16 cores, 62 GB of memory and a local NVMe disk, with a release build and
 four decoding helpers. Other programs used about 2 of its 32 processor threads meanwhile. Each run took 300 seconds, if
 nothing else is said, and was made once. The [profile](qualification.json) describes the traffic.
@@ -242,7 +302,7 @@ or an independent product.
 | Repeated searches that read only what they need | yes | yes | yes | no | A new process reads all packet headers once for the quality view. |
 | Find rare transactions without reading all of them | yes | yes | yes | no | Each connection or part has an outline of its rows. A question that every part can answer still reads all of them. [Results](../STATUS.md#searching-decoded-traffic-again). `test_row_outline` |
 | Follow a recorder without help, with progress, delays and reasons | yes | yes | yes | no | [Guide](RECORDER.md). `test_follow` |
-| A check of the whole chain that can fail | yes | yes | yes | no | [The check](#run-the-check) compares each file, packet and synthetic poll with a list of its own. With a real recorder there is no such list for Modbus. `test_qualify_recorder`, `test_recorder_ledger` |
+| A check of the whole chain that can fail | yes | yes | yes | no | [The check](#run-the-check) compares each file, packet and session, and each message and point of the three protocols, with a list of its own. With a real recorder there is no such list of messages, and TShark reads a sample. `test_qualify_recorder`, `test_recorder_ledger`, `test_recorder_messages`, `test_recorder_reader` |
 | Decode with several processor cores | yes | yes | yes | no | A very dense network still talks faster. [Results](#measured-with-synthetic-traffic) |
 | Sessions of a period, also with more than 65,536 | yes | yes | | no | [Session queries](../search/SESSION_QUERIES.md). `test_session_query` |
 | Filters for capture point, interface, VLAN, network and TCP signs in the session list | yes | yes | | no | Groups only by endpoint, port, transport and close. [Session queries](../search/SESSION_QUERIES.md#where-and-how-a-session-was-seen). `test_session_query` |
