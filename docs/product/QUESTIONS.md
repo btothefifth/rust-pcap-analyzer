@@ -69,12 +69,12 @@ python3 -c 'import json,sys
 for claim in json.load(open(sys.argv[1]))["claims"]: print(claim["text"])' "$demo/answer.json"
 ```
 
-The last command prints five writes and their count. One of them was rejected
-and one got no reply. After its time in UTC, each reads:
+The last command prints five writes and how many there are. One of them was rejected
+and one got no reply. After its time in UTC, each of these reads as follows. TIME is also one in UTC:
 
 ```text
 192.0.2.1 asked 192.0.2.2 unit 1 to write 5 to holding register 7 (command 1/20 psi) (function 6). The device rejected it with exception 2 (illegal data address).
-192.0.2.1 asked 192.0.2.2 unit 5 to write 3 to holding register 7 (command 3/100 psi) (function 6). No reply was captured.
+192.0.2.1 asked 192.0.2.2 unit 5 to write 3 to holding register 7 (command 3/100 psi) (function 6). No reply was recorded until TIME, the end of the connection, 7.56 seconds later.
 ```
 
 `question` never decodes a session itself. `shutdown_ns` is in Unix nanoseconds
@@ -87,11 +87,11 @@ off.
 
 ## Read the answer
 
-The answer follows the [answer schema](../schemas/investigation-answer.v1.schema.json).
+The answer follows the [answer schema](../schemas/investigation-answer.v2.schema.json).
 
 | Field | Meaning |
 | --- | --- |
-| `claims` | The statements, each with its citation and whether the evidence supports it |
+| `claims` | The claims, each with its citation, whether the evidence supports it, and its `statements` |
 | `evidence` | Every listed write with its request, reply, values, references and packet positions |
 | `query` | The search behind the answer. Run it again with `search-transactions` |
 | `coverage` | Which sessions the search read and what is in no session, in the [search's own terms](../search/TRANSACTIONS.md#candidates-and-coverage) |
@@ -99,20 +99,33 @@ The answer follows the [answer schema](../schemas/investigation-answer.v1.schema
 | `partial`, `reasons` | Whether anything is missing, and what |
 | `omitted` | Listed writes which the provider did not report |
 
-Each write request is one statement, however many registers it covers. Coils
+Each write request is one claim, however many registers it covers. Coils
 (functions 5 and 15), masks (22) and combined reads and writes (23) are
-included. No register map is needed. With one, a statement also gives the names
+included. No register map is needed. With one, a claim also gives the names
 and scaled values.
 
 A write is a request. An accepted request does not show what the device or the
-plant did afterwards. A rejected request names the exception code. A request
-without a captured reply says so. When packets are missing, or two messages
-share a transaction ID, the reply is reported as unknown or uncertain.
+plant did afterwards. A rejected request names the exception code. For a request
+without a reply, the answer says until when none was recorded, how long that was, and whether the
+connection had ended by then.
 
-A reply can fit although part of its connection is missing. Then it
-[may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is). The statement says
-that a matching reply accepts or rejects the write, and why this is not certain. Its label is
-`candidate (stored_bundle)` instead of `verified (stored_bundle)`.
+What was asked can be certain when the reply is not. So `statements` says for each thing how sure it is:
+
+| `about` | What it says |
+| --- | --- |
+| `request` | What the client asked, and when |
+| `reply` | What became of it |
+| `count` | How many write requests the search found, and how many of them were checked |
+| `search` | Whether there can be more |
+
+| `outcome` | Meaning | On the page |
+| --- | --- | --- |
+| `verified` | A second program made the evidence again from the packets, and it says this | read again from the packets |
+| `candidate` | Something suggests it. For a reply: it fits, but it [may belong to another request](../search/TRANSACTIONS.md#how-sure-a-reply-is) | not certain |
+| `unknown` | Packets are missing, or two messages share a transaction ID, or the search did not see everything | not known |
+
+The statement about the search is never `verified`, because no second program looks for more. An answer that was
+saved before these statements existed has one label for each claim, and is shown and checked as it was.
 
 `excluded` counts these requests and replies to the same address:
 
