@@ -272,7 +272,9 @@ and counts if there is none. Numbers repeat, so these can be those of another pa
 do not count. A packet that was sent again after the end of its connection does, though nothing is missing then.
 
 The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recorded`. What the recorder itself did
-not get, for example because it was too slow, is in no file and so is not here. The files of one
+not get, for example because it was too slow, is in no file and so is not here. A capture that is
+[damaged](../product/DEPLOYMENT.md#when-a-stored-file-is-damaged) is named in `damaged_inputs`, with the reason
+`input_damaged`. The files of one
 [rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
 quiet hour in it was recorded. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)
 does not cover the times of those that can have a message of its server, and has each later fragment of that server
@@ -398,8 +400,9 @@ If the workspace has no room for an operation even after it removed all replay r
 removes `investigation/plans.v1` (see below) and then this file too.
 Rebuilding decodes the captures again. A backup leaves the file out. Until a complete search has run
 again, the quality view counts the connections as `not_replayed`, and `available` searches find nothing. If
-the file is damaged, searches and these views stop with `invalid_projection`: delete it with the
-workspace closed.
+the file is damaged, whoever finds that [makes it again](../product/DEPLOYMENT.md#what-needs-no-repair): only the rows
+of one connection if it is clear that no others are wrong, and otherwise all of them. The connections are then
+decoded again by the next complete search.
 
 The file also keeps a short outline of the rows of each session or part: which devices,
 addresses, functions and outcomes they have, and between which numbers their values and times

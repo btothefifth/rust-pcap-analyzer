@@ -129,6 +129,7 @@ are kept with the record and not compared.
 | `capture_not_imported` | No input has this capture point. |
 | `outside_snapshot` | The session was imported after this snapshot. Use a newer one. |
 | `chain_member_missing` | A rotated capture lacks the file for this time. |
+| `input_damaged` | A capture of this capture point is [damaged](DEPLOYMENT.md#when-a-stored-file-is-damaged). |
 | `outside_local_traffic` | No local session covers this time. |
 | `endpoints_not_found`, `other_capture_point`, `time_mismatch`, `vlan_mismatch` | The closest miss: no such endpoints here, only elsewhere, only at other times, or only on other VLANs. |
 | `several_sessions`, `several_records` | More than one fits, and nothing settles which. |
