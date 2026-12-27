@@ -317,7 +317,7 @@ identity; settings that only change it (the seed) leave identities unchanged.
 | Cutoff | Record | What may be claimed |
 | --- | --- | --- |
 | Idle by packet time (`--idle-ns`), both times exact, except a TCP connection that is [still open](#silence-of-a-tcp-connection) | `end.reason: idle_time` | the next packet of the tuple starts a new session |
-| Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same; TCP tuples end this way too |
+| Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same, also with the exception for TCP |
 | End of the capture | `end.reason: capture_end` | only that the capture ended: the connection was not seen to complete, and may continue in a later capture |
 | No room for a TCP connection that was silent for long | it ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Ledger full, default `--ledger-full fail` | none | the run fails with `index_sessions` and publishes nothing |
@@ -363,16 +363,23 @@ later one on the tuple had data or ended. After such a silence the next packet d
 
 | Packet | Session |
 | --- | --- |
-| Its sequence number and its acknowledgment number are both at most `--stream-span` away from where the two sides were | The same. If bytes are missing between, they are a gap |
-| A SYN, whatever its number | A new one. The old one ends with `idle_time` as soon as the new one has data or ends. Until then the SYN can be a copy of an old one |
+| Its sequence number and its acknowledgment number are both at most `--stream-span` away from where the two sides were, and neither lies after the FIN of its side | The same. If bytes are missing between, they are a gap |
+| A SYN, whatever its number | A new one. The old one ends with `idle_time` as soon as the new one has data, or both SYNs and an end. Until then the SYN can be a copy of an old one, or one that is refused |
 | Any other | A new one without a known start. If it has data, the old one ends with `idle_time` |
 
 A closed connection, one of which only the first packet is known, and one without any data end after `--idle-ns` as
-other tuples do. Tracker mode decides in the same way and keeps its generations.
+other tuples do. Without packet times, `--idle-frames` packets of others count as the silence. Tracker mode decides in the
+same way, except that a packet more than `--stream-span` from the first byte of its side is never of the same generation. It
+keeps its generations.
+
+Where a side was is known only from its own packets. If the capture has only one direction, the acknowledgment numbers can
+contradict the connection without being noticed. It can also be divided at a silence, if the unseen side sent more than
+`--stream-span` after its SYN was acknowledged.
 
 At most 16,384 connections that were silent for longer than `--idle-ns` stay open. If there are more, or if the ledger
 is full, the one that was silent longest ends with `ledger_cut`, also under `--ledger-full fail`. Each one that stays adds
-about 400 bytes to the checkpoint of every member of a chain.
+about 350 bytes to the checkpoint of every member of a chain. Each one that ended for lack of room, and whose addresses did
+not come back, adds about 100 bytes, for `--max-sessions` of them at most.
 
 ## Known limits
 

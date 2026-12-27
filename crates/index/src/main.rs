@@ -45,8 +45,9 @@ time range, which is what a declaration has to say about the file.
   --object-store NAME       Store the object version belongs to (default local).
   --capture-point NAME      Capture point the sessions belong to (default: the object).
   --source-bytes N          Source bytes read at most (default 1073741824).
-  --max-sessions N          Sessions held open at once: those of the last
-                            --idle-ns of packet time (default 262144).
+  --max-sessions N          Sessions held at once: those of the last --idle-ns
+                            of packet time, and connections that are open and
+                            were silent for longer (default 262144).
   --ledger-full fail|cut    A full ledger fails the run (default) or ends the
                             least recently seen session, marked ledger_cut.
   --tcp-policy POLICY       frontier (default) or tracker. Tracker keeps TCP

@@ -49,8 +49,8 @@ MUTANTS = [
     ),
     (
         "crates/index/src/ledger.rs",
-        "if idle && ends && !self.endures(tuple) {",
-        "if idle && ends {",
+        "if pause == Pause::Long && ends && !self.endures(tuple) {",
+        "if pause == Pause::Long && ends {",
         "pcap-evidence-index",
         "tracker",
         "silence_ends_no_connection_that_is_open",
@@ -65,7 +65,7 @@ MUTANTS = [
     ),
     (
         "crates/index/src/ledger.rs",
-        "        let mut progress = idle == Some(true);",
+        "        let mut progress = pause.is_some_and(|pause| pause != Pause::Short);",
         "        let mut progress = false;",
         "pcap-evidence-index",
         "tracker",
@@ -113,7 +113,8 @@ MUTANTS = [
     ),
     (
         "crates/core/src/tcp/generation.rs",
-        "            || self.syn[direction].is_some_and(|isn| segment.only_asks(isn.wrapping_add(1)))\n",
+        "            || self.syn[direction]"
+        ".is_some_and(|isn| segment.only_asks(isn.wrapping_add(1)))\n",
         "",
         "pcap-evidence-index",
         "tracker",
@@ -129,11 +130,27 @@ MUTANTS = [
     ),
     (
         "crates/index/src/ledger.rs",
-        "let ended: Vec<u64> = before.filter(silent).collect();",
-        "let ended: Vec<u64> = before.collect();",
+        "                    !now.active(state, self.rules.idle_ns) && (at < last",
+        "                    (at < last",
         "pcap-evidence-index",
         "tracker",
         "the_numbers_of_a_packet_tell_which_connection_it_is_of",
+    ),
+    (
+        "crates/index/src/ledger.rs",
+        "None if self.silent.contains(&(tuple.last_frame, id)) => Pause::Untimed,",
+        "None if false => Pause::Untimed,",
+        "pcap-evidence-index",
+        "tracker",
+        "without_times_a_connection_goes_on_only_where_it_was",
+    ),
+    (
+        "crates/core/src/tcp/generation.rs",
+        "            && !self.ended_before(direction, sequence, ack)\n",
+        "",
+        "pcap-evidence-index",
+        "tracker",
+        "after_a_silence_nothing_follows_the_end_of_a_side",
     ),
     (
         "crates/index/src/ledger.rs",

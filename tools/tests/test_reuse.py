@@ -6,7 +6,7 @@ import random
 import unittest
 
 from scripts import fixture_builder as build
-from tools.tests.captures import ACK, FIN, RST, SECOND, Plant, Site
+from tools.tests.captures import ACK, FIN, RST, SECOND, SYN, Plant, Site
 from tools.tests.test_parts import rotated
 from tools.tests.test_silence import files, told
 
@@ -97,6 +97,31 @@ class Reuse(unittest.TestCase):
                 self.polls(built, said, 3)
                 with self.subTest(byte=byte, answered=answered):
                     self.assertEqual(self.look(built), (said, {"verified"}, "complete", 1))
+
+    def test_an_opening_that_nobody_accepts_ends_nothing(self):
+        """The server answers it as the old connection, refuses it, or says nothing."""
+        for answer, before, after in itertools.product(
+            ("old", "refused", None), (0, 5000), (0, 5000)
+        ):
+            built, said = Plant().connect("a", port=42000), []
+            self.polls(built, said, 2)
+            said.append((2, 777))
+            built.send("a", 0, build.modbus_adu(bytes.fromhex("0300020001"), 9, 1))
+            numbers = built.connections["a"]["sequence"]
+            built.now += before * SECOND
+            built.connections["a"]["sequence"] = [700_000_000, 0]
+            built.send("a", 0, flags=SYN)
+            if answer == "refused":
+                built.send("a", 1, flags=RST | ACK)
+            built.connections["a"]["sequence"] = numbers
+            if answer == "old":
+                built.send("a", 1, flags=ACK)
+            built.now += after * SECOND
+            built.send("a", 1, build.modbus_adu(bytes.fromhex("0302") + (777).to_bytes(2), 9, 1))
+            self.polls(built, said, 2)
+            with self.subTest(answer=answer, before=before, after=after):
+                found, how, coverage, _ = self.look(built)
+                self.assertEqual((found, how, coverage), (said, {"verified"}, "complete"))
 
     def test_the_last_byte_of_a_connection_is_missed_with_and_without_its_end(self):
         """No message of a protocol that is decoded here ends one byte earlier. The byte number of

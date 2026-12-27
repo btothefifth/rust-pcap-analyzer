@@ -392,11 +392,15 @@ class Parts(unittest.TestCase):
             self.assertEqual([(r["address"], r["value"]) for r in result["rows"]], [(0x45, 10)])
 
     def test_after_a_packet_of_which_nobody_knows_the_connection_all_is_uncertain(self):
-        # The client connects again from the same port, and the first connection still goes on.
-        built = Plant().connect("a").connect("b", port=42000, sequence=(200_000, 10_000_000))
-        built.exchange("b", "0300640001", None)
+        # The client connects again from the same port with near numbers, and the first connection
+        # still goes on. A packet that arrives again can be of both.
+        built = Plant().connect("a")
         for n in range(90):
             built.at(1 + n).read("a", n, 1000 + n)
+            if n == 9:
+                built.connect("b", port=42000, sequence=(1050, 5050))
+                built.exchange("b", "0300640001", None)
+                built.records.append((built.now, *built.records[3 + 2 * 5][1:]))
         captures = {("x.pcap", "local"): built}
         whole, split = Site(self, captures), Site(self, captures)
         expected = whole.search(relation="exchanges", page_size=200)
@@ -404,7 +408,7 @@ class Parts(unittest.TestCase):
             found = split.search(relation="exchanges", page_size=200)
         for result in (expected, found):
             certain = Counter(row["association"] for row in result["rows"])
-            self.assertEqual(certain, {"candidate": 90})
+            self.assertEqual(certain, dict(verified=10, candidate=80, none=1))
 
     def test_a_part_knows_that_answers_are_missing_beside_it(self):
         # The tap loses the server's side for many polls. No part shows both ends of that.

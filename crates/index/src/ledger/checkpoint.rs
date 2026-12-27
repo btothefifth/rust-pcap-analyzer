@@ -38,14 +38,10 @@ impl Ledger {
             session.encode(e)?;
         }
         e.u64(self.cut_order.len() as u64);
-        for ident in &self.cut_order {
+        for ident in self.cut_order.values() {
             e.0.extend_from_slice(&scope_key(ident.0, &ident.1)?);
-            e.u64(
-                *self
-                    .cut
-                    .get(ident)
-                    .ok_or_else(|| invariant("predecessor"))?,
-            );
+            let cut = self.cut.get(ident);
+            e.u64(cut.ok_or_else(|| invariant("predecessor"))?.birth);
         }
         Ok(())
     }
@@ -116,11 +112,10 @@ impl Ledger {
             if !(1..=through_frame).contains(&birth)
                 || !births.insert(birth)
                 || ledger.ids.contains_key(&ident)
-                || ledger.cut.insert(ident.clone(), birth).is_some()
+                || !ledger.remember(ident, birth)
             {
                 return Err(invalid(d, "invalid predecessor link"));
             }
-            ledger.cut_order.push_back(ident);
         }
         Ok(ledger)
     }

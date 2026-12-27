@@ -106,7 +106,7 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
-- Where a file of a rotation is missing, the clock was set back from one file to the next, or a packet fits several
+- Where a file of a rotation is missing, the clock was set back by more than a second from one file to the next, or a packet fits several
   connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
   without a reply before the cut is `unresolved` and not unanswered, as is a reply without its request after it.
   All later replies are candidates.

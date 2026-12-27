@@ -65,21 +65,30 @@ class LostBytes(unittest.TestCase):
                 self.assertEqual(outcomes, ["answered"] * 3 + ["unresolved"])
 
     def test_packets_of_two_possible_connections_are_not_passed_over(self):
-        # The client uses its port again. Only numbers after its last one tell the two apart.
-        for sequence, coverage in (((90_000, 5400), "complete"), ((1500, 5400), "incomplete")):
+        # The client uses its port again. A late copy of an old packet fits both connections if
+        # their numbers are near.
+        near, far = (1500, 5400), (90_000, 90_000)
+        for sequence, late, coverage in (
+            (far, False, "complete"),
+            (near, False, "complete"),
+            (near, True, "incomplete"),
+        ):
             built = Plant().connect("a", port=42000)
             for n in range(200):
                 built.at(1 + n).read("a", n, n)
+            old = built.records[100]
             built.close("a").connect("b", port=42000, sequence=sequence)
             for n in range(5):
                 built.at(300 + n).read("b", n, 7)
+            if late:
+                built.records.append((built.now, *old[1:]))
             found = self.site(built).search()
-            with self.subTest(sequence=sequence):
+            with self.subTest(sequence=sequence, late=late):
                 self.assertEqual(found["coverage"], coverage)
                 left_out = coverage == "incomplete"
                 reasons = ["ambiguous_excluded", "packets_without_session"]
                 self.assertEqual(found["reasons"], reasons if left_out else [])
-                self.assertEqual(found["counts"]["matched"], 200 if left_out else 205)
+                self.assertEqual(found["counts"]["matched"], 205)
 
     def test_a_lost_end_lasts_to_the_last_packet(self):
         # The client goes on, but nothing that the server sent after the third answer.

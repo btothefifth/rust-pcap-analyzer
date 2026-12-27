@@ -489,6 +489,74 @@ fn silence_ends_no_connection_that_is_open() {
 }
 
 /// The opening packets of a new connection can be copies of old ones. Its data cannot.
+/// The packets of others show that a connection without times was silent for long. Then the
+/// same decides as after a silence by time.
+#[test]
+fn without_times_a_connection_goes_on_only_where_it_was() {
+    let root = scratch!("untimed-silence");
+    let mut cfg = config("v1");
+    cfg.idle_frames = 10;
+    let cases = [
+        ("goes on", [103, 504], vec![vec![1, 2, 33, 34]]),
+        (
+            "another",
+            [900_000_000, 700_000_000],
+            vec![vec![1, 2], vec![33, 34]],
+        ),
+        (
+            "half near",
+            [2_000, 700_000_000],
+            vec![vec![1, 2], vec![33, 34]],
+        ),
+    ];
+    for (name, [client, server], expected) in cases {
+        let mut frames = vec![
+            tcp(C, S, 100, 500, PSH_ACK, b"ask"),
+            tcp(S, C, 500, 103, PSH_ACK, b"tell"),
+        ];
+        frames.extend((0..30).map(|_| udp((A, 7), (B, 9), b"x")));
+        frames.push(tcp(C, S, client, server, PSH_ACK, b"ask"));
+        frames.push(tcp(S, C, server, client + 3, PSH_ACK, b"tell"));
+        let start = PcapNg::new().interface(1, 0);
+        let capture = frames
+            .iter()
+            .fold(start, |file, f| file.simple_packet(f.len() as u32, f));
+        let indexed = run(&root, name, &capture.bytes(), &cfg).unwrap();
+        let tcp: Vec<_> = indexed
+            .partition()
+            .into_iter()
+            .filter(|frames| !frames.contains(&3))
+            .collect();
+        assert_eq!(tcp, expected, "{name}");
+        assert!(indexed.reasons().is_empty(), "{name}");
+    }
+}
+
+/// A side that said it was done sends nothing more, so later bytes are of another connection.
+#[test]
+fn after_a_silence_nothing_follows_the_end_of_a_side() {
+    let frames = [
+        (0, tcp(C, S, 1000, 5000, PSH_ACK, b"ask")),
+        (0, tcp(S, C, 5000, 1003, PSH_ACK, b"tell")),
+        (0, tcp(C, S, 1003, 5004, FIN_ACK, b"")),
+        (0, tcp(S, C, 5004, 1004, ACK, b"")),
+        // The other side is not done.
+        (8000, tcp(S, C, 5004, 1004, PSH_ACK, b"more")),
+        (16000, tcp(C, S, 3000, 7000, PSH_ACK, b"ask")),
+        (16000, tcp(S, C, 7000, 3003, PSH_ACK, b"tell")),
+    ];
+    let mut capture = Pcap::new(1);
+    for (n, (second, frame)) in (0..).zip(&frames) {
+        capture = capture.packet(1000 + second, n, frame);
+    }
+    let root = scratch!("silence-after-fin");
+    let cfg = config("v1");
+    let indexed = run(&root, "fin", &capture.bytes(), &cfg).unwrap();
+    let expected = [vec![1, 2, 3, 4, 5], vec![6, 7]];
+    assert_eq!(indexed.partition(), expected);
+    assert_eq!(tracker(&capture.bytes(), cfg.idle_timeout_ns).0, expected);
+}
+
 #[test]
 fn a_new_connection_ends_the_silent_one_before_it_with_its_first_data() {
     let root = scratch!("superseded");

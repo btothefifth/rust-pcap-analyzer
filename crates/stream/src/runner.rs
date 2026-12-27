@@ -758,7 +758,7 @@ impl<'a> Windows<'a> {
         Ok(())
     }
     fn flush(&mut self, em: &mut Emitter<'_>, mut a: Active, reason: &'static str) -> Result<()> {
-        // After the other reasons nothing follows, or not for a long time.
+        // After the other reasons nothing of this connection follows.
         let continues = matches!(
             reason,
             "reconstruction_window_budget" | "tracker_admission_boundary" | "active_state_budget"
