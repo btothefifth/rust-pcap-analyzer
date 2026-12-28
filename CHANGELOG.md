@@ -12,19 +12,22 @@
 - `repair-input`, or **Repair** in the desktop, brings a damaged capture back from its original and makes its index again. A
   file takes its place only if it has exactly the bytes from the import. If the original was moved, name the file, its folder or the
   `recorder.json` of its recorder.
-- A capture that changed and was not read since is `unchecked` in `status`, and each answer that rests on it names it in
-  `unchecked_inputs`. This is so for a while after a copy or a restore of a large workspace.
+- A capture that nobody has read as it is now is `unchecked` in `status`, and each answer that rests on it names it in
+  `unchecked_inputs`. This is so for a while [after this update](docs/product/DEPLOYMENT.md#when-a-stored-file-is-damaged) and after
+  a copy of a large workspace. Each request reads up to 256 MiB, and `verify-workspace` reads all.
 - Damaged decoded rows, search catalogs, divisions of long connections, names of captures, records of replays and most records of
   snapshots are made again without help.
   Before, somebody had to delete them. `made_again` in `status` counts how often that was needed. A damaged note of the
   program counts as absent. A damaged register map stops only the evidence that is read with it, and not the workspace.
 - If a capture contradicted its record once, its evidence stayed refused with `source_quarantined`, also after the right file was back.
-  Now `repair-input` and `verify-workspace` end that.
+  Now a check that finds the file right ends that, for example by `repair-input` or `verify-workspace`.
 - If all inputs of a workspace were removed, its last snapshot can be discarded too. Before, a capture whose record was damaged could
   not be imported again if it was the only one.
+- `discard-snapshots` no longer deletes labels. Every revision of them stays, and so do the register maps and the ports of
+  devices. If the last snapshot goes, the next one has them again. Before, labels that no remaining snapshot had were lost for good.
 - After an owner of a workspace was killed, a helper that was just starting could keep the workspace for a moment, and the next command
   stopped with `workspace_busy`. A helper now ends with its owner from its first moment, and the next command waits up to 5 seconds
-  for what the owner started.
+  for what the owner started. Ctrl+C ends that wait.
 - After this update, refresh the workspace once. Searches, the quality view, the topology, sensor comparisons and baselines of
   earlier snapshots ask for that (`projection_mismatch`). Pins and saved cases stay as they are.
 - "No reply" now says until when. A request without a reply is `open` if the connection had not ended when the recording
@@ -59,9 +62,19 @@
   last, which has a damaged capture among its missing files. A timeline and a topology keep their layout, and only one that has to name
   such a capture is a `process-timeline.v2` or a `topology-export.v2`. The names of messages and rows do not change. Rows are made again at the next
   search of a refreshed snapshot, and an earlier program does not read them. Cases, answers, exports and runs of an
-  earlier version still open and keep their words. The folder `health/` in the workspace is new, and so is a digest in the notes on
-  replays, recorders and the last cleanup. An earlier program does not need them, and its `verify-workspace` leaves `health/` out. The replay has the new member `connection_ends`.
+  earlier version still open and keep their words. The folder `health/` in the workspace is new, and so are a digest in the notes on
+  replays, recorders and the last cleanup, and the file `analysis-noted` beside the record of a replay. An earlier program does not need
+  them, and its `verify-workspace` leaves `health/` out. If it writes on such a note, that is no damage.
   What was kept of the parts of long connections is made again.
+- **Schemas that were widened in place.** Until the first release a schema may take more than before under its number, if it still
+  takes [all that earlier versions wrote](docs/adr/0002-compatibility-at-versioned-boundaries.md):
+  - `session-replay.v1` can have `connection_ends`. Without it nobody looked at how the connections ended.
+  - `transaction-projection-manifest.v1` can have `schema_version` 2.
+  - `case-manifest.v1`, `evidence-link.v1`, `investigation-answer.v1`, `anomaly-run.v1`, `process-timeline.v1`, `quality-view.v1`,
+    `replay-job.v1`, `search-coverage.v1`, `session-export-manifest.v1`, `session-parts.v1` and `transaction-projection-manifest.v1` can
+    say in `later` of a part that the connection was `closed` or `reset`.
+  - `quality-view.v1` and `analysis-diff.v1` can have `unchecked_inputs`.
+  - `workspace-manifest.v1` can have `settings`: the labels, maps and ports of the last snapshot if that was discarded.
 - A device that connects again from the same port keeps its messages. Before, a new connection whose byte numbers
   started within about 4 million of the old ones was left out as a whole, if the old one had not been closed. Now
   [the numbers tell](docs/index/CONTRACT.md#two-connections-with-near-numbers) which connection a packet is of. Only one that both can

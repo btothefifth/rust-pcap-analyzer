@@ -32,6 +32,7 @@ The service owns these directories under the investigation root.
 | `replay-jobs/<key>/<envelope-sha256>.json` | Immutable request, including its originating snapshot |
 | `replay-jobs/<key>/state.json` | Atomically replaced state, attempt count and issue codes, with the digest of all these. While a result is made again, `expected_sha256` has the digest that it had |
 | `replay-jobs/<key>/analysis-sha256` | Expected digest of the canonical analysis manifest, retained across cache eviction |
+| `replay-jobs/<key>/analysis-noted` | The same digest with the key and a digest of both. If one digit of a record is another one, the others tell which |
 | `replay-work/` | Private staging directories for individual attempts |
 | `results/<key>/` | One published result per key |
 | `quarantine/` | Damaged entries kept for inspection |
