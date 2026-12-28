@@ -505,7 +505,7 @@ class Session:
         check_cancel(self.workspace.native.flag)
         self.answer["partial"] = bool(self.answer["reasons"])
         if preview:
-            return dict(
+            found = dict(
                 context=self.context.decode() if self.context else None,
                 snapshot=self.pin,
                 **{
@@ -513,6 +513,7 @@ class Session:
                     for k in ("context_sha256", "mode", "warning", "partial", "reasons")
                 },
             )
+            return health.told(found, self.inputs)
         if len(canonical(self.answer)) > MAX_DOC:
             raise Problem("view_limit", "answer", "reduce_input")
         return self.answer

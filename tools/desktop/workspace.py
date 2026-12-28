@@ -872,8 +872,6 @@ class Workspace:
                     if snapshot["analysis"]["executables"].get(k) != v
                 ],
             )
-        if isinstance(link := request.get("link"), dict) and "input" in link:
-            repo.vouch(link["input"], health.chosen(inputs, link["input"]))
         if op == "publish-sessions":
             from .investigation import session_files, session_index
 
@@ -907,20 +905,23 @@ class Workspace:
                 found = views.query(self.native, snapshot, inputs, request, unassigned)
             return found
         if op == "session-packets":
-            return session_packets.listing(self, snapshot, inputs, request)
-        with self.reserve(EXPORT_PEAK):
-            if op == "session-parts":
-                return parts.listing(self, snapshot, inputs, request)
-            return drilldown.resolve(
-                self.native,
-                snapshot,
-                inputs,
-                op,
-                request,
-                repo.path,
-                partial(replay.model, repo, snapshot),
-                partial(parts.vouch, self),
-            )
+            found = session_packets.listing(self, snapshot, inputs, request)
+        else:
+            with self.reserve(EXPORT_PEAK):
+                if op == "session-parts":
+                    found = parts.listing(self, snapshot, inputs, request)
+                else:
+                    found = drilldown.resolve(
+                        self.native,
+                        snapshot,
+                        inputs,
+                        op,
+                        request,
+                        repo.path,
+                        partial(replay.model, repo, snapshot),
+                        partial(parts.vouch, self),
+                    )
+        return health.resting(found, (inputs, request["link"]["input"]))
 
 
 def _request(text):

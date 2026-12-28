@@ -3,6 +3,9 @@
 Every import, refresh and label edit adds a snapshot. The snapshots of one rotation share a
 store, which stays whole as long as one of them needs it. Discarding is always an explicit
 choice.
+
+What people made stays, because nothing else has it: all label sets, the register maps, and
+where the devices listen. The last snapshot leaves its choice of them to the next one.
 """
 
 import re
@@ -10,7 +13,7 @@ import shutil
 from collections import defaultdict
 
 from ..storage import loose
-from . import identities, job_key, job_store, retention
+from . import identities, job_key, job_store, retention, topology
 from .common import Problem, checked, sync
 from .repository import versions
 
@@ -128,17 +131,23 @@ def discard(repo, state, chosen):
         if held[pin]:
             raise Problem("snapshot_in_use", pin, "keep_snapshot", held_by=held[pin])
     before = loose(repo.path).bytes
+    left = {}
+    if state["current_snapshot"] in chosen:
+        # Nobody knows them without its record, and the next one could not be made without its
+        # labels. Then it does not go.
+        left = dict(settings=repo.settings(state))
+        topology.revised(repo, left["settings"]["annotation_revision"])
+        state |= dict(left, current_snapshot=None)
     for pin in chosen:
         del state["snapshots"][pin]
-    if state["current_snapshot"] in chosen:
-        state["current_snapshot"] = None
     if chosen:
         gone = state.get("discarded", {}) | dict.fromkeys(chosen, state["revision"] + 1)
         # The sort keeps the order of those with the same revision, the last of which are newest.
         state["discarded"] = dict(sorted(gone.items(), key=lambda row: row[1])[-REMEMBERED:])
     # Refuse before anything has changed. One that is damaged can go if nothing else needs it.
     repo.reachable(state)
-    records = [repo.record("snapshots", pin) for pin in state["snapshots"]]
+    for pin in state["snapshots"]:
+        repo.record("snapshots", pin)
     unused = repo.unused(state)
     names, freed, unclear = identities.settle(repo, state)
     if chosen or names is not None:
@@ -148,11 +157,6 @@ def discard(repo, state, chosen):
         remove_all(path)
     # A store that only older snapshots need gives up what came after them.
     unfinished, _, _ = repo.rewind(state)
-    kept = {record["analysis"]["annotation_revision"] for record in records}
-    for path in (repo.path / "annotations").glob("*.json"):
-        # The digest beside it stays, so the revision number is never used again.
-        if path.stem not in kept:
-            path.unlink()
     for path in (repo.path / "session-views").glob("*/*"):
         if path.name not in state["snapshots"]:
             shutil.rmtree(path)
@@ -166,6 +170,7 @@ def discard(repo, state, chosen):
         freed_names=freed,
         names_kept=unclear,
         freed_bytes=before - loose(repo.path).bytes,
+        **left,
     )
 
 

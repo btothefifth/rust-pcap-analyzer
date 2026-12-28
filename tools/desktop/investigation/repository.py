@@ -16,7 +16,7 @@ from tools.evidence.common import InvalidEvidence
 
 from ..resources import publish_state
 from ..storage import MAX_ENTRIES, census
-from . import health, identities, job_store, rotation, service_ports, snapshots, views
+from . import health, identities, rotation, service_ports, snapshots, views
 from . import ingest as producers
 from .common import (
     HEX,
@@ -197,7 +197,7 @@ class Repository:
             self._opened, self._examined = previous
 
     def may_read(self, size):
-        """Whether this operation reads one more capture that changed, of so many bytes."""
+        """Whether this operation reads one more unchecked capture, of so many bytes."""
         if self._read is not None and self._read + size > health.READ:
             return False
         self._read = (self._read or 0) + size
@@ -472,6 +472,7 @@ class Repository:
             seal(self.path / "snapshots" / key, snapshot)
             manifest["snapshots"][key] = inputs.copy()
             manifest["current_snapshot"] = key
+            manifest.pop("settings", None)  # It has its own.
             manifest.get("discarded", {}).pop(key, None)
             self.open_snapshot(manifest, key, partial=True)
             self.commit(manifest)
@@ -534,42 +535,28 @@ class Repository:
             return dict(report, capture_point=entry["capture_point"])
         return report
 
-    def vouch(self, key, data):
-        """Before evidence is made from the captures of an input: read those that nobody has read
-        yet since there are notes. From then on the system tells of a change. The programs check
-        the packets that they use in any case."""
-        for _, (found, report) in (self._examined or {}).values():
-            # Only a sound input was checked, and only of that one all objects are known.
-            if report["checked"] is not None and found["objects"] == data["objects"]:
-                return
-        if found := health.vouch(self, key, data):
-            self.changed()
-            raise health.refusal([found])
-
     def suspect(self, asked, complaint, always=False):
         """Read the files again of the inputs that this operation has opened, or of those of them
         that it was `asked` for. Return the reports on those that are damaged. If all of them were
-        sound, the same complaint is not looked into again for some time, unless it is `always`."""
+        sound, the same complaint is not looked into again for some time, unless it is `always` or
+        the programs have marked a capture. They refuse such a one without a look at its bytes."""
         rows, now = {}, time.monotonic()
         self.trusted = {k: at for k, at in self.trusted.items() if now - at < health.TRUSTED}
         for key, (data, report) in list((self._examined or {}).values()):
             if data is None or report["state"] != health.INTACT:
                 continue
-            if always or (data["generation"], complaint) not in self.trusted:
+            trusted = (data["generation"], complaint) in self.trusted
+            if always or not trusted or health.marks(data):
                 rows[key] = data
         if rows.keys() & asked:
             rows = {key: rows[key] for key in rows.keys() & asked}
-        found, news = [], False
+        found = []
         for key, data in rows.items():
             if wrong := health.inspect(self, data):
                 found.append(health.summed(key, data, wrong))
             else:
                 self.trusted[data["generation"], complaint] = time.monotonic()
-                # The captures came back, but the programs still refused them.
-                news |= health.unmark(data)
-        if news:
-            job_store.forget_failures(self.path)
-        if found or news:
+        if found:
             self.changed()
         return found
 
@@ -656,11 +643,21 @@ class Repository:
             return before
         raise health.refusal([self._reported(manifest, k, manifest["inputs"][k]) for k in lost])
 
+    def settings(self, manifest):
+        """What people chose for the workspace: its register maps, its labels, and where the devices
+        listen. The current snapshot says it, or the state if the last snapshot was discarded."""
+        if current := manifest["current_snapshot"]:
+            made = self.record("snapshots", current)["analysis"]
+            return {
+                name: made[name]
+                for name in ("maps", "annotation_revision", "ports")
+                if name in made
+            }
+        return manifest.get("settings", dict(maps=[], annotation_revision="0"))
+
     def ports(self, manifest):
-        """Where the devices of the current snapshot listen."""
-        current = manifest["current_snapshot"]
-        analysis = self.record("snapshots", current)["analysis"] if current else {}
-        return service_ports.of(analysis)
+        """Where the devices of the workspace listen."""
+        return service_ports.of(self.settings(manifest))
 
     def recall(self, manifest, pin, executables, profile):
         """Make the damaged record of a snapshot again, if what is kept gives exactly this one.
@@ -709,19 +706,21 @@ class Repository:
         inputs = self.citable(manifest)
         data = [self.examined(key, version)[0] for key, version in inputs.items()]
         entries = [self.cited(manifest, key, version) for key, version in inputs.items()]
-        annotations = previous = None
+        previous, chosen = None, self.settings(manifest)
         if current := manifest["current_snapshot"]:
             previous = self.record("snapshots", current)
             annotations = topology.load(self, previous)
-            if ports == ():
-                ports = self.ports(manifest)
-            if maps is None:
-                # Only who decodes with it needs the file, and is told if it is damaged.
-                maps = previous["analysis"]["maps"]
+        else:
+            annotations = topology.revised(self, chosen["annotation_revision"])
+        if ports == ():
+            ports = service_ports.of(chosen)
+        if maps is None:
+            # Only who decodes with it needs the file, and is told if it is damaged.
+            maps = chosen["maps"]
         analysis = snapshots.analysis(
             snapshots.executable_hashes(native.paths),
             digest(profile),
-            maps or (),
+            maps,
             annotation_revision=annotations["revision"] if annotations else "0",
             ports=ports,
         )

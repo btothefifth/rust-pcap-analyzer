@@ -115,10 +115,10 @@ test('index files that were made again are listed, and one that fails again stan
 
 test('a capture that nobody read since it changed is named, in the status and in every answer', async () => {
   const {text, notes} = await opened({damaged: [], unread: [{input: SOUND, capture_point: 'line-5', unchecked: 2}]});
-  assert.ok(text().includes('Captures not checked since they changed'), text());
-  assert.ok(text().includes('line-5 · 2 files not checked since they changed'), text());
+  assert.ok(text().includes('Captures not checked yet'), text());
+  assert.ok(text().includes('line-5 · 2 files not checked yet'), text());
   assert.ok(!text().includes('Damaged captures'));
-  assert.deepEqual(notes(), Array(2).fill('line-5: 2 files not checked since they changed, so this may rest on damaged data.'));
+  assert.deepEqual(notes(), Array(2).fill('line-5: 2 files not checked yet, so this may rest on damaged data.'));
 });
 
 test('damage that only an earlier snapshot has is shown and can be repaired', async () => {

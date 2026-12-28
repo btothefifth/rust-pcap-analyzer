@@ -412,8 +412,7 @@ def create(workspace, snapshot, inputs, request, *, preview=False):
         snapshots.require_snapshot(pin, item.get("query", link)["snapshot"], "query")
         if link.keys() - {"part"} != {"snapshot", "session", "input"}:
             raise Problem("snapshot_mismatch", "input", "reopen_under_snapshot")
-        data = health.chosen(inputs, link["input"])
-        workspace.repo.vouch(link["input"], data)
+        health.chosen(inputs, link["input"])
     notes = casefile.note_bytes(request.get("note", ""))
     files = {"snapshot.json": canonical(snapshot)}
     claims, contents = [], []

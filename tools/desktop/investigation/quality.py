@@ -300,7 +300,7 @@ def _selection(workspace, pin, name):
     names = [*inputs, *inputs.damaged]
     if name is None and len(names) == 1:
         (name,) = names
-    return snapshot, health.chosen(inputs, name), name
+    return snapshot, health.chosen(inputs, name), (inputs, name)
 
 
 def _witness_row(row, link_page):
@@ -340,7 +340,8 @@ def page(workspace, request):
         "quality",
     )
     pin = checked(request["snapshot"])
-    snapshot, data, name = _selection(workspace, pin, request.get("input"))
+    snapshot, data, used = _selection(workspace, pin, request.get("input"))
+    _, name = used
     limits = request.get("limits", {})
     _require(isinstance(limits, dict), "limits")
     allowed = limits.get("links", LINKS)
@@ -379,17 +380,16 @@ def page(workspace, request):
         row = view["rows"][link_page.row]
         _require(matches(row), "link_page")
         witness = _witness_row(row, link_page)
-        return _bounded(
-            dict(
-                view,
-                rows=[witness],
-                snapshot=pin,
-                input=name,
-                view_sha256=key,
-                total_rows=1,
-                next_cursor=None,
-            )
+        found = dict(
+            view,
+            rows=[witness],
+            snapshot=pin,
+            input=name,
+            view_sha256=key,
+            total_rows=1,
+            next_cursor=None,
         )
+        return _bounded(health.resting(found, used))
     rows = [(i, row) for i, row in enumerate(view["rows"]) if matches(row)]
     token = digest([pin, name, key, selector])
     start = 0
@@ -416,17 +416,16 @@ def page(workspace, request):
         part.append(row)
         allowed -= len(row["links"])
     end = start + len(part)
-    return _bounded(
-        dict(
-            view,
-            rows=part,
-            snapshot=pin,
-            input=name,
-            view_sha256=key,
-            total_rows=len(rows),
-            next_cursor=dict(offset=end, view=token) if end < len(rows) else None,
-        )
+    found = dict(
+        view,
+        rows=part,
+        snapshot=pin,
+        input=name,
+        view_sha256=key,
+        total_rows=len(rows),
+        next_cursor=dict(offset=end, view=token) if end < len(rows) else None,
     )
+    return _bounded(health.resting(found, used))
 
 
 def _bounded(result):
@@ -439,10 +438,10 @@ def compare(workspace, request):
     old, new = (request[k] for k in ("old", "new"))
 
     def load(ref):
-        snap, data, _ = _selection(workspace, ref["snapshot"], ref.get("input"))
-        return build(workspace, snap, data)
+        snap, data, used = _selection(workspace, ref["snapshot"], ref.get("input"))
+        return build(workspace, snap, data), used
 
-    a, b = load(old), load(new)
+    (a, before), (b, after) = load(old), load(new)
     if any(a["entry"][k] != b["entry"][k] for k in ("epoch", "capture_point")):
         raise Problem("snapshot_mismatch", "epoch", "select_same_chain")
 
@@ -460,9 +459,8 @@ def compare(workspace, request):
                 result.append(row)
         return result
 
-    return _bounded(
-        dict(old=digest(a), new=digest(b), removed=difference(a, b), added=difference(b, a))
-    )
+    found = dict(old=digest(a), new=digest(b), removed=difference(a, b), added=difference(b, a))
+    return _bounded(health.resting(found, before, after))
 
 
 def context(workspace, snapshot, inputs, rows, selector, *, kept=True):

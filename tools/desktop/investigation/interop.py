@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 
 from . import (
     drilldown,
+    health,
     job_key,
     parts,
     replay,
@@ -187,6 +188,7 @@ def operate(workspace, op, request):
     snapshot, inputs = workspace.repo.open_snapshot(workspace.repo.load(), pin, partial=True)
     if op == "resolve-evidence-link":
         result = resolve(workspace, snapshot, inputs, request)
+        result = health.resting(result, (inputs, request["link"]["input"]))
         limits.charge(result)
         return result
     if op == "import-observations":

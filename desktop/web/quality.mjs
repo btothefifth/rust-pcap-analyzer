@@ -1,4 +1,5 @@
 // One capture point and revision per view. Read only on demand.
+import {damageNote} from './damage.mjs';
 import {StaleResponse} from './state.mjs';
 import {button, el, facts, stat} from './ui.mjs';
 import {transactionPages} from './witnesses.mjs';
@@ -243,7 +244,7 @@ export function qualityPanel({current, request, openSession}) {
           return row;
         }
         const range = data.rows.length ? (start + 1) + '–' + (start + data.rows.length) : '0';
-        output.replaceChildren(qualityOverview(data),
+        output.replaceChildren(...[damageNote(data)].filter(Boolean), qualityOverview(data),
           ...data.rows.map(item => qualityDiagnosis(item, inspectLinked, data.receipt.members, fetchLinks)), paging);
         progress.textContent = 'Rows ' + range + ' of ' + data.total_rows;
       } catch (error) {

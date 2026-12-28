@@ -169,5 +169,121 @@ class Discard(unittest.TestCase):
         self.assertEqual(integrity.damage(self.repo), [])
 
 
+class LastSnapshot(unittest.TestCase):
+    """What people wrote and chose is nowhere else, so it stays when the last snapshot goes."""
+
+    PORTS = dict(modbus=[502, 1502], dnp3=[20000], iec104=[2404])
+
+    def setUp(self):
+        self.site = Site(self, {("one.pcap", "tap"): polled(1)})
+        self.call = self.site.call
+        self.repo = self.site.workspace.repo
+        (self.site.sources / "map.json").write_bytes(canonical(register_map(register("p", 100))))
+        self.call("refresh", dict(register_map="map.json", ports=self.PORTS))
+        self.name("Old name")
+        self.pin = self.name("Pump house")
+        self.whole = self.site.search(snapshot=self.pin)
+        self.assertGreater(len(self.whole["rows"]), 0)
+
+    def name(self, name):
+        pin = self.call("status", {})["snapshot"]
+        node = self.call("topology", dict(snapshot=pin))["nodes"][0]["id"]
+        label = dict(name=name, roles=[], aliases=[], endpoint=node)
+        return self.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))["snapshot"]
+
+    def clear(self):
+        if keys := [row["input"] for row in self.call("status", {})["inputs"]]:
+            self.call("remove-inputs", dict(inputs=keys))
+        pins = [row["snapshot"] for row in self.call("snapshots", {})["snapshots"]]
+        return self.call("discard-snapshots", dict(snapshots=pins))
+
+    def made(self, folder):
+        return {p.name: p.read_bytes() for p in (self.repo.path / folder).iterdir()}
+
+    def test_what_people_made_comes_into_the_next_one(self):
+        before = [self.made(folder) for folder in ("annotations", "maps")]
+        self.assertEqual(len([name for name in before[0] if name.endswith(".json")]), 2)
+        for _ in range(2):
+            found = self.clear()
+            settings = self.repo.load()["settings"]
+            self.assertEqual(found["settings"], settings)
+            self.assertEqual(settings["annotation_revision"], "2")
+            self.assertEqual(settings["ports"], self.PORTS)
+            self.assertEqual(len(settings["maps"]), 1)
+            schema = Validator(read(ROOT / "docs/schemas/workspace-manifest.v1.schema.json"))
+            self.assertEqual(schema.errors(repository.stored(self.repo.load())), [])
+            self.assertEqual([self.made(folder) for folder in ("annotations", "maps")], before)
+            self.assertEqual(self.call("status", {})["ports"], self.PORTS)
+            self.assertTrue(self.call("verify-workspace", {})["intact"])
+            # A backup and the next cleanup have it too.
+            self.call("discard-snapshots", dict(snapshots=[]))
+            self.assertEqual(self.repo.load()["settings"], settings)
+            self.call("import", dict(path="one.pcap", capture_point="tap"))
+            # The same captures with the same settings are the same snapshot.
+            self.assertEqual(self.call("refresh", {})["snapshot"], self.pin)
+            self.assertNotIn("settings", self.repo.load())
+            self.assertEqual(self.site.search(snapshot=self.pin), self.whole)
+            self.assertIn("Pump house", str(self.call("topology", dict(snapshot=self.pin))))
+        # An earlier set of names can still be chosen.
+        old = self.call("select-annotations", dict(snapshot=self.pin, revision="1"))["snapshot"]
+        self.assertIn("Old name", str(self.call("topology", dict(snapshot=old))))
+
+    def test_a_check_names_what_the_next_one_needs(self):
+        self.clear()
+        for path in ("annotations/2.json", next((self.repo.path / "maps").iterdir())):
+            path = self.repo.path / path
+            good = path.read_bytes()
+            path.unlink()
+            items = [row["item"] for row in self.call("verify-workspace", {})["items"]]
+            self.assertEqual(items, [path.relative_to(self.repo.path).as_posix()])
+            path.write_bytes(good)
+        self.assertTrue(self.call("verify-workspace", {})["intact"])
+
+    def test_the_last_snapshot_stays_while_its_labels_are_damaged(self):
+        """The next one could not be made. While this one is there, others can be chosen."""
+        path = self.repo.path / "annotations/2.json"
+        path.write_bytes(path.read_bytes()[:-1])
+        with self.assertRaises(Problem):
+            self.clear()
+        self.assertEqual(self.repo.load()["current_snapshot"], self.pin)
+        self.call("select-annotations", dict(snapshot=self.pin, revision="1"))
+        self.assertEqual(self.clear()["settings"]["annotation_revision"], "1")
+
+    def test_somebody_can_still_choose_something_else(self):
+        self.clear()
+        self.call("import", dict(path="one.pcap", capture_point="tap"))
+        pin = self.call("refresh", dict(register_map=None, ports=None))["snapshot"]
+        analysis = self.repo.record("snapshots", pin)["analysis"]
+        self.assertEqual((analysis["maps"], analysis["annotation_revision"]), ([], "2"))
+        self.assertNotIn("ports", analysis)
+
+    def test_no_cleanup_removes_a_set_of_names(self):
+        before = self.made("annotations")
+        pins = [row["snapshot"] for row in self.call("snapshots", {})["snapshots"]]
+        self.call("discard-snapshots", dict(snapshots=[pin for pin in pins if pin != self.pin]))
+        self.assertEqual(self.made("annotations"), before)
+        self.assertEqual(len(self.repo.load()["snapshots"]), 1)
+        # A check reads those too that no snapshot names now.
+        self.assertTrue(self.call("verify-workspace", {})["intact"])
+        path = self.repo.path / "annotations/1.json"
+        path.write_bytes(path.read_bytes().replace(b"Old name", b"Bad name"))
+        items = [row["item"] for row in self.call("verify-workspace", {})["items"]]
+        self.assertEqual(items, ["annotations/1.json"])
+
+    def test_the_last_snapshot_stays_while_nobody_can_read_what_it_says(self):
+        self.call("remove-inputs", dict(inputs=[self.call("status", {})["inputs"][0]["input"]]))
+        pins = [row["snapshot"] for row in self.call("snapshots", {})["snapshots"]]
+        path = self.repo.path / "snapshots" / self.pin
+        good, state = path.read_bytes(), self.repo.load()
+        path.write_bytes(b"{" + good[2:])
+        with patch.object(repository.Repository, "recall", lambda *args: None):
+            with self.assertRaises(Problem):
+                self.call("discard-snapshots", dict(snapshots=pins))
+        self.assertEqual(self.repo.load()["snapshots"], state["snapshots"])
+        self.assertEqual(self.repo.load()["current_snapshot"], self.pin)
+        path.write_bytes(good)
+        self.assertEqual(self.clear()["settings"]["annotation_revision"], "2")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -17,7 +17,6 @@ from . import (
     casefile,
     health,
     identities,
-    job_store,
     plan_store,
     replay,
     retention,
@@ -111,8 +110,11 @@ class _Audit:
             data = self.run(f"datasets/{version}", self.repo.dataset, version)
             if data is None:
                 continue
-            _, sound, damaged = self.captures.setdefault(data["generation"], (data, {}, {}))
+            # A version of a rotation can have more of its files than another one.
+            kept = self.captures.setdefault(data["generation"], (data, {}, {}, {}))
+            _, stored, sound, damaged = kept
             for item, path in objects(data):
+                stored[item["member"]] = item
                 known = None
                 with suppress(OSError):
                     known = path.is_file() and rotation.signature(path)
@@ -296,11 +298,8 @@ def operate(workspace, request):
                 repo.check()
                 records.mend(directory.name)
     found = _run(audit, state)
-    for data, *captures in audit.captures.values():
-        health.note(repo, data, *captures)
-        if len(captures[0]) == len([*objects(data)]) and health.unmark(data):
-            # The programs still refused a capture that was damaged and came back.
-            job_store.forget_failures(repo.path)
+    for data, stored, sound, damaged in audit.captures.values():
+        health.note(repo, dict(data, objects=[*stored.values()]), sound, damaged)
     if "identities" not in state:
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
@@ -340,6 +339,15 @@ def _run(audit, state):
         audit.run(f"identities/{state['identities']}", audit.names, state)
     for pin in state["snapshots"]:
         audit.run(f"snapshots/{pin}", audit.snapshot, state, pin)
+    if chosen := state.get("settings"):
+        # The next snapshot takes these.
+        revision = chosen["annotation_revision"]
+        audit.run(f"annotations/{revision}.json", topology.revised, repo, revision)
+        for row in chosen["maps"]:
+            audit.matches(repo.path / "maps" / row["sha256"], row["sha256"])
+    for path in sorted((repo.path / "annotations").glob("*.json")):
+        # Also those that no snapshot has any more.
+        audit.run(audit.name(path), topology.revised, repo, path.stem)
     for pin_id, event in audit.run("retention", retention.active, repo.path) or []:
         audit.run(f"retention/{pin_id}", audit.pin, pin_id, event)
     return _items(audit)

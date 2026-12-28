@@ -120,7 +120,8 @@ class Topology(unittest.TestCase):
         self.assertEqual(proof["workspace"]["outcome"], "available")
         self.call("release", dict(pin=case["pin"]))
         self.call("discard-snapshots", dict(snapshots=[old]))
-        self.assertFalse(source.exists())
+        # Only the snapshot is gone. What a person wrote is not.
+        self.assertEqual(original, source.read_bytes())
         verified = self.call(
             "case-verify", dict(pin=case["pin"], manifest_sha256=case["manifest_sha256"])
         )

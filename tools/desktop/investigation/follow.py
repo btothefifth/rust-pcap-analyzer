@@ -814,7 +814,9 @@ class Follower:
         """The round to go on with. It keeps its snapshot, or it would never end."""
         now, results = self.state["round"], self._results()
         if now and now["results"] == results and self._suits(now["snapshot"]):
-            return now
+            inputs = self.manifest["snapshots"][now["snapshot"]]
+            if all(job["input"] in inputs for job in now["jobs"]):
+                return now
         self.state["round"] = None
         jobs, files = self._undecoded()
         if jobs:

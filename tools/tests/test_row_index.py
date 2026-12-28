@@ -475,7 +475,8 @@ class Trust(unittest.TestCase):
         path = site.workspace.repo.path / "replay-jobs" / every[0]["key"] / "analysis-sha256"
         site.call("evict-job", dict(key=every[0]["key"]))
         path.write_bytes(canonical(dict(sha256="1" * 64)))
-        (path.parent / "state.json").unlink()  # It would contradict that.
+        for name in ("state.json", "analysis-noted"):
+            (path.parent / name).unlink()  # They would contradict that.
         found = site.search(page_size=200)
         self.assertEqual((found["coverage"], len(found["rows"])), ("incomplete", 20))
 

@@ -1,4 +1,5 @@
 // Save a case: choose what it has, see that counted by the server, agree to it and save it.
+import {damageNote} from './damage.mjs';
 import {fileSize} from './library.mjs';
 import {button, el, facts} from './ui.mjs';
 
@@ -177,7 +178,7 @@ export function caseSaver({snapshot, send, select, cites = false, saved: tell = 
         tell(result);
       });
     });
-    contents.replaceChildren(caseContents(data),
+    contents.replaceChildren(...[damageNote(data)].filter(Boolean), caseContents(data),
       ...(request.mode === COMPLETE ? lacks([closure]) : []).map(caseText),
       ...consents.map(({label}) => label), el('div', {class: 'ws-actions'}, save));
   }
