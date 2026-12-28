@@ -274,7 +274,7 @@ do not count. A packet that was sent again after the end of its connection does,
 The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recorded`. What the recorder itself did
 not get, for example because it was too slow, is in no file and so is not here. A capture that is
 [damaged](../product/DEPLOYMENT.md#when-a-stored-file-is-damaged) is named in `damaged_inputs`, with the reason
-`input_damaged`. One that changed and was not read since is in `unchecked_inputs`. That does not make the search incomplete, but
+`input_damaged`. One that nobody has read as it is now is in `unchecked_inputs`. That does not make the search incomplete, but
 nobody knows yet whether its packets are those of the import. The files of one
 [rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
 quiet hour in it was recorded. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)

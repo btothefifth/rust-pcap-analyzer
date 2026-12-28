@@ -258,8 +258,8 @@ captures can be imported and recorders go on. In `status` each input has:
 | `files`, `file_count` | Up to 20 of these files, each with its `state`, `reason` and the `member` of the rotation. |
 | `first_timestamp_ns`, `last_timestamp_ns` | The time that these files cover, or `null` if the index cannot tell. |
 | `action` | `repair_input`, `restore_backup`, `check_disk` or `update_program`. |
-| `checked` | When all captures of the input were last read in full, in seconds since 1970. `null` if some were not, or not since they changed. |
-| `unchecked` | How many of its captures changed and were not read since. Nobody knows yet whether these are sound. |
+| `checked` | When all captures of the input were last read in full, in seconds since 1970. `null` if some were not read as they are now. |
+| `unchecked` | How many of its captures nobody has read as they are now, as far as the notes of the program tell. Nobody knows yet whether these are sound. |
 
 `damaged_earlier` in `status` has the same report on each damaged input that only earlier snapshots have.
 
@@ -269,11 +269,14 @@ from it, is refused with `input_damaged`. The period of a request does not matte
 when the lost connections were. A pin keeps its identity and says what is damaged. A new one is refused if the record of an
 input is damaged, because it could not name the files of that input.
 
-Opening a snapshot compares names and sizes, and the digests of the index. It reads a capture again only if
-the system says that the file changed since. After a copy or a restore of the workspace that is so for all of them. One request
-reads at most 256 MiB of them, or one larger capture, and the next request goes on. Until then an answer that rests on
-such a capture names its input in `unchecked_inputs`, and the desktop shows **Captures not checked since they changed**. Run
-`verify-workspace` to have all read at once.
+Opening a snapshot compares names and sizes, and the digests of the index. The folder `health/` in the workspace has
+notes on which captures were read and what the system said of each file then. Without such a note, or if the file changed
+since, a capture is unchecked. That is so for all of them after the first start of this version in an older workspace, after a
+copy by other means than the [backup](#back-up-or-restore-an-offline-investigation), and if the notes are lost or
+damaged. One request reads at most 256 MiB of them, or one larger capture, and the next request goes on. Until then an answer that rests on
+such a capture names its input in `unchecked_inputs`, and the desktop shows **Captures not checked yet**. Run
+`verify-workspace` to have all read at once. Three answers do not carry the notice: a baseline run, a comparison of sensors
+and an import of observations. Look at `status` before you rely on one of those.
 
 If the system does not report a change, for example because the disk returns
 other bytes, the damage is found when somebody opens evidence with these bytes, by `verify-workspace` or
@@ -305,7 +308,8 @@ not, with the reason in `why`:
 | `why` | What to do |
 | --- | --- |
 | `original_missing`, `original_unreadable` and other reasons that name the original | Put the original into the capture root, or name it with `path`. |
-| `original_changed` | The original has other bytes now. Look for a copy, or restore a backup. |
+| `original_changed` | The file with the name of the original has other bytes now. Look for a copy, or restore a backup. |
+| `recorder_files` | The folder of the recorder has more than 100,000 files, which is too many to look through. Name the file itself with `path`. |
 | `needs_capture` | Its capture is damaged too. Repair that first. |
 | `other_bytes` | The installed programs make another index. Use the version that imported it. |
 | `restore_backup`, `earlier_layout` | A record is damaged that says what belongs to the input, or the rotation was imported by a version before the common store. Only a backup has it. |
@@ -326,6 +330,8 @@ If nothing helps, give the damaged input up and import the capture again:
 3. `release` each [pin](INVESTIGATOR.md#free-space-from-old-snapshots) of a snapshot that has the input. A saved case stays,
    but it can no longer be compared with the workspace.
 4. `discard-snapshots` with all snapshots that have the input. The current one can go too if the workspace has no input left.
+   Labels, register maps and the ports of devices [stay](INVESTIGATOR.md#free-space-from-old-snapshots), and the next snapshot has them again.
+   If the label set or the record of the last snapshot is damaged too, this is refused, because nobody could tell which these are. Restore that file first.
 5. Import the capture.
 
 ### What needs no repair
@@ -344,7 +350,8 @@ made again by itself. Then check the disk.
 | The current state: `investigation/current`, or its file in `manifests/` | Every command. Nothing is changed. | Restore a backup, or import the captures into a new workspace. |
 | The record of a snapshot, if nothing else tells what it said. For example only this snapshot has its ports or its register map. | This snapshot, and everything that removes. If it is the current one, also `refresh` and the recorders. | Restore the file in `snapshots/` from a backup. |
 | A register map in `maps/` | Evidence of Modbus under the snapshots that use it, and cases with it. | Refresh with the same map again. The file then comes back. Or refresh without a map (`{"register_map":null}`). |
-| A label set in `annotations/` | Whatever shows labels under this snapshot, `refresh` and the recorders. | Restore the file from a backup. |
+| A label set in `annotations/` | Whatever shows labels under this snapshot, `refresh` and the recorders. If no snapshot uses it, only `verify-workspace` and a backup report it. | Restore the file from a backup, or go on with an earlier set: `select-annotations` with its revision, or `"0"` for none. |
+| One of the folders in `investigation/`, such as `results/` or `cases/`, is a link now | Every command. | Put the folder itself back in its place. |
 | A pin in `retention/` | Everything that removes, new pins, new cases and the list of saved cases. | Restore the file from a backup. |
 | A saved case in `cases/` | This case. | Import the case again if you sent it to somebody. |
 
