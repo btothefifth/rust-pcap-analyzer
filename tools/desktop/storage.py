@@ -22,7 +22,7 @@ import stat
 import threading
 import time
 from bisect import bisect_right, insort
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -50,6 +50,9 @@ UNKNOWN = 0
 WRITING = 0.05
 # Seconds that the helpers of a process that was killed may take until they have ended too.
 ENDING = 5.0
+_STOPS = {
+    getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)
+}
 
 
 class StorageDenied(ValueError):
@@ -89,6 +92,10 @@ class WorkspaceBusy(FileExistsError):
             return True
         except OSError:
             pass
+        # Its parent has not asked for the result yet. Only Linux says so here.
+        with suppress(OSError):
+            line = Path(f"/proc/{self.pid}/stat").read_bytes()
+            return line.rpartition(b")")[2].split()[:1] == [b"Z"]
         return False
 
     def _owner(self):
@@ -170,9 +177,17 @@ def _current(path, fd):
         return False
 
 
+def _asked_to_stop():
+    """Whether a request to stop waits for the end of `_uninterrupted`."""
+    if os.name != "posix":
+        return False
+    pending = signal.sigpending() & _STOPS
+    return any(signal.getsignal(number) != signal.SIG_IGN for number in pending)
+
+
 def _lock(path, fd, new):
     """Lock a marker, or raise `WorkspaceBusy` if another process has it. If its owner has ended,
-    what it started ends soon too, so wait for that."""
+    what it started ends soon too, so wait for that, but not against a request to stop."""
     limit = time.monotonic() + ENDING
     while True:
         try:
@@ -181,6 +196,8 @@ def _lock(path, fd, new):
         except BlockingIOError:
             # Whoever only looks at a new marker lets go of it at once. One who takes it, because
             # it is empty, writes there.
+            if _asked_to_stop():
+                raise WorkspaceBusy(path) from None
             if not new or os.fstat(fd).st_size:
                 busy = WorkspaceBusy(path)
                 if not busy.locked or not busy.ended or time.monotonic() > limit:
@@ -259,8 +276,7 @@ def _uninterrupted():
     if os.name != "posix":
         yield
         return
-    stops = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
-    previous = signal.pthread_sigmask(signal.SIG_BLOCK, stops)
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, _STOPS)
     try:
         yield
     finally:
