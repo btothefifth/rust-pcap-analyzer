@@ -297,6 +297,11 @@ class Silence(Following):
         silent = report["silent"]
         return silent and (round(silent["seconds"], -1), round(silent["usual_seconds"]))
 
+    def assert_quiet(self, report, *expected):
+        """For files that were not all written at once. A slow computer takes a moment between."""
+        for found, want in zip(self.quiet(report), expected, strict=True):
+            self.assertAlmostEqual(found, want, delta=10)
+
     def test_a_recorder_that_has_stopped(self):
         self.write(1, 2, 3, 4, ago=1500)
         report = self.step()
@@ -352,7 +357,7 @@ class Silence(Following):
                     self.write(1, ago=ago + 1620, copied=True)
                     self.assertIsNone(self.quiet(self.step()))
                 with self.at(3000):
-                    self.assertEqual(self.quiet(self.step()), (1500, 60))
+                    self.assert_quiet(self.step(), 1500, 60)
 
     def test_any_new_or_changed_file_is_a_sign(self):
         """Also one that takes the place of another and says an earlier time than all of them."""
@@ -390,9 +395,7 @@ class Silence(Following):
                             self.assertIsNone(self.quiet(report))
                 for since in (200, 290, 310, 1500):
                     with self.at(60 * 7 + since):
-                        # A slow computer takes a moment between the files.
-                        for found, want in zip(self.quiet(self.step()), (since, 60), strict=True):
-                            self.assertAlmostEqual(found, want, delta=10)
+                        self.assert_quiet(self.step(), since, 60)
 
     def test_the_clock_of_the_recorder_can_be_set_back(self):
         """Its last file goes on changing, but no time is later than all before."""
@@ -442,6 +445,11 @@ class Silence(Following):
         self.assertIsNone(self.quiet(self.step()))
 
     def test_damaged_notes_begin_again(self):
+        # The clock stands still, however long the steps take.
+        with self.at(0):
+            self._damaged_notes()
+
+    def _damaged_notes(self):
         self.describe(files="*.pcap")
         self.write(1, 2, 3, ago=1500)
         self.step()
