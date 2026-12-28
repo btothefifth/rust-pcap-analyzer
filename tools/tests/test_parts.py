@@ -344,9 +344,12 @@ class Parts(unittest.TestCase):
         self.assertEqual(found["coverage"], "complete")
 
     def test_a_handshake_that_is_captured_again_begins_no_connection(self):
-        # The network can deliver any packet once more. The part with it lacks the first one.
+        # The network can deliver any packet once more, but not much later. The part with it
+        # lacks the first one.
         for again in ((0,), (1,), (0, 1)):
-            built = plant()
+            built = Plant().connect("a")
+            for n in range(60):
+                built.at(0.01 * (1 + n)).read("a", n, 1000 + n)
             place = len(built.records) * 2 // 3
             time = built.records[place][0]
             built.records[place:place] = [(time, *built.records[n][1:]) for n in again]
@@ -359,6 +362,21 @@ class Parts(unittest.TestCase):
                 self.assertEqual(found["coverage"], "complete")
                 self.assertEqual(content(found), content(expected))
                 self.assertEqual(len(found["rows"]), 60)
+
+    def test_the_same_opening_much_later_leaves_nothing_certain_behind_it(self):
+        # It can be a copy, or a device that began anew and always starts with one number.
+        built = plant()
+        place = len(built.records) * 2 // 3
+        again = built.records[place][0]
+        built.records.insert(place, (again, *built.records[0][1:]))
+        site = Site(self, {("x.pcap", "local"): built})
+        with small():
+            found = site.search(relation="exchanges", page_size=200)
+        certain = "matching_identifiers_not_causality"
+        sure = [row for row in found["rows"] if row["pairing_reason"] == certain]
+        self.assertTrue(0 < len(sure) < 60)
+        self.assertTrue(all(int(row["request_time_ns"]) <= again for row in sure))
+        self.assertEqual(found["coverage"], "incomplete")
 
     def test_a_handshake_that_is_captured_again_shows_that_the_connection_goes_on(self):
         # Neither pause is long enough to end a connection, but both together are.
