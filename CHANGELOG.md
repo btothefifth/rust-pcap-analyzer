@@ -183,6 +183,8 @@
   `--later` gives that to an export. Searches of requests can test `role`.
 - [ADR 0007](docs/adr/0007-long-recordings.md) proposes how long recordings are decoded once, searched
   without limits on the number of connections, and removed by a policy.
+  [ADR 0009](docs/adr/0009-storage-that-grows.md) proposes how their rows and sessions are stored. A small model
+  tests its rules, and `scripts/storage_benchmark.py` compares layouts. Nothing of it is built.
 - Replies in every part of a long connection can be
   [verified](docs/search/TRANSACTIONS.md#how-sure-a-reply-is), and after a lost packet the replies before
   it stay verified. Before, only the first part of a connection without any loss had verified replies.
