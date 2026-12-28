@@ -161,12 +161,12 @@ class Outside:
     be from. There can be as many of them as keys, so none of these looks at all others."""
 
     def __init__(self, rule, point, budget):
-        # By the server, then by the VLANs, then by the client.
+        # By the server, then by the scope, then by the client.
         self.found = defaultdict(lambda: defaultdict(lambda: defaultdict(set)))
         self.of_all = {}
         width = rule["bin_ns"]
         windows = [_bins(rule, name) for name in WINDOWS]
-        for (ends, vlans), times in point.lost():
+        for (ends, scope), times in point.lost():
             budget.check()
             starts = {None if time is None else time // width * width for time in times}
             starts = {s for s in starts if s is None or any(s in bins for bins in windows)}
@@ -174,7 +174,7 @@ class Outside:
                 continue
             # Each end can be the server, and the other one is its client.
             for end, (client, _) in zip(ends, reversed(ends), strict=True):
-                self.found[end][vlans][client] |= starts
+                self.found[end][scope][client] |= starts
 
     def of(self, key):
         """The bins in which the packets of a key can be. None is one without a time."""
@@ -182,18 +182,18 @@ class Outside:
             rows = [clients for places in self.found.values() for clients in places.values()]
             return set().union(*(bins for clients in rows for bins in clients.values()))
         address, port = key["server"]["address"], key["server"]["port"]
-        vlans = tuple(key["scope"]["vlans"])
+        scope = canonical(key["scope"]).decode()
         places = [
             self.found.get(end, {}) for end in ((address, port), (address, None), (None,) * 2)
         ]
-        rows = [place[own] for place in places for own in (vlans, None) if own in place]
+        rows = [place[own] for place in places for own in (scope, None) if own in place]
         if "client" in key:
             names = key["client"], None
             return set().union(*(row[name] for row in rows for name in names if name in row))
-        if (address, port, vlans) not in self.of_all:
+        if (address, port, scope) not in self.of_all:
             bins = (bins for clients in rows for bins in clients.values())
-            self.of_all[address, port, vlans] = set().union(*bins)
-        return self.of_all[address, port, vlans]
+            self.of_all[address, port, scope] = set().union(*bins)
+        return self.of_all[address, port, scope]
 
 
 def overlaps(captures):

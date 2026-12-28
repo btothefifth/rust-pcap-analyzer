@@ -11,11 +11,12 @@ import struct
 import unittest
 
 from scripts import make_fixtures as pcapng
-from tools.desktop.investigation import recorder
+from tools.desktop.investigation import baseline_inputs, recorder, semantic_search, unassigned
 from tools.desktop.investigation.common import Problem, canonical, read
 from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import (
+    RST,
     SECOND,
     Plant,
     Site,
@@ -435,3 +436,47 @@ class Described(TwoPorts):
         self.assertEqual(self.report["being_written"], "east_1.pcap, west_1.pcap")
         self.found(site)
         self.assertGreater(len(self.certain), 5)
+
+
+class Devices(TwoPorts):
+    """A device is its address in its place, and a line is one place."""
+
+    def test_the_map_has_each_device_of_a_line_once(self):
+        out, back = halves(talk())
+        others = halves(talk(first=300, seed=1))
+        raw = ports(a=out, b=back, c=others[0], d=others[1])
+        for said, wanted in (
+            (None, {0, 1, 2, 3}),
+            (line("a", "b"), {2, 3, 4}),
+        ):
+            site = self.folder({"t_1.pcapng": raw}, said)
+            nodes = site.call("topology", dict(snapshot=site.pin))["nodes"]
+            places = [(node["scope"]["interface"], node["address"]) for node in nodes]
+            both = ("192.0.2.1", "192.0.2.2")
+            self.assertEqual(sorted(places), sorted((n, one) for n in wanted for one in both))
+
+    def test_a_lost_packet_is_of_the_line_like_its_connection(self):
+        """The packets of an ended connection have none, and make its time uncertain."""
+        vlans = [[[], [20]]]
+        plant = Plant().connect("a").read("a", 100, 1)
+        plant.send("a", 0, flags=RST)
+        out, back = halves(plant.read("a", 100, 2).records)
+        for mark, joined in ((20, True), (7, True), (None, False), ("other", False)):
+            # The first side does not know network 20, so nobody says what it is there.
+            east = marked(out, 20) if mark == "other" else out if mark != 7 else marked(out, 7)
+            west = marked(back, mark) if type(mark) is int else back
+            site = self.folder(
+                {"t_1.pcapng": ports(east=east, west=west)}, line("east", "west", vlans=vlans)
+            )
+            repo = site.workspace.repo
+            [data] = repo.open_snapshot(repo.load(), site.pin)[1].values()
+            known = {baseline_inputs._place(r)[0] for r in semantic_search.sessions(data).values()}
+            path = data["directory"] / data["runs"]["1"] / "unassigned-frames.ndjson"
+            rows = {int(r["frame"]): r for r in map(json.loads, path.read_text().splitlines())}
+            found = unassigned.packets(data, 1, rows, lambda: None)
+            with self.subTest(mark=mark):
+                # Without the reset on its own port the other half goes on.
+                self.assertEqual(len(rows), 2 if joined else 1)
+                scopes = {packet.scope for packet in found.values()}
+                self.assertLessEqual(scopes, known)
+                self.assertEqual({'"interface":2' in scope for scope in scopes}, {mark != "other"})

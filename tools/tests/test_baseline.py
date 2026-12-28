@@ -38,6 +38,8 @@ from tools.tests.captures import (
     Plant,
     Site,
     build,
+    classic,
+    ports,
     register,
     register_map,
 )
@@ -587,6 +589,35 @@ class Coverage(Case):
         found = self.uncovered(self.row(run, "process_range"))
         self.assertIn((1, 3, "register_not_mapped", "unassigned_frame"), found)
 
+    def test_equal_addresses_elsewhere_are_another_device(self):
+        """Behind another port or tunnel the same two addresses are of two other devices. What
+        nobody can place there says nothing about these."""
+        clean, broken = polling(), polling()
+        broken.at(1.2).send("poll", 0, flags=RST)
+        broken.at(2.5).write("poll", 7, 1)
+
+        def tunnel(plant, number):
+            ends = [ip_address(f"198.51.100.{n}").packed for n in (1, 2)]
+            head = b"\x08\0\0\0\0\0" + bytes([number, 0])
+            for time, raw, _ in plant.records:
+                body = build.udp(head + raw, *ends, 41000, 4789)
+                raw = build.ethernet(build.ipv4(body, build.PROTOCOL_UDP, *ends))
+                yield time, raw, len(raw)
+
+        both = sorted((*tunnel(clean, 7), *tunnel(broken, 8)))
+        for name, raw, other in (
+            ("ports", ports(clean=clean.records, broken=sorted(broken.records)), dict(interface=1)),
+            ("tunnels", classic(both), dict(tunnel_path=["vxlan:8@198.51.100.1,198.51.100.2"])),
+        ):
+            run = self.compare(Site(self, {("a.pcap", "local"): raw}))
+            rows = self.rows(run, "new_peer")
+            self.assertEqual(len(rows), 2)
+            for row in rows:
+                scope = row["feature_key"]["scope"]
+                hit = scope == scope | other
+                with self.subTest(name, hit=hit):
+                    self.assertEqual(bool(self.uncovered(row)), hit)
+
     def test_a_port_of_modbus_in_one_file_is_one_in_the_others(self):
         before, after = Plant(), polling()
         before.at(-1).connect("odd", server="192.0.2.8", service=15020).read("odd")
@@ -652,9 +683,10 @@ class Coverage(Case):
 
     def test_a_lost_packet_is_from_one_end_to_the_other(self):
         def lost(key, ends, vlans=(), times=(5,)):
+            scope = None if vlans is None else canonical(dict(vlans=list(vlans))).decode()
             point = baseline_inputs.Point()
             point.ports = {502}
-            point.outside[unassigned.Outside(ends, vlans)].update(times)
+            point.outside[unassigned.Outside(ends, scope)].update(times)
             budget = rules.Budget({}, threading.Event())
             windows = dict(baseline=("2", "6"), held_out=("8", "10"))
             return rules.Outside(dict(bin_ns=2, **windows), point, budget).of(key)

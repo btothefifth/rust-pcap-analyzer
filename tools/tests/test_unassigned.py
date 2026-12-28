@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest import mock
 
 from scripts import fixture_builder as build
-from tools.desktop.investigation import unassigned
+from tools.desktop.investigation import baseline_inputs, semantic_search, unassigned
 from tools.desktop.investigation.common import Problem
-from tools.tests.captures import CLIENT, RST, SERVER, START, Plant, Site
+from tools.tests.captures import CLIENT, RST, SERVER, START, Plant, Site, classic, ports
 
 ENDS = ip_address(CLIENT).packed, ip_address(SERVER).packed
 OUTSIDE = ip_address("198.51.100.1").packed, ip_address("198.51.100.2").packed
@@ -225,9 +225,9 @@ class Conversations(unittest.TestCase):
             read(fragment(vlan, port, b"\x20\x00"), link=1, firsts=firsts)
         for vlan, port in ((10, 502), (20, 443)):
             found = read(fragment(vlan, port, b"\x00\x10"), link=1, firsts=firsts)
-            self.assertEqual((found[3], firsts.vlans, firsts.around), (port, (vlan,), 0))
+            self.assertEqual((found[3], firsts.vlans, firsts.path), (port, (vlan,), ()))
         read(outer(4, fragment(10, 502, b"\0\0")[18:]), firsts=firsts)
-        self.assertEqual((firsts.vlans, firsts.around), ((), 1))
+        self.assertEqual((firsts.vlans, firsts.path), ((), None))
 
     def test_the_other_fragments_are_from_the_same_place_and_time(self):
         inside = bytes(12) + b"\x81\0\0\x14\x08\0" + packet()
@@ -236,7 +236,9 @@ class Conversations(unittest.TestCase):
         firsts = unassigned.Firsts()
         firsts.interface, firsts.time = 1, 5
         read(first, firsts=firsts)
-        self.assertEqual((firsts.vlans, firsts.around), ((20,), 1))
+        self.assertEqual(
+            (firsts.vlans, firsts.path), ((20,), ("vxlan:0@198.51.100.1,198.51.100.2",))
+        )
         self.assertEqual(read(last, firsts=firsts), WANTED)
         firsts.time += unassigned._TOGETHER
         self.assertEqual(read(last, firsts=firsts), WANTED)
@@ -302,6 +304,46 @@ class Files(unittest.TestCase):
         self.assertEqual(sorted(flow[1::2][0] for flow in flows), [502, 42000])
         self.assertEqual([len(flow.times) for flow in flows], [4, 4])
         self.assertEqual({flow.reason for flow in flows}, {"closed_generation_requires_syn"})
+
+    def test_the_scope_of_a_packet_is_the_one_that_the_index_gives(self):
+        """What the two say must be equal text, or a loss in a tunnel is not one of its devices."""
+        frame = build.ethernet(packet())
+        inner = frame[:12] + b"\x81\0\0\x15" + frame[12:]
+        labels = b"\x00\x01\x00\x40\x00\x02\x01\x40"
+        frames = dict(
+            plain=frame,
+            tagged=frame[:12] + b"\x88\xa8\0\x14\x81\0\0\x15" + frame[12:],
+            gre=build.ethernet(outer(47, b"\0\0\x08\0" + packet())),
+            gre_with_a_key=build.ethernet(outer(47, b"\x20\0\x08\0\0\1\0\7" + packet())),
+            gre_with_all=build.ethernet(
+                outer(47, b"\x30\0\x65\x58" + b"\0\0\0\x09" + bytes(4) + inner)
+            ),
+            vxlan=build.ethernet(datagram(4789, b"\x08\0\0\0\0\1\2\0" + inner)),
+            geneve=build.ethernet(datagram(6081, b"\0\0\x65\x58\0\1\3\0" + frame)),
+            mpls=build.ethernet(labels + packet(), 0x8847),
+            mpls_in_gre=build.ethernet(outer(47, b"\0\0\x88\x47" + labels + packet())),
+        )
+        records = [(START + n, raw, len(raw)) for n, raw in enumerate(frames.values())]
+        cooked = struct.pack("!HHIHBB8s", 0x0800, 0, 7, 1, 0, 6, bytes(8)) + packet()
+        captures = {
+            "all": (classic(records), frames),
+            "ports": (ports(a=[], b=records), frames),
+            "devices": (classic([(START, cooked, len(cooked))], 276), dict(cooked=cooked)),
+        }
+        for name, (raw, wanted) in captures.items():
+            site = Site(self, {("a.pcap", "tap"): raw})
+            repo = site.workspace.repo
+            (data,) = repo.open_snapshot(repo.load(), site.pin)[1].values()
+            told = [baseline_inputs._place(row) for row in semantic_search.sessions(data).values()]
+            scope, firsts = unassigned._scopes(data, 0), unassigned.Firsts()
+            for kind, raw in wanted.items():
+                with self.subTest(name, frame=kind):
+                    ends = read(raw, 276 if name == "devices" else 1, firsts=firsts)
+                    self.assertEqual(ends, WANTED)
+                    place = scope((0, int(name == "ports")), firsts)
+                    found = [text for text, both in told if text == place]
+                    self.assertEqual(len(found), 1, place)
+            self.assertEqual(len(told), len(wanted))
 
     def test_a_limit_is_told(self):
         data = self.data()

@@ -14,7 +14,7 @@ from typing import NamedTuple
 from tools.evidence.containers import MAGICS
 
 from . import rotation
-from .common import MAX_DOC, Problem, confined, parse
+from .common import MAX_DOC, Problem, canonical, confined, parse
 
 # See crates/index/src/range.rs.
 _PACKET = struct.Struct("<QQIIII32s")
@@ -79,12 +79,21 @@ class Flow(NamedTuple):
 class Firsts(dict):
     """What the first fragment of a divided packet told, for the other ones. This is no proof: the
     next packet can have the same number. It also has the place of the packet that is read: where
-    and when it was recorded, its VLANs, and how many addresses it has around those of the message,
-    which is none if it is in no tunnel."""
+    and when it was recorded, its VLANs, and its tunnels as the index names them. Those are None
+    if the index names no session after them."""
 
     def __init__(self):
         self.interface = self.time = 0
-        self.vlans, self.around = (), -1
+        self.start()
+
+    def start(self):
+        self.device, self.vlans, self.path = None, (), ()
+
+    def enter(self, name, ends=()):
+        """Go into a tunnel. Both directions of it have one name."""
+        if self.path is not None:
+            around = ",".join(map(str, sorted(map(ip_address, ends))))
+            self.path += (f"{name}@{around}" if ends else name,)
 
     def tell(self, whole, ends):
         if len(self) >= _FIRSTS:
@@ -99,11 +108,11 @@ class Firsts(dict):
 
 
 class Outside(NamedTuple):
-    """A packet that can have a message, by its two ends. Everything that the packet does not tell
-    is None."""
+    """A packet that can have a message, by its two ends and the scope that its session would have.
+    Everything that the packet does not tell is None."""
 
     ends: tuple
-    vlans: tuple | None
+    scope: str | None
 
 
 def _cut(head):
@@ -130,12 +139,13 @@ def _ethernet(kind, raw, at, end, depth, firsts):
         else:
             break
     if kind in _MPLS:
-        while not raw[at + 2] & 1:
+        labels = []
+        while not labels or not raw[at - 2] & 1:
+            labels.append(int.from_bytes(raw[at : at + 3], "big") >> 4)
             at += 4
-        at += 4
         if raw[at] >> 4 not in (4, 6):
             raise ValueError
-        firsts.around += 1
+        firsts.enter(f"mpls:{labels}")
         return _ip(raw, at, end, depth + 1, firsts)
     if kind in (0x0800, 0x86DD):
         return _ip(raw, at, end, depth + 1, firsts)
@@ -173,7 +183,6 @@ def _ip(raw, at, end, depth, firsts):
     else:
         raise ValueError
     ends = str(ip_address(source)), str(ip_address(target))
-    firsts.around += 1
     whole = firsts.vlans, ends, whose
     if not begin:
         # What follows only fills the frame.
@@ -196,13 +205,14 @@ def _transport(protocol, raw, at, end, ends, more, depth, firsts):
     if depth > DEPTH:
         raise ValueError
     if protocol in (4, 41):
+        firsts.path = None
         return _ip(raw, at, end, depth + 1, firsts)
     if protocol == 51:  # This says who sent the packet, and hides nothing of it.
         following, extra = struct.unpack_from("!BB", raw, at)
         at += 4 * (extra + 2)
         return _transport(following, raw, at, end, ends, more, depth + 1, firsts)
     if protocol == 47:
-        return _gre(raw, at, end, depth, firsts)
+        return _gre(raw, at, end, ends, depth, firsts)
     if protocol in _EXTENSIONS:
         raise ValueError
     if protocol not in (6, 17):
@@ -221,22 +231,28 @@ def _transport(protocol, raw, at, end, ends, more, depth, firsts):
         if header >= 20 and at + header == end and not more:
             return ()
     elif 4789 in ports:
+        firsts.enter(f"vxlan:{int.from_bytes(raw[at + 12 : at + 15], 'big')}", ends)
         return _ethernet(0x6558, raw, at + 16, end, depth + 1, firsts)
     elif 6081 in ports:
         (options, _, kind) = struct.unpack_from("!BBH", raw, at + 8)
+        firsts.enter(f"geneve:{int.from_bytes(raw[at + 12 : at + 15], 'big')}", ends)
         return _ethernet(kind, raw, at + 16 + 4 * (options & 63), end, depth + 1, firsts)
     return ends[0], ports[0], ends[1], ports[1]
 
 
-def _gre(raw, at, end, depth, firsts):
+def _gre(raw, at, end, ends, depth, firsts):
     flags, kind = struct.unpack_from("!HH", raw, at)
     point = kind == 0x880B and flags & 7 == 1
     if flags & ~(0xB087 if point else 0xB000):
         raise ValueError
-    at += 4 + 4 * (flags >> 15) + 4 * (flags >> 13 & 1) + 4 * (flags >> 12 & 1)
+    at += 4 + 4 * (flags >> 15)
+    key = struct.unpack_from("!I", raw, at)[0] if flags & 0x2000 else None
+    at += 4 * (flags >> 13 & 1) + 4 * (flags >> 12 & 1)
     if kind != 0x880B:
+        firsts.enter("gre:None" if key is None else f"gre:Some({key})", ends)
         return _ethernet(kind, raw, at, end, depth + 1, firsts)
     # PPP, which is encrypted nearly always, and then its number is another one.
+    firsts.path = None
     at += 4 * (flags >> 7 & 1)
     if at >= end:
         return ()
@@ -276,10 +292,12 @@ def conversation(link, raw, size, firsts):
     data, and None if it is something else. A ValueError, an IndexError or a struct.error says
     that too little of it is there to tell. Of a divided packet only the first fragment says what
     it is. `firsts` keeps that for the others."""
-    firsts.vlans, firsts.around = (), -1
+    firsts.start()
     if link in (1, 113, 276):
         at = {1: 14, 113: 16, 276: 20}[link]
         (kind,) = struct.unpack_from("!H", raw, 0 if link == 276 else at - 2)
+        if link == 276:  # The computer records all its devices, and gives each a number.
+            (firsts.device,) = struct.unpack_from("!I", raw, 4)
         return _ethernet(kind, raw, at, size, 0, firsts)
     if link in (0, 108):
         return _ip(raw, 4, size, 0, firsts)
@@ -287,6 +305,7 @@ def conversation(link, raw, size, firsts):
         return _ip(raw, 0, size, 0, firsts)
     if link in _WIRELESS:
         at = _over_the_air(link, raw)
+        firsts.path = None  # The index has the number of the station here.
         return None if at is None else _ethernet(0, raw, at, size, 0, firsts)
     raise ValueError
 
@@ -352,6 +371,10 @@ class _Capture:
         if data == 12:
             captured = min(info[7] or size, size)
         return info[6], raw[data : data + captured], time, size, block
+
+    def interface(self, block):
+        """The section and the number of an interface in this file."""
+        return self.blocks[block][4:6]
 
 
 def _listed(path, expected, check):
@@ -525,6 +548,37 @@ def of(data, member, check=lambda: None):
     return None
 
 
+def _scopes(data, member):
+    """What gives the scope of a packet that was read, as text. Interfaces and lines are those
+    that the operator declared."""
+    declared = data.get("declared") or dict(header={}, members=[])
+    lines = declared["header"].get("lines", ())
+    logical = {
+        (row["section"], row["interface"]): row["logical"]
+        for one in declared["members"]
+        if one["sequence"] == member
+        for row in one["mappings"]
+    }
+
+    def scope(place, firsts):
+        interface, vlans = logical.get(place, place[1]), list(firsts.vlans)
+        for line in lines:
+            if interface not in line["sides"]:
+                continue
+            side = line["sides"].index(interface)
+            mine = [pair[0] for pair in line["vlans"] if pair[side] == vlans]
+            # A network of the other side only is not known here.
+            if mine or all(pair[1 - side] != vlans for pair in line["vlans"]):
+                interface, vlans = line["id"], *(mine or [vlans])
+        path = list(firsts.path)
+        device = firsts.device
+        return canonical(
+            dict(interface=interface, link_interface=device, vlans=vlans, tunnel_path=path)
+        ).decode()
+
+    return scope
+
+
 def packets(data, member, rows, check):
     """Which packets outside of the sessions of a file can have a message, by their number. `rows`
     are all of them, as the index lists them. This looks at each one, so it takes longer than a
@@ -533,7 +587,7 @@ def packets(data, member, rows, check):
         if not rows:
             return {}
         run, source, _, index = _places(data, member)
-        found, same, firsts = {}, {}, Firsts()
+        found, same, firsts, scope = {}, {}, Firsts(), _scopes(data, member)
         with _opened(run, source, index, checked) as capture:
             for n, (frame, row) in enumerate(rows.items()):
                 if not n % 256:
@@ -544,7 +598,8 @@ def packets(data, member, rows, check):
                 firsts.clear()
                 if ends := _whose(capture.packet(frame), row["reason"], firsts):
                     # Without the addresses it can be in a tunnel.
-                    place = None if firsts.around or ends[0] is None else firsts.vlans
+                    known = firsts.path is not None and ends[0] is not None
+                    place = scope(capture.interface(firsts.interface), firsts) if known else None
                     packet = Outside((ends[:2], ends[2:]), place)
                     found[frame] = same.setdefault(packet, packet)
         return found
