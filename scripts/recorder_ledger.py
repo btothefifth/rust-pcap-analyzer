@@ -219,11 +219,11 @@ class Inventory(threading.Thread):
         super().__init__(name="inventory", daemon=True)
         self.folder, self.recorder = root / recorder.folder, recorder
         # Where the records of each file are noted, because the recorder can remove it, and how
-        # many bytes there may be of them. Files after that are read, but not noted.
+        # many bytes there may be of them. A file that has more than that is read, but not noted.
         self.lists, self.noted, self.room = lists, {}, room
         self.before = time.monotonic()
         self.since, self.seen, self.surveys = {}, {}, {}
-        self.names = queue.SimpleQueue()
+        self.names, self.given_up = queue.SimpleQueue(), False
 
     def look(self, *, again=False):
         now = time.monotonic()
@@ -241,8 +241,15 @@ class Inventory(threading.Thread):
                 self.names.put((place, name))
         self.before = now
 
+    def give_up(self):
+        """Read no more files, and be done with this one."""
+        self.given_up = True
+        self.names.put(None)
+        if self.is_alive():
+            self.join()
+
     def run(self):
-        while item := self.names.get():
+        while (item := self.names.get()) and not self.given_up:
             place, name = item
             try:
                 self.surveys[place] = self._read(place, self.folder / name)
@@ -252,10 +259,21 @@ class Inventory(threading.Thread):
     def _read(self, place, path):
         if self.lists is None or self.room <= 0:
             return survey(path)
-        noted = self.noted[place] = self.lists / f"{len(self.noted)}.records"
+        noted, left = self.lists / f"{len(self.surveys)}.records", self.room
+
+        def note(record):
+            nonlocal left
+            left -= len(record)
+            if left >= 0:
+                out.write(record)
+
         with noted.open("wb") as out:
-            found = survey(path, out.write)
-        self.room -= noted.stat().st_size
+            found = survey(path, note)
+        if left < 0:
+            # Half a list would say that the other packets are not in the file.
+            noted.unlink()
+        else:
+            self.noted[place], self.room = noted, left
         return found
 
     def records(self, place):

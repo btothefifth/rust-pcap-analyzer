@@ -1,7 +1,12 @@
 """The qualification of a recorder: its profile, what does not pass, and short runs."""
 
+import contextlib
 import io
 import json
+import os
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -798,6 +803,80 @@ class Lists(unittest.TestCase):
     def test_the_lists_of_a_real_recorder_get_a_part(self):
         self.assertEqual(qualify_recorder.room_for_lists(None, 1, 60, 1000), 100)
 
+    def test_the_workspace_gets_what_the_lists_leave(self):
+        """Both together have no more than the budget."""
+        need = recorder_traffic.size_of_lists(self.profile, 1, 60)
+        real = Mock(synthetic=False, profile={}, captures=Path("nowhere"), readers=1)
+        made = Mock(synthetic=True, profile=self.profile, readers=1)
+        for place, budget, room in ((made, 10 * need, need), (real, 1000, 100)):
+            with (
+                self.subTest(synthetic=place.synthetic),
+                tempfile.TemporaryDirectory() as root,
+                patch.object(qualify_recorder, "prepare", return_value=place),
+                patch.object(recorder_ledger, "Inventory") as inventory,
+                patch.object(qualify_recorder, "Server", side_effect=RuntimeError) as server,
+                self.assertRaises(RuntimeError),
+            ):
+                args = Namespace(factor=1, seconds=60, disk_budget=budget, bin=Path(), decoders=1)
+                qualify_recorder.run(args, dict(headroom=1), Path(root))
+            self.assertEqual(server.call_args.args[4], budget - room)
+            if not place.synthetic:
+                self.assertEqual(inventory.call_args.args[-1], room)
+                inventory.return_value.give_up.assert_called_once_with()
+
+
+class Ended(unittest.TestCase):
+    """The check as a program that somebody ends."""
+
+    def programs(self, folder):
+        """The processes that name this folder, without this one."""
+        found = []
+        for each in Path("/proc").iterdir():
+            if each.name.isdecimal() and int(each.name) != os.getpid():
+                with contextlib.suppress(OSError):
+                    if folder.encode() in (each / "cmdline").read_bytes():
+                        found.append(each.name)
+        return found
+
+    @unittest.skipUnless(Path("/proc/self/cmdline").exists(), "this system does not list programs")
+    def test_whoever_ends_it_finds_nothing_left(self):
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            with self.subTest(number), tempfile.TemporaryDirectory() as scratch:
+                other = Path(scratch) / "of_somebody_else" / "file"
+                other.parent.mkdir()
+                other.write_text("mine")
+                receipt = Path(scratch) / "receipt.json"
+                command = [sys.executable, "-B", "-m", "scripts.qualify_recorder"]
+                command += ["--bin", str(binary().parent), "--scratch", scratch]
+                command += ["--profile", "dnp3", "--seconds", "60", "--disk-budget", str(1 << 28)]
+                # After `nohup` this test ignores a signal, and its programs would do that too.
+                before = signal.signal(number, signal.SIG_DFL)
+                try:
+                    process = subprocess.Popen(
+                        [*command, "--receipt", str(receipt)],
+                        **dict(cwd=qualify_recorder.ROOT, stdin=subprocess.DEVNULL),
+                        **dict.fromkeys(("stdout", "stderr"), subprocess.DEVNULL),
+                    )
+                finally:
+                    signal.signal(number, before)
+                try:
+                    until = time.monotonic() + 100
+                    # The first file is there, so the server and the writer are at work.
+                    while not [*Path(scratch).glob("recorder-*/captures/*.pcap")]:
+                        self.assertIsNone(process.poll())
+                        self.assertLess(time.monotonic(), until)
+                        time.sleep(0.1)
+                    self.assertGreater(len(self.programs(scratch)), 1)
+                    process.send_signal(number)
+                    status = process.wait(100)
+                finally:
+                    process.kill()
+                    process.wait()
+                self.assertEqual(self.programs(scratch), [])
+                self.assertIn(status, {128 + number, -number})
+                self.assertEqual([*Path(scratch).iterdir()], [other.parent])
+                self.assertEqual(other.read_text(), "mine")
+
 
 class Run(unittest.TestCase):
     # A slow computer may be late, and only that.
@@ -912,6 +991,15 @@ class Run(unittest.TestCase):
         # That is no list of what was sent.
         self.assertEqual(receipt["correctness"]["every_message_is_found"], "not_measured")
         self.assertNotEqual(receipt["outcome"], "passed")
+
+    def test_a_workspace_that_breaks_the_check(self):
+        """Nobody knows what a wrong row can do. The run still says that it did not pass."""
+        for error in (AttributeError, RecursionError, ZeroDivisionError):
+            with self.subTest(error), patch.object(qualify_recorder, "audit", side_effect=error):
+                receipt = self.follow(*enumerate(recorded(2), 1))
+            self.assertEqual(receipt["outcome"], "failed")
+            self.assertEqual(receipt["correctness"]["no_program_broke_off"], "failed")
+            self.assertEqual(receipt["follower_errors"], dict(internal_error=1))
 
     def test_what_nobody_can_compare_does_not_pass(self):
         one, two = recorded(2)

@@ -49,7 +49,7 @@ from scripts import (
 )
 from tools.desktop.investigation import helpers
 from tools.desktop.investigation import recorder as recorders
-from tools.desktop.investigation.common import BINARIES, Problem, digest
+from tools.desktop.investigation.common import BINARIES, digest
 from tools.desktop.storage import census, ownership
 from tools.desktop.workspace import Workspace
 
@@ -105,6 +105,13 @@ def percentiles(values, never=0, name="refused"):
     return dict(count=total, **found, longest=longest) | ({name: never} if never else {})
 
 
+def _end_all(process):
+    """End a program and whatever it has started. It is the first one of its session."""
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    return process.wait()
+
+
 class Refused(Exception):
     """The server answered with a reason."""
 
@@ -130,9 +137,16 @@ class Server:
     def start(self):
         with self.log.open("ab") as log:
             self.process = subprocess.Popen(
-                self.command, cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True
+                self.command,
+                **dict(cwd=ROOT, stdout=subprocess.PIPE, stderr=log, text=True),
+                start_new_session=True,
             )
-        address, _, self.token = self.process.stdout.readline().strip().partition("/#token=")
+        try:
+            line = self.process.stdout.readline()
+        except BaseException:
+            _end_all(self.process)
+            raise
+        address, _, self.token = line.strip().partition("/#token=")
         if not self.token:
             self.process.wait()
             self.process.stdout.close()
@@ -193,9 +207,9 @@ class Server:
         try:
             return self.process.wait(60)
         except subprocess.TimeoutExpired:
-            self.process.kill()
-            return self.process.wait()
+            return _end_all(self.process)
         finally:
+            _end_all(self.process)
             self.process.stdout.close()
 
 
@@ -663,9 +677,11 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
     took."""
     begin = time.monotonic()
     pin, decoded = watch.report["snapshot"], watch.report["decoded_snapshot"]
-    workspace = Workspace(root / "workspace", site.captures, binaries)
-    repo, recorder, call = workspace.repo, site.recorder, workspace.call
-    with ownership(workspace.budget.root) as owner:
+    with (
+        contextlib.closing(Workspace(root / "workspace", site.captures, binaries)) as workspace,
+        ownership(workspace.budget.root) as owner,
+    ):
+        repo, recorder, call = workspace.repo, site.recorder, workspace.call
         workspace.recover(owner)
         manifest = repo.load()
         _, inputs = repo.open_snapshot(manifest, pin)
@@ -730,7 +746,6 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
             compared |= tally.told()
             lost = LOST if written.lost else ()
             found["why"] = sorted(reason(why) for why in search.reasons if why not in lost)
-        workspace.close()
     seconds_of["all"] = time.monotonic() - begin
     found["seconds"] = {name: round(took, 1) for name, took in seconds_of.items()}
     return found
@@ -758,17 +773,20 @@ def second_reader(site, decoded, written, place):
 
 
 def intact(args, root, site):
-    done = subprocess.run(
+    process = subprocess.Popen(
         [
             *(sys.executable, "-B", "-m", "tools.desktop.workspace"),
             *("--workspace", str(root / "workspace"), "--capture-root", str(site.captures)),
             *("--bin-dir", str(args.bin.resolve()), "verify-workspace", "{}"),
         ],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
+        **dict(cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True),
+        start_new_session=True,
     )
-    return done.returncode == 0 and json.loads(done.stdout)["intact"]
+    try:
+        told, _ = process.communicate()
+    finally:
+        _end_all(process)
+    return process.returncode == 0 and json.loads(told)["intact"]
 
 
 def only(counts, *names):
@@ -941,39 +959,46 @@ def room_for_lists(profile, factor, seconds, budget):
 
 
 def run(args, contract, root):
+    """Make the run and return its receipt. However it ends, nothing of it goes on."""
+    with contextlib.ExitStack() as last:
+        return _run(args, contract, root, last)
+
+
+def _run(args, contract, root, last):
     site = prepare(args, contract, root)
     factor = args.factor or contract["headroom"]
     room = room_for_lists(site.profile, factor, args.seconds, args.disk_budget)
     receipt = root / "written.jsonl"
-    writer = inventory = None
-    if site.synthetic:
-        writer = multiprocessing.get_context("spawn").Process(
-            target=recorder_traffic.write,
-            args=(site.captures, receipt, site.profile, factor, args.seconds),
-        )
-    else:
-        # It must see each file no later than the follower.
-        lists = root / "records"
-        lists.mkdir()
-        inventory = recorder_ledger.Inventory(site.captures, site.recorder, lists, room)
-        inventory.start()
-    before = resource.getrusage(resource.RUSAGE_CHILDREN)
-    server = Server(
-        args.bin.resolve(),
-        root,
-        site.captures,
-        site.description,
-        args.disk_budget - room,
-        args.decoders,
-    )
-    watch, stopped = Watch(server, site.file_seconds, inventory), threading.Event()
-    ahead = bool(site.recorder.ports)
-    people = [Person(watch, site.ports, ahead, stopped) for _ in range(site.readers)]
-    killed = not site.profile.get("kill")
-    begin = time.monotonic()
+    writer = inventory = server = None
+    stopped, killed = threading.Event(), not site.profile.get("kill")
     # Correct or not does not depend on how fast the computer is.
     correct, timely = {}, {}
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     try:
+        if site.synthetic:
+            writer = multiprocessing.get_context("spawn").Process(
+                target=recorder_traffic.write,
+                args=(site.captures, receipt, site.profile, factor, args.seconds),
+            )
+        else:
+            # It must see each file no later than the follower.
+            lists = root / "records"
+            lists.mkdir()
+            inventory = recorder_ledger.Inventory(site.captures, site.recorder, lists, room)
+            last.callback(inventory.give_up)
+            inventory.start()
+        server = Server(
+            args.bin.resolve(),
+            root,
+            site.captures,
+            site.description,
+            args.disk_budget - room,
+            args.decoders,
+        )
+        watch = Watch(server, site.file_seconds, inventory)
+        ahead = bool(site.recorder.ports)
+        people = [Person(watch, site.ports, ahead, stopped) for _ in range(site.readers)]
+        begin = time.monotonic()
         if writer:
             writer.start()
         for person in people:
@@ -1008,7 +1033,7 @@ def run(args, contract, root):
         stopped.set()
         if writer and writer.is_alive():
             writer.terminate()
-        ended = server.stop()
+        ended = server and server.stop()
         if writer and writer.pid:
             writer.join()
     if writer and writer.exitcode:
@@ -1058,7 +1083,8 @@ def run(args, contract, root):
             seed=secrets.randbelow(2**32) if args.seed is None else args.seed,
             seconds=seconds,
         )
-    except (Problem, OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:
+        # Whatever the workspace says, the run ends with a receipt, and that does not pass.
         watch.errors[reason(getattr(error, "code", "internal_error"))] += 1
         found = None
 
@@ -1178,7 +1204,21 @@ def run(args, contract, root):
     )
 
 
+def _told_to_end(number, _):
+    """Go through every `finally`, as after Ctrl-C, and let nothing more disturb that."""
+    for each in ENDINGS:
+        signal.signal(each, signal.SIG_IGN)
+    raise SystemExit(128 + number)
+
+
+# How a system or another program ends this one. After `nohup` the second one is ignored.
+ENDINGS = signal.SIGTERM, signal.SIGHUP
+
+
 def main():
+    for each in ENDINGS:
+        if signal.getsignal(each) == signal.SIG_DFL:
+            signal.signal(each, _told_to_end)
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     p.add_argument("--bin", type=Path, required=True)
     p.add_argument("--scratch", type=Path, required=True, help="a directory with room for the run")

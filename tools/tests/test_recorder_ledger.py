@@ -7,6 +7,7 @@ import json
 import os
 import struct
 import tempfile
+import threading
 import time
 import unittest
 from argparse import Namespace
@@ -201,13 +202,51 @@ class Folder(unittest.TestCase):
         self.write("1.pcap", "2.pcap", "3.pcap")
         size = 3 * RECORD.size
         found = recorder_ledger.Inventory(
-            self.root, recorders.load(self.root, "tap.json"), lists, size + 1
+            self.root, recorders.load(self.root, "tap.json"), lists, 2 * size + 1
         )
         found.start()
         there, _ = found.files(time.monotonic() + 1)
         self.assertEqual({file.survey.packets for file in there.values()}, {3})
         self.assertEqual([found.records(n) is None for n in (1, 2, 3)], [False, False, True])
         self.assertEqual(sum(path.stat().st_size for path in lists.iterdir()), 2 * size)
+
+    def test_a_file_that_is_larger_than_the_room(self):
+        """It is read, and has no half of a list. One after it can still have a whole one."""
+        lists = self.root / "lists"
+        lists.mkdir()
+        (self.root / "tap.json").write_text(described())
+        self.write("1.pcap", "2.pcap")
+        large = self.raw + self.raw[24:]
+        (self.root / "1.pcap").write_bytes(large)
+        room = 3 * RECORD.size
+        recorder = recorders.load(self.root, "tap.json")
+        found = recorder_ledger.Inventory(self.root, recorder, lists, room)
+        found.start()
+        there, _ = found.files(time.monotonic() + 1)
+        self.assertEqual({n: file.survey.packets for n, file in there.items()}, {1: 6, 2: 3})
+        self.assertIsNone(found.records(1))
+        self.assertEqual(len([*found.records(2)]), 3)
+        self.assertEqual([path.stat().st_size for path in lists.iterdir()], [room])
+
+    def test_an_inventory_that_gives_up(self):
+        """It ends with the file that it reads, and leaves the others alone."""
+        reading, free, survey = threading.Event(), threading.Event(), recorder_ledger.survey
+
+        def slow(path):
+            reading.set()
+            free.wait(10)
+            return survey(path)
+
+        with patch.object(recorder_ledger, "survey", slow):
+            found = self.inventory()
+            self.write("1.pcap", "2.pcap", "3.pcap")
+            found.look()
+            self.assertTrue(reading.wait(10))
+            threading.Timer(0.2, free.set).start()
+            found.give_up()
+        self.assertFalse(found.is_alive())
+        self.assertEqual(len(found.surveys), 1)
+        found.give_up()
 
     def test_gaps_and_files_after_the_end(self):
         found = self.inventory("1.pcap", "4.pcap")

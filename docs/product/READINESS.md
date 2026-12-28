@@ -74,10 +74,11 @@ now, so every target is a proposal.
 It starts the desktop server, follows a recorder and works like a person meanwhile: it lists
 sessions, opens evidence and searches the last minute of a device. Then it compares what it
 measured with the targets of the profile. `--scratch` needs room for twice the `--disk-budget`,
-which is 20 GiB by default. Everything in it is removed at the end. The lists of what was written are part of
+which is 20 GiB by default. The check makes a folder of its own there, and removes that at the end, also after Ctrl-C or when
+it is told to end with `SIGTERM`. Then the server and all helpers have stopped, and there is no receipt. Only `SIGKILL` leaves them behind. The lists of what was written are part of
 this budget. With synthetic traffic their size is estimated before the start, and a run whose lists would take more than half of the
 budget does not start. A day of `dense-ot` has about 23 GB of them, one of `mixed` 15 GB and one of `three-protocols` 2 GB. With a real
-recorder they get a tenth of the budget. The packets of files after that are `not_compared`, and their checks `not_measured`.
+recorder they get a tenth of the budget. The packets of a file that has no room in it any more are `not_compared`, and their checks `not_measured`.
 
 With synthetic traffic, at twice the rate of the profile:
 
@@ -120,6 +121,7 @@ measure is `not_measured`, and that is never a pass.
   protocol by which it is known. This also holds for names, web pages and file transfers.
 - [Each message](#what-is-said-of-each-message) of Modbus, DNP3 and IEC 104 is looked for, with all its points, by the public search. In a long run it can be
   [a sample](#how-much-is-compared) of them, and then the checks have other names, such as `the_sample_of_messages_is_found`.
+- If the check itself fails while it compares, there is still a receipt. Then `follower_errors` has the reason, and the outcome is `failed`.
 - Nobody has a list of sessions and messages for a real recorder, so there these checks are `not_measured`. A real
   recorder can therefore not get further than `not_qualified`. [TShark](#a-second-reader-for-a-real-recorder) reads a sample of it.
 - All work must be done at the end. A run also ends when the rest will never be done, for example
