@@ -1,8 +1,8 @@
 """A small model of who sees which rows, for the rules of docs/adr/0009-storage-that-grows.md.
 
-There is no product code here and no disk. `truth` and `divide` say what is true: they look at all
-files from the first one. `Catalog` and `Store` keep things as the ADR says. Each rule has a name in
-`has`, so that a test can take it out. See test_storage_rules.py.
+There is no product code here and no disk. `read` says what is true of some files, and `divide` is
+the planner. `Catalog` and `Store` keep things as the ADR says, and read the files of one group at a
+time. Each rule has a name in `has`, so that a test can take it out. See test_storage_rules.py.
 """
 
 from collections import defaultdict
@@ -33,80 +33,62 @@ class Row(NamedTuple):
     word: str
     ports: int  # Another analysis finds other rows in the same packets.
 
+    @property
+    def name(self):
+        return self[:4]
 
-def truth(files, ports):
-    """All rows, each with the file that made its word final. None if none has yet. A file is a
-    tuple of packets, or None if it is missing."""
-    found, waiting = {}, {}
+
+class Start(NamedTuple):
+    """What waits before a file, by connection and number, and the connections of which nobody knows
+    that any more."""
+
+    waiting: tuple = ()
+    unknown: frozenset = frozenset()
+
+
+def read(files, ports, first=1, start=None):
+    """The rows of these files by their names, each with the file that made its word final, or None
+    if none has yet. And what waits after them. `first` is the number of the first file. The
+    requests of `start` come back too, with what became of them. A missing file is None."""
+    start = start or Start()
+    found, waiting, unknown = {}, dict(start.waiting), set(start.unknown)
 
     def say(row, word, final):
-        found[row[:4]] = row._replace(word=word), final
+        found[row.name] = row._replace(word=word), final
 
-    for member, packets in enumerate(files, 1):
+    for row in waiting.values():
+        say(row, "open", None)
+    for member, packets in enumerate(files, first):
         if packets is None:
             for row in waiting.values():
                 say(row, "unresolved", member)
             waiting.clear()
+            unknown.clear()  # Whatever waited, nobody can tell now.
         for place, (session, kind, number, time) in enumerate(packets or ()):
             row = Row(time, member, place, session, "", ports)
+            word = kind
             if kind == "close":
                 over = [name for name in waiting if name[0] == session]
+                unknown.discard(session)
             else:
                 over = [(session, number)] if (session, number) in waiting else []
+                if kind == "reply" and not over:
+                    word = "not known" if session in unknown else "stray"
             for name in over:
                 say(waiting.pop(name), "answered" if kind == "reply" else "unanswered", member)
-            say(row, dict(ask="open", reply="reply", close="close")[kind], member)
+            say(row, word, member)
             if kind == "ask":
                 say(row, "open", None)
                 waiting[session, number] = row
-    return list(found.values())
+    return found, Start(tuple(waiting.items()), frozenset(unknown))
 
 
-class Part(NamedTuple):
-    name: tuple
-    session: str
-    rows: tuple
-    settled: int | None  # The file after which no later one changes it.
-
-
-def group(member):
-    return (member - 1) // GROUP
-
-
-def divide(files, ports):
-    """The parts of each connection, as the planner makes them. A reply after a full part still
-    belongs to it, so a full part is not final before the next packet. The end of a group ends each
-    part. The name is that of the replay: the files up to its last one, and what it says."""
-    found = defaultdict(list)
-    for row, final in truth(files, ports):
-        parts = found[row.session]
-        last = parts and parts[-1]
-        if (
-            not last
-            or group(last[-1][0].member) != group(row.member)
-            or len(last) > PART
-            or len(last) == PART
-            and row.word != "reply"
-        ):
-            parts.append([])
-        parts[-1].append((row, final))
-    result = defaultdict(list)
-    for session, parts in found.items():
-        for part, after in zip(parts, [*parts[1:], None], strict=True):
-            rows, finals = zip(*part, strict=True)
-            last = rows[-1]
-            ends = (group(last.member) + 1) * GROUP + 1
-            if after:
-                ends = min(ends, after[0][0].member)
-            elif last.word == "close":
-                ends = last.member
-            settled = max(ends, *finals) if None not in finals and ends <= len(files) else None
-            result[session].append(Part((files[: last.member], rows), session, rows, settled))
-    return result
+def truth(files, ports):
+    return [row for row, _ in read(files, ports)[0].values()]
 
 
 class Figures(NamedTuple):
-    """What the native index says of a connection."""
+    """What the native index says of a connection. It carries this over to the next group."""
 
     packets: int
     member: int  # The last file with packets of it, or a missing one while it was open.
@@ -126,40 +108,110 @@ def figures(files):
     return found
 
 
+def lowest(files):
+    """The lowest time of each connection in these files."""
+    found = defaultdict(lambda: END)
+    for packets in files:
+        for packet in packets or ():
+            found[packet.session] = min(found[packet.session], packet.time)
+    return found
+
+
+# --- The planner ----------------------------------------------------------------------------------
+
+
+class Part(NamedTuple):
+    """`name` is that of the replay. `settled` is the file after which no later one changes it."""
+
+    name: tuple
+    session: str
+    rows: tuple
+    settled: int | None
+
+    @property
+    def low(self):
+        return min(row.time for row in self.rows)
+
+    @property
+    def high(self):
+        return max(row.time for row in self.rows)
+
+
+class Outcome(NamedTuple):
+    """What became of a request that waited when the group began."""
+
+    name: tuple  # Of the request, and the word.
+    session: str
+    word: str
+    settled: int | None
+    low: float = END  # It has no row here that could be missing.
+
+
+def divide(files, ports, first, start, whole_name=True):
+    """What the planner says of each connection of a group: its parts, and what became of requests
+    from before. A reply after a full part still belongs to it, so a full part is not settled before
+    the next packet. The name has the files up to the last one of the part, what waited at the start
+    and what became later of its requests."""
+    parts, result = defaultdict(list), defaultdict(list)
+    for row, final in read(files, ports, first, start)[0].values():
+        if row.member < first:
+            result[row.session].append(Outcome((row.name, row.word), row.session, row.word, final))
+            continue
+        mine = parts[row.session]
+        last = mine and mine[-1]
+        full = last and len(last) >= PART + (row.word in ("reply", "stray", "not known"))
+        if not last or full:
+            mine.append([])
+        mine[-1].append((row, final))
+    for session, mine in parts.items():
+        waited = tuple(one for one in start.waiting if one[0][0] == session)
+        waited = waited, session in start.unknown
+        for part, after in zip(mine, [*mine[1:], None], strict=True):
+            rows, finals = zip(*part, strict=True)
+            end = rows[-1].member
+            later = tuple(
+                (row.name, row.word)
+                for row, final in part
+                if final is None or final > end and whole_name
+            )
+            name = files[: end - first + 1], rows[0].name, waited, later
+            over = after[0][0].member if after else end if rows[-1].word == "close" else None
+            settled = None if over is None or None in finals else max(over, *finals)
+            result[session].append(Part(name, session, rows, settled))
+    return result
+
+
 # --- What is stored -------------------------------------------------------------------------------
 
 
 @dataclass
 class Result:
-    """The rows of a part. It is in one file of rows, and `rows` is None once that is gone."""
+    """A part that is planned. Its rows are in a file of its group, or not yet, or not any more."""
 
     part: Part
     ports: int
     group: int
-    number: int
-    rows: tuple | None
+    state: str = "waits"  # Or `there`, or `gone`.
+    number: int = 0
 
     @property
     def file(self):
         return self.group, self.number // 5
 
-    @property
-    def low(self):
-        return min(row.time for row in self.part.rows)
-
-    @property
-    def high(self):
-        return max(row.time for row in self.part.rows)
-
 
 @dataclass
 class Period:
-    """The marks at which a result counts. A result can have several."""
+    """The marks at which a result or an outcome counts. One thing can have several."""
 
-    result: Result
+    what: Result | Outcome
+    ports: int
     since: float
     until: float
     settled: int | None
+
+    @property
+    def plan(self):
+        return self.what.part if isinstance(self.what, Result) else self.what
 
 
 @dataclass
@@ -168,6 +220,7 @@ class State:
     since: float
     until: float
     figures: Figures
+    low: float  # The lowest time of its packets in this group.
 
 
 def at(rows, mark):
@@ -175,107 +228,89 @@ def at(rows, mark):
 
 
 class Catalog:
-    """The connections and results of one storage group. Each method is one commit."""
+    """The connections and planned parts of one storage group. Each method is one commit."""
 
-    def __init__(self, store, first, before=None):
-        self.store, self.first = store, first
+    def __init__(self, store, base):
+        self.store, self.base, self.first = store, base, len(base) + 1
         self.last = 0  # The highest mark ever given.
-        self.marks, self.heads = {}, {0: first - 1}
-        self.states, self.periods, self.repairs = [], [], []
-        # For an analysis and a state the time before which all rows are there. `END` if all are,
-        # and nothing if nobody looked.
+        self.marks = {}  # By the files up to it.
+        self.periods, self.repairs = [], []
+        # For an analysis and a state the time from which on its parts are not planned: `END` if
+        # only what became of earlier requests is not known, None if all is planned. Nothing if
+        # nobody looked.
         self.work = {}
-        # The connections that are open count from mark 0, which no snapshot has. They come from the
-        # native index. What is not settled yet in the catalog before is decoded once more here, so
-        # that no catalog names a file of another group.
-        start = figures(store.steps[-1].files[: first - 1])
-        self.states = [State(name, 0, END, one) for name, one in start.items() if not one.closed]
-        if before is None:
-            return
-        here = max(before.heads)
-        lowest = before.not_settled(here)
-        if not store.has("a new group decodes again what was open"):
-            lowest = defaultdict(lambda: END)
-        for state in at(before.states, here):
-            for (ports, *name), known in before.work.items():
-                if name == [state.session, state.since] and not state.figures.closed:
-                    self.work[ports, state.session, 0] = min(known, lowest[ports, state.session])
+        # The connections that are open count from mark 0, which no snapshot has.
+        self.states = [
+            State(name, 0, END, one, END) for name, one in figures(base).items() if not one.closed
+        ]
 
-    def not_settled(self, mark):
-        """The lowest time of results that can still change, by analysis and connection."""
-        lowest = defaultdict(lambda: END)
-        for one in at(self.periods, mark):
-            if not one.settled:
-                name = one.result.ports, one.result.part.session
-                lowest[name] = min(lowest[name], one.result.low)
-        return lowest
+    @property
+    def newest(self):
+        return max(self.marks.values(), default=0)
 
     def list(self, files, member, repair):
         """Take in what one step added: a file, a gap, or a late file for a gap."""
-        before, now = max(self.heads), figures(files)
-        self.last = mark = self.last + 1
-        self.marks[files], self.heads[mark] = mark, len(files)
+        before, now, mine = self.newest, figures(files), files[self.first - 1 :]
+        self.last = self.marks[files] = mark = self.last + 1
         if repair:
             self.repairs.append((mark, member))
         states = {state.session: state for state in at(self.states, before)}
-        # With a repair also those that had only the gap. Their last line before it counts again.
+        # A gap changes each open connection. A repair also changes those that had only the gap.
         changed = {name for name, one in now.items() if one.member >= member}
         changed |= {name for name, one in states.items() if one.figures.member >= member}
-        missing = defaultdict(lambda: END)
-        for packet in files[member - 1] or ():
-            missing[packet.session] = min(missing[packet.session], packet.time)
-        ended = defaultdict(lambda: END)
+        fresh, ended = lowest([files[member - 1]]), defaultdict(lambda: END)
         for one in at(self.periods, before):
             late = repair and one.settled and one.settled >= member
             late = late and self.store.has("a repair ends settled results")
-            if one.result.part.session in changed and (not one.settled or late):
+            if one.plan.session in changed and (not one.settled or late):
                 one.until = mark
-                name = one.result.ports, one.result.part.session
-                ended[name] = min(ended[name], one.result.low)
-        for name in changed:
+                name = one.ports, one.plan.session
+                ended[name] = min(ended[name], one.plan.low)
+        lows = lowest(mine)
+        for name in sorted(changed):  # So that a history is the same in each run.
             if state := states.get(name):
                 state.until = mark
                 for ports in {ports for ports, *other in self.work if other == [name, state.since]}:
                     known = self.work[ports, name, state.since]
-                    self.work[ports, name, mark] = min(known, ended[ports, name], missing[name])
-            self.states.append(State(name, mark, END, now[name]))
+                    known = END if known is None else known
+                    self.work[ports, name, mark] = min(known, ended[ports, name], fresh[name])
+            self.states.append(State(name, mark, END, now[name], lows[name]))
 
-    def waits(self, mark, ports):
-        """The connections of which rows are missing, and from which time on."""
+    def not_planned(self, mark, ports):
+        """The connections to plan, and from which time on their rows are missing."""
         for state in at(self.states, mark):
-            known = self.work.get((ports, state.session, state.since), -END)
-            if known < END:
-                yield state.session, known
+            low = self.work.get((ports, state.session, state.since), state.low)
+            if low is not None:
+                yield state.session, low
 
-    def decode(self, files, ports, session):
-        """Decode a connection as one mark has it, which need not be the newest."""
+    def plan(self, files, ports, session, start):
+        """Plan a connection as one mark has it, which need not be the newest."""
         mark = self.marks[files]
         (state,) = (one for one in at(self.states, mark) if one.session == session)
         since = state.since if self.store.has("a result counts as long as its state") else mark
-        for part in divide(files, ports)[session]:
-            if part.settled and part.settled < self.first:
-                continue  # An earlier group has it.
-            if part.rows[0].member <= self.store.expired:
-                continue
+        whole_name = self.store.has("the name says what became of its requests")
+        mine = files[self.first - 1 :]
+        for one in divide(mine, ports, self.first, start, whole_name)[session]:
             until = state.until
-            if part.settled:
+            if one.settled:
                 late = self.store.has("a late result ends at the repair that is there already")
                 until = min(
-                    (m for m, k in self.repairs if late and state.since < m and k <= part.settled),
+                    (m for m, k in self.repairs if late and state.since < m and k <= one.settled),
                     default=END,
                 )
-            self._show(part, ports, since, until)
-        self.work[ports, session, state.since] = END
+            self._count(one, ports, since, until)
+        self.work[ports, session, state.since] = None
 
-    def _show(self, part, ports, since, until):
-        """Let a result count in a period. One with this name is not decoded again."""
-        same = [
-            one
-            for one in self.periods
-            if one.result.ports == ports and one.result.part.name == part.name
-        ]
-        result = same[0].result if same else self.store.decoded(part, ports, group(self.first))
-        new = Period(result, since, until, part.settled)
+    def _count(self, plan, ports, since, until):
+        """Let a part or an outcome count in a period. One with this name is there only once."""
+        same = [one for one in self.periods if (one.ports, one.plan.name) == (ports, plan.name)]
+        if same:
+            what = same[0].what
+        elif isinstance(plan, Part):
+            what = self.store.known(plan, ports, group(self.first))
+        else:
+            what = plan
+        new = Period(what, ports, since, until, plan.settled)
         repaired = {mark for mark, _ in self.repairs}
         for one in same:
             meets = one.since <= new.until and new.since <= one.until
@@ -290,9 +325,8 @@ class Catalog:
 
     def go_back(self, files):
         """Forget all marks after this one, because the store gave up their files."""
-        here = self.marks.get(files, 0)
+        here = self.marks[files]
         self.marks = {name: mark for name, mark in self.marks.items() if mark <= here}
-        self.heads = {mark: head for mark, head in self.heads.items() if mark <= here}
         self.repairs = [one for one in self.repairs if one[0] <= here]
         self.work = {name: known for name, known in self.work.items() if name[2] <= here}
         for rows in (self.states, self.periods):
@@ -301,25 +335,33 @@ class Catalog:
                 if one.until > here and self.store.has("what ended later counts again"):
                     one.until = END
         for one in self.periods:
-            late = one.settled and one.settled > self.heads[here]
+            late = one.settled and one.settled > len(files)
             if late and self.store.has("what became final later is open again"):
                 one.settled = None
 
     def forget(self, kept):
-        """Remove what none of these marks sees, each with its analysis."""
-        newest = max(self.heads)
+        """Remove what none of these marks sees, each with its analysis. A mark that nobody has goes
+        too, because the catalog could not go back to it any more."""
+        newest = self.newest
+        if self.store.has("a mark goes with what it saw"):
+            marks = {newest, *(mark for mark, _ in kept)}
+            self.marks = {name: mark for name, mark in self.marks.items() if mark in marks}
 
         def seen(row, ports=None):
             return any(
                 row.since <= mark < row.until and ports in (None, wanted) for mark, wanted in kept
             )
 
-        self.periods = [one for one in self.periods if seen(one, one.result.ports)]
+        self.periods = [one for one in self.periods if seen(one, one.ports)]
         states = {(one.session, one.since): one for one in self.states}
         self.work = {
             name: known for name, known in self.work.items() if seen(states[name[1:]], name[0])
         }
         self.states = [one for one in self.states if seen(one) or one.until > newest]
+
+
+def group(member):
+    return (member - 1) // GROUP
 
 
 class Step(NamedTuple):
@@ -342,8 +384,9 @@ class Store:
         self.without = without
         self.steps = []
         self.catalogs = {}
+        self.starts = {}  # By the files before a group and the analysis: what waited there.
         self.expired = 0  # The last file that a rule removed.
-        self.results, self.numbers = [], 0
+        self.results, self.numbers = [], 0  # What was decoded, and the highest number given.
         self.kept = {}  # Each snapshot, with the reference: the list of all its rows.
 
     def has(self, rule):
@@ -359,135 +402,225 @@ class Store:
         """Publish a step. The catalog can take it in later."""
         self.steps.append(Step(files, member, repair))
 
-    def catch_up(self):
-        """List what is not listed, also in a catalog that was lost."""
-        for step in self.steps:
-            place = group(len(step.files))
-            if place < group(self.expired + 1):
-                continue
-            if place not in self.catalogs:
-                before = self.catalogs.get(place - 1)
-                self.catalogs[place] = Catalog(self, place * GROUP + 1, before)
-            if step.files not in self.catalogs[place].marks:
-                self.catalogs[place].list(*step)
-
-    def lose(self, place):
-        """A catalog is damaged, or the budget has no room for it."""
-        self.catalogs.pop(place, None)
-
     def snapshot(self, ports):
         ends = range(GROUP, len(self.files), GROUP)
         found = Snapshot(ports, (*(self.files[:n] for n in ends), self.files))
-        self.kept[found] = [row for row, _ in truth(self.files, ports)]
+        self.kept[found] = truth(self.files, ports)
         return found
 
-    def discard(self, gone):
+    def catch_up(self, most=END):
+        """List what is not listed, also in a catalog that was lost. It can stop after some."""
+        if self.has("a catalog looks for its marks in the store before it lists"):
+            self._go_back()
+        for n, step in enumerate(self.steps):
+            place = group(len(step.files))
+            if place < group(self.expired + 1) or most <= 0:
+                continue
+            if place not in self.catalogs:
+                self.catalogs[place] = Catalog(self, step.files[: place * GROUP])
+            if n > self._listed(self.catalogs[place]):
+                self.catalogs[place].list(*step)
+                most -= 1
+
+    def _listed(self, catalog):
+        """The place of the newest step that a catalog has. What comes before it is listed."""
+        return max(
+            (n for n, step in enumerate(self.steps) if step.files in catalog.marks), default=-1
+        )
+
+    def discard(self, gone, interrupted=False):
+        """Snapshots go, and the store goes back to the newest step that is needed. The catalogs do
+        not follow if the program is killed here, or if it is an earlier one that has none."""
         for one in gone:
             del self.kept[one]
         needed = {step for one in self.kept for step in one.steps}
         while self.files not in needed:
             self.steps.pop()
-        newest = group(len(self.files))
-        self.catalogs = {place: one for place, one in self.catalogs.items() if place <= newest}
-        if newest in self.catalogs:
-            marks = self.catalogs[newest].marks
-            there = [step.files for step in self.steps if step.files in marks]
-            self.catalogs[newest].go_back(there[-1] if there else None)
+        if interrupted:
+            return
+        self._go_back()
         for place, catalog in self.catalogs.items():
             steps = [(one.steps[place], one.ports) for one in self.kept if len(one.steps) > place]
             catalog.forget([(catalog.marks[s], ports) for s, ports in steps if s in catalog.marks])
 
-    # Decoding, and removing rows.
+    def _go_back(self):
+        """Each catalog goes back to the newest step that it shares with the store. Without one its
+        group is gone, or is another one now, and the catalog goes too."""
+        for place, catalog in list(self.catalogs.items()):
+            newest = self._listed(catalog)
+            if newest < 0:
+                del self.catalogs[place]
+            else:
+                catalog.go_back(self.steps[newest].files)
 
-    def decoded(self, part, ports, place):
-        for one in self.results:
-            if (one.part.name, one.ports, one.group) == (part.name, ports, place) and one.rows:
-                return one  # A file still has it, although the catalog lost it.
-        self.numbers += 1
-        result = Result(part, ports, place, self.numbers, part.rows)
-        self.results.append(result)
-        return result
+    def lose(self, place):
+        """A catalog is damaged, or the budget has no room for it."""
+        self.catalogs.pop(place, None)
 
-    def decode(self, snapshot, choose):
-        """Decode some of the connections that wait."""
-        for place, step in enumerate(snapshot.steps):
-            catalog = self.catalogs.get(place)
-            if catalog and step in catalog.marks:
-                for session, _ in list(catalog.waits(catalog.marks[step], snapshot.ports)):
-                    if choose(session):
-                        catalog.decode(step, snapshot.ports, session)
+    def start(self, base, ports):
+        """What waited before a group, from the group before. It is written before the group is
+        planned, and never replaced."""
+        if base and (base, ports) not in self.starts:
+            if not self.has("nothing is planned before its start is known"):
+                return Start()
+            mine, before = base[-GROUP:], base[:-GROUP]
+            if self._is_lost(base, ports):
+                found = self._unknown(base)
+            else:
+                found = read(mine, ports, len(before) + 1, self.start(before, ports))[1]
+                if not self.has("what is not known stays so in the next group"):
+                    found = Start(found.waiting)
+            self.starts[base, ports] = found
+        return self.starts.get((base, ports), Start())
 
-    def evict(self, file):
-        """A file of rows goes. Its results stay in the catalog, without rows."""
-        for one in self.results:
-            if one.file == file:
-                one.rows = None
+    def _is_lost(self, base, ports):
+        """The group before is gone, and did not leave the start."""
+        return 0 < len(base) <= self.expired and (base, ports) not in self.starts
 
-    def bring_back(self, snapshot):
-        """Decode again what is gone. It gets a new number and goes to the newest file."""
-        for one in [one for one in self._results(snapshot) if one.rows is None]:
-            self.numbers += 1
-            one.rows, one.number = one.part.rows, self.numbers
+    @staticmethod
+    def _unknown(base):
+        open_ = {name for name, one in figures(base).items() if not one.closed}
+        return Start((), frozenset(open_))
 
     def expire(self):
         """The oldest group goes, with its catalog. Snapshots that have it stay."""
-        self.expired += GROUP
-        self.lose(group(self.expired))
+        gone = self.expired + GROUP
+        if self.has("a group leaves its starts behind"):
+            for ports in {one.ports for one in self.kept}:
+                self.start(self.files[:gone], ports)
+        self.expired = gone
+        self.lose(group(gone))
+
+    # Planning, decoding, and removing rows.
+
+    def plan(self, snapshot, choose):
+        """Plan some of the connections that have to be planned."""
+        for _, catalog, mark, step in self._groups(snapshot):
+            if mark is not None:
+                start = self.start(catalog.base, snapshot.ports)
+                for session, _ in list(catalog.not_planned(mark, snapshot.ports)):
+                    if choose(session):
+                        catalog.plan(step, snapshot.ports, session, start)
+
+    def known(self, part, ports, place):
+        for one in self.results:
+            same = (one.part.name, one.ports, one.group) == (part.name, ports, place)
+            if same and one.state == "there":
+                return one  # A file still has it, although the catalog lost it.
+        return Result(part, ports, place)
+
+    def decode(self, snapshot, choose, state="waits"):
+        """Decode some of the parts that wait, or that are gone. The rows go to the newest file."""
+        for one in list(self._results(snapshot)):
+            if one.state == state and choose(one.part.session):
+                self.numbers += 1
+                one.state, one.number = "there", self.numbers
+                self.results.append(one)
+
+    def bring_back(self, snapshot):
+        self.decode(snapshot, lambda session: True, "gone")
+
+    def pass_over(self, snapshot):
+        """There is no room for these rows, because all others are newer."""
+        for one in self._results(snapshot):
+            if one.state == "waits":
+                one.state = "gone"
+
+    def evict(self, file):
+        """A file of rows goes. Its parts stay in the catalog, without rows."""
+        for one in self.results:
+            if one.file == file:
+                one.state = "gone"
+        self.results = [one for one in self.results if one.file != file]
 
     # Reading.
 
     def _groups(self, snapshot):
         """The catalog of each group that is not gone, and the mark of the snapshot in it. The mark
-        is None if the step is not listed yet. Only the newest group has rows that can change."""
+        is None if the step is not listed yet."""
         for place in range(group(self.expired + 1), len(snapshot.steps)):
             catalog, step = self.catalogs.get(place), snapshot.steps[place]
             mark = catalog and catalog.marks.get(step)
             if catalog and mark is None and not self.has("a mark is found by its step"):
-                mark = max(catalog.heads)
-            newest = place == len(snapshot.steps) - 1
-            if not self.has("the next group answers for what it was handed"):
-                newest = True
-            yield place, catalog, mark, newest
+                mark = catalog.newest
+            yield place, catalog, mark, step
+
+    def _periods(self, snapshot, kind):
+        for place, catalog, mark, _ in self._groups(snapshot):
+            for one in at(catalog.periods, mark) if mark is not None else ():
+                mine = one.ports == snapshot.ports or not self.has("an analysis has its own")
+                if mine and isinstance(one.what, kind):
+                    yield place, one.what
 
     def _results(self, snapshot):
-        for _, catalog, mark, newest in self._groups(snapshot):
-            for one in at(catalog.periods, mark) if mark is not None else ():
-                mine = one.result.ports == snapshot.ports or not self.has("an analysis has its own")
-                there = one.result.part.rows[0].member > self.expired
-                if mine and there and (newest or one.settled):
-                    yield one.result
+        return [what for _, what in self._periods(snapshot, Result)]
+
+    def _became(self, snapshot):
+        """For each request that waited at a border the last group that knows it, and its word."""
+        found = {}
+        for place, what in self._periods(snapshot, Outcome):
+            found[what.name[0]] = place, what.word
+        return found
+
+    def _word(self, row, snapshot, became):
+        """A row with the word that a later group has for it, and the last file that this word
+        knows of, or None if it is as good as the snapshot."""
+        last = len(snapshot.steps) - 1
+        if row.word != "open":
+            return row, None
+        place, word = group(row.member), "open"
+        if self.has("a later group says what became of a request"):
+            place, word = became.get(row.name, (place, word))
+        old = word == "open" and place < last
+        return row._replace(word=word), (place + 1) * GROUP if old else None
 
     def connections(self, snapshot):
-        """The list of connections. One that goes on is listed by the last group that has it."""
-        return {
-            state.session: state.figures
-            for _, catalog, mark, newest in self._groups(snapshot)
-            for state in at(catalog.states, mark)
-            if newest or state.figures.closed
-        }
+        """The list of connections, and for each the last file that this knows of. The last group
+        that is listed and has a connection says it."""
+        found, last = {}, len(snapshot.steps) - 1
+        for place, catalog, mark, _ in self._groups(snapshot):
+            for state in at(catalog.states, mark) if mark is not None else ():
+                old = not state.figures.closed and place < last
+                found[state.session] = state.figures, (place + 1) * GROUP if old else None
+        return found
 
     def missing(self, snapshot):
-        """What the answer says beside the rows. Each item excuses some rows that are not shown."""
-        found = []
-        if self.expired:
-            found.append(("expired", self.expired))
-        lowest = END
+        """What the answer says beside the rows and the connections."""
+        found, ports = [("expired", self.expired)] if self.expired else [], snapshot.ports
         for place, catalog, mark, _ in self._groups(snapshot):
             if mark is None:
-                # Its packets also decide about what the group before has left open.
-                found += [("not listed", place), ("waits", None, lowest)]
-                lowest = END
+                found.append(("not listed", place))
                 continue
-            found += [("waits", *one) for one in catalog.waits(mark, snapshot.ports)]
-            ends = catalog.not_settled(mark).items()
-            lowest = min((low for (ports, _), low in ends if ports == snapshot.ports), default=END)
+            for session, low in catalog.not_planned(mark, ports):
+                if low < END:
+                    found.append(("not planned", place, session, low))
+            lost = self._is_lost(catalog.base, ports)
+            start = self._unknown(catalog.base) if lost else self.starts.get((catalog.base, ports))
+            for session in start.unknown if start else ():
+                found.append(("not known what waited", place, session))
+        became = self._became(snapshot)
         for one in self._results(snapshot):
-            if one.rows is None and self.has("a result without rows says so"):
-                found.append(("evicted", one.part.session, one.low, one.high, len(one.part.rows)))
+            part = one.part
+            if one.state != "there" and self.has("a part without rows says so"):
+                found.append(
+                    (one.state, one.group, part.session, part.low, part.high, len(part.rows))
+                )
+            for row in part.rows if one.state == "there" else ():
+                if old := self._word(row, snapshot, became)[1]:
+                    found.append(("as of", row.name, old))
+        for session, (_, old) in self.connections(snapshot).items():
+            if old:
+                found.append(("as of", session, old))
         return found
 
     def rows(self, snapshot):
-        return [row for one in self._results(snapshot) for row in one.rows or ()]
+        became = self._became(snapshot)
+        return [
+            self._word(row, snapshot, became)[0]
+            for one in self._results(snapshot)
+            for row in one.part.rows
+            if one.state == "there"
+        ]
 
 
 class Walk:
@@ -508,30 +641,30 @@ class Walk:
         if self.catalogs != self._catalogs() and self.store.has("a walk ends with its catalog"):
             self.said = "begin again"
             return
-        heap = []
-        for one in self.store._results(self.snapshot):
-            if one.rows is not None:
-                heap.append((min((one.high, END), self.place), one.number, one))
-        heap = [(tuple(-n for n in key), number, one) for key, number, one in heap]
+        became, results = self.store._became(self.snapshot), self.store._results(self.snapshot)
+        heap = [
+            (tuple(-n for n in min((one.part.high, END), self.place)), one.number, one)
+            for one in results
+            if one.state == "there"
+        ]
         heapify(heap)
         begun = tuple(-n for n in self.place)
         while heap and (work > 0 or heap[0][0] <= begun):
             work -= 1
             _, number, one = heappop(heap)
             if isinstance(one, Row):
-                self.shown.append(one)
+                self.shown.append(self.store._word(one, self.snapshot, became)[0])
                 continue
-            for row in one.rows:
+            for row in one.part.rows:
                 key = tuple(-n for n in row[:3])
                 if key >= begun:
                     heappush(heap, (key, number, row))
         if heap:
             self.place = tuple(-n for n in heap[0][0])
             return
-        later = any(one.number > self.began for one in self.store._results(self.snapshot))
         whole = not self.store.missing(self.snapshot)
         if self.store.has("a walk is as whole as at its first page"):
             whole = whole and self.whole
         if self.store.has("a walk notices what came since"):
-            whole = whole and not later
+            whole = whole and all(one.number <= self.began for one in results)
         self.said = "complete" if whole else "not complete"
