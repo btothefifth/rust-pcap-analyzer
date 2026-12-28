@@ -85,6 +85,14 @@ pub(super) fn reported(bundle: &J, side: &str, message: usize) -> Result<bool> {
 /// How a connection ended, as `tcp::ending` says it, or a planner about the packets after a part.
 const ENDS: [&str; 2] = ["closed", "reset"];
 const AFTER_LOSS: &str = "reset_after_loss";
+/// What each message has before its content.
+const HEADER: [&str; 5] = [
+    "transaction_id",
+    "protocol_id",
+    "length",
+    "unit_id",
+    "function",
+];
 
 /// What follows the packets of a flow.
 enum After {
@@ -212,6 +220,11 @@ impl<'a> Message<'a> {
     fn reference(&self) -> Result<&'a J> {
         self.field("transaction_id")?.at("reference")
     }
+
+    /// Whether it says anything after its function. If not, nobody can read what does come there.
+    fn is_readable(&self) -> bool {
+        self.fields.keys().any(|name| !HEADER.contains(name))
+    }
 }
 
 /// A request with its response, or neither.
@@ -289,9 +302,10 @@ impl<'a> Pair<'a> {
                 _ => "unresolved",
             }
         };
-        let reply = response.map(|_| match code {
+        let reply = response.map(|message| match code {
             Some(_) => "exception",
-            None => "accepted",
+            None if message.is_readable() => "accepted",
+            None => "unclear",
         });
         Ok([
             ("outcome", outcome.into()),

@@ -57,6 +57,8 @@ pub struct Habits {
     pub strange: u64,
     /// A byte of a message is damaged.
     pub damaged: u64,
+    /// The other side says that it got a message, in a packet without data.
+    pub told: u64,
     /// The device has another port than usual.
     pub foreign: bool,
     /// The capture lacks so many packets at the start, and the end of the last message.
@@ -75,6 +77,7 @@ struct Talk<'a, E> {
     wire: Wire,
     said: Vec<(usize, Range<u32>, What)>,
     refusals: Vec<At>,
+    damaged: Vec<At>,
     /// The number of exchanges so far.
     asked: usize,
     now: u64,
@@ -92,6 +95,7 @@ impl<'a, E> Talk<'a, E> {
             wire: Wire::default(),
             said: Vec::new(),
             refusals: Vec::new(),
+            damaged: Vec::new(),
             asked: 0,
             now: 0,
             due: BTreeMap::new(),
@@ -142,15 +146,19 @@ impl<'a, E> Talk<'a, E> {
 
     /// Whether the other side can read it.
     fn say(&mut self, side: usize, mut bytes: Vec<u8>, what: What, spoil: Spoil) -> bool {
+        let from = self.wire.next[side];
         let damaged = self.random.chance(self.habits.damaged);
         if damaged {
+            self.damaged.push((side, from));
             let at = spoil(&bytes, self.random);
             bytes[at] ^= 1 + self.random.below(255) as u8;
         }
-        let from = self.wire.next[side];
         self.wire
             .message(side, &bytes, self.habits.network, self.random);
         self.said.push((side, from..self.wire.next[side], what));
+        if self.habits.told > 0 && self.random.chance(self.habits.told) {
+            self.wire.send(1 - side, &[]);
+        }
         // Some damage is only in the capture.
         !damaged || self.random.chance(500)
     }
@@ -176,6 +184,7 @@ impl<'a, E> Talk<'a, E> {
             asked: self.asked,
             said: self.said,
             refusals: self.refusals,
+            damaged: self.damaged,
         };
         (captured, truth)
     }
@@ -200,6 +209,8 @@ pub struct Truth {
     pub said: Vec<(usize, Range<u32>, What)>,
     /// The answers that refuse what was asked.
     pub refusals: Vec<At>,
+    /// The messages that nobody can read, because a byte of them is another one.
+    pub damaged: Vec<At>,
 }
 impl Truth {
     /// Whether the capture has all of an answer that refuses the request, or of one that does not.
@@ -218,15 +229,15 @@ impl Truth {
         found.map_or(What::Other, |(_, _, what)| *what)
     }
 
-    /// Whether the capture has all bytes of one of the messages, and whether it has any or
-    /// shows that it lacks them.
+    /// Whether the capture has all bytes of one of the messages as it was sent, and whether it has
+    /// any or shows that it lacks them.
     pub fn held(&self, captured: &Captured, wanted: What) -> (bool, bool) {
         let said = self.said.iter().filter(|(_, _, what)| *what == wanted);
         let held = said.map(|(side, range, _)| {
             let held = &captured.held[*side][range.start as usize..range.end as usize];
             let sent = captured.before[*side]..captured.shown[*side];
             (
-                held.iter().all(|h| *h),
+                held.iter().all(|h| *h) && !self.damaged.contains(&(*side, range.start)),
                 held.contains(&true) || sent.contains(&range.start),
             )
         });
@@ -291,6 +302,7 @@ const CALM: Habits = Habits {
     parts: 0,
     everyone: 0,
     strange: 0,
+    told: 0,
     foreign: false,
     damaged: 0,
     skipped: 0,

@@ -125,7 +125,7 @@
         "readings": {"type": "array", "maxItems": 123, "items": {"type": "object", "additionalProperties": false, "required": ["address", "name", "value", "unit"], "properties": {"address": {"type": "integer", "minimum": 0, "maximum": 65535}, "name": {"type": "string"}, "value": {"type": "string"}, "unit": {"type": "string"}}}},
         "outcome": {"enum": ["answered", "exception", "candidate", "open", "unanswered", "answered_later", "no_response_expected", "ambiguous", "unresolved"]},
         "reply": {"enum": ["accepted", "exception", null]},
-        "no_reply": {"description": "Until when a reply could have been seen, if there is none.", "anyOf": [{"type": "object", "additionalProperties": false, "required": ["until_ns", "until", "waited_ns"], "properties": {"until_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}, "until": {"enum": ["connection_end", "recording_end", "not_followed"]}, "waited_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}}}, {"type": "null"}]},
+        "no_reply": {"description": "Until when a reply could have been seen, if there is none.", "anyOf": [{"type": "object", "additionalProperties": false, "required": ["until_ns", "until", "waited_ns"], "properties": {"until_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}, "until": {"enum": ["connection_end", "recording_end", "group_end", "not_followed"]}, "waited_ns": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]}}}, {"type": "null"}]},
         "exception_code": {"anyOf": [{"type": "integer", "minimum": 0, "maximum": 255}, {"type": "null"}]},
         "association": {"enum": ["verified", "candidate", "ambiguous", "none"]},
         "framing": {"enum": ["verified", "candidate"]}

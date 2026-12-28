@@ -11,7 +11,10 @@ pub enum End {
     Closed,
     /// One side broke it off, exactly where its bytes had ended.
     Reset,
-    /// One side broke it off, and had sent bytes before that the capture does not have.
+    /// One side broke it off, and had sent bytes before that the capture does not have. Or its
+    /// reset has a number that is not where its bytes had ended, or it went on after that. The
+    /// other side can have ignored such a reset, but nothing after a reset is counted to the
+    /// connection.
     AfterLoss,
 }
 
@@ -58,6 +61,8 @@ impl Side {
 pub struct Ending {
     sides: [Side; 2],
     first: [Option<u32>; 2],
+    /// Whether any packet was a reset.
+    broken: bool,
 }
 
 impl Ending {
@@ -71,6 +76,7 @@ impl Ending {
         if header.flags & 4 != 0 {
             // It can also be the answer to a packet of an older connection.
             self.sides[at].reset = Some(header.sequence);
+            self.broken = true;
             return;
         }
         if syn {
@@ -113,7 +119,8 @@ impl Ending {
             (after(reset, end) && reset.wrapping_sub(end) <= NEAR).then_some(End::AfterLoss)
         });
         // If one of them lacks bytes, it does not matter what the other one says.
-        resets.max_by_key(|end| *end == End::AfterLoss)
+        let end = resets.max_by_key(|end| *end == End::AfterLoss);
+        end.or(self.broken.then_some(End::AfterLoss))
     }
 
     /// What matters for the packets to come.
@@ -124,6 +131,7 @@ impl Ending {
             }
         }
         self.first.iter().for_each(|n| out.option_u32(*n));
+        out.u8(u8::from(self.broken));
     }
 
     pub fn load<D: Dialect>(from: &mut Decoder<'_, D>) -> Result<Self> {
@@ -138,6 +146,7 @@ impl Ending {
         for first in &mut ending.first {
             *first = from.option_u32()?;
         }
+        ending.broken = from.boolean()?;
         Ok(ending)
     }
 }
@@ -224,20 +233,23 @@ mod tests {
         assert_eq!(end(&[(1, RST, 211, 0, 0)]), Some(End::AfterLoss));
         let both = [(1, RST, 211, 0, 0), (0, RST, 112, 0, 0)];
         assert_eq!(end(&both), Some(End::AfterLoss));
-        // The answer to a packet of another connection.
+        // The answer to a packet of another connection. Nobody follows this one any more, and it
+        // can go on.
         for sequence in [0, 150, 199, 200 + (1 << 21), 1 << 31] {
-            assert_eq!(end(&[(1, RST, sequence, 0, 0)]), None, "{sequence}");
+            let stray = (1, RST, sequence, 0, 0);
+            assert_eq!(end(&[stray]), Some(End::AfterLoss), "{sequence}");
         }
         // Its sender goes on.
-        assert_eq!(end(&[(1, RST, 200, 0, 0), (1, ACK, 200, 112, 0)]), None);
+        let on = [(1, RST, 200, 0, 0), (1, ACK, 200, 112, 0)];
+        assert_eq!(end(&on), Some(End::AfterLoss));
         // The other side did not know of it yet.
         let crossed = [(1, RST, 200, 0, 0), (0, ACK, 112, 200, 12)];
         assert_eq!(end(&crossed), Some(End::Reset));
         // Nobody can read the last packet, so any side can have gone on.
         let mut ending = read(&[&TALK[..], &[(1, RST, 200, 0, 0)]].concat());
         ending.skip();
-        assert_eq!(ending.end(), None);
-        assert_eq!(read(&[(1, RST, 200, 0, 0)]).end(), None);
+        assert_eq!(ending.end(), Some(End::AfterLoss));
+        assert_eq!(read(&[(1, RST, 200, 0, 0)]).end(), Some(End::AfterLoss));
     }
 
     #[test]

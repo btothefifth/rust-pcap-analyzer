@@ -399,11 +399,13 @@ impl Continuity {
             from,
             keys,
             sure,
+            hides,
             message,
         } in early
         {
             out.u8(*from as u8);
             out.u8(u8::from(*sure));
+            out.u8(u8::from(*hides));
             message.save(out)?;
             save_count(out, keys.len())?;
             keys.iter().for_each(|key| save_key(out, key));
@@ -427,6 +429,7 @@ impl Continuity {
             let mut early = Early {
                 from: from.boolean()?.into(),
                 sure: from.boolean()?,
+                hides: from.boolean()?,
                 message: Message::load(from)?,
                 keys: Vec::new(),
             };

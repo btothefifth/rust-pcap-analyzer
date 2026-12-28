@@ -100,6 +100,8 @@ pub struct Said {
     /// It can be something else than it seems, or be mistaken for a request that is not in the
     /// capture. So nobody can tell which messages after it belong together.
     pub unclear: bool,
+    /// Other messages of this side can lie in it, because its length can be wrong.
+    pub hides: bool,
     /// What a refusal of this message has, if it is no request itself. The other side can refuse
     /// it with the same words as a request.
     pub refusable: Option<Key>,
@@ -113,6 +115,7 @@ impl Said {
             act,
             keys,
             unclear: false,
+            hides: false,
             refusable: None,
             form: Vec::new(),
         }
@@ -359,6 +362,7 @@ impl Wire {
                 let form = modbus::form(&bytes[mbap::HEADER_LEN + 1..], role);
                 let said = Said {
                     unclear: form.is_none(),
+                    hides: modbus::hides(bytes, || form.is_some()),
                     form: form.unwrap_or_default().into_bytes(),
                     ..Said::new(act, vec![Key::Modbus(key)])
                 };

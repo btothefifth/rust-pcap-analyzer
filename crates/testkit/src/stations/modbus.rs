@@ -89,8 +89,10 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
         }
     }
     // The last thing that the capture has is the first half of a second answer.
-    let last = last.expect("a request that a unit answers");
-    talk.end(502, answer(last), What::Answer(last.n))
+    let (bytes, what) = last.map_or((Vec::new(), What::Other), |last| {
+        (answer(last), What::Answer(last.n))
+    });
+    talk.end(502, bytes, what)
 }
 
 fn pdu(poll: Poll, end: [u8; 2]) -> Vec<u8> {

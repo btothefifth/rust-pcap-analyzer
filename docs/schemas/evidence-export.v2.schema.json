@@ -214,7 +214,7 @@
                         "type": ["string", "null"]
                       },
                       "until": {
-                        "enum": ["connection_end", "recording_end", "not_followed"]
+                        "enum": ["connection_end", "recording_end", "group_end", "not_followed"]
                       },
                       "waited_ns": {
                         "type": ["string", "null"]

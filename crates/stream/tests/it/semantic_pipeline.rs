@@ -2174,6 +2174,24 @@ mod provisional_transport {
         root
     }
 
+    /// As [`assert_pair`], where the number of an empty packet says that the server sent more than
+    /// the capture has.
+    fn assert_pair_before_a_gap(
+        source: &[u8],
+        config: StreamConfig,
+    ) -> pcap_evidence::engine::Analysis {
+        let root = assert_pair(source, config.clone(), false);
+        assert!(root.transactions.iter().any(|t| t.verdict.is_pair()));
+        let events = run(source, config).events;
+        let mapped = |e: &Recorded| e.data_json().encode().contains("read_mapping");
+        assert!(events
+            .iter()
+            .any(|e| e.kind() == EventKind::Transaction && mapped(e)));
+        let gaps = &root.flows()[0].streams[1].as_ref().unwrap().gaps;
+        assert_eq!(gaps.len(), 1);
+        root
+    }
+
     fn timed_capture(frames: &[Vec<u8>], seconds: &[u32]) -> Vec<u8> {
         assert_eq!(frames.len(), seconds.len());
         let mut source = capture(frames);
@@ -2817,7 +2835,7 @@ mod provisional_transport {
             let mut c = config();
             c.base.limits.max_stream_span = 128;
             c.window_payload = 128;
-            let root = assert_pair(&capture(&frames), c, true);
+            let root = assert_pair_before_a_gap(&capture(&frames), c);
             assert_eq!(
                 root.flows()[0].outside_syn_span.len(),
                 usize::from(before_syn)
@@ -2931,7 +2949,8 @@ mod provisional_transport {
             tcp(true, 512, 114, 0x11, &[]),
         ];
         let reset = vec![tcp(true, 512, 113, 0x14, &[])];
-        for close in [fins, reset] {
+        // Without a FIN, the number of that ACK says that the server sent more.
+        for (close, ends) in [(fins, true), (reset, false)] {
             for position in 0..=close.len() {
                 let mut frames = exchange.to_vec();
                 frames.extend_from_slice(&close);
@@ -2940,7 +2959,8 @@ mod provisional_transport {
                 c.base.limits.max_stream_span = 128;
                 c.window_payload = 128;
                 let after_close = position == close.len();
-                let root = assert_pair(&capture(&frames), c, after_close);
+                let root = assert_pair(&capture(&frames), c, after_close && ends);
+                assert!(root.transactions.iter().any(|t| t.verdict.is_pair()));
                 let frame = (exchange.len() + position + 1) as u64;
                 assert_eq!(
                     root.flows()[0].uncertain_payload.map(|p| p.frame),

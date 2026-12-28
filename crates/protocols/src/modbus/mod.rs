@@ -211,6 +211,11 @@ impl ModbusMessage {
         }
     }
 
+    /// Whether other messages of its direction can lie in this one.
+    pub fn hides(&self) -> bool {
+        self.role != Role::Unknown && hides(self.raw.data(), || self.pairable_pdu())
+    }
+
     pub fn binding(&self) -> MessageBinding {
         MessageBinding {
             parsed: self.parsed.clone(),
@@ -302,6 +307,28 @@ impl ModbusResult {
             message.contested = other || start.open.contains(&key);
         }
     }
+}
+/// The fewest bytes that a message has: those before its function, and the function.
+const LEAST: usize = mbap::HEADER_LEN + 2;
+
+/// Whether other messages can lie in this one, because its length is wrong: it has room for one,
+/// and its content is not what its function says. Of a function that this program does not know,
+/// only whole messages up to its end show that.
+pub(crate) fn hides(adu: &[u8], fits: impl FnOnce() -> bool) -> bool {
+    if adu.len() < 2 * LEAST {
+        return false;
+    }
+    if pdu::supported(&adu[LEAST - 1..]) {
+        return !fits();
+    }
+    // Whether whole messages lead from each place to the end.
+    let mut leads = vec![false; adu.len()];
+    for at in (LEAST..adu.len()).rev() {
+        if let crate::Framing::Unit { length } = mbap::frame(&adu[at..]) {
+            leads[at] = at + length == adu.len() || leads[at + length];
+        }
+    }
+    leads.contains(&true)
 }
 /// Captured portion of a transaction key. Unreadable MBAP framing leaves the
 /// entire connection in scope; a known function narrows it to one group.

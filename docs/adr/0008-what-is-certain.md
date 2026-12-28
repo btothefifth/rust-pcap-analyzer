@@ -68,14 +68,19 @@ One word, and it says no more than the capture shows:
 | `exception`, `rejected` | The same, and the reply refuses the request |
 | `candidate` | A reply is there that can be the one. What it says stands beside it, as a statement about the reply |
 | `ambiguous` | Several requests or replies fit, and nobody can tell which |
-| `open` | No reply up to the end of what is recorded, nothing is missing, and the connection has not ended |
+| `open` | No reply in what was recorded of the connection, nothing is missing, and no end of it was recorded |
 | `unanswered` | No reply, nothing is missing, and the connection ended after the request |
 | `no_response_expected` | The request asks for none |
 | `unresolved` | Something is missing or cannot be read, and it could have the reply |
 | `answered_later`, `asked_earlier`, `no_request` | Where the other half is, or that there is none |
 
 - `open` says until when: the last packet of the recording that was looked at. A search for requests without a reply finds
-  both `open` and `unanswered`, and shows how long nothing came.
+  both `open` and `unanswered`, and shows how long nothing came. It calls that the end of the recording only if the
+  snapshot has no later files of it.
+- Whatever shows that a reply can be missing makes the request `unresolved`: the number of any packet of either side, also
+  of one without data, and a message whose length is wrong, because it can cover the reply.
+- A reset ends a connection only with the number where its sender had come to. The other side ignores one with an old
+  number (RFC 9293, 3.5.3), and nobody follows the connection after it. So nothing before such a reset is `unanswered` or `open`.
 - A later snapshot can turn `open` into anything else. The earlier snapshot keeps saying `open`.
 - The end of a file, a part or a group is never the end of a connection.
 - `unanswered` is a statement about the capture. It does not say that the device got the request.

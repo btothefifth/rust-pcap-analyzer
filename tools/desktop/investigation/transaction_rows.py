@@ -42,6 +42,8 @@ SEVERAL = frozenset(
 # How a connection ended. After the last one bytes are missing, and the reply can be in them.
 _ENDS = ("closed", "reset")
 _AFTER_LOSS = "reset_after_loss"
+# What each message has before its content.
+_HEADER = {"transaction_id", "protocol_id", "length", "unit_id", "function"}
 # The field with one entry per item, by function, for each role.
 _ITEMS = {
     "request": {
@@ -306,7 +308,11 @@ def _outcome(bundle, role, request, response, beside):
     request, nothing certain follows for this one. A row of the reply keeps what the reply says."""
     pair = bundle["pairing"]
     code = _first(response["fields"], "exception_code") if response else None
-    reply = response and ("accepted" if code is None else "exception")
+    reply = None
+    if response:
+        # If it says nothing after its function, nobody can read what does come there.
+        said = response["fields"].keys() - _HEADER
+        reply = "exception" if code is not None else "accepted" if said else "unclear"
     candidate = association(pair) == "candidate"
     if code is not None and not (candidate and role == "request"):
         outcome = "exception"

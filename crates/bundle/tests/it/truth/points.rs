@@ -7,7 +7,7 @@ use pcap_evidence_testkit::stations::{
     dnp3, iec104, modbus, setting, At, Habits, Reported, Truth, What, KINDS, PAIRS, SEED,
 };
 use pcap_evidence_testkit::talk::{Captured, Network, Random, START};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// So many connections of each kind. A longer run with another seed is worth it after a change:
 /// `TRUTH_RUNS=60 TRUTH_SEED=7 cargo test -p pcap-evidence-bundle what_the_parts_say`
@@ -135,8 +135,8 @@ fn check(
                 let refuses = truth.refusals.contains(&at);
                 let unknown = outcome == "no_request" && truth.held(captured, What::Request(n)).0;
                 let says = match row.at("reply").as_str() {
+                    None | Some("unclear") => ["unresolved", "ambiguous"].contains(&outcome),
                     Some(says) => (says != "accepted") == refuses,
-                    None => outcome == "unresolved",
                 };
                 says && !unknown
             }
@@ -164,11 +164,14 @@ fn compare(protocol: &str, talk: Generator, missing: usize) {
             let name = format!("{protocol} {kind} {run}");
             let source = Run::new(&captured.bytes);
             let mut outcomes = Outcomes::new();
+            // The answers that stand beside their request, and so have no row of their own.
+            let mut beside = BTreeSet::new();
             let mut read = |part: Option<Part>, items: &mut Items, name: &str| {
                 let one = Decoded::new(&source, part);
                 let mut pairs = one.reported();
                 pairs.retain(|one| PAIRS.contains(&&*one.reason));
                 truth.check(&captured, &pairs, name);
+                beside.extend(pairs.iter().flat_map(|one| &one.responses).copied());
                 check(&truth, &captured, &one, (items, &mut outcomes), name);
                 let projection = one.rows.at("projection");
                 let unread = ["unread", "undecoded"].map(|list| projection.array_at(list));
@@ -189,6 +192,7 @@ fn compare(protocol: &str, talk: Generator, missing: usize) {
             for (item, (says, _)) in &whole {
                 match parts.get(item) {
                     Some((found, _)) => assert_eq!(found, says, "{name}: {item:?}"),
+                    None if beside.contains(&item.0) => {}
                     None if harmed && unread => missed += 1,
                     None => panic!("{name} in parts of {size}: {item:?} is missing"),
                 }
@@ -236,6 +240,7 @@ fn stopped(protocol: &str, talk: Generator) {
         parts: 200,
         silent: 200,
         late: 100,
+        told: 300,
         ..KINDS[0].1
     };
     let unruly = Network {
@@ -295,6 +300,13 @@ fn stopped(protocol: &str, talk: Generator) {
             "no start",
             Habits {
                 skipped: 9,
+                ..crowd
+            },
+        ),
+        (
+            "damaged",
+            Habits {
+                damaged: 40,
                 ..crowd
             },
         ),

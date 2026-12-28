@@ -60,7 +60,7 @@ impl Default for Size {
 const STRETCH: u64 = 3;
 
 /// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 7;
+const STATE: u16 = 8;
 
 /// What one packet changed.
 struct Step {

@@ -103,6 +103,8 @@ struct Early {
     keys: Vec<Key>,
     /// Whether it says itself that it is an answer. Otherwise it only can be one.
     sure: bool,
+    /// [`Said::hides`]
+    hides: bool,
     message: Message,
 }
 
@@ -242,7 +244,7 @@ struct Side {
     recent: VecDeque<u8>,
     /// Segments after a hole, which a later packet can fill.
     ahead: Vec<Segment>,
-    /// Up to where the other side has got this direction.
+    /// Up to where the other side has got this direction, or its sender says that it has sent it.
     got: Option<u32>,
     /// The sequence number after the last byte, once its sender said that nothing follows.
     fin: Option<u32>,
@@ -513,11 +515,12 @@ impl Continuity {
             let end = sequence.wrapping_add(bytes.len() as u32);
             self.sides[at].fin.get_or_insert(end);
         }
-        // A reset can acknowledge anything.
-        if let Some(to) = acknowledged.filter(|_| !reset) {
-            let got = &mut self.sides[1 - at].got;
-            if got.is_none_or(|n| after(to, n)) {
-                *got = Some(to);
+        // Whoever sends no bytes says with the number of its packet how many it has sent.
+        let sent = (bytes.is_empty() && !fin && !reset).then_some(sequence);
+        for (side, to) in [(1 - at, acknowledged), (at, sent)] {
+            let got = &mut self.sides[side].got;
+            if to.is_some_and(|to| got.is_none_or(|n| after(to, n))) {
+                *got = to;
             }
         }
         self.answer();
@@ -740,6 +743,7 @@ impl Continuity {
         self.early.push(Early {
             from: at,
             sure: said.act == Act::Answers && !said.unclear,
+            hides: said.hides,
             keys: said.keys,
             message: Message {
                 at: at_most.ok_or("response_without_acknowledgement")?,
@@ -791,6 +795,9 @@ impl Continuity {
         self.early = waiting;
         for early in known {
             let acknowledged = early.message.at;
+            if early.hides {
+                self.events.push(Event::Interrupted);
+            }
             // After a loss nobody knows which ones wait.
             let waits = |key: &&Key| {
                 let sent = |open: &Open| open.sent(acknowledged) > open.responses.len();

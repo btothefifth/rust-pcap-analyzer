@@ -32,6 +32,8 @@ pub fn replay(
 
 /// The reason for bytes that belong to no message.
 const NO_MESSAGE: &str = "no_framed_message";
+/// Why the bytes of a message say less than all of them: others can lie in it.
+const HIDING: &str = "message_may_hold_others";
 /// The protocols whose messages have evidence.
 const DECODED: [&str; 3] = ["modbus", "dnp3", "iec104"];
 
@@ -192,11 +194,18 @@ fn build(
             places.iter().flat_map(|at| [at.start, at.end]).collect()
         };
         let mut cuts: [BTreeSet<i64>; 2] = unframed.each_ref().map(ends);
+        let hiding = hiding(&a, flow);
+        for (cuts, places) in cuts.iter_mut().zip(&hiding) {
+            cuts.extend(ends(places));
+        }
         let (mut book, mut layer) = ctx.sweep(flow, &data, &cuts)?;
         if layer.ranges.is_empty() {
             continue;
         }
         let mut edges = ctx.boundaries(flow);
+        for (unframed, places) in edges.unframed.iter_mut().zip(hiding) {
+            unframed.extend(places.into_iter().map(|at| (at, HIDING)));
+        }
         let group = group.map_or(&[][..], Vec::as_slice);
         let unread = fields::unread(&a, group, &layer)?;
         if unread.places.iter().any(|places| !places.is_empty()) {
@@ -257,6 +266,22 @@ fn build(
         }
     }
     Ok(bundles)
+}
+
+/// The Modbus messages of each direction that nobody can read, and that others can lie in.
+fn hiding(a: &Analysis, flow: &FlowResult) -> [Vec<std::ops::Range<i64>>; 2] {
+    let mut out = [vec![], vec![]];
+    for app in a.applications().iter().filter(|app| app.flow == flow.id) {
+        let ApplicationData::Modbus(found) = &app.data else {
+            continue;
+        };
+        let messages = found.messages.iter().filter(|message| message.hides());
+        out[app.direction].extend(messages.map(|message| {
+            let start = message.stream_offset();
+            start..start + message.raw().len() as i64
+        }));
+    }
+    out
 }
 
 /// The bytes of each direction that no message holds. A packet can carry them next to one.
