@@ -43,6 +43,8 @@ older result, retain the pinned receipts, artifacts and cursor history.
 The manifest pins only the files that the export follows from (`pins.receipts`): from the
 file where the session starts, with a missing file directly before it, to the last file
 with its packets or with the break that ended it. A selected predecessor adds its files.
+A connection that was already open in its first packet follows from the last missing files as well,
+however long ago they were, because its request can be there.
 A part needs only the files with its packets and with 128 more on either side. A file
 that joins the rotation later changes nothing in the export unless the session goes on
 there. `--members FIRST-LAST` reads only these files. It gives the same export if they
@@ -300,8 +302,9 @@ A request without a response before such a restart is `incomplete`, for the reas
 `response_may_lie_in_another_flow`. A response without a request after it has
 `request_may_lie_in_another_flow`. A flow with its own handshake has nothing before it, and
 a closed one has nothing after it. The [parts](#parts-of-a-long-session) of a long session do not ask whether it was closed. A
-connection that was already open when the capture first has it gets the boundary of a missing file before it, or
-of a clock that was set back there. This counts only directly before the first file that has the connection.
+connection that was already open when the capture first has it gets the boundary of the last missing files
+before it, also if it was silent in some files since. A clock that was set back counts only directly before the
+first file that has the connection.
 
 Unassigned fragment candidates inside the session frame span are verified
 and compared with the known packet scope, addresses and IP protocol.

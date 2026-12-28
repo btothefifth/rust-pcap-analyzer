@@ -45,7 +45,7 @@ fn chain(root: &Path) -> Chain {
             name: None,
         }],
     };
-    let members = (1..=3)
+    let members = (1..=5)
         .map(|sequence| Declared {
             sequence,
             object: object(sequence),
@@ -359,12 +359,7 @@ fn reopening_checks_the_range_artifact_even_if_the_source_identity_is_unchanged(
 #[test]
 fn consecutive_gaps_are_visible_even_without_a_second_closure_or_session_link() {
     let dir = Scratch::new("selection-gaps");
-    let mut declaration = chain(&dir).declaration().clone();
-    let mut fourth = declaration.members[2].clone();
-    fourth.sequence = 4;
-    fourth.object = object(4);
-    declaration.members.push(fourth);
-    let chain = Chain::open(&dir, declaration, config()).unwrap();
+    let chain = chain(&dir);
     let a = source(&dir, 1, 1, &udp(12));
     let b = source(&dir, 4, 4, &udp(34));
     assert!(chain.prepare(1, &a).unwrap().commit().unwrap());
@@ -403,4 +398,63 @@ fn consecutive_leading_gaps_explain_a_midstream_birth_without_predecessor() {
             (3, 1, "midstream_start")
         ]
     );
+}
+
+#[test]
+fn a_connection_without_a_packet_since_the_missing_files_keeps_their_mark() {
+    let dir = Scratch::new("selection-quiet-after-gap");
+    let chain = chain(&dir);
+    let commit = |n, packet: &[u8]| {
+        let path = source(&dir, n, n, packet);
+        assert!(chain.prepare(n, &path).unwrap().commit().unwrap());
+    };
+    commit(1, &udp(1));
+    assert!(chain.prepare_gap(2, 1, 1).unwrap().commit().unwrap());
+    commit(3, &udp(2));
+    commit(4, &data(108));
+    commit(5, &udp(3));
+    let options = |members| Options {
+        members,
+        ..options(id(&chain.resolve(1, 4).unwrap().directory, 0))
+    };
+    let select = |options| Selection::chain(&chain, 1, None, &options, &Limits::default());
+    let marks = [(2, 0, "chain_gap"), (4, 1, "midstream_start")];
+    for members in [None, Some(2..=4)] {
+        assert_eq!(markers(&select(options(members)).unwrap()), marks);
+    }
+    let error = select(options(Some(3..=4))).err().unwrap();
+    assert_eq!(error.field, "export_members");
+}
+
+#[test]
+fn a_range_that_begins_between_two_missing_files_is_refused() {
+    let dir = Scratch::new("selection-cut-gap");
+    let chain = chain(&dir);
+    let commit = |n, packet: &[u8]| {
+        let path = source(&dir, n, n, packet);
+        assert!(chain.prepare(n, &path).unwrap().commit().unwrap());
+    };
+    let lose = |n| assert!(chain.prepare_gap(n, 1, 1).unwrap().commit().unwrap());
+    commit(1, &udp(1));
+    lose(2);
+    lose(3);
+    commit(4, &udp(2));
+    commit(5, &data(108));
+    let select = |members| {
+        let options = Options {
+            members: Some(members),
+            ..options(id(&chain.resolve(1, 5).unwrap().directory, 0))
+        };
+        Selection::chain(&chain, 1, None, &options, &Limits::default())
+    };
+    let marks = [
+        (2, 0, "chain_gap"),
+        (3, 0, "chain_gap"),
+        (5, 1, "midstream_start"),
+    ];
+    assert_eq!(markers(&select(2..=5).unwrap()), marks);
+    for first in 3..=5 {
+        let error = select(first..=5).expect_err("a range without its gap");
+        assert_eq!(error.field, "export_members", "{first}");
+    }
 }

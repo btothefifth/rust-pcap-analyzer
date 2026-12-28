@@ -116,12 +116,17 @@ impl Basis {
     }
 }
 
-/// The missing members directly before one.
-#[derive(Clone, Copy, Default)]
+/// The missing members before one.
+#[derive(Clone, Default)]
 struct Gaps {
+    /// The first of those directly before it.
     first: Option<u32>,
-    /// There are more before the first member that is read.
+    /// There are more directly before the first member that is read.
     more: bool,
+    /// The last run of them, however long ago it was.
+    last: Option<Members>,
+    /// That run began before the first member that is read.
+    cut: bool,
 }
 
 struct Scan<'a> {
@@ -133,6 +138,8 @@ struct Scan<'a> {
     ended: BTreeSet<String>,
     window: Option<Window>,
     between: Between,
+    /// Whether a member is missing before the first one that is read.
+    hidden: &'a dyn Fn() -> Result<bool>,
 }
 
 impl Scan<'_> {
@@ -170,7 +177,7 @@ impl Scan<'_> {
         at: At,
         id: &str,
         row: &Receipt<'_>,
-        gaps: Gaps,
+        gaps: &Gaps,
         boundary: Option<&'static str>,
         budget: &mut Budget<'_>,
     ) -> Result<()> {
@@ -187,11 +194,19 @@ impl Scan<'_> {
         let linked = row.raw("possible_predecessor")? != "null";
         if row.raw("tcp")? != "null" && row.raw("tcp.midstream")? == "true" {
             self.mark(budget, number, start, id, "midstream_start")?;
-            // A missing first member has no session to close. Keep
-            // the preceding gap on the midstream birth itself.
-            if let Some(first) = gaps.first.filter(|_| !linked) {
-                for missing in first..number {
-                    self.mark(budget, missing, 0, id, "chain_gap")?;
+            // No session was there that a gap could end. So the connection was open in the last
+            // missing members, or before the capture, and silent since. Its request can be there.
+            if !linked {
+                if gaps.cut {
+                    return Err(bad("export_members"));
+                }
+                if let Some(last) = &gaps.last {
+                    self.basis.from(*last.start());
+                    for missing in last.clone() {
+                        self.mark(budget, missing, 0, id, "chain_gap")?;
+                    }
+                } else if (self.hidden)()? {
+                    return Err(bad("export_members"));
                 }
             }
             // The same if the clock was set back before this member.
@@ -214,7 +229,7 @@ impl Scan<'_> {
         Ok(())
     }
 
-    fn sessions(&mut self, input: &mut Input, gaps: Gaps, budget: &mut Budget<'_>) -> Result<()> {
+    fn sessions(&mut self, input: &mut Input, gaps: &Gaps, budget: &mut Budget<'_>) -> Result<()> {
         let request = self.request;
         let member = &mut input.member;
         let number = member.number;
@@ -545,6 +560,7 @@ pub(super) fn select(
     mut inputs: Vec<Input>,
     options: &Options,
     source: [(&'static str, Json); 2],
+    hidden: &dyn Fn() -> Result<bool>,
     budget: &mut Budget<'_>,
 ) -> Result<Selection> {
     let whole = options.with_predecessors || options.include_ambiguous;
@@ -560,15 +576,21 @@ pub(super) fn select(
         basis: Basis::default(),
         ended: BTreeSet::new(),
         between: Between::default(),
+        hidden,
     };
     let mut gaps = Gaps::default();
     for input in &mut inputs {
         gaps.more |= input.follows_gap;
-        scan.sessions(input, gaps, budget)?;
+        scan.sessions(input, &gaps, budget)?;
+        let number = input.member.number;
         if input.boundary == Some("chain_gap") {
-            gaps.first.get_or_insert(input.member.number);
+            if gaps.first.is_none() {
+                gaps.cut = gaps.more;
+            }
+            let first = *gaps.first.get_or_insert(number);
+            gaps.last = Some(first..=number);
         } else {
-            gaps = Gaps::default();
+            (gaps.first, gaps.more) = (None, false);
         }
     }
     if scan.spans.len() != request.selected.len() {

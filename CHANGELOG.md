@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A reply is no longer `no_request` if its request can lie in a missing file of a recorder. Before, this held only if the
+  connection had been seen before that file, or had a packet in the first file after it. An export of such a connection
+  has the boundary `chain_gap` now and pins the files from the missing one on.
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.
