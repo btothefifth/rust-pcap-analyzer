@@ -142,6 +142,10 @@ test('a row says how sure its reply is', async () => {
       /Reply not verified · Start of message not verified.*Possibly rejected$/],
     [{outcome: 'unanswered', association: 'none', reply: null}, 'incomplete', /No reply$/],
     [{outcome: 'open', association: 'none', reply: null}, 'incomplete', /No reply yet$/],
+    // Words that this page does not know.
+    [{outcome: 'a_later_word', association: 'none'}, 'incomplete', /a later word$/],
+    [{outcome: 'candidate', reply: 'a_later_word', association: 'candidate'}, 'candidate', /Possibly a later word$/],
+    [{outcome: 'candidate', reply: null, association: 'candidate'}, 'candidate', /Possibly unclear$/],
     [{pairing_reason: 'matched_by_order'}, 'observed', /Matched by order/]
   ]) {
     const row = await shown(changes);

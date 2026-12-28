@@ -22,9 +22,12 @@ export function association({status, reason}) {
   return known ? 'ambiguous' : 'none';
 }
 
+/** A word of a newer program that this page has no text for. */
+export const plain = word => String(word).replaceAll('_', ' ');
+
 // A search for requests without a reply finds both, and each one says which it is.
 export const NO_REPLY = {open: 'No reply yet', unanswered: 'No reply'};
-export const NO_REPLY_CHOICES = [['no_reply', 'No reply'], ['open', 'No reply, connection still open'],
+export const NO_REPLY_CHOICES = [['no_reply', 'No reply'], ['open', 'No reply yet'],
   ['unanswered', 'No reply before the connection ended']];
 
 export function outcomeTerm(chosen) {
@@ -40,12 +43,19 @@ function spanText(ns) {
 const UNTIL = {
   connection_end: 'when the connection ended',
   recording_end: 'the end of the recording',
+  group_end: 'the end of this group of its files',
   not_followed: 'the last packet that was seen of the connection'
+};
+// Why a reply can still have come.
+const OPEN = {
+  recording_end: 'The connection had not ended, so one can still have come.',
+  group_end: 'The recording goes on in a later group, and nobody looked for one there.',
+  not_followed: 'Nobody knows whether the connection ended then, so one can still have come.'
 };
 
 /** Until when a reply could have been seen, and what came then. */
 export function noReplyText({outcome, until, until_ns: end, waited_ns: waited}) {
-  const when = [end && utcText(end), UNTIL[until]].filter(Boolean).join(', ');
-  return `No reply until ${when}` + (waited === null ? '. ' : `, ${spanText(waited)} after the request. `) +
-    (outcome === 'open' ? 'The connection had not ended, so one can still have come.' : 'A packet that came later belongs to no connection.');
+  const when = [end && utcText(end), UNTIL[until] ?? plain(until)].filter(Boolean).join(', ');
+  return `No reply up to ${when}` + (waited === null ? '. ' : `, ${spanText(waited)} after the request. `) +
+    (outcome === 'open' ? OPEN[until] ?? 'One can still have come.' : 'A packet that came later belongs to no connection.');
 }

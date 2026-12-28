@@ -3,11 +3,11 @@
 import json
 import unittest
 
-from tools.desktop.investigation import recorder
+from tools.desktop.investigation import question_claims, recorded, recorder
 from tools.desktop.investigation.common import canonical
 from tools.schemas import Validator
 from tools.tests import ROOT
-from tools.tests.captures import ACK, RST, SECOND, START, Plant, Site
+from tools.tests.captures import ACK, FIN, RST, SECOND, START, Plant, Site
 
 SCHEMA = Validator(json.loads((ROOT / "docs/schemas/search-result.v3.schema.json").read_bytes()))
 # So many seconds are in one file.
@@ -132,6 +132,48 @@ class MissingFiles(Recording):
         ((number, _, inside, _),) = self.gaps(0, 2.5)
         self.assertEqual((number, inside), (9, True))
 
+    def test_the_file_before_a_missing_one_tells_its_time_and_not_an_earlier_one(self):
+        """The clock was set back between the first two files. So the first has later times."""
+        parts = {1: Plant().connect("a").at(0).read("a").at(100).close("a"), 2: Plant()}
+        parts[1].records.sort()
+        parts[2].at(20).connect("b").at(30).read("b")
+        parts[3], parts[4] = Plant(), Plant().at(101).connect("c").read("c")
+        self.follow(parts, 3)
+        lost = 9, "trace_00009.pcap", True, 0
+        self.assertEqual(self.gaps(35, 50), [lost])
+        self.assertEqual(self.ask(35, 50)["coverage"], "incomplete")
+        # `b` was open when the file came. The time is not that of the file.
+        self.assertEqual(self.gaps(21, 25), [(9, "trace_00009.pcap", False, 1)])
+
+    def test_a_packet_without_a_time_leaves_the_time_of_its_file_unknown(self):
+        def row(born, frame, first, last, untimed="0"):
+            return dict(
+                birth_member=born,
+                first_frame=str(frame),
+                last_frame=str(frame + 1),
+                first_timestamp_ns=first,
+                last_timestamp_ns=last,
+                packets_without_timestamp=untimed,
+            )
+
+        times = recorded._Times()
+        for one in (row(1, 1, "10", "20"), row(3, 9, "40", "50"), row(5, 20, "60", "70")):
+            times.add(one)
+        self.assertEqual([times.around(2), times.around(4)], [(20, 40), (50, 60)])
+        self.assertEqual(times.until(), 70)
+        # One of its packets has no time. It can be the first one after a file, or the last one.
+        times.add(row(3, 8, "41", "42", untimed="1"))
+        self.assertEqual([times.around(2), times.around(4)], [(20, None), (50, 60)])
+        times.add(row(5, 21, None, None, untimed="1"))
+        self.assertEqual((times.around(4), times.until()), ((50, 60), None))
+
+    def test_a_connection_that_one_side_closed_can_go_on_in_a_missing_file(self):
+        built = Plant().connect("both").read("both").close("both").connect("one").read("one")
+        built.send("one", 0, flags=FIN)
+        built.at(35).connect("later").read("later")
+        self.follow(files(built), 2)
+        self.assertEqual([count for *_, count in self.gaps()], [1])
+
 
 class NoReply(Recording):
     def told(self, **request):
@@ -193,6 +235,86 @@ class NoReply(Recording):
                 self.assertEqual(
                     [row["outcome"] for row in found["rows"]], ["answered", "unresolved"]
                 )
+
+    def test_a_segment_without_data_shows_that_the_reply_is_missing(self):
+        """The server has sent the reply, by the number of its next packet, and nobody
+        acknowledges it."""
+        for end in (None, FIN, RST, RST | ACK):
+            built = Plant().connect("a").read("a").read("a", lost=(1,))
+            built.send("a", 1, flags=ACK)
+            if end is not None:
+                built.send("a", 1, flags=end)
+            with self.subTest(end):
+                found = Site(self, {("a.pcap", "local"): built}).search(relation="exchanges")
+                self.assertEqual(
+                    [row["outcome"] for row in found["rows"]], ["answered", "unresolved"]
+                )
+                self.assertIn("missing_capture_bytes", found["reasons"])
+
+    def test_a_reply_can_lie_in_a_message_with_a_wrong_length(self):
+        built = Plant().connect("a").read("a", 1, 7)
+        self.asked(built, "a", 1, 2)
+        built.exchange("a", "0600070001", None)
+        reply = bytearray.fromhex("0002000000050103020007")
+        reply[5] += 12
+        built.send("a", 1, bytes(reply) + bytes.fromhex("000300000006010600070001"))
+        built.read("a", 3, 9).read("a", 4, 9)
+        found = Site(self, {("a.pcap", "local"): built}).search(relation="exchanges")
+        rows = {row["transaction_id"]: row for row in found["rows"] if row["role"] == "request"}
+        self.assertEqual(rows[3]["outcome"], "unresolved")
+        self.assertEqual(rows[3]["pairing_reason"], "response_may_lie_in_unreadable_message")
+        self.assertEqual([rows[n]["outcome"] for n in (1, 4, 5)], ["answered"] * 3)
+        self.assertIn("message_may_hold_others", found["reasons"])
+        (told,) = (row for row in found["rows"] if row["reply"] == "unclear")
+        self.assertEqual((told["transaction_id"], told["outcome"]), (2, "unresolved"))
+
+    def test_a_reset_that_the_other_side_can_have_ignored_is_no_end(self):
+        """It has an old number, and the reply comes after it. The program follows no connection
+        after a reset, so it knows nothing of the request."""
+        built = Plant().connect("a").read("a")
+        self.asked(built, "a", 1, 7)
+        sent = built.connections["a"]["sequence"]
+        sent[1] -= 5
+        built.send("a", 1, flags=RST)
+        sent[1] += 5
+        built.at(1.5).exchange("a", None, "03020007", tid=2).at(2).read("a")
+        found = Site(self, {("a.pcap", "local"): built}).search(relation="exchanges")
+        self.assertEqual([row["outcome"] for row in found["rows"]], ["answered", "unresolved"])
+        self.assertEqual(found["no_reply"], [])
+        self.assertIn("packets_without_session", found["reasons"])
+
+    def test_the_end_of_a_group_of_files_is_not_the_end_of_the_recording(self):
+        built = Plant().connect("a")
+        for n in range(1, 29, 4):
+            built.at(n).read("a", 100, 1)
+        built.at(29.5).exchange("a", "060007002a", None)
+        built.at(30.5).exchange("a", None, "060007002a", tid=8)
+        built.at(35).read("a", 100, 1)
+        self.asked(built, "a", 41, 9)
+        self.follow(files(built), each=3)
+        found = self.ask(where=dict(outcome="open"))
+        first, last = sorted(found["no_reply"], key=lambda one: int(one["until_ns"]))
+        self.assertEqual((first["until"], first["waited_ns"]), ("group_end", "0"))
+        self.assertEqual(last["until"], "recording_end")
+        # It is not known in which order they are.
+        for note in (self.site.workspace.repo.path / "recorders").glob("*.json"):
+            note.unlink()
+        self.assertEqual({one["until"] for one in self.ask()["no_reply"]}, {"group_end"})
+
+    def test_a_statement_is_as_sure_as_the_end_that_was_seen(self):
+        write = dict(outcome="open", exception_code=None, framing="verified", reply=None)
+        until = dict(until_ns=str(START), waited_ns=str(2 * SECOND))
+        for end, outcome, expected in (
+            ("recording_end", "verified", "so one can still have come"),
+            ("group_end", "unknown", "a later group"),
+            ("not_followed", "unknown", "Nobody knows whether the connection ended"),
+        ):
+            with self.subTest(end):
+                told = question_claims._reply(write | dict(no_reply=dict(until, until=end)))
+                self.assertEqual(told[1], outcome)
+                self.assertIn(expected, told[0])
+                self.assertIn("No reply was recorded up to 2023", told[0])
+        self.assertEqual(question_claims._reply(write | dict(no_reply=None))[1], "unknown")
 
     def test_nobody_looked_for_a_reply_in_a_missing_file(self):
         built = Plant().connect("a").at(1).read("a", 100, 1)

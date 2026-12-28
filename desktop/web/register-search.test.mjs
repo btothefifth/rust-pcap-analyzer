@@ -151,15 +151,18 @@ test('every outcome that a row can have has its own words', async () => {
   }
 });
 
-test('a request without a reply says until when nothing came, and whether one can still come', async () => {
+test('a request without a reply says up to when nothing came, and whether one can still come', async () => {
   const waited = (outcome, until, until_ns, waited_ns) => noReplyText({outcome, until, until_ns, waited_ns});
   const end = '1700000000000000000';
   assert.equal(waited('open', 'recording_end', end, '35000000000'),
-    'No reply until 2023-11-14 22:13:20 UTC, the end of the recording, 35 s after the request. The connection had not ended, so one can still have come.');
+    'No reply up to 2023-11-14 22:13:20 UTC, the end of the recording, 35 s after the request. The connection had not ended, so one can still have come.');
   assert.equal(waited('unanswered', 'connection_end', end, '7200000000000'),
-    'No reply until 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. A packet that came later belongs to no connection.');
+    'No reply up to 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. A packet that came later belongs to no connection.');
   assert.equal(waited('open', 'not_followed', null, null),
-    'No reply until the last packet that was seen of the connection. The connection had not ended, so one can still have come.');
+    'No reply up to the last packet that was seen of the connection. Nobody knows whether the connection ended then, so one can still have come.');
+  assert.equal(waited('open', 'group_end', end, null),
+    'No reply up to 2023-11-14 22:13:20 UTC, the end of this group of its files. The recording goes on in a later group, and nobody looked for one there.');
+  assert.equal(waited('open', 'a_later_word', null, null), 'No reply up to a later word. One can still have come.');
   const asked = row(1, {outcome: 'open', reply: null, association: 'none'});
   const ui = form(() => result([asked, row(2)], {no_reply: [
     {row: asked.id, outcome: 'open', until: 'recording_end', until_ns: end, waited_ns: '100000000'}]}));
@@ -167,6 +170,19 @@ test('a request without a reply says until when nothing came, and whether one ca
   const [first, second] = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
   assert.match(first, /the end of the recording, 0\.1 s after the request\..*No reply yet/);
   assert.doesNotMatch(second, /No reply/);
+});
+
+test('a word that this page does not know is shown as it is', async () => {
+  const candidate = {outcome: 'candidate', association: 'candidate'};
+  for (const [changes, expected] of [
+    [{outcome: 'a_later_word'}, 'a later word'],
+    [{...candidate, reply: 'unclear'}, 'Possibly accepted or rejected'],
+    [{...candidate, reply: null}, 'Possibly accepted or rejected']
+  ]) {
+    const ui = form(() => result([row(1, changes)]));
+    await ui.press('Search');
+    assert.equal(ui.all().find(n => n.className?.startsWith('badge ')).textContent, expected);
+  }
 });
 
 test('how sure a pair is comes from a closed list of reasons', () => {

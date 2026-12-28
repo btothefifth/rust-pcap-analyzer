@@ -62,7 +62,7 @@ function questionAnswer(data, open, more) {
   const row = (item, ...parts) => el('div', {class: 'register-row'}, el('div', {}, parts),
     item ? button('Show evidence', () => open(item)) : null);
   // Each part of a claim is as sure as it says. A claim that the evidence does not support has its own words.
-  const parts = claim => claim.outcome === 'supported' ? claim.statements.map(({text, outcome}) => said(text, SURE[outcome]))
+  const parts = claim => claim.outcome === 'supported' ? claim.statements.map(({text, outcome, label}) => said(text, SURE[outcome] ?? label))
     : [said(claim.text, claim.label)];
   const [totals, listed] = [true, false].map(kind => data.claims.filter(claim => (claim.kind === 'count') === kind));
   return el('div', {},

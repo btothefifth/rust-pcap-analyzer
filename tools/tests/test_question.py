@@ -123,7 +123,7 @@ class Questions(unittest.TestCase):
                         "write 10 to holding register 7 (function 6). "
                         "The device rejected it with exception 2 (illegal data address).",
                         "write 10, 11 to holding registers 101 to 102 (function 23). " + accepted,
-                        "write 9 to holding register 8 (function 6). No reply was recorded until "
+                        "write 9 to holding register 8 (function 6). No reply was recorded up to "
                         "2023-11-14 22:14:20.007 UTC, the end of the connection, 52 seconds later.",
                     ],
                     1,
@@ -213,7 +213,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(answer["excluded"]["reply_without_request"], 0)
         self.assertEqual(valid(answer), [])
         replies = Counter(
-            re.sub(" until .*", "", text.partition("(function 6). ")[2]) for text in writes(answer)
+            re.sub(" up to .*", "", text.partition("(function 6). ")[2]) for text in writes(answer)
         )
         self.assertEqual(
             replies,

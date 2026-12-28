@@ -74,7 +74,7 @@ and one got no reply. After its time in UTC, each of these reads as follows. TIM
 
 ```text
 192.0.2.1 asked 192.0.2.2 unit 1 to write 5 to holding register 7 (command 1/20 psi) (function 6). The device rejected it with exception 2 (illegal data address).
-192.0.2.1 asked 192.0.2.2 unit 5 to write 3 to holding register 7 (command 3/100 psi) (function 6). No reply was recorded until TIME, the end of the connection, 7.56 seconds later.
+192.0.2.1 asked 192.0.2.2 unit 5 to write 3 to holding register 7 (command 3/100 psi) (function 6). No reply was recorded up to TIME, the end of the connection, 7.56 seconds later.
 ```
 
 `question` never decodes a session itself. `shutdown_ns` is in Unix nanoseconds
@@ -106,8 +106,9 @@ and scaled values.
 
 A write is a request. An accepted request does not show what the device or the
 plant did afterwards. A rejected request names the exception code. For a request
-without a reply, the answer says until when none was recorded, how long that was, and whether the
-connection had ended by then.
+without a reply, the answer says up to when none was recorded, how long that was, and what came then: the
+end of the connection or of the recording, or only the
+[end of what was searched as one input](../search/TRANSACTIONS.md#what-became-of-a-request).
 
 What was asked can be certain when the reply is not. So `statements` says for each thing how sure it is:
 

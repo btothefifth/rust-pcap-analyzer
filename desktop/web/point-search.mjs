@@ -1,6 +1,6 @@
 // Find what DNP3 and IEC 104 stations report about their points, and the commands to them.
 import {utcText} from './model.mjs';
-import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
+import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm, plain} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -118,9 +118,9 @@ function pointRow(row, _reading, open, waited) {
   const candidate = row.association === 'candidate';
   const possible = row.outcome === 'candidate';
   // What the reply says. If it could belong to another request, that is all that is known.
-  const said = possible ? {accepted: 'answered', rejected: 'rejected', unclear: 'answered'}[row.reply] : row.outcome;
+  const said = possible ? {accepted: 'answered', rejected: 'rejected', unclear: 'answered'}[row.reply] ?? row.reply ?? 'unclear' : row.outcome;
   const acted = said === 'answered' && row.reply !== 'unclear' && (ACTIONS.includes(row.operation) || row.operation === 'answer');
-  const outcome = acted ? 'Accepted' : POINT_OUTCOMES[said];
+  const outcome = acted ? 'Accepted' : POINT_OUTCOMES[said] ?? plain(said);
   const colour = candidate ? 'candidate' : row.outcome === 'rejected' ? 'rejected'
     : ['answered', 'reported'].includes(row.outcome) ? 'observed' : 'incomplete';
   const iec = row.protocol === 'iec104';
