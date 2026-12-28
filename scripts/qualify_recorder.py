@@ -670,6 +670,10 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
         manifest = repo.load()
         _, inputs = repo.open_snapshot(manifest, pin)
         numbers = recorder_ledger.places(inputs, recorder)
+        _, inputs_of_rows = repo.open_snapshot(manifest, decoded or pin)
+        scope = recorder_traffic.wire(site.profile).scope if written.book else None
+        versions = recorder_sessions.versions(inputs_of_rows)
+        place = recorder_sessions.Site(pin, recorder.point, scope, versions)
         stored = dict(files=0, packets=0)
         ends = written.ends
         records = recorder_ledger.Records(written.records, ends)
@@ -708,8 +712,6 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
             arrived = recorder_ledger.arrivals(repo, manifest, recorder, seen)
             found["waits"][name] = recorder_ledger.waits(written.files, arrived)
         if written.book:
-            wire = recorder_traffic.wire(site.profile)
-            place = recorder_sessions.Site(pin, recorder.point, wire.scope)
             compared["sessions"] = recorder_sessions.compare(
                 written.book.connections, rows, place, written.lost
             )
@@ -736,8 +738,8 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
 
 def located(numbers, row):
     """The file and the number of the packet of a row, or None if there is no such file."""
-    file = numbers.get((row["epoch"], row["member"]))
-    return None if file is None else (file, int(row["frame"]))
+    file, frame = numbers.get((row["epoch"], row["member"])), str(row["frame"])
+    return (file, int(frame)) if file is not None and frame.isdecimal() else None
 
 
 @contextlib.contextmanager

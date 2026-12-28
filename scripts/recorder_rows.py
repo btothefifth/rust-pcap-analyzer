@@ -4,7 +4,6 @@ There is one table for each kind of row. A test goes through the schemas of the 
 an entry for each member, or a reason in `UNCHECKED` why nobody can say what it has to be. What
 the rows say about the pair is more than one member, and `recorder_messages` judges it."""
 
-import json
 from typing import NamedTuple
 
 from scripts.recorder_book import Message, Point
@@ -21,6 +20,8 @@ KINDS = dict(
     **{"100": "interrogation", "U": "link", "": "message"},
 )
 SPACES = {4: "input_register", 5: "coil", 15: "coil"}
+# The basis of an address that the start of a part says.
+_EARLIER = "earlier_request"
 OPERATIONS = {3: "read", 4: "read", 23: "read_write"}
 
 
@@ -36,12 +37,14 @@ class Told(NamedTuple):
     # packets that are not in it and come before the message.
     before: dict
     site: object
-    # Where the packet of the row is, if anybody knows that packet.
+    # The file of the packet of the row, and its number there. None if there is no such packet.
     place: tuple | None
     # What the search says that it looked at.
     looked: list
     point: Point | None = None
     ordinal: int = 0
+    # The epoch and the revision of the session's input, as the list of the snapshot has them.
+    version: tuple = (None, None)
 
     @property
     def request(self):
@@ -50,6 +53,14 @@ class Told(NamedTuple):
     @property
     def reply(self):
         return self.partner if asking(self.message) else self.message
+
+    @property
+    def earlier(self):
+        """The request of a reply that is in another part of a long connection, if the row says what
+        it asked for. It need not say so."""
+        row = self.row
+        says = row["read"] is not None if "client" in row else row["address_basis"] == _EARLIER
+        return self.message.partner if row["outcome"] == "asked_earlier" and says else None
 
     @property
     def head(self):
@@ -77,7 +88,8 @@ def _time(message):
 
 
 def _spans(told, n):
-    spans = told.request and told.request.head["spans"][n]
+    request = told.request or (told.earlier if n == 0 else None)
+    spans = request and request.head["spans"][n]
     return spans and dict(start=spans[0], quantity=spans[1])
 
 
@@ -116,18 +128,19 @@ def _first_register(told):
     """A reply does not say of which registers its values are. Only its request does."""
     if told.message.asks:
         return told.point.first
-    return told.partner and told.point.first
+    return (told.partner or told.earlier) and told.point.first
 
 
 def _starting(told):
     if told.message.asks:
         return told.head["spans"][1][0]
-    return told.partner and told.partner.head["spans"][0][0]
+    request = told.partner or told.earlier
+    return request and request.head["spans"][0][0]
 
 
 def _basis(told):
     if not told.message.asks:
-        return told.partner and "pairing_read_mapping"
+        return "pairing_read_mapping" if told.partner else told.earlier and _EARLIER
     single = _function(told) in (5, 6)
     return "direct_wire_field" if single else "starting_address_plus_record_ordinal"
 
@@ -145,6 +158,8 @@ def _kind(told):
 _CONTEXT = dict(
     capture_point=lambda told: told.site.capture_point,
     scope=lambda told: told.site.scope,
+    epoch=lambda told: told.version[0],
+    revision=lambda told: told.version[1],
     # One of those that the connection has. Which one follows from the packet.
     session=lambda told: next((s for s in told.before if s == told.row["session"]), "another"),
 )
@@ -233,36 +248,49 @@ PAIRING = "outcome", "reply", "association", "framing", "pairing_status", "pairi
 # that it looked at.
 PLACE = "member", "frame"
 LOOKED = "epoch", "revision", "session", "analysis_key", "part"
-# What names a decoded field in the evidence. Opening a row compares it with the evidence.
-_REFERENCES = (
-    *("reference", "station_reference", "function_reference", "unit_reference"),
-    *("value_reference", "address_reference", "start_reference", "pairing_reference"),
-    *("request_reference", "response_reference", "bundle_sha256"),
+# `recorder_names` looks whether each is there, has the right form, and stands for one thing.
+_DIGEST = (
+    "A digest of the evidence, which only the program makes. Whether it is the right one is not "
+    "checked. It has to be there, or not, as the book says, and the same digest has to stand for "
+)
+_NUMBER = (
+    "A number that the decoder gives. Whether it is the right one is not checked. The same number "
+    "in one analysis has to stand for "
 )
 UNCHECKED = dict(
-    id="A digest of the program. No two rows may have the same one.",
-    flow="A number of the decoder. All rows of a message must have the same one.",
-    transaction="A number of the decoder. All rows of a message must have the same one.",
-    message="A number of the decoder. All rows of a message must have the same one.",
+    id="A digest that the program makes. Whether it is the right one is not checked. No two rows "
+    "may have the same one.",
+    flow="A number that the decoder gives. Whether it is the right one is not checked. All rows of "
+    "one analysis must have the same one.",
+    message=_NUMBER + "one message, and all rows of that must have it.",
+    transaction=_NUMBER + "one pair, or one group that nobody can tell apart.",
+    **dict.fromkeys(("reference", "value_reference"), _DIGEST + "one point."),
     **dict.fromkeys(
-        _REFERENCES,
-        "A digest of the evidence, which only the program makes. It has to be there, or not, "
-        "as the book says, and all rows of a message have the same one, if it is about that.",
+        ("station_reference", "function_reference", "unit_reference", "start_reference"),
+        _DIGEST + "one message.",
+    ),
+    **dict.fromkeys(
+        ("request_reference", "response_reference"),
+        _DIGEST + "one message. In a row of `points` it is the `function_reference` of that.",
+    ),
+    address_reference=_DIGEST + "one request. Several registers of that can share it.",
+    **dict.fromkeys(
+        ("pairing_reference", "bundle_sha256"),
+        _DIGEST + "one pair, or one group that nobody can tell apart.",
     ),
 )
-# These are about the message or the pair, so its rows cannot differ in them. The two kinds of
-# rows of Modbus can, because the values of a reply are in a message of their own.
-SAME = (
-    *("flow", "transaction", "message", "station_reference", "function_reference"),
-    *("unit_reference", "start_reference", "pairing_reference", "bundle_sha256"),
-    *("request_reference", "response_reference"),
+# Which of them each kind of row has.
+_EVERY = (
+    *("id", "flow", "message", "transaction", "function_reference", "request_reference"),
+    *("response_reference", "pairing_reference", "bundle_sha256"),
 )
-# A digest that is there only if something else is.
-WITH = dict(
-    request_reference="request_time_ns",
-    response_reference="response_time_ns",
-    address_reference="address",
-    start_reference="starting_address",
+NAMED = dict(
+    exchanges={*_EVERY, "unit_reference"},
+    items={
+        *_EVERY,
+        *("unit_reference", "value_reference", "address_reference", "start_reference"),
+    },
+    points={*_EVERY, "reference", "station_reference"},
 )
 # What a wrong member is counted as. All others are a wrong value.
 _WRONG = dict(
@@ -290,8 +318,15 @@ def relation(row):
     return "points" if "protocol" in row else "exchanges" if "client" in row else "items"
 
 
+def members(kind):
+    """What a row of this kind has. `part` is there only if the connection was divided, so it is not
+    named here."""
+    place = () if kind == "exchanges" else PLACE
+    return {*MEMBERS[kind], *PAIRING, *LOOKED, *place, *NAMED[kind]} - {"part"}
+
+
 def _plain(name, value):
-    if name == "details":
+    if name == "details" and value:
         return sorted([each["name"], each["value"]] for each in value)
     return sorted(value) if name == "quality" and value else value
 
@@ -299,30 +334,17 @@ def _plain(name, value):
 def differences(told, *, pair=True):
     """What a row says otherwise than it was sent: the verdict and the member of each. Without
     `pair` it names another half than the right one, and only the message itself is compared."""
-    row, table = told.row, MEMBERS[relation(told.row)]
-    if extra := row.keys() - {*table, *PAIRING, *PLACE, *LOOKED, *UNCHECKED}:
-        yield "wrong_value", min(extra)
+    row, kind = told.row, relation(told.row)
+    table = MEMBERS[kind]
     for name, wanted in table.items():
         if not pair and name in _OF_PAIR:
             continue
         if name not in row or _plain(name, row[name]) != wanted(told):
             yield _WRONG.get(name, "wrong_value"), name
-    for name, other in WITH.items():
-        if name in row and (row[name] is None) != (row[other] is None):
-            yield "wrong_value", name
     if {name: row.get(name) for name in LOOKED} not in told.looked:
         yield "wrong_value", "analysis_key"
-    if table is not MEMBERS["exchanges"] and told.place not in told.message.packets:
+    if kind != "exchanges" and told.place != told.point.place:
         yield "wrong_value", "frame"
     if part := row.get("part"):
-        first, last, frame = (int(n) for n in (part["first"], part["last"], row["first_frame"]))
-        if not first <= frame <= last:
+        if not int(part["first"]) <= int(row["first_frame"] or 0) <= int(part["last"]):
             yield "wrong_value", "part"
-
-
-def disagree(rows):
-    """The members in which the rows of one message differ from each other, and must not."""
-    for name in SAME:
-        values = {json.dumps(row[name], sort_keys=True) for row in rows if name in row}
-        if len(values) > 1:
-            yield name

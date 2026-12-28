@@ -13,7 +13,7 @@ import hashlib
 from itertools import chain
 from typing import NamedTuple
 
-from scripts import recorder_rows, recorder_sessions
+from scripts import recorder_names, recorder_rows, recorder_sessions
 from scripts.recorder_claims import FAULTS, RANK, VERDICTS, Pair, judge
 from scripts.recorder_rows import LOOKED, RELATIONS, Told, asking
 
@@ -82,7 +82,8 @@ class Tally:
         self.differences = []
         # The pairs that have to be certain by the book, and those that are.
         self.certain = collections.defaultdict(lambda: dict(at_least=0, found=0))
-        self.compared = dict(sample=False)
+        self.compared = dict(sample=False, other_sessions=0, of_other_sessions=0)
+        self.ids = recorder_names.Once()
 
     def add(self, counts, message, verdict, field=None, count=1, place=None):
         """`place` is the file and the number of the packet. A receipt with them has nothing of
@@ -226,6 +227,7 @@ def compare(search, sessions, site, written, times, gone, place, *, seed=0, seco
         sample=not sample.whole,
         share=round(sample.share, 6),
         pieces=compared,
+        share_of_ids=round(tally.ids.share, 6),
         of_pieces=count,
         seed=seed,
         **looked,
@@ -279,27 +281,41 @@ class Seen:
 
 
 def _sender(end):
-    return end["address"], end["port"]
+    return end and (end["address"], end["port"])
+
+
+# Where the rows are that cannot be of any message, because they do not say of which one.
+STRAY = None, -OPEN, None
 
 
 def gather(protocol, rows, client):
     """The rows of each message of a connection, by who sent it, when, and where it is in the
-    packet. `rows` has those of each relation. A row that lacks the time of its message is of none,
-    and has one that no message has."""
+    packet. `rows` has those of each relation."""
     found = collections.defaultdict(Seen)
+
+    def add(row, sender, time, offset=None):
+        ordinal = row["ordinal"]
+        if time is None or type(ordinal) is not int or ordinal < 0:
+            stray = found[STRAY].points
+            stray[len(stray)].append(row)
+        else:
+            found[sender, int(time), offset].points[ordinal].append(row)
+
     for row in rows.get("points", ()):
-        key = _sender(row["source"]), int(row["time_ns"] or -OPEN), row["offset"]
-        found[key].points[row["ordinal"]].append(row)
+        add(row, _sender(row["source"]), row["time_ns"], row["offset"])
     for row in rows.get("exchanges", ()):
-        for side, end in (("request", "client"), ("response", "server")):
-            if row[side + "_time_ns"] is not None:
-                key = _sender(row[end]), int(row[side + "_time_ns"]), None
-                found[key].exchanges.append(row)
+        halves = dict(request="client", response="server")
+        times = {side: row[side + "_time_ns"] for side in halves}
+        known = [side for side, time in times.items() if time is not None]
+        for side in known:
+            found[_sender(row[halves[side]]), int(times[side]), None].exchanges.append(row)
+        if not known:
+            found[STRAY].exchanges.append(row)
     for row in rows.get("items", ()):
         # A row of one register does not name the client.
         side = "response" if row["operation"] == "read" else "request"
         sender = _sender(row["server"]) if side == "response" else client
-        found[sender, int(row[side + "_time_ns"] or -OPEN), None].points[row["ordinal"]].append(row)
+        add(row, sender, row[side + "_time_ns"])
     return dict(found)
 
 
@@ -310,7 +326,11 @@ class Comparison:
         self.search, self.piece, self.site = search, piece, site
         self.place, self.lost, self.tally = place, lost, tally
         self.connection = piece.connection
-        self.seen, self.looked = {}, {}
+        self.seen, self.looked, self.names = {}, {}, recorder_names.Names()
+        self.versions = {
+            one.row["session"]: site.versions.get(one.row["input"], (None, None))
+            for one in piece.held
+        }
 
     def key(self, message):
         """`message` can be the other half of one, too."""
@@ -322,7 +342,8 @@ class Comparison:
             sessions = [one.row["session"] for one in self.piece.held]
             rows = {}
             for name in RELATIONS[self.connection.protocol]:
-                rows[name] = self.search.rows(name, *self.piece.window(), sessions=sessions)
+                found = self.search.rows(name, *self.piece.window(), sessions=sessions)
+                rows[name] = [self._members(name, row) for row in found]
                 self.looked[name] = self.search.looked
             self.seen = gather(self.connection.protocol, rows, self.connection.ends[0])
         left = dict(self.seen)
@@ -342,8 +363,16 @@ class Comparison:
             if time == -OPEN or self.piece.has(time):
                 self._unexpected(one)
 
+    def _members(self, relation, row):
+        """The row, with None for each member that it lacks. One more or less is a fault."""
+        wanted = recorder_rows.members(relation)
+        if other := wanted ^ row.keys() - {"part"}:
+            name = self.connection.protocol, "any"
+            self.tally.add(self.tally.messages, name, "wrong_value", min(other))
+        return dict.fromkeys(wanted) | row
+
     def _none(self, message, verdict):
-        name, place = (message.protocol, message.kind), message.packets[0]
+        name, place = (message.protocol, message.kind), message.begin
         self.tally.add(self.tally.messages, name, verdict, place=place)
         if message.points:
             count = len(message.points)
@@ -371,7 +400,7 @@ class Comparison:
         counts["found"] += verdict == "right"
 
     def _message(self, message, one):
-        name, place = (message.protocol, message.kind), message.packets[0]
+        name, place = (message.protocol, message.kind), message.begin
         before = self.piece.before(place[0])
         found, points = [("right", None)], {}
         if not one.exchanges and self.connection.protocol == "modbus":
@@ -384,11 +413,11 @@ class Comparison:
             if ordinal is None or self.connection.protocol != "modbus":
                 found += whole
             points.setdefault(ordinal, []).extend([*whole, *point])
-        heads, values = one.heads, [row for rows in one.points.values() for row in rows]
-        for rows in (heads, values if one.exchanges else ()):
-            found += [("wrong_value", field) for field in recorder_rows.disagree(rows)]
-        if len({row["id"] for row in values}) < len(one.points):
-            found.append(("wrong_value", "id"))
+        # A row of an exchange is that of the request, and comes again for its reply.
+        mine = [row for row in one.exchanges[:1] if (row["role"] == "request") == message.asks]
+        for row in (*mine, *(rows[0] for rows in one.points.values())):
+            if self.tally.ids.again(str(row["id"])):
+                found.append(("wrong_value", "id"))
         verdict, field = max(found, key=lambda each: RANK[each[0]])
         self.tally.add(self.tally.messages, name, verdict, field, place=place)
         self._certain(message, verdict)
@@ -409,6 +438,7 @@ class Comparison:
             *(row, message, partner if known and time else None, self.connection.ends, before),
             *(self.site, self.place(row) if "frame" in row else None),
             *(self.looked[recorder_rows.relation(row)], point, ordinal),
+            version=self.versions.get(row["session"], (None, None)),
         )
         verdict = self._claim(message, row, bool(point and point.status))
         whole, of_point = [verdict], []
@@ -416,6 +446,8 @@ class Comparison:
             for fault in recorder_rows.differences(told, pair=known):
                 mine = fault[1] in recorder_rows.OF_POINT and ordinal is not None
                 (of_point if mine else whole).append(fault)
+            if known:
+                whole += [("wrong_value", name) for name in self.names.wrong(told)]
         return whole, of_point
 
     def _claim(self, message, row, refused):
@@ -424,14 +456,14 @@ class Comparison:
             # The two halves of a pair can be in two parts of a long connection.
             beside = self.seen.get(self.key(partner))
             other = beside and beside.heads[0]
-            before = self.piece.before(partner.packets[0][0])
+            before = self.piece.before(partner.begin[0])
             position = partner.nth - before.get(row["session"], 0)
         pair = Pair(message, self.connection, self.lost, refused, other, position)
         return judge(pair, row)
 
     def _points(self, message, one, verdicts, fine):
         """Count the points. One that is right is as certain as its message, which `fine` says."""
-        name, place = (message.protocol, message.kind), message.packets[0]
+        name, place = (message.protocol, message.kind), message.begin
         add, points = self.tally.add, self.tally.points
         # A packet of a message in several can be missing. Then the rest of it is still true.
         absent = "missing" if self.lost.whole(message) else "lost_on_purpose"

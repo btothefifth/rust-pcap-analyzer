@@ -47,6 +47,9 @@ class Point(NamedTuple):
     # On what the time of the station rests, the time, and whether the station doubts it.
     time: list | None = None
     details: dict = {}
+    # Where the value begins, or what names the point if it has no value: the number of the byte in
+    # the message, and in a finished list the file and the number of the packet that has it.
+    place: int | tuple | None = None
 
 
 def point(kind, operation, number, value=None, form=None, *, quality=None, **more):
@@ -63,8 +66,8 @@ class Packet(tuple):
     side = payload = flags = 0
     # The number of the file, and that of the record in it.
     place = None
-    # The number of the packet in its connection.
-    nth = None
+    # The number of the packet in its connection, and when the other side sent the one before it.
+    nth = heard = None
 
 
 class Partner(NamedTuple):
@@ -75,6 +78,7 @@ class Partner(NamedTuple):
     time: int
     offset: int
     nth: int
+    begin: tuple
     packets: list
     head: dict
     refuses: bool
@@ -108,8 +112,12 @@ class Message(NamedTuple):
     # When the messages were sent of which nobody can tell from the packets whether they belong
     # to this one. True until that is known.
     ambiguous: list | bool = False
-    # Of its first packet.
+    # The packet that it begins in: its number in the connection, and the file and the number
+    # there. A packet that was split on the way can have pieces before that one.
     nth: int | None = None
+    begin: tuple | None = None
+    # When the other side sent its last packet before this message.
+    heard: int | None = None
     partner: Partner | None = None
 
 
@@ -125,12 +133,24 @@ class Connection(NamedTuple):
     # What the devices speak, if the program knows signs of it.
     protocol: str | None = None
 
+    @property
+    def ended(self):
+        """The first file with all of its end, or None. The end is a reset, or that both sides say
+        so. After that nobody can answer."""
+        flags = [0, 0]
+        for number, share in sorted(self.files.items()):
+            flags = [a | b for a, b in zip(flags, share.flags, strict=True)]
+            if any(each & RST for each in flags) or all(each & FIN for each in flags):
+                return number
+        return None
+
 
 class Share(NamedTuple):
     """The packets of a connection in one file."""
 
-    packets: int
-    payload: int
+    # How many packets each side sent, and how many bytes of payload.
+    counts: list
+    sizes: list
     first: int
     last: int
     # Who sent the first one.
@@ -138,9 +158,18 @@ class Share(NamedTuple):
     # The bits that open and end a connection, for each side.
     flags: list
 
+    @property
+    def packets(self):
+        return sum(self.counts)
+
+    @property
+    def payload(self):
+        return sum(self.sizes)
+
     def __add__(self, other):
         return Share(
-            *(self.packets + other.packets, self.payload + other.payload),
+            [a + b for a, b in zip(self.counts, other.counts, strict=True)],
+            [a + b for a, b in zip(self.sizes, other.sizes, strict=True)],
             *(self.first, other.last, self.side),
             [a | b for a, b in zip(self.flags, other.flags, strict=True)],
         )
@@ -152,8 +181,9 @@ class Book:
     def __init__(self):
         self.connections = {}
         self.opened = self.told = 0
-        # The packets of each connection until now, and the messages that are not complete.
-        self.counts, self.waiting = {}, {}
+        # The packets of each connection until now, when each side sent the last one, and the
+        # messages that are not complete.
+        self.counts, self.heard, self.waiting = {}, {}, {}
 
     def connect(self, transport, client, server, now, protocol=None):
         """A new connection and its number."""
@@ -161,7 +191,7 @@ class Book:
         self.connections[number] = Connection(
             *(number, transport, (client, server), now, None, {}, protocol)
         )
-        self.counts[number] = 0
+        self.counts[number], self.heard[number] = 0, [None, None]
         return number
 
     def close(self, number, now):
@@ -197,9 +227,12 @@ class Book:
             if packet.connection != NOBODY:
                 self.counts[packet.connection] += 1
                 packet.nth = self.counts[packet.connection]
-                flags = [0, 0]
-                flags[packet.side] = packet.flags & (SYN | FIN | RST)
-                share = Share(1, packet.payload, time, time, packet.side, flags)
+                heard, side = self.heard[packet.connection], packet.side
+                packet.heard, heard[side] = heard[1 - side], time
+                counts, sizes, flags = ([0, 0] for _ in range(3))
+                counts[side], sizes[side] = 1, packet.payload
+                flags[side] = packet.flags & (SYN | FIN | RST)
+                share = Share(counts, sizes, time, time, side, flags)
                 files = self.connections[packet.connection].files
                 files[number] = files[number] + share if number in files else share
         return bytes(records)
@@ -227,21 +260,26 @@ class Book:
         def places(one):
             return [packet.place for packet in one.packets]
 
+        def begin(one):
+            """The first byte need not be in the first piece of a split packet."""
+            return next(packet for packet in one.packets if packet[0] == one.time)
+
         partner = other and Partner(
-            *(other.number, other.side, other.time, other.offset, other.packets[0].nth),
-            *(places(other), other.head, other.refuses),
+            *(other.number, other.side, other.time, other.offset),
+            *(begin(other).nth, begin(other).place, places(other), other.head, other.refuses),
         )
-        # The first byte need not be in the first piece of a split packet.
-        file = next(p.place[0] for p in message.packets if p[0] == message.time)
-        return file, message._replace(
-            packets=places(message), nth=message.packets[0].nth, partner=partner
+        first = begin(message)
+        return first.place[0], message._replace(
+            points=[one._replace(place=one.place.place) for one in message.points],
+            **dict(packets=places(message), nth=first.nth, begin=first.place, heard=first.heard),
+            partner=partner,
         )
 
     def ended(self, end):
         """The connections that say nothing after a moment, or all without one."""
         for number, connection in list(self.connections.items()):
             if end is None or connection.closed is not None and connection.closed < end:
-                del self.counts[number]
+                del self.counts[number], self.heard[number]
                 yield self.connections.pop(number)
 
 
@@ -288,12 +326,12 @@ class Written:
 def _message(row):
     message = Message(*row)
     partner = message.partner and _placed(Partner(*message.partner))
-    points = [Point(*one) for one in message.points]
+    points = [Point(*one)._replace(place=tuple(one[-1])) for one in message.points]
     return _placed(message)._replace(points=points, partner=partner)
 
 
 def _placed(one):
-    return one._replace(packets=[tuple(place) for place in one.packets])
+    return one._replace(begin=tuple(one.begin), packets=[tuple(each) for each in one.packets])
 
 
 def _connection(row):

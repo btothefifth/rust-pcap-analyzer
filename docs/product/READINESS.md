@@ -155,9 +155,17 @@ The program that writes the synthetic traffic notes what it decides to send befo
 file and the number of each of its packets, each point with its number, type, value, quality and time of the station, whether it is
 refused, and which reply belongs to which request. No decoder of this project is asked. TShark reads the same traffic, and agrees.
 
-Every member of every row is held against this list: also the units, addresses, ports, transaction numbers, the capture and the packet that
-it names, and each word about the pair. What nobody can know from outside, such as a digest of the evidence, is on a list
-of exceptions with a reason, `UNCHECKED` in `scripts/recorder_rows.py`. A test fails if a schema gets a member that is on neither.
+Every member of every row is held against this list: also the units, addresses, ports, transaction numbers, the capture, the very packet that
+has the value, and each word about the pair. A row must have all members of its schema. `epoch` and `revision` are held against the
+manifest of the workspace. `analysis_key` and `part` have to be those that the search says it looked at, and each key has to stand for one part of one session.
+A test fails if a schema gets a member that is not compared and not on the following list, which is `UNCHECKED` in `scripts/recorder_rows.py`.
+
+**Not checked is whether these are the right ones**, because only the program makes them: the digests `id`, `reference`, `value_reference`,
+`address_reference`, `start_reference`, `station_reference`, `function_reference`, `unit_reference`, `request_reference`,
+`response_reference`, `pairing_reference` and `bundle_sha256`, and the numbers `flow`, `transaction` and `message`. The check asks of them
+that they are there exactly when the list says so, that they have their form, and that the same one never stands for two points, messages or pairs that are
+compared together, nor two of them for one. A wrong digest that belongs to nothing else is not noticed. No two rows of the whole
+comparison may have the same `id`. After a million rows only a part of them is remembered for that, and `share_of_ids` says how large it is.
 
 `compared` has the number of messages and of points for each protocol and each kind of message, such as `refused_command`:
 
@@ -174,9 +182,14 @@ of exceptions with a reason, `UNCHECKED` in `scripts/recorder_rows.py`. A test f
 | `missing`, `duplicated`, `unexpected` | Not found, there more than once, or sent by nobody | yes |
 
 A request without a reply is right only with the right word. It is `open` if its connection was not closed, `unanswered` if it was and nothing is missing
-until then, and `unresolved` if a file is missing between the two. Any other of these words is a fault. For a pair that is certain the
+until then. If a file is missing until then, it is right to say `unresolved`. To say more is right only if the packets show it: the other side is seen again
+after that file and had sent nothing in it, so the numbers of its bytes went on. A request can also be `unresolved` if a file was lost before
+it and the other side was not seen since, because it can be a copy of one that was answered in that file. Any other of these words is a fault.
+
+Two members can have one of several right words. For a pair that is certain the
 search may give either of its two proofs, that the number was used once or that all earlier uses had their reply, because both
-prove the same pair.
+prove the same pair. For an `unresolved` message it may give any reason that it has for a missing request, or for a missing reply. Which of them it is
+is not checked.
 
 `certain_pairs` has for each protocol how many pairs must be certain, because nothing was lost before them, and how many are. More
 is no fault. Fewer is one, and is counted at the message.
@@ -189,7 +202,8 @@ protocol, the kind, the field, the number of the file and of the packet, and not
 rows as it counts.
 
 The profiles `dnp3`, `iec104` and `three-protocols` have the messages of their protocols at a low rate. They lose
-a file, send some late and damage one like `hard-rotation`:
+a file, send some late and damage one like `hard-rotation`. A message longer than 40 bytes comes in several packets, so that a run shows whether each row
+names the packet of its value. Every second connection stays open at the end, with a request that has no reply:
 
 | Protocol | Messages | Objects or types |
 |---|---|---|

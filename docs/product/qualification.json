@@ -1,6 +1,6 @@
 {
   "schema": "pcap-evidence.qualification-profile.v1",
-  "version": 3,
+  "version": 4,
   "headroom": 2,
   "owner": {
     "recorder": {
@@ -133,10 +133,11 @@
       ]
     },
     "dnp3": {
-      "about": "DNP3: polls, events, reports without a request, commands that are accepted or refused, and responses in several parts. Files come late, never or damaged.",
+      "about": "DNP3: polls, events, reports without a request, commands that are accepted or refused, and responses in several parts. Messages longer than 40 bytes come in several packets. Files come late, never or damaged.",
       "file_seconds": 5,
       "readers": 1,
       "decode": true,
+      "segment_bytes": 40,
       "late_every": 5,
       "missing_every": 7,
       "damaged_every": 11,
@@ -146,10 +147,11 @@
       ]
     },
     "iec104": {
-      "about": "IEC 104: interrogations, spontaneous and cyclic reports, and commands that are accepted or refused. Files come late, never or damaged.",
+      "about": "IEC 104: interrogations, spontaneous and cyclic reports, and commands that are accepted or refused. Messages longer than 40 bytes come in several packets. Files come late, never or damaged.",
       "file_seconds": 5,
       "readers": 1,
       "decode": true,
+      "segment_bytes": 40,
       "late_every": 5,
       "missing_every": 7,
       "damaged_every": 11,
@@ -158,10 +160,11 @@
       ]
     },
     "three-protocols": {
-      "about": "Modbus, DNP3 and IEC 104 beside names, web pages and file transfers of an office. Files come late, never or damaged.",
+      "about": "Modbus, DNP3 and IEC 104 beside names, web pages and file transfers of an office. Messages longer than 40 bytes come in several packets. Files come late, never or damaged.",
       "file_seconds": 5,
       "readers": 1,
       "decode": true,
+      "segment_bytes": 40,
       "late_every": 5,
       "missing_every": 7,
       "damaged_every": 11,

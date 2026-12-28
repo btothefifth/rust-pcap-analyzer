@@ -13,9 +13,9 @@ from tools.tests import test_recorder_messages
 
 BOTH = ("192.0.2.1", 42000), ("192.0.2.2", 502)
 SITE = Site("pin", "tap", Wire(vlans=[7]).scope)
-OPENED = Share(3, 30, 10, 19, 0, [SYN, SYN])
-WENT_ON = Share(4, 40, 20, 29, 1, [0, 0])
-ENDED = Share(5, 0, 30, 39, 0, [FIN, FIN])
+OPENED = Share([2, 1], [20, 10], 10, 19, 0, [SYN, SYN])
+WENT_ON = Share([1, 3], [30, 10], 20, 29, 1, [0, 0])
+ENDED = Share([3, 2], [0, 0], 30, 39, 0, [FIN, FIN])
 
 
 def connection(number=1, ends=BOTH, files=None, closed=39, **more):
@@ -95,8 +95,34 @@ class Sessions(unittest.TestCase):
         self.assertIn("divided", self.compare([connection()], one, two))
         self.assertEqual(self.compare([connection()], lost={1, 2, 3}), {})
 
+    def test_a_lost_file_in_which_nobody_spoke(self):
+        """The program cannot know that nothing is missing, so it may divide the session there. It
+        may also join it, because the numbers of the bytes went on."""
+        files = {1: OPENED, 3: ENDED, 4: WENT_ON._replace(first=40, last=49)}
+        sent = connection(files=files, closed=49)
+        ends = "fin_observed", "closed", "midstream"
+        one = row(10, 19, 3, 30, ("syn_observed",))
+        two = row(30, 49, 9, 40, ends, "b", ())
+        whole = row(10, 49, 12, 70, WHOLE["tcp_signs"])
+        self.assertEqual(self.compare([sent], one, two, lost={2}), dict(right=2))
+        self.assertEqual(self.compare([sent], whole, lost={2}), dict(right=1))
+        # Only there, and not between two files that came one after the other.
+        one = row(10, 39, 8, 30, WHOLE["tcp_signs"])
+        two = row(40, 49, 4, 40, ("midstream",), "b", (), BOTH[::-1])
+        self.assertIn("divided", self.compare([sent], one, two, lost={2}))
+        self.assertIn("other_packets", self.compare([sent], one, lost={2}))
+        # Nothing is missing before the bytes that a program needs to know what is spoken.
+        quiet = OPENED._replace(sizes=[0, 0])
+        sent = connection(files={1: quiet, 3: WENT_ON._replace(first=30, last=39)})
+        whole = row(10, 39, 7, 40, ("syn_observed",))
+        self.assertEqual(self.compare([sent], whole, lost={2}), dict(right=1))
+        whole = whole | dict(application_candidates=[])
+        self.assertEqual(self.compare([sent], whole, lost={2}), dict(other_protocol=1))
+
     def test_the_same_ends_come_again(self):
-        later = connection(2, files={4: Share(6, 9, 50, 59, 0, [SYN | RST, SYN])}, closed=59)
+        later = connection(
+            2, files={4: Share([3, 3], [9, 0], 50, 59, 0, [SYN | RST, SYN])}, closed=59
+        )
         signs = "syn_observed", "reset_observed", "closed"
         both = [WHOLE, row(50, 59, 6, 9, signs, "b")]
         self.assertEqual(self.compare([connection(), later], *both), dict(right=2))
@@ -107,7 +133,7 @@ class Sessions(unittest.TestCase):
 
     def test_another_transport(self):
         """It has no packets that open or end it."""
-        share = Share(2, 9, 10, 11, 0, [0, 0])
+        share = Share([1, 1], [4, 5], 10, 11, 0, [0, 0])
         sent = connection(files={1: share}, transport="udp", closed=11, protocol=None)
         found = row(10, 11, 2, 9, (), speaks=()) | dict(transport="udp", tcp_closed=None)
         self.assertEqual(self.compare([sent], found), dict(right=1))

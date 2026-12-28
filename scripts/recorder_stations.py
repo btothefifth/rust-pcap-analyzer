@@ -4,7 +4,11 @@ Every message goes into the book of the wire while it is decided what it says. T
 tools/tests/stations.py and scripts/fixture_builder.py, and no decoder is asked what they mean.
 
 A connection does each thing of a list some times. Then it leaves a request without an answer, or
-does something that nobody can tell apart in a capture, and a new connection begins."""
+does something that nobody can tell apart in a capture, and a new connection begins. At the end
+some of them wait for an answer and stay open.
+
+The `place` of a point is the byte where its value begins. It counts from the beginning of the
+bytes that the point comes with, and in the end from that of the message."""
 
 import struct
 from datetime import UTC, datetime, timedelta
@@ -18,6 +22,11 @@ from tools.tests.stations import at, control, cp56, crob, dnp3, iec104, points, 
 
 MODBUS, DNP3, IEC104 = 502, 20000, 2404
 PORTS = dict(modbus=MODBUS, dnp3=DNP3, iec104=IEC104)
+
+
+def _along(points, begin, step=0):
+    """The points with values that follow each other."""
+    return [one._replace(place=begin + n * step) for n, one in enumerate(points)]
 
 
 class Plain(Stream):
@@ -44,9 +53,22 @@ def _modbus(tid, unit, function, body, kind, told=(), *, spans=None, exception=N
     return build.modbus_adu(pdu, tid, unit), kind, head, list(told), more
 
 
-def _registers(space, operation, first, values):
-    form = "boolean" if space == "coil" else "unsigned"
-    return [point(space, operation, first + n, str(v), form) for n, v in enumerate(values)]
+def _registers(space, operation, first, values, begin):
+    """`begin` is where the values are in the message: two bytes for each, or a bit for a coil."""
+    coils = space == "coil"
+    form = "boolean" if coils else "unsigned"
+    return [
+        point(
+            *(space, operation, first + n, str(value), form),
+            place=begin + (n // 8 if coils else 2 * n),
+        )
+        for n, value in enumerate(values)
+    ]
+
+
+# Where the values are in a reply to a read, and in a request that writes one, several, or several
+# while it reads. Before them is a head of seven bytes.
+_READ, _ONE, _SEVERAL, _EXCHANGED = 9, 10, 13, 17
 
 
 def modbus_read(tid, first, values, *, function=3, unit=1, kind="read", **more):
@@ -58,7 +80,8 @@ def modbus_read(tid, first, values, *, function=3, unit=1, kind="read", **more):
     return (
         _modbus(tid, unit, function, ask, kind, spans=spans, asks=True, **more),
         _modbus(
-            *(tid, unit, function, tell, kind, _registers(space, "read", first, values)), **more
+            *(tid, unit, function, tell, kind, _registers(space, "read", first, values, _READ)),
+            **more,
         ),
     )
 
@@ -77,7 +100,8 @@ def modbus_write(tid, function, first, values, *, unit=1, exception=None):
         (value,) = values
         ask = body = struct.pack("!HH", first, 0xFF00 * value if function == 5 else value)
     space = "coil" if function in (5, 15) else "holding_register"
-    told = _registers(space, "write", first, values)
+    begin = _SEVERAL if function in (15, 16) else _ONE
+    told = _registers(space, "write", first, values, begin)
     spans = [None, [first, len(values)]]
     answer = bytes((exception,)) if exception else body
     refuses = dict(exception=exception, refuses=True) if exception else {}
@@ -94,10 +118,11 @@ def modbus_exchange(tid, first, values, second, written, *, unit=1):
     ask += struct.pack(f"!{len(written)}H", *written)
     tell = struct.pack(f"!B{len(values)}H", 2 * len(values), *values)
     space, spans = "holding_register", [[first, len(values)], [second, len(written)]]
-    told = _registers(space, "write", second, written)
+    told = _registers(space, "write", second, written, _EXCHANGED)
+    values = _registers(space, "read", first, values, _READ)
     return (
         _modbus(tid, unit, 23, ask, "exchange", told, spans=spans, asks=True),
-        _modbus(tid, unit, 23, tell, "exchange", _registers(space, "read", first, values)),
+        _modbus(tid, unit, 23, tell, "exchange", values),
     )
 
 
@@ -152,8 +177,12 @@ class Varied(Plain):
         self.begin(c)
 
     def close(self):
+        """Every second one waits for an answer when the recording ends, and stays open."""
         for c in range(self.connections):
-            self.wire.close(self.life(c))
+            if c % 2:
+                self.wire.close(self.life(c))
+            else:
+                self.odd()[0](self.life(c), c, self.turns[c])
 
     def unanswered(self, name, question):
         self.say(name, 0, question)
@@ -181,7 +210,7 @@ class VariedModbus(Varied):
 
     def steps(self):
         return (
-            lambda *a: self.read(*a, 3, 4),
+            lambda *a: self.read(*a, 3, 30),
             lambda *a: self.read(*a, 4, 2),
             lambda *a: self.write(*a, 6, 1),
             lambda *a: self.write(*a, 16, 3),
@@ -221,7 +250,26 @@ _BITS = dict(restart=2, comm_lost=4, remote_forced=8, local_forced=16)
 _DISCRETE = _BITS | dict(chatter_filter=32)
 _COUNTER = _BITS | dict(rollover=32, discontinuity=64)
 _ANALOG = _BITS | dict(over_range=32, reference_error=64)
-_EVERY_CLASS = [Point("range", kind, "read") for kind in ("g60v2", "g60v3", "g60v4", "g60v1")]
+# Each is a header of three bytes.
+_EVERY_CLASS = _along(
+    [Point("range", kind, "read") for kind in ("g60v2", "g60v3", "g60v4", "g60v1")], 0, 3
+)
+# Before a value there is a header of five bytes, and a number of two bytes if each has its own.
+_HEADER, _NUMBER = 5, 2
+
+
+def _in_frames(at):
+    """Where a byte of a fragment is in its link frames. A frame has ten bytes before its data,
+    of which the first one is about the transport, and a checksum after every sixteen."""
+    frame, at = divmod(at, 249)
+    whole = 10 + 250 + 2 * 16
+    return whole * frame + 10 + (at + 1) + 2 * ((at + 1) // 16)
+
+
+def _in_message(function, points):
+    """The points with their places in a message of one fragment, by those in its objects."""
+    head = 4 if function > 128 else 2
+    return [one._replace(place=_in_frames(head + one.place)) for one in points]
 
 
 def _flags(bits, marks):
@@ -244,19 +292,21 @@ class _Objects:
         form = {1: "boolean", 2: "boolean", 10: "boolean", 20: "unsigned"}.get(group, "signed")
         if (group, variation) in ((30, 5), (32, 7)):
             form = "float32"
+        # The flags come first, and the state of a binary point is one of them.
+        begin, step = len(self.raw) + _HEADER + (form != "boolean"), len(entries[0][0])
         if entries[0][3] is None:
             self.raw += points(group, variation, first, *(entry[0] for entry in entries))
         else:
             # An event has its number beside it, because the points need not follow each other.
             self.raw += bytes((group, variation, 0x28)) + struct.pack("<H", len(entries))
+            begin, step = begin + _NUMBER, step + _NUMBER
             for n, entry in enumerate(entries):
                 self.raw += struct.pack("<H", first + n) + entry[0]
         for n, (_, value, marks, time) in enumerate(entries):
             self.points.append(
                 point(
                     *(f"g{group}v{variation}", "report", first + n, value, form),
-                    quality=marks,
-                    time=time,
+                    **dict(quality=marks, time=time, place=begin + n * step),
                 )
             )
         return self
@@ -283,8 +333,7 @@ def _switch(number, code, status, *, asking, operation):
     """A command to one output, or what the station repeats of it."""
     told = point(
         *("g12v1", operation if asking else "answer", number, str(code), "control_code"),
-        status=status,
-        details=_PULSE,
+        **dict(status=status, details=_PULSE, place=_HEADER + _NUMBER),
     )
     return crob(number, code, 0 if asking else status), told
 
@@ -293,7 +342,7 @@ def _number(number, value, status, *, asking, operation, variation):
     form = {1: "signed", 2: "signed", 3: "float32", 4: "float64"}[variation]
     told = point(
         *(f"g41v{variation}", operation if asking else "answer", number, str(value), form),
-        status=status,
+        **dict(status=status, place=_HEADER + _NUMBER),
     )
     exact = float(value) if variation > 2 else value
     return setpoint(number, exact, 0 if asking else status, variation=variation), told
@@ -316,8 +365,14 @@ class Dnp3(Plain):
         tell = dnp3(129, told.raw, iin=iin, **numbers)
         return self.ask(
             name,
-            (ask, kind, head | dict(function=1, iin=None), _EVERY_CLASS, dict(asks=True) | more),
-            (tell, kind, head | dict(function=129, iin=iin), told.points, more),
+            (
+                *(ask, kind, head | dict(function=1, iin=None)),
+                *(_in_message(1, _EVERY_CLASS), dict(asks=True) | more),
+            ),
+            (
+                *(tell, kind, head | dict(function=129, iin=iin)),
+                *(_in_message(129, told.points), more),
+            ),
         )
 
 
@@ -349,8 +404,14 @@ class VariedDnp3(Varied):
     def message(self, c, turn, function, kind, told, *, sequence=None, iin=0, flags=0, **more):
         """One message in one fragment."""
         sequence = turn % 16 if sequence is None else sequence
-        raw = b"".join(one[0] for one in told)
-        said = [each for one in told for each in one[1]]
+        raw, said = b"", []
+        for part, each in told:
+            said += (one._replace(place=len(raw) + one.place) for one in each)
+            raw += part
+        said = _in_message(function, said)
+        if not said:
+            alone = _WITHOUT_OBJECTS[function]
+            said = [Point("message", None, alone, place=_in_frames(1))]
         if function < 128:
             iin = None
         numbers = dict(sequence=sequence, outstation=10 + c, iin=iin or 0, flags=flags)
@@ -358,8 +419,7 @@ class VariedDnp3(Varied):
             dnp3(function, raw, **numbers),
             kind,
             self.head(c, function, sequence, iin),
-            (said or [Point("message", None, _WITHOUT_OBJECTS[function])]),
-            more,
+            *(said, more),
         )
 
     def head(self, c, function, sequence, iin=None):
@@ -502,16 +562,18 @@ class VariedDnp3(Varied):
             stations.fragment(129, first.raw, final=False, flags=0x20, sequence=sequence),
             stations.fragment(129, second.raw, first=False, sequence=sequence + 1),
         )
-        raw = b"".join(stations.frames(part, asking=False, outstation=10 + c) for part in parts)
+        raw = [stations.frames(part, asking=False, outstation=10 + c) for part in parts]
         head = self.head(c, 129, sequence, 0)
-        told = first.points + second.points
-        self.say(name, 1, (raw, "fragments", head, told, dict(answers=asked)))
+        told = _in_message(129, first.points)
+        for one in _in_message(129, second.points):
+            told.append(one._replace(place=len(raw[0]) + one.place))
+        self.say(name, 1, (b"".join(raw), "fragments", head, told, dict(answers=asked)))
         self.confirm(name, c, sequence)
 
     def refused_read(self, name, c, turn):
         """The station has no such points."""
         ask = bytes((30, 2, 0, 200, 209))
-        said = Point("range", "g30v2", "read", 200, 209)
+        said = Point("range", "g30v2", "read", 200, 209, place=3)
         self.ask(
             name,
             self.message(c, turn, 1, "refused_read", [(ask, [said])], asks=True),
@@ -522,7 +584,7 @@ class VariedDnp3(Varied):
         """The control center sets the clock of the station."""
         ms = self.wire.now // 1_000_000
         ask = bytes((50, 1, 7, 1)) + _utc(ms)
-        said = Point("point", "g50v1", "write", time=["utc_ms", str(ms), None])
+        said = Point("point", "g50v1", "write", time=["utc_ms", str(ms), None], place=4)
         self.ask(
             name,
             self.message(c, turn, 2, "clock", [(ask, [said])], asks=True),
@@ -536,6 +598,9 @@ _WITHOUT_OBJECTS = {0: "confirm", 129: "answer"}
 _IEC = dict(blocked=16, substituted=32, not_topical=64, invalid=128)
 _IEC_MEASURED = _IEC | dict(overflow=1)
 START, STARTED, TEST, TESTED = 0x07, 0x0B, 0x43, 0x83
+# Before the objects there are two heads of six bytes, and before a value the address of its object.
+# A frame that controls the transfer says what it does in its third byte.
+_HEADS, _ADDRESS, _CONTROL = 12, 3, 2
 
 
 def _marks(marks):
@@ -559,11 +624,11 @@ class VariedIec104(Varied):
             name,
             (
                 *(control(ask), "link", head | dict(function=ask)),
-                *([Point("message", "U", "other")], dict(asks=True)),
+                *([Point("message", "U", "other", place=_CONTROL)], dict(asks=True)),
             ),
             (
                 *(control(tell), "link", head | dict(function=tell)),
-                *([Point("message", "U", "answer")], {}),
+                *([Point("message", "U", "answer", place=_CONTROL)], {}),
             ),
         )
 
@@ -590,14 +655,16 @@ class VariedIec104(Varied):
 
     def message(self, c, side, kind, cause, objects, purpose, told, **more):
         """An I-format frame with the next number of its side. The objects have an address each,
-        or only the first one has."""
+        or only the first one has. One without a value is where its address is."""
         sequence, more = more.pop("sequence", False), dict(more)
         send, receive = self.counts[c][side], self.counts[c][1 - side]
         self.counts[c][side] += 1
         named = dict(station=300 + c, origin=5, count=len(told), sequence=sequence)
         raw = iec104(send % 32768, receive % 32768, kind, cause, objects, **named)
         head = dict(station=300 + c, partner=5, function=cause & 63, sequence=send % 32768)
-        return raw, purpose, head, told, more
+        size = (len(objects) - (_ADDRESS if sequence else 0)) // len(told)
+        begin = _HEADS + (_ADDRESS if told[0].value is not None else 0)
+        return raw, purpose, head, _along(told, begin, size), more
 
     def acknowledge(self, name, c):
         self.wire.send(name, 0, stations.acknowledge(self.counts[c][1] % 32768))

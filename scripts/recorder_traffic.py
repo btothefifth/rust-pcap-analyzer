@@ -139,7 +139,8 @@ def services(profile):
 
 
 def wire(profile):
-    return Wire(**{k: profile[k] for k in ("vlans", "tunnel", "split_bytes") if k in profile})
+    names = "vlans", "tunnel", "split_bytes", "segment_bytes"
+    return Wire(**{name: profile[name] for name in names if name in profile})
 
 
 class Traffic:

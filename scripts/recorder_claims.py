@@ -3,7 +3,6 @@
 The words are those of docs/adr/0008-connections-and-claims.md. Two words are never taken for one
 another. Where the book allows more than one statement, the reason stands beside it."""
 
-import math
 from typing import NamedTuple
 
 from scripts.recorder_rows import asking, relation
@@ -29,7 +28,7 @@ class Form(NamedTuple):
 
     association: str
     status: str
-    # None if the reason explains the doubt.
+    # None if the reason explains the doubt. Then it is one of `_doubts`.
     reasons: set | None
 
 
@@ -64,14 +63,19 @@ ALONE = {
 }
 
 
-# The reasons that explain no doubt. Any other one can stand beside `unresolved`.
-_OTHERS = _PROVEN | _POSSIBLE | {"identifier_reuse"} | {reason for _, reason, _ in ALONE.values()}
+def _doubts(asks):
+    """Why a program does not know the other half of a message."""
+    half = "response" if asks else "request"
+    found = {"transport_discontinuity", "application_fragments_missing", "message_incomplete"}
+    # Half of a message whose other packets are lost is one that nobody can read.
+    places = "transport_loss", "unreadable_message", "another_flow"
+    return found | {f"{half}_not_observed"} | {f"{half}_may_lie_in_{place}" for place in places}
 
 
 class Lost(NamedTuple):
-    """The files that never came on purpose, and the times that they cover."""
+    """The files that never came on purpose, and the times that they cover, in one order."""
 
-    files: frozenset = frozenset()
+    files: tuple = ()
     periods: tuple = ()
 
     def between(self, begin, end):
@@ -91,13 +95,13 @@ class Lost(NamedTuple):
 
 def lost(rows):
     """What a list of files says about those that are missing on purpose."""
-    begin, periods, files = 0, [], set()
+    begin, periods, files = 0, [], []
     for row in rows:
         if row["fault"] == "missing":
-            files.add(row["file"])
+            files.append(row["file"])
             periods.append((begin, row["until_ns"]))
         begin = row["until_ns"]
-    return Lost(frozenset(files), tuple(periods))
+    return Lost(tuple(files), tuple(periods))
 
 
 class Pair(NamedTuple):
@@ -120,6 +124,33 @@ class Pair(NamedTuple):
     @property
     def there(self):
         return self.partner is not None and self.lost.whole(self.partner)
+
+    @property
+    def missing(self):
+        """The lost files that can have a reply which comes after this message. Once both sides have
+        ended the connection, none comes any more."""
+        begin, end = self.message.packets[-1][0], self.connection.ended
+        return [n for n in self.lost.files if begin <= n and (end is None or n <= end)]
+
+    @property
+    def repeated(self):
+        """Whether a request can be a copy of one that has its reply in a lost file. It can, unless
+        the other side was seen between that file and the request: what it sent then says how
+        far it had got, and that was not so far."""
+        opened, heard = self.connection.opened, self.message.heard
+        ends = [e for _, e in self.lost.periods if opened < e <= self.message.time]
+        return bool(ends) and (heard is None or heard < max(ends))
+
+    @property
+    def silence(self):
+        """Whether the packets prove that no reply is in the lost files. They do if the other side
+        is seen again, and the numbers of its bytes went on, because it sent none in between."""
+        side, files = 1 - self.message.side, self.connection.files
+        if not (missing := self.missing):
+            return True
+        quiet = not any(n in files and files[n].sizes[side] for n in missing)
+        after = files.keys() - {*self.lost.files}
+        return quiet and any(n > missing[-1] and files[n].counts[side] for n in after)
 
 
 def named(message, row):
@@ -175,7 +206,10 @@ def _judge(pair, row, word):
         if word == "ambiguous" or word == "candidate" and time in message.ambiguous:
             # The program can see that one of them is the more likely one.
             return "ambiguous"
-        return doubt if word == "unresolved" else "falsely_certain"
+        if word != "unresolved":
+            return "falsely_certain"
+        # The other messages of its group can be missing, also after it.
+        return "uncertain" if pair.missing else doubt
     if partner is None and not message.asks:
         return _alone(message, row, word, sure)
     if partner is None:
@@ -215,14 +249,15 @@ def _alone(message, row, word, sure):
 
 
 def _silent(pair, row, word, sure):
-    """Nobody answered. The program can know that only if nothing is missing until the end."""
-    connection = pair.connection
-    end = math.inf if connection.closed is None else connection.closed
-    if pair.lost.between(pair.message.time, end):
-        return "uncertain" if word == "unresolved" else _wrong(word, sure)
-    if word not in ("unanswered", "open"):
+    """Nobody answered, as the book says. Whether the program can know that follows from which
+    files are lost and who sent something in them and after them. A loss is a reason for doubt
+    also where the packets prove more, because no rule says that it has to find that proof."""
+    if word == "unresolved":
+        doubt = pair.missing or pair.repeated
+        return "uncertain" if doubt else "uncertain_without_a_reason"
+    if word not in ("unanswered", "open") or not pair.silence:
         return _wrong(word, sure)
-    if word != ("open" if connection.closed is None else "unanswered"):
+    if word != ("open" if pair.connection.ended is None else "unanswered"):
         return "wrong_value"
     return "right" if row["framing"] == "verified" else "uncertain"
 
@@ -273,7 +308,7 @@ def _inconsistent(pair, row):
     if row["pairing_status"] != form.status:
         return "pairing_status"
     reason = row["pairing_reason"]
-    if reason in _OTHERS if form.reasons is None else reason not in form.reasons:
+    if reason not in (_doubts(asking(message)) if form.reasons is None else form.reasons):
         return "pairing_reason"
     if row["reply"] != reply:
         return "reply"

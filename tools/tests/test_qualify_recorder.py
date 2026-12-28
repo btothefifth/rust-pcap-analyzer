@@ -84,6 +84,19 @@ class Contract(unittest.TestCase):
                 expected = self.contract["profiles"]["hard-rotation"][fault]
                 self.assertEqual(self.contract["profiles"][name][fault], expected)
 
+    def test_values_that_are_not_in_the_first_packet_of_their_message(self):
+        """Otherwise a run does not show whether a row names the packet of its value."""
+        for name in ("dnp3", "iec104", "three-protocols"):
+            profile = self.contract["profiles"][name]
+            traffic = recorder_traffic.Traffic(profile, 1, BEGIN)
+            traffic.until(BEGIN + 10 * SECOND, last=True)
+            found = {
+                message.protocol
+                for _, message in traffic.messages
+                if any(point.place != message.begin for point in message.points)
+            }
+            self.assertEqual(found, {*recorder_traffic.services(profile).values()}, name)
+
     def test_a_question_that_is_not_there_is_open(self):
         everything = len(recorder_contract.open_questions(self.contract))
         self.assertEqual(everything, sum(len(part) for part in recorder_contract.OWNER.values()))
@@ -969,6 +982,7 @@ class Run(unittest.TestCase):
             vlans=[7],
             tunnel=True,
             split_bytes=600,
+            segment_bytes=40,
             kill=True,
             traffic=[
                 dict(kind="modbus", connections=1, per_second=10),

@@ -9,7 +9,7 @@ from scripts.recorder_book import Book, Packet
 from tools.tests.captures import CLIENT, DATA, SERVER, Plant
 
 GRE = 47
-# A longer message goes into several segments.
+# A longer message goes into several segments, if a profile does not say another length.
 SEGMENT = 1400
 # Ethernet, IPv4 and TCP without options, and what a tunnel puts before them.
 _HEADERS, _OUTER, _GRE = 54, 20, 4
@@ -18,9 +18,9 @@ _HEADERS, _OUTER, _GRE = 54, 20, 4
 class Wire(Plant):
     """What a mirror port sends: perhaps inside a tunnel, and split if it is then too long."""
 
-    def __init__(self, *, vlans=(), tunnel=False, split_bytes=None):
+    def __init__(self, *, vlans=(), tunnel=False, split_bytes=None, segment_bytes=SEGMENT):
         super().__init__(vlans=vlans)
-        self.tunnel, self.split = tunnel, split_bytes
+        self.tunnel, self.split, self.segment = tunnel, split_bytes, segment_bytes
         self.numbers = count(1)
         self.book = Book()
         # The number of each connection that is open, and the packets that were just sent.
@@ -88,20 +88,26 @@ class Wire(Plant):
     def say(self, name, side, protocol, *messages):
         """Send messages one after the other, as many in one segment as there is room for. Each is
         its bytes and what the book says of it. Return their numbers."""
-        data = b"".join(message[0] for message in messages)
+        data, size = b"".join(message[0] for message in messages), self.segment
         segments = []
-        for at in range(0, len(data), SEGMENT):
-            self.send(name, side, data[at : at + SEGMENT])
+        for at in range(0, len(data), size):
+            self.send(name, side, data[at : at + size])
             segments.append(self.sent)
+
+        def place(at):
+            """The packet with a byte of the data, and where it is there."""
+            nth, offset = self._place(at % size)
+            return segments[at // size][nth], offset
+
         numbers, at = [], 0
         for raw, kind, head, points, more in messages:
-            first, last = at // SEGMENT, (at + len(raw) - 1) // SEGMENT
             # Every part of a split segment is needed to read it.
-            packets = [packet for part in segments[first : last + 1] for packet in part]
-            nth, offset = self._place(at % SEGMENT)
+            parts = segments[at // size : (at + len(raw) - 1) // size + 1]
+            packets = [packet for part in parts for packet in part]
+            first, offset = place(at)
             told = self.book.tell(
-                *(self.known[name], protocol, kind, side, packets[nth][0], offset, packets),
-                *(head, points),
+                *(self.known[name], protocol, kind, side, first[0], offset, packets, head),
+                [one._replace(place=place(at + one.place)[0]) for one in points],
                 **more,
             )
             numbers.append(told)

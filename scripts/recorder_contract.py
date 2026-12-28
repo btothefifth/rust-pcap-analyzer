@@ -136,7 +136,7 @@ CONTRACT = dict(
 )
 PROFILE = dict(about=_text, file_seconds=_amount, readers=_count, decode=_flag, traffic=_streams)
 FAULTS = ("late_every", "missing_every", "damaged_every")
-OPTIONS = dict(vlans=_tags, tunnel=_flag, split_bytes=_count, kill=_flag)
+OPTIONS = dict(vlans=_tags, tunnel=_flag, split_bytes=_count, segment_bytes=_count, kill=_flag)
 OPTIONS |= dict.fromkeys(FAULTS, _count)
 STREAM = dict(kind=lambda value: value in tuple(KINDS), connections=_count, per_second=_amount)
 

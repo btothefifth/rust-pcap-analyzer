@@ -381,7 +381,6 @@ class HandMade(unittest.TestCase):
                     self.assertEqual(said(row, "first_frame", "offset"), (began, place))
                     self.assertEqual(row["frame"], "5")
 
-
     def test_the_place_of_a_message_whose_end_was_captured_first(self):
         """`offset` is a byte of packet `first_frame`, whichever part that has."""
         values = (b"\1" + bytes(4) for _ in range(120))

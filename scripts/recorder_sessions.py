@@ -7,6 +7,7 @@ one that comes new to the program needs an entry, or a reason in `UNCHECKED`."""
 import collections
 import hashlib
 import json
+import math
 from functools import reduce
 from operator import add
 from typing import NamedTuple
@@ -22,6 +23,15 @@ class Site(NamedTuple):
     snapshot: str
     capture_point: str
     scope: dict
+    # The epoch and the revision of each input, as the list of the snapshot has them.
+    versions: dict = {}
+
+
+def versions(inputs):
+    return {
+        name: (data["entry"]["epoch"], str(data["entry"]["revision"]))
+        for name, data in inputs.items()
+    }
 
 
 class Held(NamedTuple):
@@ -32,7 +42,7 @@ class Held(NamedTuple):
     # The files whose packets it has to have, and what those have together.
     files: tuple
     share: Share
-    # How many bytes of payload come before anything is missing.
+    # How many bytes of payload come before any other ones are missing.
     unbroken: int
 
     @property
@@ -126,14 +136,23 @@ def _pair(row):
 
 def _runs(connection, lost):
     """The files with packets of a connection that came one after the other. Only a loss divides
-    them, and behind one the program can begin a new session."""
-    runs = [[]]
-    for file in sorted(connection.files):
-        if file in lost:
+    them, and behind one the program can begin a new session. It cannot know whether the connection
+    was quiet in a file that nobody has, so that divides as well."""
+    runs, before = [], None
+    for file in sorted(connection.files.keys() - lost):
+        if before is None or any(before < gone < file for gone in lost):
             runs.append([])
-        else:
-            runs[-1].append(file)
-    return [run for run in runs if run]
+        runs[-1].append(file)
+        before = file
+    return runs
+
+
+def _unbroken(connection, files, lost):
+    """How many bytes the program can read before the first one that is missing. If the connection
+    was quiet in a lost file, the numbers of its bytes go on."""
+    shares = connection.files
+    end = min((n for n in shares if n in lost and shares[n].payload), default=math.inf)
+    return sum(shares[n].payload for n in files if n < end)
 
 
 def _share(connection, files):
@@ -160,12 +179,11 @@ def match(connections, rows, lost=()):
             runs, mine = _runs(connection, lost), found[connection.number]
             while mine and runs:
                 row, files = mine.pop(0), runs.pop(0)
-                unbroken = _share(connection, files).payload
                 end = int(row["last_ns"] or 0)
                 # After a loss it went on, or not.
                 while runs and connection.files[runs[0][0]].first <= end:
                     files += runs.pop(0)
-                share = _share(connection, files)
+                share, unbroken = _share(connection, files), _unbroken(connection, files, lost)
                 held.append(Held(row, connection, tuple(files), share, unbroken))
             counts["missing"] += len(runs)
             counts["divided"] += len(mine)
