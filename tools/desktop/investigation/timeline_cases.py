@@ -16,6 +16,7 @@ from . import (
     casefile,
     closure,
     drilldown,
+    health,
     job_key,
     quality,
     records,
@@ -207,6 +208,7 @@ def export(workspace, snapshot, inputs, result, coverage):
             payload_bytes_omitted=False,
             warning=casefile.WARNING,
             findings=findings,
+            **health.unread(inputs, views),
         ),
         files,
     )

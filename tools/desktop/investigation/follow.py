@@ -757,7 +757,9 @@ class Follower:
         if not self.inputs or self._current():
             return
         started = time.monotonic()
-        request = dict(ports=self._ports()[0])
+        ports = self._ports()[0]
+        # Else nobody chose them.
+        request = {} if ports == self.repo.ports(self.manifest) else dict(ports=ports)
         try:
             with self._full_disk():
                 self.workspace.refresh(request)
@@ -1116,7 +1118,7 @@ class Follower:
             dict(file=name, **Problem("file_name", "member", "rename_file").as_dict())
             for name in self.files.unusable
         ]
-        return dict(
+        report = dict(
             schema=STATUS,
             recording=self.recorder.recording,
             capture_point=self.recorder.point,
@@ -1168,6 +1170,9 @@ class Follower:
             done=self.done,
             seconds={name: round(value, 3) for name, value in self.took.items()},
         )
+        versions = {one.key: self.manifest["inputs"][one.key] for one in self.inputs}
+        found = health.sorted_out(self.repo.health(self.manifest, versions))
+        return self.repo.without(report | health.unread(found, versions), self.manifest)
 
 
 def step(workspace, request):

@@ -68,6 +68,21 @@
         }
       }
     },
+    "unchecked_inputs": {
+      "description": "Inputs behind the case of which some captures had not been read in full as they were when it was made. Nobody knew then whether these were sound. Without this field there were none, or an earlier version made the case, which did not say it.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "capture_point", "unchecked"],
+        "properties": {
+          "input": {"$ref": "#/$defs/sha"},
+          "capture_point": {"type": ["string", "object"]},
+          "unchecked": {"description": "How many of its captures these are.", "type": "integer", "minimum": 1}
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {

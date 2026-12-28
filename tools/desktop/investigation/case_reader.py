@@ -303,7 +303,7 @@ def verify(raw, expected=None, *, call=None, root=None, external=None):
         snapshot = document(files, "snapshot.json")
         require(digest(snapshot) == manifest["snapshot"], "snapshot.json")
         require(service_ports.sound(snapshot["analysis"]), "snapshot.json")
-        extra = {}
+        extra = casefile.unread(manifest)
         if "notes" in manifest:
             extra["notes"] = manifest["notes"]
             files.pop("answer.json")

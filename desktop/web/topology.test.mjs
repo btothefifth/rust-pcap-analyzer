@@ -201,6 +201,29 @@ test('a device can be named, renamed and cleared without touching other names', 
   assert.deepEqual(held.labels, [{...other, name: 'Operator station'}]);
 });
 
+test('a name of a device that is not in the captures is kept, and can be removed', async () => {
+  const [a, b] = ['1', '2'].map(n => n.repeat(64));
+  const gone = {endpoint: b, name: 'Old pump', aliases: [], roles: []};
+  const node = {endpoint: a, address: '192.0.2.2', capture_point: 'alpha', sessions: 2, services: [],
+    scope: {section: 0, interface: 0, link_interface: null, vlans: [], tunnel_path: []}};
+  let labels = [gone];
+  const ui = mountPanel(devicePanel, pin, (op, args) => {
+    if (op === 'endpoints') return {snapshot: args.snapshot, total: 1, endpoints: [node], annotations: {labels, assets: []}};
+    labels = args.labels;
+    return {snapshot: '9'.repeat(64)};
+  });
+  await ui.press('List devices');
+  assert.match(ui.text(), /Names of devices that are not in these captures · 1Old pump/);
+  ui.all().filter(n => n.tag === 'label' && n.textContent === 'Name')[0].children.at(-1).value = 'PLC-1';
+  await ui.press('Save name', 0);
+  assert.deepEqual(labels.map(label => label.name), ['Old pump', 'PLC-1']);
+  await new Promise(resolve => setImmediate(resolve));
+  await ui.press('Remove name', 0);
+  assert.deepEqual(labels.map(label => label.name), ['PLC-1']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.doesNotMatch(ui.text(), /not in these captures/);
+});
+
 test('a topology that lacks a damaged capture says so above what it has', async t => {
   const damaged_inputs = [{input, capture_point: 'tap', state: 'corrupt', files: [], file_count: 1}];
   const x = setup(t, () => ({...example(2, 1), schema: 'pcap-evidence.topology-export.v2', damaged_inputs}));

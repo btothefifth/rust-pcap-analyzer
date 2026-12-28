@@ -1,5 +1,5 @@
 // Ask which writes a device received before a time, and read the checked answer.
-import {damageNotes} from './damage.mjs';
+import {damageNote, damageNotes} from './damage.mjs';
 import {utcNs, utcText} from './model.mjs';
 import {button, el} from './ui.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
@@ -117,7 +117,7 @@ export function questionPanel(context) {
     async function preview() {
       const data = await send('question-preview', asked());
       approved = data.context_sha256;
-      output.replaceChildren(el('div', {}, el('p', {class: 'tx-note tx-caution'}, data.warning),
+      output.replaceChildren(el('div', {}, damageNote(data), el('p', {class: 'tx-note tx-caution'}, data.warning),
         approved ? el('details', {open: true}, el('summary', {}, 'Exact data the answer uses · ', approved),
           el('pre', {class: 'json'}, data.context))
         : taskHint(data.reasons.map(reason => REASON_WORDS[reason] ?? reason.replaceAll('_', ' ')).join(' '))));

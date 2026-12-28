@@ -23,7 +23,7 @@ async function opened(state, repair = () => ({})) {
       const names = new Set(state.damaged.map(row => row.input));
       const unread = new Map((state.unread ?? []).map(row => [row.input, row.unchecked]));
       return {snapshot: PIN, made_again: state.again ?? [], damaged_earlier: state.earlier ?? [],
-        inputs: [...state.damaged, ...[BROKEN, SOUND].filter(input => !names.has(input))
+        settings_left_out: state.leftOut ?? [], inputs: [...state.damaged, ...[BROKEN, SOUND].filter(input => !names.has(input))
           .map(input => ({...intact(input), unchecked: unread.get(input) ?? 0}))]};
     }
     if (path === 'workspace/search-sessions') {
@@ -119,6 +119,14 @@ test('a capture that nobody read since it changed is named, in the status and in
   assert.ok(text().includes('line-5 · 2 files not checked yet'), text());
   assert.ok(!text().includes('Damaged captures'));
   assert.deepEqual(notes(), Array(2).fill('line-5: 2 files not checked yet, so this may rest on damaged data.'));
+});
+
+test('names, maps and ports that the workspace goes on without are named', async () => {
+  const {notes} = await opened({damaged: [], leftOut: [{setting: 'annotation_revision', value: '4', why: 'damaged'},
+    {setting: 'ports', value: {modbus: [1502]}, why: 'superseded'}]});
+  assert.deepEqual(notes(), [
+    'Names of devices, set 4: not used now, because the file is damaged. Choose a set with select-annotations.',
+    'Ports of the devices: not used now, because an earlier version of the program did not take it over. Choose it again in the next refresh.']);
 });
 
 test('damage that only an earlier snapshot has is shown and can be repaired', async () => {

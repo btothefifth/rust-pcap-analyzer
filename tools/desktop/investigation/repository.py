@@ -465,20 +465,46 @@ class Repository:
         found = [rotation.rewind(*each) for each in extra]
         return sum(n > 0 for n, _ in found), sum(n for n, _ in found), sum(b for _, b in found)
 
-    def publish_snapshot(self, manifest, snapshot, inputs):
-        """Make a new or earlier snapshot current. The caller holds the workspace."""
+    def publish_snapshot(self, manifest, snapshot, inputs, *, chosen=(), lost=()):
+        """Make a new or earlier snapshot current. The caller holds the workspace. `chosen` names
+        the settings that somebody chose for it, and `lost` has those that it cannot have."""
         key = digest(snapshot)
-        if manifest["current_snapshot"] != key:
+        rows = [
+            row for row in _once([*self.left_out(manifest), *lost]) if row["setting"] not in chosen
+        ]
+        said = manifest.pop("settings_left_out", [])
+        settings = manifest.pop("settings", None)  # It has its own.
+        if rows:
+            manifest["settings_left_out"] = rows
+        new = manifest["current_snapshot"] != key
+        if new:
             seal(self.path / "snapshots" / key, snapshot)
             manifest["snapshots"][key] = inputs.copy()
             manifest["current_snapshot"] = key
-            manifest.pop("settings", None)  # It has its own.
             manifest.get("discarded", {}).pop(key, None)
-            self.open_snapshot(manifest, key, partial=True)
+        self.open_snapshot(manifest, key, partial=True)
+        if new or settings is not None or rows != said:
             self.commit(manifest)
-        else:
-            self.open_snapshot(manifest, key, partial=True)
         return key
+
+    def left_out(self, manifest):
+        """What somebody chose and the workspace goes on without, until somebody chooses again. An
+        earlier version leaves the settings of a discarded snapshot in the state, beside a later
+        snapshot of its own, which counts."""
+        rows = manifest.get("settings_left_out", [])
+        if manifest["current_snapshot"] and (before := manifest.get("settings")):
+            now = self.settings(manifest)
+            rows = rows + [
+                dict(setting=name, value=value, why="superseded")
+                for name, value in before.items()
+                if value not in ([], "0") and value != now.get(name)
+            ]
+        return _once(rows)
+
+    def without(self, result, manifest):
+        """An answer that says so."""
+        rows = self.left_out(manifest)
+        return dict(result, settings_left_out=rows) if rows else result
 
     def open_snapshot(self, manifest, key, *, partial=False):
         """A snapshot and its inputs by name. If one of them is damaged, that is refused, unless
@@ -709,9 +735,13 @@ class Repository:
         previous, chosen = None, self.settings(manifest)
         if current := manifest["current_snapshot"]:
             previous = self.record("snapshots", current)
-            annotations = topology.load(self, previous)
-        else:
-            annotations = topology.revised(self, chosen["annotation_revision"])
+        revision, lost = chosen["annotation_revision"], []
+        # Lost or damaged names stop only who asks for them.
+        made = topology.pinned(previous) if previous else (revision,)
+        annotations, why = topology.usable(self, *made)
+        if why:
+            lost.append(dict(setting="annotation_revision", value=revision, why=why))
+        given = dict(maps=maps is not None, ports=ports != ())
         if ports == ():
             ports = service_ports.of(chosen)
         if maps is None:
@@ -730,8 +760,10 @@ class Repository:
             projection = previous["projections"]["session_search"]
         live = self._live(manifest, previous, dict(zip(inputs, data, strict=True)))
         snapshot = _composed(entries, analysis, projection, derived(), annotations, live)
-        key = self.publish_snapshot(manifest, snapshot, inputs)
-        return health.told(dict(snapshot=key, **snapshot), health.sorted_out(self.health(manifest)))
+        named = {name for name, one in given.items() if one}
+        key = self.publish_snapshot(manifest, snapshot, inputs, chosen=named, lost=lost)
+        found = self.without(dict(snapshot=key, **snapshot), manifest)
+        return health.told(found, health.sorted_out(self.health(manifest)))
 
 
 def file_hash(path, check=lambda: None):

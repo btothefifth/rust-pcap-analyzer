@@ -153,7 +153,8 @@ import and each later line holds one [observation](../schemas/external-observati
 
 Both `import-observations` and `read-observations` return up to 200 records.
 Continue at `next_offset`. The links of an import open only under its own
-snapshot.
+snapshot. An import does not say that a capture [was not read since it
+changed](DEPLOYMENT.md#when-a-stored-file-is-damaged). `status` does, in `unchecked`.
 
 ## Links and exports
 

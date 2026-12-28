@@ -91,10 +91,11 @@ test('writes that are counted but not listed are described', async () => {
 });
 
 test('a previewed context is the only one the answer may use', async () => {
-  const ui = asking(op => op === 'question-preview' ? {...sample, context: 'exact bytes'}
+  const unchecked_inputs = [{input: 'e'.repeat(64), capture_point: 'line-5', unchecked: 1}];
+  const ui = asking(op => op === 'question-preview' ? {...sample, context: 'exact bytes', unchecked_inputs}
     : {...sample, claims: [], reasons: ['context_changed']});
   await ui.press('Preview the data');
-  assert.match(ui.text(), /not anonymization.*exact bytes/);
+  assert.match(ui.text(), /line-5: 1 file not checked yet.*not anonymization.*exact bytes/);
   await ui.press('Show writes');
   assert.deepEqual(ui.sent.at(-1), ['question', {...request, approved_sha256: sample.context_sha256}]);
   assert.match(ui.text(), /No answer.*evidence changed after your preview/);

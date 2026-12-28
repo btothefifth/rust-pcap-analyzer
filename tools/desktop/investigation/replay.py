@@ -317,7 +317,7 @@ class Replay:
             raise problem
         with self._scratch(job) as (stage, checkpoint):
             made = job_store.finish(stage, job, self.make(job, stage, checkpoint))
-            if digest(made) != manifest:
+            if not job_store.alike(digest(made), manifest):
                 raise _mismatch(job)
             result = self.contents(job, stage)
             self._compare(job, made, result, stage)
@@ -371,7 +371,7 @@ class Replay:
             made = transaction_rows.build(result, data)
             others = [None, row_outline.build(kept[0])]
             beside[0] = None
-        same = source == digest(manifest)
+        same = job_store.alike(source, digest(manifest))
         same = same and canonical(shown) == canonical({name: made[name] for name in shown})
         # Another version of the program can have made these two. Then they are not used.
         for known, item in zip(beside, others, strict=True):

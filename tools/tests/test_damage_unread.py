@@ -8,12 +8,12 @@ import unittest
 from unittest.mock import patch
 
 from tools.desktop import backup
-from tools.desktop.investigation import health, interop, session_rows
+from tools.desktop.investigation import casefile, health, interop, session_rows
 from tools.desktop.investigation.common import Problem, canonical, keep_notes, kept_notes
 from tools.schemas import Validator
 from tools.tests.captures import Site
 from tools.tests.native import binary
-from tools.tests.test_damage import POSIX, Damaged
+from tools.tests.test_damage import POSIX, Damaged, truncate
 from tools.tests.test_damage_notes import SCHEMAS
 from tools.tests.test_question import CUTOFF, QUESTION
 from tools.tests.test_rotation_store import declaration, recorded
@@ -179,6 +179,73 @@ class Unread(Damaged):
                     self.assertNotIn("unchecked_inputs", found)
         self.assertEqual(call("open", dict(snapshot=self.pin, link=other))["bundles"], bundles)
 
+    def test_a_saved_case_names_it_for_whoever_gets_the_file(self):
+        workspace = self.fresh()
+        call = workspace.call
+        call("status", {})
+        links = {key: self.links[key] for key in (self.b, self.d)}
+        shas = {
+            key: call("open", dict(snapshot=self.pin, link=link))["bundles"][0]["bundle_sha256"]
+            for key, link in links.items()
+        }
+        self.notes(workspace.repo, self.d).unlink()
+        said = [dict(input=self.d, capture_point="d", unchecked=1)]
+        with nothing_more(workspace.repo):
+            made = {}
+            for key, link in links.items():
+                chosen = [dict(link=link, bundle_sha256=shas[key])]
+                request = dict(snapshot=self.pin, selections=chosen, include_raw_bytes=True)
+                made[key] = call("case-export", request)
+            made["timeline"] = call("timeline-case", dict(snapshot=self.pin))
+            self.assertEqual(
+                call("publish-sessions", dict(snapshot=self.pin))["unchecked_inputs"], said
+            )
+            for name, receipt in made.items():
+                with self.subTest(case=name):
+                    raw = (self.root / receipt["file"]).read_bytes()
+                    _, manifest, _ = casefile.unpack(raw)
+                    self.validated("case-manifest.v1", manifest)
+                    asked = dict(manifest_sha256=receipt["manifest_sha256"], pin=receipt["pin"])
+                    found = call("case-verify", asked)
+                    for answer in (receipt, manifest, found, found["workspace"]):
+                        if name == self.b:
+                            self.assertNotIn("unchecked_inputs", answer)
+                        else:
+                            self.assertEqual(answer["unchecked_inputs"], said)
+        call("verify-workspace", {})
+        receipt = made[self.d]
+        asked = dict(manifest_sha256=receipt["manifest_sha256"], pin=receipt["pin"])
+        found = call("case-verify", asked)
+        # The capture was read since. The case still says how it was made.
+        self.assertEqual(found["unchecked_inputs"], said)
+        self.assertNotIn("unchecked_inputs", found["workspace"])
+        self.assertEqual(found["workspace"]["outcome"], "available")
+        note = dict(manifest_sha256=receipt["manifest_sha256"], note="Seen")
+        self.assertEqual(call("case-revise", note)["unchecked_inputs"], said)
+        shutil.copy(self.root / receipt["file"], self.sources / "case.zip")
+        other = Site(self, {})
+        shutil.copy(self.root / receipt["file"], other.sources / "case.zip")
+        found = other.call("case-import", dict(path="case.zip"))
+        self.assertEqual(found["unchecked_inputs"], said)
+
+    def test_a_case_that_says_it_wrongly_is_refused(self):
+        workspace = self.fresh()
+        link = self.links[self.b]
+        opened = workspace.call("open", dict(snapshot=self.pin, link=link))
+        chosen = [dict(link=link, bundle_sha256=opened["bundles"][0]["bundle_sha256"])]
+        request = dict(snapshot=self.pin, selections=chosen, include_raw_bytes=True)
+        receipt = workspace.call("case-export", request)
+        _, manifest, files = casefile.unpack((self.root / receipt["file"]).read_bytes())
+        row = dict(input=self.b, capture_point="b", unchecked=1)
+        note = files["note.txt"]
+        casefile.check(dict(manifest, unchecked_inputs=[row]), note)
+        for rows in (
+            *([], None, row, [None], [dict(row, unchecked=0)], [dict(row, unchecked=True)]),
+            *([dict(row, input="b")], [dict(row, capture_point=None)], [dict(row, more=1)]),
+        ):
+            with self.subTest(rows=rows), self.assertRaises(Problem):
+                casefile.check(dict(manifest, unchecked_inputs=rows), note)
+
     def validated(self, name, found):
         document = json.loads((SCHEMAS / f"{name}.schema.json").read_bytes())
         self.assertEqual(Validator(document).errors(found), [])
@@ -255,6 +322,33 @@ class Marks(Damaged):
                     self.assertEqual(found, (self.good[key], set()))
                     self.assertEqual(self.search(workspace.call), self.whole)
                     workspace.close()
+
+    def test_a_mark_that_nobody_can_read_ends_too(self):
+        """The programs refuse a capture as soon as its mark is there, whatever is in it."""
+        for damage in (truncate, lambda path: path.write_bytes(b"")):
+            workspace, _ = self.marked(self.d)
+            for path in self.marks(workspace.repo, self.d):
+                damage(path)
+            workspace.call("verify-workspace", {})
+            self.assertEqual(self.marks(workspace.repo, self.d), [])
+            with patch.object(health, "inspect", side_effect=AssertionError):
+                found = self.everything(workspace.call, self.d)
+            self.assertEqual(found, (self.good[self.d], set()))
+            workspace.close()
+
+    def test_a_job_that_they_made_fail_is_not_given_up(self):
+        workspace, path = self.unreported(self.d)
+        good = (self.base / path.relative_to(self.root)).read_bytes()
+        shutil.rmtree(workspace.repo.path / "results", ignore_errors=True)
+        request = dict(snapshot=self.pin, link=self.links[self.d])
+        self.refused(workspace.call, "input_damaged", "run-job", request)
+        path.write_bytes(good)
+        self.unnoticed(workspace.repo, path)
+        workspace.close()
+        call = self.reopened().call
+        found = call("search-transactions", dict(snapshot=self.pin, mode="available"))
+        self.assertEqual({row["status"] for row in found["sessions"]}, {"pending"})
+        self.assertEqual(self.search(call), self.whole)
 
     def test_a_refusal_of_a_sound_capture_is_looked_into_each_time(self):
         """The programs name a marked capture in other words than one with other bytes."""

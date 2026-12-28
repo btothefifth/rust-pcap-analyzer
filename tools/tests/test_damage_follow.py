@@ -1,6 +1,7 @@
 """A recorder goes on while an input of the workspace is damaged, also if it is one of its own."""
 
 import os
+import shutil
 from unittest.mock import patch
 
 from tools.desktop.investigation import expiry, follow, transaction_store
@@ -65,6 +66,46 @@ class Recorders(Following):
                 self.assertEqual([r["input"] for r in found["damaged_inputs"]], [self.other])
                 self.repaired(self.other)
                 self.assertEqual(self.search(report["snapshot"])["coverage"], "complete")
+
+    def test_a_set_of_names_is_damaged(self):
+        """The recorder goes on without it, and says which one is missing."""
+        self.write(1)
+        pin = self.drain()[0]["snapshot"]
+        node = self.site.call("topology", dict(snapshot=pin))["nodes"][0]["id"]
+        label = dict(name="Pump house", roles=[], aliases=[], endpoint=node)
+        self.site.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))
+        self.write(2)
+        report = self.drain()[0]
+        self.assertNotIn("settings_left_out", report)
+        path = self.repo.path / "annotations/1.json"
+        good = path.read_bytes()
+        flip(path)
+        self.write(3)
+        report = self.drain()[0]
+        self.assertEqual(self.through(report), (3, 3, 3))
+        lost = [dict(setting="annotation_revision", value="1", why="damaged")]
+        self.assertEqual(report["settings_left_out"], lost)
+        self.assertEqual(self.search(report["snapshot"])["coverage"], "complete")
+        self.write(4)
+        report = self.drain()[0]
+        self.assertEqual(self.through(report), (4, 4, 4))
+        self.assertEqual(report["settings_left_out"], lost)
+        path.write_bytes(good)
+        chosen = dict(snapshot=report["snapshot"], revision="1")
+        pin = self.site.call("select-annotations", chosen)["snapshot"]
+        names = self.site.call("annotations", dict(snapshot=pin))["annotations"]
+        self.assertEqual(names["labels"][0]["name"], "Pump house")
+        self.assertNotIn("settings_left_out", self.status())
+
+    def test_the_report_names_captures_that_nobody_has_read(self):
+        self.write(1)
+        self.drain()
+        shutil.rmtree(self.repo.path / "health")
+        with patch.object(self.repo, "may_read", lambda size: False):
+            (row,) = self.status()["unchecked_inputs"]
+            self.assertEqual((row["capture_point"], row["unchecked"]), ("tap", 1))
+        self.site.call("verify-workspace", {})
+        self.assertNotIn("unchecked_inputs", self.status())
 
     def test_the_input_that_grows_is_damaged(self):
         self.write(1, 2)

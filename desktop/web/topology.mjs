@@ -159,6 +159,13 @@ export function devicePanel(context) {
       listed = wanted;
       const labels = data.annotations?.labels ?? [], assets = data.annotations?.assets ?? [];
       const held = new Map(labels.map(label => [label.endpoint, label]));
+      const save = async kept => {
+        const saved = await send('annotate', {snapshot, labels: kept, assets});
+        await context.adopt(saved.snapshot);
+      };
+      const listedHere = new Set(data.endpoints.map(node => node.endpoint));
+      // Every device with a name is listed, unless only one address was asked for.
+      const elsewhere = wanted ? [] : labels.filter(label => !listedHere.has(label.endpoint));
       output.replaceChildren(el('div', {},
         data.total > data.endpoints.length ? taskHint(
           `${data.endpoints.length} of ${data.total} endpoints listed. Enter an address to find another.`) : null,
@@ -166,20 +173,24 @@ export function devicePanel(context) {
           const label = held.get(node.endpoint);
           const name = taskInput('Name', {value: label?.name ?? '', placeholder: 'Not named'});
           const aliases = taskInput('Other names · separate with commas', {value: label?.aliases.join(', ') ?? ''});
-          const save = action('Save name', async () => {
+          const one = action('Save name', async () => {
             const words = [...new Set(aliases.read().split(',').map(word => word.trim()).filter(Boolean))];
             if (!name.read() && words.length) throw Error('Enter a name as well as the other names.');
             const kept = labels.filter(item => item.endpoint !== node.endpoint);
             if (name.read()) kept.push({endpoint: node.endpoint, name: name.read(), aliases: words, roles: label?.roles ?? []});
-            const saved = await send('annotate', {snapshot, labels: kept, assets});
-            await context.adopt(saved.snapshot);
+            await save(kept);
           });
           return el('div', {class: 'ws-detail', 'data-endpoint': node.endpoint},
             el('strong', {}, node.address), el('small', {}, ' ', topologyScope(node), ' · ',
               node.sessions, node.sessions === 1 ? ' session' : ' sessions',
               node.services.length ? ' · Contacted on TCP ' + node.services.slice(0, 8).join(', ') : ''),
-            taskGrid(name.label, aliases.label), taskLine(save));
-        }) : taskHint('No session in this snapshot has this address.')));
+            taskGrid(name.label, aliases.label), taskLine(one));
+        }) : taskHint('No session in this snapshot has this address.'),
+        elsewhere.length ? el('details', {class: 'ws-section'},
+          el('summary', {}, 'Names of devices that are not in these captures · ', elsewhere.length),
+          transactionPages(elsewhere, label => el('div', {class: 'ws-detail', 'data-elsewhere': label.endpoint},
+            el('strong', {}, label.name),
+            taskLine(action('Remove name', () => save(labels.filter(item => item !== label))))))) : null));
     }
     form.append(taskHint('Give an address a name to use in searches and questions. ' +
       'Clear the name to remove it. The capture and its evidence do not change.'),

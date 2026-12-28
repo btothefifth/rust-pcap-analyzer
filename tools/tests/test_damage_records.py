@@ -20,8 +20,8 @@ from tools.tests.test_damage import DAMAGE, POSIX, Damaged, files, flip, lone, s
 from tools.tests.test_damage_notes import bits
 from tools.tests.test_rotation_store import declaration, recorded
 
-# What is noted of a job: its recipe, its state, and the digest of its result twice.
-RECORDS = 4
+# What is noted of a job: its recipe, its state, and the digest of its result.
+RECORDS = 3
 FLAWS = (*DAMAGE, lambda path: path.write_bytes(b""), lambda path: path.write_bytes(b"[{}]"))
 
 
@@ -176,39 +176,81 @@ class Results(Damaged):
                     self.assertEqual(self.search(workspace.call), self.whole)
                     self.assertTrue(workspace.call("verify-workspace", {})["intact"])
 
-    def test_the_one_record_of_an_earlier_version_can_be_wrong(self):
-        """It wrote the digest once and without its own. Then a whole result counts more."""
+    def test_no_damage_of_the_records_refuses_a_sound_result(self):
+        """The state of a job and the anchor say which digest its result has. Each of them is
+        undamaged, gone, cut short, or has another digit, also if an earlier version wrote the
+        state and gave it no digest of its own. A result is refused only if a record names quite
+        another one."""
         workspace = self.fresh()
         folder = workspace.repo.path / "replay-jobs" / self.job["key"]
-        good = canonical(dict(sha256=self.job["manifest_sha256"]))
-        for operation in ("run-job", "verify-workspace", "search-transactions"):
-            with self.subTest(operation=operation):
-                for name in ("state.json", "analysis-noted"):
+        result = workspace.repo.path / "results" / self.job["key"]
+        shutil.copytree(result, self.site.root / "result")
+        sha = self.job["manifest_sha256"]
+        state = (folder / "state.json").read_bytes()
+        earlier = json.loads(state)
+        del earlier["sha256"]
+
+        def damaged(raw, place):
+            at = raw.rfind(sha.encode()) + place
+            digit = b"1" if raw[at : at + 1] == b"0" else b"0"
+            return dict(sound=raw, gone=None, cut=raw[:-20], digit=raw[:at] + digit + raw[at + 1 :])
+
+        anchors = damaged((folder / job_store.ANCHOR).read_bytes(), 9)
+        states = {("sealed", name): raw for name, raw in damaged(state, 30).items()}
+        states |= {("plain", name): raw for name, raw in damaged(canonical(earlier), 30).items()}
+        # Whoever comes first finds it.
+        calls = ("run-job", "search-transactions", "open-job", "verify-workspace")
+        rows = itertools.product(states, anchors, (True, False))
+        for n, ((form, one), other, there) in enumerate(rows):
+            first = calls[(n + n // 8) % 4]
+            with self.subTest(form=form, state=one, anchor=other, result=there, first=first):
+                shutil.rmtree(result, ignore_errors=True)
+                if there:
+                    shutil.copytree(self.site.root / "result", result)
+                for name, raw in (
+                    ("state.json", states[form, one]),
+                    (job_store.ANCHOR, anchors[other]),
+                ):
                     (folder / name).unlink(missing_ok=True)
-                (folder / "analysis-sha256").write_bytes(good)
-                if operation == "search-transactions":
-                    (workspace.repo.path / "search.v1").unlink(missing_ok=True)
+                    if raw is not None:
+                        (folder / name).write_bytes(raw)
+                if first == "verify-workspace":
+                    self.assertTrue(workspace.call(first, {})["intact"])
+                elif first == "open-job":
+                    found = workspace.call(first, self.named())
+                    self.assertEqual(found["bundles"], self.opened["bundles"])
+                elif first == "search-transactions":
                     self.assertEqual(self.search(workspace.call), self.whole)
-                    (workspace.repo.path / "search.v1").unlink()
-                    (folder / "state.json").unlink(missing_ok=True)
-                    (folder / "analysis-noted").unlink(missing_ok=True)
-                digit = "1" if self.job["manifest_sha256"][9] == "0" else "0"
-                wrong = self.job["manifest_sha256"][:9] + digit + self.job["manifest_sha256"][10:]
-                (folder / "analysis-sha256").write_bytes(canonical(dict(sha256=wrong)))
-                if operation == "verify-workspace":
-                    self.assertTrue(workspace.call(operation, {})["intact"])
-                    self.assertEqual((folder / "analysis-sha256").read_bytes(), good)
-                if operation != "search-transactions":
-                    found = workspace.call("run-job", self.request)
-                    self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+                found = workspace.call("run-job", self.request)
+                self.assertEqual((found["state"], found["manifest_sha256"]), ("complete", sha))
                 self.assertEqual(self.search(workspace.call), self.whole)
-                self.assertEqual((folder / "analysis-sha256").read_bytes(), good)
+                self.assertEqual((folder / job_store.ANCHOR).read_bytes(), anchors["sound"])
+                self.assertEqual(kept_notes(folder / "state.json")["manifest_sha256"], sha)
+        self.assertTrue(workspace.call("verify-workspace", {})["intact"])
+
+    def test_a_record_of_quite_another_result_counts_alone(self):
+        """Damage does not change a digest into that of something else."""
+        workspace = self.fresh()
+        folder = workspace.repo.path / "replay-jobs" / self.job["key"]
+        good = json.loads((folder / "state.json").read_bytes())
+        del good["sha256"]
+        for name, record in (
+            (job_store.ANCHOR, dict(sha256="1" * 64)),
+            ("state.json", dict(good, manifest_sha256="1" * 64)),
+        ):
+            with self.subTest(record=name):
+                for path in (folder / "state.json", folder / job_store.ANCHOR):
+                    path.unlink(missing_ok=True)
+                shutil.rmtree(workspace.repo.path / "results" / self.job["key"], ignore_errors=True)
+                (folder / name).write_bytes(canonical(record))
+                with self.assertRaisesRegex(Problem, "reproduction_mismatch"):
+                    found = workspace.call("run-job", self.request)
+                    raise Problem(found["error"], "run-job", "retry")
 
     def test_a_result_that_contradicts_itself_does_not_count_more(self):
         workspace = self.fresh()
         folder = workspace.repo.path / "replay-jobs" / self.job["key"]
-        for name in ("state.json", "analysis-noted"):
-            (folder / name).unlink()
+        (folder / "state.json").unlink()
         path = workspace.repo.path / "results" / self.job["key"] / job_store.MANIFEST
         path.write_bytes(path.read_bytes().replace(b'"boundaries":[', b'"boundaries":[3', 1))
         found = workspace.call("run-job", self.request)

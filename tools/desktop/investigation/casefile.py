@@ -11,6 +11,8 @@ WARNING = (
     "Decoded values, addresses, timing, sizes and hashes of short ranges remain "
     "and can be sensitive, even when payload bytes are omitted."
 )
+# A case names the inputs behind it of which nobody had read all captures as they were then.
+UNREAD = "unchecked_inputs"
 MODES = ("self_contained", "references_only", "selected_records")
 # How sure it is that a reply belongs to its request.
 ASSOCIATIONS = ("verified", "candidate", "ambiguous", "none")
@@ -155,11 +157,28 @@ def _certainty(stated):
     )
 
 
+def _unread(row):
+    """How many captures of an input that was."""
+    return (
+        isinstance(row, dict)
+        and row.keys() == {"input", "capture_point", "unchecked"}
+        and HEX.fullmatch(str(row["input"]))
+        and isinstance(row["capture_point"], str | dict)
+        and type(row["unchecked"]) is int
+        and row["unchecked"] > 0
+    )
+
+
+def unread(manifest):
+    """What a case says of that, for an answer about it."""
+    return {UNREAD: manifest[UNREAD]} if UNREAD in manifest else {}
+
+
 def check(manifest, note):
     """What can be said about a case from its manifest and its note alone."""
     require(isinstance(manifest, dict) and manifest.get("schema") == SCHEMA, MANIFEST)
     require(
-        manifest.keys() - {"notes"}
+        manifest.keys() - {"notes", UNREAD}
         == {
             "schema",
             "snapshot",
@@ -191,6 +210,9 @@ def check(manifest, note):
             MANIFEST,
         )
         checked(item["bundle_sha256"])
+    if UNREAD in manifest:
+        rows = manifest[UNREAD]
+        require(isinstance(rows, list) and rows and all(map(_unread, rows)), MANIFEST)
     checked(manifest["workspace"])
     checked(manifest["snapshot"])
     if manifest["previous"] is not None:

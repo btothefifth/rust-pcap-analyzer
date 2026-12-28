@@ -1,4 +1,5 @@
 import {caseSaver} from './case-form.mjs';
+import {damageNote} from './damage.mjs';
 import {utcPeriod} from './model.mjs';
 import {endpoint} from './packets.mjs';
 import {pointName, sessionWhen} from './session-explorer.mjs';
@@ -337,8 +338,8 @@ export function observationPanel(context) {
       ...decoding?.incomplete && {'Connections with lost or unknown bytes': decoding.incomplete}});
     function renderExport(data) {
       if (data.snapshot !== snapshot) throw Error('snapshot_mismatch');
-      receipt.replaceChildren(facts({'Export digest': saved.read(), 'Rows verified': data.row_count,
-        ...pending(data)}),
+      receipt.replaceChildren(...[damageNote(data)].filter(Boolean), facts({'Export digest': saved.read(),
+        'Rows verified': data.row_count, ...pending(data)}),
         taskDetails('Selection and row digest', {query: data.query, sha256: data.rows_sha256}),
         transactionPages(data.rows, (row, i) => taskDetails('Row ' + (i + 1) + ' · ' + (row.kind ?? 'session'), row)));
     }
@@ -351,7 +352,7 @@ export function observationPanel(context) {
       }
       const result = await send('evidence-export', args);
       saved.field.value = result.sha256;
-      receipt.replaceChildren(facts({'Workspace file': result.file, 'Rows written': result.row_count,
+      receipt.replaceChildren(...[damageNote(result)].filter(Boolean), facts({'Workspace file': result.file, 'Rows written': result.row_count,
         ...pending(result), 'SHA-256': result.sha256}));
     }
     function candidate(row) {
@@ -362,7 +363,7 @@ export function observationPanel(context) {
         if (data.link.id !== link.id || data.session.identity !== identity || data.link.input !== input) {
           throw Error('Evidence link mismatch');
         }
-        detail.replaceChildren(taskDetails('Verified export manifest', data.export),
+        detail.replaceChildren(...[damageNote(data)].filter(Boolean), taskDetails('Verified export manifest', data.export),
           taskLine(session('Open local session', {snapshot, input, session: identity}),
             action('Export this session', () => publish({input, sessions: [identity]}))));
       });

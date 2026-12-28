@@ -73,6 +73,17 @@ function uncheckedFiles({unchecked}) {
   return `${count(unchecked)} ${unchecked === 1 ? 'file' : 'files'} not checked yet`;
 }
 
+const CHOICES = {annotation_revision: 'Names of devices', maps: 'Register map', ports: 'Ports of the devices'};
+const LEFT_OUT = {missing: 'the file is gone', damaged: 'the file is damaged',
+  superseded: 'an earlier version of the program did not take it over'};
+
+/** Which choices of people the workspace goes on without. */
+export function leftOutNotes({settings_left_out: rows = []}) {
+  return rows.map(({setting, value, why}) => `${CHOICES[setting] ?? setting}` +
+    `${setting === 'annotation_revision' ? `, set ${value}` : ''}: not used now, because ${LEFT_OUT[why] ?? why}. ` +
+    (setting === 'annotation_revision' ? 'Choose a set with select-annotations.' : 'Choose it again in the next refresh.'));
+}
+
 function leftReason(row) {
   return (DAMAGE_LEFT[row.why] ?? row.why) + (row.led_to ? `. It leads to ${row.led_to}` : '');
 }
@@ -130,7 +141,8 @@ export function damagePanel({request, current, repaired}) {
   }
 
   /** Show what `status` says of the captures and of what was made again. */
-  function show({inputs, damaged_earlier: earlier = [], made_again: again = []}) {
+  function show(data) {
+    const {inputs, damaged_earlier: earlier = [], made_again: again = []} = data;
     const damaged = [...inputs.filter(row => row.state && row.state !== 'intact'), ...earlier];
     const unread = inputs.filter(row => row.unchecked);
     const failed = again.filter(row => row.state !== 'intact');
@@ -141,6 +153,7 @@ export function damagePanel({request, current, repaired}) {
       root.append(el('p', {class: 'tx-note'}, 'All other captures can be used. Nothing can be removed until this is repaired.'),
         ...damaged.map(row => capture(row, earlier.includes(row))));
     }
+    root.append(...leftOutNotes(data).map(text => el('p', {class: 'tx-note tx-caution', 'data-left-out': ''}, text)));
     if (unread.length) {
       root.append(el('details', {class: 'ws-section tx-caution', open: true, 'data-unchecked': unread.length},
         el('summary', {}, 'Captures not checked yet'),

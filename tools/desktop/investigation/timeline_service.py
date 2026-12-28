@@ -198,7 +198,8 @@ def operate(workspace, op, request):
     if op == "timeline-case":
         from . import timeline_cases
 
-        return timeline_cases.export(workspace, snapshot, inputs, report, views)
+        saved = timeline_cases.export(workspace, snapshot, inputs, report, views)
+        return health.told(saved, inputs, selector)
     if graph is None:
         return health.told(_page(op, request, report, link), inputs, selector)
     graph.quality = views

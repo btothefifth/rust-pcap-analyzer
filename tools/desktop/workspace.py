@@ -684,10 +684,10 @@ class Workspace:
                 repo.commit(manifest)
         if op in ("init", "status"):
             try:
-                ports = repo.ports(manifest)
+                ports, left_out = repo.ports(manifest), repo.left_out(manifest)
             except (Problem, OSError):
                 # The snapshot is damaged. Whoever opens it is told so.
-                ports = None
+                ports, left_out = None, manifest.get("settings_left_out", [])
             rows = repo.health(manifest)
             known = {row["input"] for row in rows if row["state"] != health.INTACT}
             earlier = {
@@ -714,6 +714,7 @@ class Workspace:
                 # An import comes into the next one.
                 snapshot_inputs=sorted(manifest["snapshots"].get(manifest["current_snapshot"], ())),
                 ports=ports,
+                settings_left_out=left_out,
                 recovery=recovery.last(repo),
             )
         if op == "import":
@@ -880,7 +881,8 @@ class Workspace:
             if inputs.damaged:
                 raise health.refusal(inputs.missed())
             with self.reserve(session_files.MAX_FILE + 32 * MIB):
-                return session_index.publish(self, inputs, request["snapshot"])
+                found = session_index.publish(self, inputs, request["snapshot"])
+                return health.told(found, inputs)
         if op == "search-sessions":
             return session_index.search(self, inputs, plan)
         if op in ("case-export", "case-preview", "pin"):

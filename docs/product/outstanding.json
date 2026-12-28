@@ -584,7 +584,7 @@
     {
      "pull_request": 0,
      "commit": null,
-     "check": "tools.tests.test_damage, test_damage_notes, test_damage_records, test_damage_repair, test_damage_follow and test_damage_unread",
+     "check": "tools.tests.test_damage, test_damage_notes, test_damage_records, test_damage_repair, test_damage_follow, test_damage_unread and test_discard",
      "fixture": "Every kind of stored file cut short, changed at equal size, removed, and replaced by a directory or a link; single bits of notes and records changed; repairs killed at every step."
     }
    ],

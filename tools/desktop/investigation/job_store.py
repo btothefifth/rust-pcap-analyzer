@@ -18,7 +18,6 @@ from .common import (
     checked,
     digest,
     document_limit,
-    keep_notes,
     kept_notes,
     read,
     read_sealed,
@@ -32,9 +31,10 @@ MANIFEST = "analysis-manifest.json"
 ENDED = {"complete", "failed", "cancelled"}
 STATES = {"queued", "running", "cancelling", "interrupted", *ENDED}
 ATTEMPTS = 3
-# The digest that a result had when it was made, and the same with a digest of its own. An earlier
-# version knows only the first, and compares the whole file.
-ANCHOR, COPY = "analysis-sha256", "analysis-noted"
+# The digest that a result had when it was made. The state of the job says it too.
+ANCHOR = "analysis-sha256"
+# So many of its 64 digits can be other ones in a damaged record.
+OTHER_DIGITS = 8
 # The digest that an earlier result had is in the state too, also while the job runs again.
 _STATE = frozenset(
     (
@@ -107,13 +107,13 @@ def _inventory(directory, *, sealed, durable=True, absent=frozenset()):
     return rows
 
 
-def _manifest(directory, key, details, *, sealed, compared=False):
+def _manifest(directory, key, details, *, sealed):
     files = _inventory(directory, sealed=sealed)
     sha = next(row["sha256"] for row in files if row["path"] == EXPORT)
     _require(sha == details["export_manifest_sha256"])
     boundaries = details["boundaries"]
     _coverage(boundaries)
-    if compared or not sealed:
+    if not sealed:
         export = read(directory / EXPORT)
         replay = read_sealed(directory / "replay.json")
         _require(export["boundaries"] == boundaries == replay["applied_boundaries"])
@@ -226,37 +226,19 @@ def _noted(path):
     return None
 
 
-def _copied(directory):
-    """What the second record of the digest of a result says. It cannot be another word than the one
-    that was written, so it counts more than the first."""
-    found = kept_notes(directory / COPY)
-    if found and found.get("key") == directory.name and HEX.fullmatch(str(found.get("result"))):
-        return found["result"]
-    return None
+def alike(one, other):
+    """Whether two records mean the same digest. In a damaged one some digits can be others. The
+    digests of two different results differ in nearly all."""
+    digits = zip(one, other, strict=False)
+    return len(one) == len(other) and sum(a != b for a, b in digits) <= OTHER_DIGITS
 
 
-def _plain(directory):
-    """What the first one says, which an earlier version wrote alone."""
+def _anchored(directory):
+    """The digest that the anchor of a job gives, or None if nobody can read one."""
     with suppress(OSError, ValueError, KeyError, TypeError, Problem):
         found = read(directory / ANCHOR, 1024)
         return checked(found["sha256"]) if len(found) == 1 else None
     return None
-
-
-def _anchored(directory):
-    """The digest that the result of a job had when it was made. None if nothing is noted of it."""
-    there = [os.path.lexists(directory / name) for name in (ANCHOR, COPY)]
-    if not any(there):
-        return None
-    sha = _plain(directory)
-    if sha and (not there[1] or _copied(directory) == sha):
-        return sha
-    raise Problem("job_state_invalid", directory.name, "inspect_workspace")
-
-
-def _write_anchor(directory, sha):
-    keep_notes(directory / COPY, dict(key=directory.name, result=sha))
-    publish_state(directory / ANCHOR, dict(sha256=sha))
 
 
 class Store:
@@ -306,48 +288,47 @@ class Store:
         return state
 
     def anchor(self, key):
-        """The digest that a result had when it was made. It outlives the result, so no later and
-        different one can take its place in a past finding."""
+        """The digest that a result had when it was made, if its own record tells it. It outlives
+        the result, so no later and different one can take its place in a past finding."""
         return _anchored(self.directory(key))
 
     def expected(self, key):
-        """The same, also if only the state of the job still tells it."""
-        anchor, noted = self.anchor(key), expected(self.state(key))
-        if anchor and noted and anchor != noted:
+        """The same, also if only the state of the job still tells it. Who only reads cannot put a
+        damaged record away, and goes by the other one."""
+        anchor = self.anchor(key)
+        if self.read_only:
+            return self._right(key, self._stated(key), anchor)
+        noted = expected(self.state(key))
+        if (anchor or noted) != (noted or anchor) or (
+            anchor is None and os.path.lexists(self.directory(key) / ANCHOR)
+        ):
             raise Problem("job_state_invalid", key, "inspect_workspace")
         return anchor or noted
+
+    def _stated(self, key):
+        """What the state of a job says of its result, or None if nobody can read it."""
+        with suppress(Problem):
+            return expected(self.state(key))
+        return None
 
     def known(self, key):
         """Each digest that a readable record gives for the result. If there are two, one record
         is damaged, and the result itself tells which."""
-        directory, noted = self.directory(key), None
-        with suppress(Problem):
-            noted = expected(self.state(key))
-        copied = _copied(directory)
-        found = {noted, copied or _plain(directory)}
-        if found != {None} and not copied and not noted:
-            found.add(self._told(key))
-        return found - {None}
+        return {self._stated(key), self.anchor(key)} - {None}
 
-    def _told(self, key):
-        """The digest of a result of which every file says the same as the others. It counts against
-        a lone record of an earlier version, in which one digit can be another one."""
-        path = self.results / key
-        with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, Problem):
-            return digest(_manifest(path, key, read(path / MANIFEST), sealed=True, compared=True))
-        return None
+    def _fits(self, key, sha):
+        """Whether a result can be the one that the records of its job mean."""
+        known = self.known(key)
+        return not known or any(alike(sha, other) for other in known)
 
     def _anchor(self, key, manifest):
         from .repository import set_aside
 
-        directory, sha = self.directory(key), digest(manifest)
-        if self.read_only:
-            _require(sha in self.known(key))
-        elif (_plain(directory), _copied(directory)) != (sha, sha):
-            for path in (directory / ANCHOR, directory / COPY):
-                if path.is_dir():
-                    set_aside(SimpleNamespace(path=self.root), path)
-            _write_anchor(directory, sha)
+        path, sha = self.directory(key) / ANCHOR, digest(manifest)
+        if not self.read_only and self.anchor(key) != sha:
+            if path.is_dir():
+                set_aside(SimpleNamespace(path=self.root), path)
+            publish_state(path, dict(sha256=sha))
 
     def mend(self, key):
         """Put away what is noted of a job and cannot be read, or is contradicted by something that
@@ -359,7 +340,6 @@ class Store:
             if found := os.path.lexists(directory):
                 set_aside(SimpleNamespace(path=self.root), directory)
             return found
-        state, anchor, copy = (directory / name for name in ("state.json", ANCHOR, COPY))
         for path in directory.glob("*.json"):
             with suppress(OSError, ValueError, Problem):
                 if not HEX.fullmatch(path.stem) or digest(read(path)) == path.stem:
@@ -369,37 +349,33 @@ class Store:
         try:
             noted = expected(self.state(key))
         except Problem:
-            bad.append(state)
-        known = _copied(directory) or noted is None and self._told(key) or _plain(directory)
-        if known and noted and known != noted:
-            wrong = self._wrong(key, state, noted, anchor, known)
-            known = None if anchor in wrong else known
-            if state in wrong:
-                noted = None
-                bad.append(state)
-        sha = known or noted
-        there = {path: look(directory) for path, look in ((anchor, _plain), (copy, _copied))}
-        there = {path: says for path, says in there.items() if os.path.lexists(path)}
-        # An earlier version wrote only the first one.
-        incomplete = [*there] == [copy]
-        bad += [path for path, says in there.items() if says != sha]
+            bad.append(directory / "state.json")
+        anchor = self.anchor(key)
+        sha = self._right(key, noted, anchor)
+        if noted not in (None, sha):
+            bad.append(directory / "state.json")
+        if anchor is None or anchor != sha:
+            bad.append(directory / ANCHOR)
+        bad = [path for path in bad if os.path.lexists(path)]
         for path in bad:
-            if os.path.lexists(path):
-                set_aside(SimpleNamespace(path=self.root), path)
-        if sha and (incomplete or anchor in bad or copy in bad):
-            _write_anchor(directory, sha)
-        return bool(bad) or incomplete
+            set_aside(SimpleNamespace(path=self.root), path)
+        if missing := sha is not None and anchor != sha:
+            publish_state(directory / ANCHOR, dict(sha256=sha))
+        return bool(bad) or missing
 
-    def _wrong(self, key, state, noted, anchor, known):
-        """Which of two records is wrong that name different results. Both have a digest of their
-        own, unless an earlier version wrote them. Then the result can still tell."""
-        if kept_notes(state):
-            return [anchor]
-        if _copied(state.parent):
-            return [state]
-        if (sha := self._told(key)) in (noted, known):
-            return [anchor if sha == noted else state]
-        return [state, anchor]
+    def _right(self, key, noted, anchor):
+        """The digest that the two records of a result mean. The result tells it, if it is there.
+        None if they mean different ones, and nobody can tell which record is wrong."""
+        # Only the state has a digest of its own, and not if an earlier version wrote it.
+        sealed = noted and kept_notes(self.directory(key) / "state.json")
+        known = [sha for sha in ((noted, anchor) if sealed else (anchor, noted)) if sha]
+        with suppress(OSError, ValueError, Problem):
+            made = digest(read(self.results / key / MANIFEST))
+            if any(alike(made, sha) for sha in known):
+                return made
+        if len(known) == 2 and not sealed and not alike(*known):
+            return None
+        return known[0] if known else None
 
     def load(self, job):
         key = checked(job["key"])
@@ -412,8 +388,7 @@ class Store:
             found = _manifest(path, key, value, sealed=True)
             raw = canonical(found)
             _require((path / MANIFEST).read_bytes() == raw)
-            known = self.known(key)
-            _require(not known or digest(found) in known)
+            _require(self._fits(key, digest(found)))
             self._anchor(key, found)
         except (
             KeyError,
@@ -438,8 +413,7 @@ class Store:
         key = checked(job["key"])
         if (self.results / key).exists():
             return self.load(job), False
-        known = self.known(key)
-        if known and digest(manifest) not in known:
+        if not self._fits(key, digest(manifest)):
             raise Problem("reproduction_mismatch", key, "inspect_worker")
         try:
             stage.rename(self.results / key)

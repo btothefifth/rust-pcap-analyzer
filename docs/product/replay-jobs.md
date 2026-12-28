@@ -32,10 +32,13 @@ The service owns these directories under the investigation root.
 | `replay-jobs/<key>/<envelope-sha256>.json` | Immutable request, including its originating snapshot |
 | `replay-jobs/<key>/state.json` | Atomically replaced state, attempt count and issue codes, with the digest of all these. While a result is made again, `expected_sha256` has the digest that it had |
 | `replay-jobs/<key>/analysis-sha256` | Expected digest of the canonical analysis manifest, retained across cache eviction |
-| `replay-jobs/<key>/analysis-noted` | The same digest with the key and a digest of both. If one digit of a record is another one, the others tell which |
 | `replay-work/` | Private staging directories for individual attempts |
 | `results/<key>/` | One published result per key |
 | `quarantine/` | Damaged entries kept for inspection |
+
+The state and `analysis-sha256` have the same digest. If a few digits of one are others, that is damage of the
+record and not another result, because the digests of two results differ in nearly all digits. The result itself then tells the right one. A
+result is refused with `reproduction_mismatch` only if a record names quite another digest and none names its own.
 
 The worker writes `export/manifest.json`, `export/session.pcapng`,
 `replay.json`, `bundles.json` and, when used, `map.json`. The shared

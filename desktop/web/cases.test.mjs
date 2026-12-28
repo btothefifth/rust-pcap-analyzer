@@ -115,6 +115,10 @@ test('the result of a check says no more than what was checked', () => {
   const ports = {dnp3: [20000], iec104: [2404], modbus: [502, 5020]};
   assert.match(text({findings: [{...whole, declared_ports: ports}]}), /devices listen: Modbus 502, 5020 · DNP3 20000 · IEC 104 2404/);
   assert.doesNotMatch(text({findings: [{...whole, declared_ports: null}]}), /devices listen/);
+  const unread = unchecked => ({unchecked_inputs: [{input: 'e'.repeat(64), capture_point: 'line-5', unchecked}]});
+  const saved = text({...unread(3), workspace: {outcome: 'available', ...unread(1)}});
+  assert.match(saved, /when it was made: line-5: 3 files not checked yet.*In this workspace now: line-5: 1 file not checked yet/);
+  assert.doesNotMatch(text({}), /not checked yet/);
   const alone = {association: 'none', pairing_status: 'unpaired', pairing_reason: 'no_response'};
   assert.match(text({findings: [{...whole, pairing: alone}]}),
     /There is no pair of a request and its reply\. \(unpaired, no_response\)/);

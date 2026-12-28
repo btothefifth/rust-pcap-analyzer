@@ -174,7 +174,8 @@ class Jobs:
             if self.store.anchor(key) == sha256:
                 return True
         try:
-            return self.expected(key) in (None, sha256)
+            known = self.expected(key)
+            return known is None or job_store.alike(known, sha256)
         except Problem as problem:
             if problem.code != "job_state_invalid":
                 raise
@@ -375,7 +376,11 @@ class Jobs:
                 checkpoint()
                 manifest = job_store.finish(stage, job, details)
                 with self.lock:
-                    if original is None and expected not in (None, digest(manifest)):
+                    if (
+                        original is None
+                        and expected
+                        and not job_store.alike(expected, digest(manifest))
+                    ):
                         return self._failed(state, "reproduction_mismatch")
                     checkpoint()
                     if original is not None:

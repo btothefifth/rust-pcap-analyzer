@@ -224,4 +224,7 @@ A session without a Modbus exchange cannot be cited, because a case needs one.
 - Packets in tunnels are not compared one by one. Sessions and Modbus messages
   in tunnels are.
 
+- A comparison does not say that a capture [was not read since it
+  changed](DEPLOYMENT.md#when-a-stored-file-is-damaged). `status` does, in `unchecked`.
+
 The tests use synthetic captures. Real clock accuracy has not been measured.

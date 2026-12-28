@@ -2,6 +2,7 @@
 import {caseSaver, lacks, pairText} from './case-form.mjs';
 import {taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 import {sessionWhen} from './session-explorer.mjs';
+import {damageNotes} from './damage.mjs';
 import {el, facts} from './ui.mjs';
 
 const NOTE = 20000;
@@ -43,7 +44,7 @@ function portsText(ports) {
 }
 
 export function checkedCase(data) {
-  const {findings, workspace} = data;
+  const {findings, workspace, unchecked_inputs: unread} = data;
   const whole = findings.every(row => row.closure === WHOLE);
   return el('ul', {}, [
     data.manifest === 'expected_digest_matched' ? 'Checksums: it is the case with this digest, and no file in it was changed.'
@@ -58,8 +59,10 @@ export function checkedCase(data) {
     findings.some(row => row.declared_start) && 'It is from a later part of a long connection. The case says what the packets ' +
       'before that part showed, and how sure its replies are rests on it. Only somebody with the capture files can check that.',
     ...new Set(findings.map(row => portsText(row.declared_ports))),
+    ...damageNotes({unchecked_inputs: unread}).map(text => `The case says of the time when it was made: ${text}`),
     workspace && (KEPT[workspace.outcome] ?? workspace.outcome),
     workspace && workspace.outcome !== 'available' && whole && 'The case itself has what it needs.',
+    ...damageNotes({unchecked_inputs: workspace?.unchecked_inputs}).map(text => `In this workspace now: ${text}`),
     'Nothing shows who made it. Anybody can make a case whose checks all pass.'
   ].filter(Boolean).map(text => el('li', {}, text)));
 }

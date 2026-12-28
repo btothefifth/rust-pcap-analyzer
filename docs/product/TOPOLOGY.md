@@ -81,9 +81,33 @@ Read `annotations` under the returned snapshot. Refresh keeps this selection.
 To change it, use `select-annotations` with the current snapshot
 and a revision string. Revision `"0"` selects no labels. Each selection
 preserves prior snapshot identities. A case can pin a revision and its
-digest. A revision stays readable while any snapshot uses it.
-[Discard those snapshots](INVESTIGATOR.md#free-space-from-old-snapshots) to
-delete its names. The revision number is never used again.
+digest. The new names can include devices that are not in the captures any more, if they had a name
+before. A device that never had one must be in the captures.
+
+### Label sets
+
+Every edit writes all names again as a new set, a file in `investigation/annotations/` of at most 1 MiB. These sets only grow: no
+program and no `discard-snapshots` removes one, because nothing else has these names. For example, 40 edits of 1,000 names need about
+11 MB, and each `verify-workspace` and backup reads all of it. List the sets, then name those to remove:
+
+```bash
+"${ws[@]}" annotation-sets '{}'
+"${ws[@]}" remove-annotation-sets '{"revisions":["1","2"]}'
+```
+
+The list has the `bytes` of each set, how many `labels` and `assets` it has, up to five of its `names`, and whether its file is `damaged`.
+`held_by` says what uses it: `snapshots` with their number, a `case` or `next_snapshot`, which is the one after the last snapshot was
+discarded. A saved case that nobody can read (`damaged_case`) holds every set. If any chosen set is in use, nothing is removed
+(`annotation_set_in_use`). To free one, first [discard its snapshots](INVESTIGATOR.md#free-space-from-old-snapshots). Removing cannot be
+undone. The number of a removed set is never used again.
+
+If there is no current snapshot, because the last one was discarded, choose the set of the next one with `"snapshot":null`:
+
+```bash
+"${ws[@]}" select-annotations '{"snapshot":null,"revision":"2"}'
+```
+
+A set that is lost or damaged [does not stop the workspace](DEPLOYMENT.md#what-a-workspace-goes-on-without).
 
 ## Common neighbors and two hops
 

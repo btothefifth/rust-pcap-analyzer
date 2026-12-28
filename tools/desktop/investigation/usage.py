@@ -30,7 +30,8 @@ KINDS = dict(
     # Other versions of the programs made it. A snapshot of theirs may still open it.
     earlier_evidence=("nothing", "discard-snapshots"),
     damaged=("captures", "by_hand"),
-    # Discarding a snapshot removes its record. Labels and maps are the work of people and stay.
+    # Discarding a snapshot removes its record. Labels and maps are the work of people and stay,
+    # until somebody removes a set of labels that nothing uses.
     records=("nothing", "stays"),
     cases=("nothing", "by_hand"),
     scratch=("nothing", "after_step"),

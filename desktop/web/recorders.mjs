@@ -2,7 +2,7 @@
 import {count} from './model.mjs';
 import {S, StaleResponse} from './state.mjs';
 import {button, el, facts, panel} from './ui.mjs';
-import {damagedName} from './damage.mjs';
+import {damagedName, damageNotes, leftOutNotes} from './damage.mjs';
 
 const RECORDER_PAUSE = 5000;
 const RECORDER_SILENCE = 120;
@@ -101,6 +101,7 @@ function recorderTrouble(report) {
   for (const row of report.damaged_inputs ?? []) {
     found.push(`${damagedName(row)} is damaged. New files go on in another input. See Damaged captures.`);
   }
+  found.push(...damageNotes({unchecked_inputs: report.unchecked_inputs}), ...leftOutNotes(report));
   if (missing?.count) found.push(`Given up: ${count(missing.count)} (${missing.first.join(', ')})`);
   for (const row of refused?.first ?? []) found.push(`Refused: ${row.file} · ${row.error} · ${row.action}`);
   if (changed?.count) found.push(`Written again after the import: ${changed.first.join(', ')}`);

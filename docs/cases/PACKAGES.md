@@ -190,7 +190,14 @@ in that archive: `findings/0/records.zip/1/8`.
 ## Retain or revise
 
 `case-verify` takes `manifest_sha256`. Pass the sender's `pin` as well to
-check the local dependencies separately from the archive. `case-revise`
+check the local dependencies separately from the archive.
+
+`unchecked_inputs` in the manifest names the inputs of which nobody had read all captures
+[as they were](../product/DEPLOYMENT.md#when-a-stored-file-is-damaged) when the case was made. The packets in the case are
+those that were read for it. The statement stays, also after somebody has read the captures. `workspace` in the answer
+to a `pin` says how that is now. Without the member there were none, or an earlier version made the case.
+
+`case-revise`
 takes the digest and a new `note`. The resulting case links its predecessor
 and preserves every observation member. A revision pins its inputs. Use
 `pin` with a snapshot to hold inputs independently. A `release` request

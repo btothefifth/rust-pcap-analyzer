@@ -265,8 +265,8 @@ test('large series use bounded chart pages and a bin links to its original obser
 });
 
 test('a report that lacks a damaged capture says so above what it has', async () => {
-  const lacking = JSON.parse(readFileSync(new URL(
-    '../../tools/tests/fixtures/schema_samples/process-timeline.v2.json', import.meta.url)));
+  const lacking = {...JSON.parse(readFileSync(new URL(
+    '../../tools/tests/fixtures/schema_samples/process-timeline.v2.json', import.meta.url))), snapshot};
   const {press, root} = setup(lacking);
   await press('Show timeline');
   assert.ok(root.textContent.includes('tap is damaged, so its traffic is not here.'), root.textContent);

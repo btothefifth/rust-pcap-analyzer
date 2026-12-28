@@ -1490,6 +1490,28 @@ test('an export says how many connections have no rows or lack some', async () =
   }
 });
 
+test('an export, a saved one and a checked link name what nobody has read', async () => {
+  const data = workspaceSample('modbus');
+  const unread = {unchecked_inputs: [{input: 'e'.repeat(64), capture_point: 'line-5', unchecked: 2}]};
+  const answer = {snapshot: data.snapshot, row_count: 0, rows: [], sha256: 'a'.repeat(64), decoding: null, ...unread};
+  const ui = await workspaceUI(data, (op, args) => {
+    if (op === 'import-observations') return observedPage(data);
+    if (op === 'evidence-export' || op === 'read-evidence-export') return answer;
+    if (op === 'resolve-evidence-link') {
+      return {snapshot: data.snapshot, link: args.link, session: {identity: args.link.session}, export: {}, ...unread};
+    }
+  });
+  const main = ui.roots.get('main');
+  const said = () => main.textContent.split('line-5: 2 files not checked yet').length - 1;
+  await ui.action('Export snapshot evidence');
+  assert.equal(said(), 1);
+  await ui.action('Read saved export');
+  assert.equal(said(), 1);
+  await ui.action('Import observations');
+  await ui.action('Check candidate');
+  assert.equal(said(), 2, main.textContent);
+});
+
 test('an export takes a period in UTC', async () => {
   const data = workspaceSample('modbus');
   const written = {snapshot: data.snapshot, file: 'x.ndjson', row_count: 0, sha256: 'a'.repeat(64), decoding: null};

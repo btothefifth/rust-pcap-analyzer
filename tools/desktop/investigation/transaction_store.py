@@ -9,7 +9,7 @@ from collections import defaultdict
 from contextlib import closing, contextmanager
 from copy import deepcopy
 
-from . import job_key, predicate, quality_evidence, row_outline
+from . import job_key, predicate, quality_evidence, row_outline, transaction_rows
 from .common import HEX, MAX_REPLAY, Problem, canonical, checked, denied, digest, parse
 from .point_rows import SCHEMA as POINT
 from .transaction_rows import EXCHANGE
@@ -272,7 +272,8 @@ class Store:
 
     @contextmanager
     def reader(self):
-        """The committed projections, or None without any. No projection is written."""
+        """The committed projections, or None without any that this version can read. No projection
+        is written."""
         if self.path.is_symlink():
             raise _invalid()
         if not self.path.is_file():
@@ -291,7 +292,13 @@ class Store:
             with closing(sqlite3.connect(uri, uri=True, timeout=1, isolation_level=None)) as db:
                 db.execute("PRAGMA trusted_schema=OFF")
                 db.execute("BEGIN")
-                yield _Batch(db, self, 0)
+                try:
+                    kept = _Batch(db, self, 0)
+                except Problem as problem:
+                    if problem.code != "projection_mismatch":
+                        raise
+                    kept = None
+                yield kept
         except sqlite3.Error as exc:
             raise _failure(exc) from exc
 
@@ -363,10 +370,14 @@ class _Batch:
         row = db.execute("SELECT document FROM manifests WHERE view_id=?", (self.view,)).fetchone()
         current = self.manifest()
         self.covered = sum(len(item["results"]) for item in current["inputs"])
-        if row:
-            _require(canonical(current) == row[0])
-        else:
+        if not row:
             _require(not any(item["results"] for item in current["inputs"]))
+        elif canonical(current) != row[0]:
+            # Another version made this snapshot, and can have its own layout for it. That is no
+            # damage, and the rows stay for that version.
+            if store.spec != transaction_rows.identity():
+                raise Problem("projection_mismatch", "transaction", "refresh")
+            raise _invalid()
 
     def manifest(self):
         """Same canonical document for any backend and any insertion order."""

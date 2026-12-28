@@ -244,7 +244,7 @@ time, because no other command notices damage in captures that it does not open.
 one set of receipts, executable digests and search settings. A plain refresh
 keeps the selected map and annotation revision. Supply a new `register_map`
 path to replace the map or `{"register_map":null}` to clear it. Use
-`select-annotations` with revision `"0"` to remove labels. Pass the returned
+`select-annotations` with revision `"0"` to go on [without labels](TOPOLOGY.md#label-sets). Pass the returned
 `snapshot` to `query` or `unassigned` and keep the same filters when using
 `next_cursor` as `cursor`. Pass the snapshot and a result's `link` to
 `open` or `replay`. The `evidence` operation also takes the
@@ -323,7 +323,7 @@ uses for them. The sums are those of the whole workspace.
 | `evidence` | Messages that somebody opened | The captures | When the room is needed, before all others. What a pin holds stays |
 | `earlier_evidence` | The same, made by another version of the programs | Nothing. Only that version can make it | With the last snapshot that needs it |
 | `damaged` | Evidence and other files that did not match their digest | The captures. A repaired capture or index is in its place again | When you delete `investigation/quarantine` |
-| `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | It stays, except for the records of discarded snapshots |
+| `records` | Snapshots, names, labels, maps and the state of recorders | Nothing | It stays, except for the records of discarded snapshots and the [label sets](TOPOLOGY.md#label-sets) that you remove |
 | `cases` | Cases, pins, baselines and other saved findings, and the imported and exported files of the packet inspector | Nothing | When you remove them |
 | `scratch` | Files of the step that runs now, and the mark of the program that uses the workspace | Nothing, and nothing needs them | At the end of the step |
 | `jobs` | Runs of the packet inspector | The original files, if they are still there | When you remove them |
@@ -395,7 +395,11 @@ still lists everything, with the
 `damage` beside each snapshot that it affects and `interrupted` as `null`. You can
 discard a damaged snapshot if no other one needs the same part. Discarding cannot be undone. It removes captures, indexes, replay results
 and session views that no remaining snapshot uses. What people made stays: every revision of the labels, the register maps and
-the ports of devices. If the last snapshot goes, the next one has them as that one had. Later requests for
+the ports of devices. If the last snapshot goes, the next one has them as that one had, unless a file of them is
+[damaged](DEPLOYMENT.md#what-a-workspace-goes-on-without). Later requests for
 the snapshot fail with `snapshot_discarded` and the workspace revision that
 dropped it. An exported case still verifies from its own package, and
 reports the released local copies as missing.
+
+Every edit of a label adds a whole [label set](TOPOLOGY.md#label-sets), and discarding removes none. If they get large,
+remove those that nothing uses.

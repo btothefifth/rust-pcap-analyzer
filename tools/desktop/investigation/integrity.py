@@ -67,6 +67,8 @@ class _Audit:
         self.hashes = {}
         self.damage = {}
         self.cases = {}
+        # The label sets and register maps that a snapshot has. Damage of others stops nobody.
+        self.needed = set()
         # Cases of an earlier version. Nothing in them is damaged, but this one cannot check more.
         self.older = 0
         self.results = {}
@@ -128,11 +130,19 @@ class _Audit:
                 self.matches(confined(directory, name), sha)
             seen |= files
 
+    def items(self, *, needed=True):
+        """What is damaged of all that a snapshot, a case or a pin needs, or what of the rest."""
+        return [
+            self.damage[name]
+            for name in sorted(self.damage)
+            if (name in self.needed or not name.startswith(("annotations/", "maps/"))) == needed
+        ]
+
     def names(self, state):
         """The record of names has to say the same as all that is kept."""
         key = state.get("identities")
         known = identities.unpack(self.repo.record("identities", key)) if key else {}
-        if self.damage:
+        if self.items():
             return  # What is damaged cannot be compared.
         for name, row in identities.gather(self.repo, state, known).items():
             old = known.get(name, {})
@@ -144,9 +154,11 @@ class _Audit:
     def snapshot(self, state, pin):
         # The files of a damaged input are in the list already.
         snapshot, _ = self.repo.open_snapshot(state, pin, partial=True)
-        revision = snapshot["analysis"]["annotation_revision"]
-        self.run(f"annotations/{revision}.json", topology.load, self.repo, snapshot)
+        name = f"annotations/{snapshot['analysis']['annotation_revision']}.json"
+        self.needed.add(name)
+        self.run(name, topology.load, self.repo, snapshot)
         for sha in sorted({item["sha256"] for item in snapshot["analysis"]["maps"]}):
+            self.needed.add(f"maps/{sha}")
             self.run(f"maps/{sha}", replay.model, self.repo, snapshot)
 
     def records(self):
@@ -279,9 +291,15 @@ def _plans(workspace, audit, state):
     return compared, skipped
 
 
+def examine(repo, state):
+    """List each stored item that is missing, changed or unreadable, and apart from these the
+    label sets and register maps among them that no snapshot has. Empty means intact."""
+    audit = _Audit(repo)
+    return _run(audit, state), audit.items(needed=False)
+
+
 def damage(repo, state=None):
-    """List each stored item that is missing, changed or unreadable. Empty means intact."""
-    return _run(_Audit(repo), repo.load() if state is None else state)
+    return examine(repo, repo.load() if state is None else state)[0]
 
 
 def operate(workspace, request):
@@ -303,13 +321,13 @@ def operate(workspace, request):
     if "identities" not in state:
         # Such a workspace is from before the record. A backup does without it.
         audit.run("identities", audit.names, state)
-        found = _items(audit)
+        found = audit.items()
     compared = skipped = divided = undivided = 0
     if not found:
         # Only what can be made again, so a backup does without this.
         compared, skipped = _rows(workspace, audit, state)
         divided, undivided = _plans(workspace, audit, state)
-        found = _items(audit)
+        found = audit.items()
         for data in repo.stores(state):
             if not views.staged(workspace.native, data):
                 name = audit.name(rotation.chain_file(data).parent)
@@ -321,6 +339,7 @@ def operate(workspace, request):
         bytes=sum(path.stat().st_size for path in present),
         damaged=len(found),
         items=found[:NAMED],
+        unused_damaged=audit.items(needed=False)[:NAMED],
         older_cases=audit.older,
         rows_compared=compared,
         rows_skipped=skipped,
@@ -332,26 +351,26 @@ def operate(workspace, request):
 def _run(audit, state):
     repo = audit.repo
     for path, kind in repo.unsafe.items():
-        audit.report(audit.name(Path(path)), kind.replace(" ", "_"))
+        name = audit.name(Path(path))
+        audit.needed.add(name)  # No backup copies such an entry.
+        audit.report(name, kind.replace(" ", "_"))
     audit.inputs(state)
     audit.records()
     if "identities" in state:
         audit.run(f"identities/{state['identities']}", audit.names, state)
     for pin in state["snapshots"]:
         audit.run(f"snapshots/{pin}", audit.snapshot, state, pin)
-    if chosen := state.get("settings"):
+    if not state["current_snapshot"]:
         # The next snapshot takes these.
+        chosen = repo.settings(state)
         revision = chosen["annotation_revision"]
         audit.run(f"annotations/{revision}.json", topology.revised, repo, revision)
         for row in chosen["maps"]:
             audit.matches(repo.path / "maps" / row["sha256"], row["sha256"])
     for path in sorted((repo.path / "annotations").glob("*.json")):
         # Also those that no snapshot has any more.
-        audit.run(audit.name(path), topology.revised, repo, path.stem)
+        if audit.name(path) not in audit.needed:
+            audit.run(audit.name(path), topology.revised, repo, path.stem)
     for pin_id, event in audit.run("retention", retention.active, repo.path) or []:
         audit.run(f"retention/{pin_id}", audit.pin, pin_id, event)
-    return _items(audit)
-
-
-def _items(audit):
-    return [audit.damage[name] for name in sorted(audit.damage)]
+    return audit.items()

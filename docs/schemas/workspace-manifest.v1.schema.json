@@ -40,7 +40,7 @@
     },
     "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]},
     "settings": {
-      "description": "What the next snapshot begins with, because the last one was discarded: the members of its analysis that people chose. A state with a current snapshot does not have it, and one of an earlier version never does.",
+      "description": "What the next snapshot begins with, because the last one was discarded: the members of its analysis that people chose. An earlier version does not make it. It keeps the member of a later one beside its own next snapshot, and there it does not count.",
       "type": "object",
       "additionalProperties": false,
       "required": ["maps", "annotation_revision"],
@@ -69,6 +69,21 @@
             "iec104": {"$ref": "#/$defs/ports"},
             "modbus": {"$ref": "#/$defs/ports"}
           }
+        }
+      }
+    },
+    "settings_left_out": {
+      "description": "What people chose and the workspace goes on without: a label set that is missing or damaged, or a setting that an earlier version did not take over (superseded). A row goes when somebody chooses that setting again. Without the member there is none, or an earlier version wrote the state.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["setting", "value", "why"],
+        "properties": {
+          "setting": {"enum": ["maps", "annotation_revision", "ports"]},
+          "value": {"description": "As in `settings`.", "type": ["string", "array", "object"]},
+          "why": {"enum": ["missing", "damaged", "superseded"]}
         }
       }
     }

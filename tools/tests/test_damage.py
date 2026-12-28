@@ -15,7 +15,13 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import health, renewal, repair, transaction_store
+from tools.desktop.investigation import (
+    health,
+    renewal,
+    repair,
+    transaction_rows,
+    transaction_store,
+)
 from tools.desktop.investigation.common import Problem, canonical, keep_notes, kept_notes
 from tools.desktop.investigation.rotation import numbers
 from tools.desktop.storage import StorageDenied, census
@@ -754,6 +760,37 @@ class MadeAgain(Damaged):
             )
         self.assertEqual(workspace.call("status", {})["made_again"], [])
         self.assertEqual(self.search(workspace.call), self.whole)
+
+    def test_rows_that_an_earlier_version_kept_are_not_damaged(self):
+        """It can have its own layout for what one of its snapshots has."""
+        workspace = self.fresh()
+        builder = "a" * 64
+        with patch.object(transaction_rows, "identity") as identity:
+            identity.return_value = dict(schema_version=1, builder_sha256=builder)
+            old = workspace.call("refresh", {})["snapshot"]
+            self.assertNotEqual(old, self.pin)
+            request = dict(snapshot=old, mode="complete", page_size=200)
+            sessions = workspace.call("search-transactions", request)["sessions"]
+        changed = 0
+        with closing(sqlite3.connect(workspace.repo.path / "search.v1")) as db, db:
+            for view, raw in db.execute("SELECT view_id,document FROM manifests").fetchall():
+                kept = json.loads(raw)
+                if kept["builder_sha256"] == builder:
+                    row = canonical(dict(kept, schema_version=1)), view
+                    db.execute("UPDATE manifests SET document=? WHERE view_id=?", row)
+                    changed += 1
+        self.assertEqual(changed, 1)
+        self.pin = workspace.call("refresh", {})["snapshot"]
+        whole = self.search(workspace.call)
+        for row in sessions:
+            named = dict(key=row["analysis_key"], session=row["session"])
+            workspace.call("open-job", dict(named, snapshot=old))
+        self.assertEqual(workspace.call("status", {})["made_again"], [])
+        found = workspace.call(
+            "search-transactions", dict(snapshot=self.pin, mode="available", page_size=200)
+        )
+        self.assertEqual((found["coverage"], found["rows"]), ("complete", whole["rows"]))
+        self.assertTrue(workspace.call("verify-workspace", {})["intact"])
 
     def test_the_search_documents_of_a_rotation(self):
         workspace = self.fresh()

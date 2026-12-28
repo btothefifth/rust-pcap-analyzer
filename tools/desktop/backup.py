@@ -84,8 +84,9 @@ def copy_file(source, target, row):
 
 
 def intact(repo, state):
-    """Refuse a workspace with any damaged evidence, and say which."""
-    damage = integrity.damage(repo, state)
+    """Refuse a workspace with any damaged evidence, and say which. Return what is damaged and
+    in no snapshot, which the copy then has as it is."""
+    damage, unused = integrity.examine(repo, state)
     require(
         not damage,
         "evidence_damaged",
@@ -94,6 +95,7 @@ def intact(repo, state):
         total=len(damage),
         items=damage[: integrity.NAMED],
     )
+    return unused[: integrity.NAMED]
 
 
 def restage(native, datasets):
@@ -150,7 +152,7 @@ def transfer(source, destination, binary, expected=None):
             copied = Repository(destination)
             copied.pointer = pending
             require(copied.load() == state, "source_changed", source, "retry")
-            intact(copied, state)
+            unused = intact(copied, state)
             restage(workspace.native, integrity.datasets(target, state))
             for pin in state["snapshots"]:
                 snapshot, inputs = target.open_snapshot(state, pin)
@@ -180,6 +182,7 @@ def transfer(source, destination, binary, expected=None):
         bytes=size,
         snapshots=len(state["snapshots"]),
         current_snapshot=state["current_snapshot"],
+        unused_damaged=unused,
     )
 
 

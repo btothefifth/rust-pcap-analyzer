@@ -217,6 +217,18 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup, behind)
 
 
+def _reading(repo, manifest, files):
+    """What this workspace says now of the captures that a case was made from."""
+    state, pin = repo.load(), manifest["snapshot"]
+    if pin not in state["snapshots"]:
+        return {}
+    _, inputs = repo.open_snapshot(state, pin, partial=True)
+    names = {row["link"]["input"] for row in manifest["findings"]}
+    # A timeline rests on these too.
+    names |= {Path(name).stem for name in files if name.startswith("coverage/")}
+    return health.unread(inputs, names)
+
+
 def _unnamed(repo, snapshot):
     """The reports on the inputs whose record does not say which files belong to them."""
     state = repo.load()
@@ -242,9 +254,10 @@ def _store(workspace, raw, identity, local, results=()):
     if path.exists() and case_writer._file(path, archive.MAX_PACKAGE) != raw:
         raise Problem("identity_mismatch", "case", "inspect_workspace")
     check_cancel(workspace.native.flag)
-    pin_id = None
+    pin_id, said = None, {}
     if local:
         _, manifest, files = casefile.unpack(raw, identity)
+        said = casefile.unread(manifest)
         # The same case can come from a session and from a search. One pin is enough, and
         # another one with other results would be refused.
         pin_id = _held(repo).get(identity) or _pin(
@@ -264,20 +277,39 @@ def _store(workspace, raw, identity, local, results=()):
         pin=pin_id,
         file=path.relative_to(repo.path.parent).as_posix(),
         warning=casefile.WARNING,
+        **said,
     )
 
 
-def _saved(path, kept):
-    """What a stored case says it holds. Only its manifest and note are read and checked."""
+def _read(path, name):
+    """The manifest of a stored case and one other member, both checked. The rest is not read."""
     casefile.require(path.is_file() and not path.is_symlink(), path.name)
     with zipfile.ZipFile(path) as package:
-        found = [package.getinfo(name) for name in (casefile.MANIFEST, "note.txt")]
+        found = [package.getinfo(name) for name in (casefile.MANIFEST, name)]
         casefile.require(
             all(item.compress_type == 0 and item.file_size <= MAX_DOC for item in found), path.name
         )
         files = {item.filename: package.read(item) for item in found}
     casefile.require(casefile.checksum(files[casefile.MANIFEST]) == path.stem, path.name)
-    manifest = casefile.document(files, casefile.MANIFEST)
+    return casefile.document(files, casefile.MANIFEST), files
+
+
+def snapshots_of(repo):
+    """The saved cases by name, each with the snapshot that it was made from, or None if nobody
+    can read which."""
+    for path in sorted((repo.path / "cases").glob("*.zip")):
+        try:
+            manifest, files = _read(path, "snapshot.json")
+            snapshot = casefile.document(files, "snapshot.json")
+            casefile.require(digest(snapshot) == manifest["snapshot"], path.name)
+        except _UNREADABLE:
+            snapshot = None
+        yield path.relative_to(repo.path).as_posix(), snapshot
+
+
+def _saved(path, kept):
+    """What a stored case says it holds. Only its manifest and note are read and checked."""
+    manifest, files = _read(path, "note.txt")
     casefile.check(manifest, files["note.txt"])
     note = files["note.txt"].decode()
     return dict(
@@ -402,12 +434,13 @@ def operate(workspace, op, request, current=None):
         if op == "case-preview":
             # The same code makes the case, and nothing of it stays here.
             _, _, contents = case_writer.create(workspace, *current, request, preview=True)
-            return health.told(dict(contents, snapshot=request["snapshot"]), current[1])
+            names = [item["link"]["input"] for item in selections]
+            return contents | dict(snapshot=request["snapshot"], **health.unread(current[1], names))
         identity, raw, contents = case_writer.create(workspace, *current, request)
         findings = case_reader.verify(raw, identity)["findings"]
         stored = _store(workspace, raw, identity, True, results)
         stored |= dict(closures=[item["closure"] for item in findings], contents=contents)
-        return health.told(stored, current[1])
+        return stored
     if op == "case-import":
         path = incoming(workspace.capture_root, request["path"])
         expected = request.get("expected_manifest_sha256")
@@ -445,13 +478,13 @@ def operate(workspace, op, request, current=None):
             retention.held_results(repo.path, identity),
         )
     if "pin" in request:
-        _, _, files = casefile.unpack(raw, identity)
+        _, manifest, files = casefile.unpack(raw, identity)
         pin_id = request["pin"]
         holder = retention.record(repo.path, pin_id)["holder"]
         if holder != dict(kind="case_revision", sha256=identity):
             raise Problem("pin_mismatch", "retention", "check_request")
         impact = _impact(repo, pin_id, identity, result["snapshot"], files)
-        result["workspace"] = impact
+        result["workspace"] = impact | _reading(repo, manifest, files)
         for finding in result["findings"]:
             finding["workspace_closure"] = (
                 finding["closure"] if impact["outcome"] == "available" else impact["outcome"]

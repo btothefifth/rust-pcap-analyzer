@@ -1,7 +1,9 @@
 """Snapshot-bound observed endpoints and immutable operator assertions."""
 
 import json
+import os
 import re
+from contextlib import suppress
 from ipaddress import ip_address
 from time import perf_counter_ns
 
@@ -14,6 +16,8 @@ EXCERPT = "pcap-evidence.annotation-excerpt.v1"
 LACKING = "pcap-evidence.topology-export.v2"
 KINDS = ("labels", "assets")
 LISTED = 500
+# How a label set is counted. 0 means none.
+NUMBER = re.compile(r"0|[1-9][0-9]{0,19}")
 OPERATIONS = {
     "graph-query",
     "topology",
@@ -29,13 +33,9 @@ def _need(ok, field):
         raise Problem("invalid_annotations", field, "check_request")
 
 
-def _revision(value):
-    _need(
-        isinstance(value, str)
-        and re.fullmatch(r"0|[1-9][0-9]{0,19}", value)
-        and int(value) < 2**64,
-        "revision",
-    )
+def numbered(value):
+    """The number of a label set, as a request names it."""
+    _need(isinstance(value, str) and NUMBER.fullmatch(value) and int(value) < 2**64, "revision")
     return value
 
 
@@ -66,7 +66,7 @@ def validate(doc, available=None):
         and doc["schema"] == SCHEMA,
         "document",
     )
-    revision = _revision(doc["revision"])
+    revision = numbered(doc["revision"])
     _need(revision != "0", "revision")
     for kind in ("labels", "assets"):
         seen = set()
@@ -107,20 +107,41 @@ def validate(doc, available=None):
 
 
 def revision_path(repo, revision):
-    return repo.path / "annotations" / (_revision(revision) + ".json")
+    return repo.path / "annotations" / (numbered(revision) + ".json")
 
 
-def revised(repo, revision):
-    """The names of one revision."""
+def _numbers(folder):
+    """The number of each file there. Some have only the digest of a set that is gone, and some
+    are what a killed edit left."""
+    for path in folder.iterdir():
+        if NUMBER.fullmatch(number := path.name.partition(".")[0]):
+            yield int(number)
+
+
+def revised(repo, revision, pinned=None):
+    """The names of one revision. Whatever is wrong with its file, the answer says which it is. If a
+    snapshot has them, what is `pinned` in it tells whether they are the right ones."""
     if revision == "0":
         return None
     path = revision_path(repo, revision)
-    if not path.is_file():
-        raise Problem("snapshot_dependency_missing", "annotation_revision", "restore_dependency")
-    doc = validate(read(path, 1 << 20))
-    if doc["revision"] != revision or digest(doc) != read(path.with_suffix(".sha256"))["sha256"]:
-        raise Problem("identity_mismatch", "annotation_revision", "restore_dependency")
-    return doc
+    code = "snapshot_dependency_missing"
+    if os.path.lexists(path):
+        code = "identity_mismatch"
+        with suppress(OSError, ValueError, KeyError, TypeError, Problem):
+            doc = validate(read(path, 1 << 20))
+            pinned = pinned or _binding(read(path.with_suffix(".sha256"))["sha256"])
+            if doc["revision"] == revision and binding(doc) == pinned:
+                return doc
+    raise Problem(code, "annotation_revision", "restore_dependency", revision=revision)
+
+
+def usable(repo, revision, pinned=None):
+    """The names of one revision, and why they cannot be used if they are lost or damaged. Whoever
+    has more to do than to show names goes on without them, and says so."""
+    try:
+        return revised(repo, revision, pinned), None
+    except Problem as problem:
+        return None, "damaged" if problem.code == "identity_mismatch" else "missing"
 
 
 def _binding(sha):
@@ -188,11 +209,23 @@ def bound(doc, concerned):
     return doc["revision"], _binding(checked(doc["revision_sha256"]))
 
 
+def pinned(snapshot):
+    """Which names a snapshot has: the revision, and what tells whether they are the right ones."""
+    made = snapshot["projections"]["derived"].get("annotations")
+    return snapshot["analysis"]["annotation_revision"], made
+
+
 def load(repo, snapshot):
-    doc = revised(repo, snapshot["analysis"]["annotation_revision"])
-    if doc is not None and snapshot["projections"]["derived"].get("annotations") != binding(doc):
+    revision, made = pinned(snapshot)
+    if revision != "0" and not made:
         raise Problem("identity_mismatch", "annotation_revision", "restore_dependency")
-    return doc
+    return revised(repo, revision, made)
+
+
+def _refs(doc):
+    """The devices that a set of names is about."""
+    named = doc["labels"] + doc["assets"] if doc else ()
+    return {ref for item in named for ref in item.get("endpoints", [item.get("endpoint")])}
 
 
 def _publish(repo, manifest, pin, snapshot, doc):
@@ -205,8 +238,10 @@ def _publish(repo, manifest, pin, snapshot, doc):
         specs["annotations"] = binding(doc)
     else:
         specs.pop("annotations", None)
-    key = repo.publish_snapshot(manifest, snapshot, manifest["snapshots"][pin])
-    return dict(snapshot=key, **snapshot)
+    key = repo.publish_snapshot(
+        manifest, snapshot, manifest["snapshots"][pin], chosen={"annotation_revision"}
+    )
+    return repo.without(dict(snapshot=key, **snapshot), manifest)
 
 
 def graph(workspace, snapshot, inputs, request, *, traversal=None):
@@ -300,14 +335,29 @@ def graph(workspace, snapshot, inputs, request, *, traversal=None):
     return result
 
 
-def _known(doc, inputs):
-    """Check that the devices of these names are in the captures."""
+def _known(doc, inputs, before):
+    """Check that the devices of these names are in the captures. Those that had a name `before`
+    can have been in others, and their names stay until somebody removes them."""
     try:
-        validate(doc, topology_graph.endpoints(inputs))
+        validate(doc, topology_graph.endpoints(inputs).keys() | _refs(before))
     except Problem as problem:
         if problem.artifact != "endpoint":
             raise
         raise health.otherwise(inputs, problem) from None
+
+
+def _wanted(repo, request):
+    _need(request.keys() == {"snapshot", "revision"}, "request")
+    return revised(repo, numbered(request["revision"]))
+
+
+def _choose(repo, manifest, request):
+    """Choose the names of the next snapshot while there is none."""
+    doc = _wanted(repo, request)
+    settings = dict(repo.settings(manifest), annotation_revision=doc["revision"] if doc else "0")
+    manifest["settings"] = settings
+    repo.commit(manifest)
+    return dict(snapshot=None, settings=settings)
 
 
 def operate(workspace, op, request):
@@ -316,6 +366,8 @@ def operate(workspace, op, request):
     )
     repo = workspace.repo
     manifest = repo.load()
+    if op == "select-annotations" and request["snapshot"] is manifest["current_snapshot"] is None:
+        return _choose(repo, manifest, request)
     pin = checked(request["snapshot"])
     snapshot, inputs = repo.open_snapshot(manifest, pin, partial=True)
     if traversal:
@@ -331,11 +383,7 @@ def operate(workspace, op, request):
         if "address" in request:
             rows = [r for r in rows if r["address"] == str(ip_address(request["address"]))]
         doc = load(repo, snapshot)
-        named = {
-            endpoint
-            for item in (doc["labels"] + doc["assets"] if doc else ())
-            for endpoint in item.get("endpoints", [item.get("endpoint")])
-        }
+        named = _refs(doc)
 
         def order(row):
             """Every named endpoint is listed, then those which others contacted over TCP."""
@@ -356,20 +404,15 @@ def operate(workspace, op, request):
         _need(request.keys() == {"snapshot", "labels", "assets"}, "request")
         folder = repo.path / "annotations"
         folder.mkdir(exist_ok=True)
-        revision = str(
-            1 + max((int(_revision(p.stem)) for p in folder.glob("*.sha256")), default=0)
-        )
+        revision = str(1 + max(_numbers(folder), default=0))
         doc = dict(
             schema=SCHEMA, revision=revision, labels=request["labels"], assets=request["assets"]
         )
-        _known(doc, inputs)
+        before, _ = usable(repo, *pinned(snapshot))
+        _known(doc, inputs, before)
         path = revision_path(repo, revision)
         seal(path.with_suffix(".sha256"), dict(sha256=digest(doc)))
         seal(path, doc)
     else:
-        _need(request.keys() == {"snapshot", "revision"}, "request")
-        revision = _revision(request["revision"])
-        doc = revised(repo, revision)
-        if doc:
-            _known(doc, inputs)
+        doc = _wanted(repo, request)
     return _publish(repo, manifest, pin, snapshot, doc)

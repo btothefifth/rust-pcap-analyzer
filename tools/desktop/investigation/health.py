@@ -135,6 +135,11 @@ def resting(result, *used):
     return dict(result, unchecked_inputs=rows) if rows else result
 
 
+def unread(inputs, names):
+    """The same notice alone, for some inputs of one snapshot."""
+    return resting({}, *((inputs, name) for name in names))
+
+
 def chosen(inputs, key):
     """The input that a request names."""
     if checked(key) not in inputs and key not in getattr(inputs, "damaged", ()):

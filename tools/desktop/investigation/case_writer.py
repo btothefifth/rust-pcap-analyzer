@@ -445,6 +445,7 @@ def create(workspace, snapshot, inputs, request, *, preview=False):
             payload_bytes_omitted=mode == "references_only",
             warning=casefile.WARNING,
             findings=claims,
+            **health.unread(inputs, [item["link"]["input"] for item in selections]),
         ),
         {**files, "note.txt": notes},
     )

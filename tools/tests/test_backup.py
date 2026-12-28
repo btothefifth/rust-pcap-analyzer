@@ -113,17 +113,45 @@ class Backup(unittest.TestCase):
         """Somebody could show whole evidence for the check, and other files for the copy."""
         ws, *_ = demo.demonstrate(self.root, self.bin)
         flip(next(ws.repo.path.glob("cases/*.zip")))
-        check, asked = integrity.damage, []
+        check, asked = integrity.examine, []
 
-        def damage(repo, state):
+        def examine(repo, state):
             asked.append(repo.path)
-            return check(repo, state) if repo.path != ws.repo.path else []
+            return check(repo, state) if repo.path != ws.repo.path else ([], [])
 
-        with patch.object(integrity, "damage", damage):
+        with patch.object(integrity, "examine", examine):
             with self.assertRaisesRegex(Problem, "evidence_damaged"):
                 backup.transfer(self.source, self.copy, self.bin)
         self.assertEqual(asked, [ws.repo.path, self.copy / "investigation"])
         self.assertFalse((self.copy / "investigation/current").exists())
+
+    def test_damaged_work_of_people_that_nothing_uses_is_copied_as_it_is(self):
+        ws, *_ = demo.demonstrate(self.root, self.bin)
+        repo = ws.repo
+        pin = repo.load()["current_snapshot"]
+        node = ws.call("topology", dict(snapshot=pin))["nodes"][0]["id"]
+        for name in ("Old name", "New name"):
+            label = dict(name=name, roles=[], aliases=[], endpoint=node)
+            pin = ws.call("annotate", dict(snapshot=pin, labels=[label], assets=[]))["snapshot"]
+        used = int(repo.record("snapshots", pin)["analysis"]["annotation_revision"])
+        old = repo.path / f"annotations/{used - 1}.json"
+        flip(old)
+        with self.assertRaisesRegex(Problem, "evidence_damaged"):
+            backup.transfer(self.source, self.copy, self.bin)
+        state = repo.load()
+        before = [key for key in state["snapshots"] if key != pin]
+        lost = [
+            key
+            for key in before
+            if repo.record("snapshots", key)["analysis"]["annotation_revision"] == str(used - 1)
+        ]
+        ws.call("discard-snapshots", dict(snapshots=lost))
+        receipt = backup.transfer(self.source, self.copy, self.bin)
+        damaged = [row["item"] for row in receipt["unused_damaged"]]
+        self.assertEqual(damaged, [f"annotations/{old.name}"])
+        self.assertEqual(
+            (self.copy / f"investigation/annotations/{old.name}").read_bytes(), old.read_bytes()
+        )
 
     def test_a_released_pin_no_longer_holds_its_result(self):
         ws, _, case, _ = demo.demonstrate(self.root, self.bin, qualify.extend)

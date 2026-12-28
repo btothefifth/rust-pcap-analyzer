@@ -232,7 +232,8 @@ python3 -B -m tools.desktop.workspace --workspace /data/workspace \
 `verify-workspace` reads every capture, index, map, snapshot, case and pinned result
 in the workspace and compares it with its recorded SHA-256. `intact` is true when
 nothing is wrong. Otherwise `items` names up to 50 records, `damaged` counts all and
-the exit status is 1. A `projection_pending` item is a search catalog, which is made from
+the exit status is 1. `unused_damaged` names apart from these the damaged label sets and register maps that no
+snapshot has. They stop nothing, and a backup copies them as they are. A `projection_pending` item is a search catalog, which is made from
 the rest. The next look at the sessions makes it again. `older_cases` counts the saved cases of an
 earlier version. Their digests are right, so they are not damage and a backup has them, but this
 version cannot [check more of them](../cases/PACKAGES.md#in-the-desktop). It also decodes up to 8
@@ -275,7 +276,8 @@ since, a capture is unchecked. That is so for all of them after the first start 
 copy by other means than the [backup](#back-up-or-restore-an-offline-investigation), and if the notes are lost or
 damaged. One request reads at most 256 MiB of them, or one larger capture, and the next request goes on. Until then an answer that rests on
 such a capture names its input in `unchecked_inputs`, and the desktop shows **Captures not checked yet**. Run
-`verify-workspace` to have all read at once. Three answers do not carry the notice: a baseline run, a comparison of sensors
+`verify-workspace` to have all read at once. A saved case names these inputs in its `manifest.json`, so whoever gets the file
+sees it too. `follow-status` names those of its own recorder. Three answers do not carry the notice: a baseline run, a comparison of sensors
 and an import of observations. Look at `status` before you rely on one of those.
 
 If the system does not report a change, for example because the disk returns
@@ -331,7 +333,7 @@ If nothing helps, give the damaged input up and import the capture again:
    but it can no longer be compared with the workspace.
 4. `discard-snapshots` with all snapshots that have the input. The current one can go too if the workspace has no input left.
    Labels, register maps and the ports of devices [stay](INVESTIGATOR.md#free-space-from-old-snapshots), and the next snapshot has them again.
-   If the label set or the record of the last snapshot is damaged too, this is refused, because nobody could tell which these are. Restore that file first.
+   If the record of the last snapshot is damaged too, this is refused, because nobody could tell which these are. Restore that file first.
 5. Import the capture.
 
 ### What needs no repair
@@ -350,7 +352,7 @@ made again by itself. Then check the disk.
 | The current state: `investigation/current`, or its file in `manifests/` | Every command. Nothing is changed. | Restore a backup, or import the captures into a new workspace. |
 | The record of a snapshot, if nothing else tells what it said. For example only this snapshot has its ports or its register map. | This snapshot, and everything that removes. If it is the current one, also `refresh` and the recorders. | Restore the file in `snapshots/` from a backup. |
 | A register map in `maps/` | Evidence of Modbus under the snapshots that use it, and cases with it. | Refresh with the same map again. The file then comes back. Or refresh without a map (`{"register_map":null}`). |
-| A label set in `annotations/` | Whatever shows labels under this snapshot, `refresh` and the recorders. If no snapshot uses it, only `verify-workspace` and a backup report it. | Restore the file from a backup, or go on with an earlier set: `select-annotations` with its revision, or `"0"` for none. |
+| A label set in `annotations/` | Whatever shows labels under the snapshots with this set, and a backup as long as there is one of them. `refresh` and the recorders go on without labels, and [say so](#what-a-workspace-goes-on-without). | Restore the file from a backup and choose it with `select-annotations`, or go on with another set, or with `"0"` for none. |
 | One of the folders in `investigation/`, such as `results/` or `cases/`, is a link now | Every command. | Put the folder itself back in its place. |
 | A pin in `retention/` | Everything that removes, new pins, new cases and the list of saved cases. | Restore the file from a backup. |
 | A saved case in `cases/` | This case. | Import the case again if you sent it to somebody. |
@@ -358,6 +360,22 @@ made again by itself. Then check the disk.
 A link is never followed. In `manifests/`, in `annotations/`, as `current` or as a file that the program does not know it stops
 every command with the words `link in the workspace`. Elsewhere it is damage of the file in whose place it is. One in the place of
 something that is made again is put aside, and a file in `investigation/quarantine` says where it led.
+
+### What a workspace goes on without
+
+If the label set that the next snapshot should have is missing or damaged, the snapshot is made without labels. `refresh`, `status`,
+`follow` and `follow-status` then have it in `settings_left_out`, and the desktop shows it, until somebody chooses again with
+[`select-annotations`](TOPOLOGY.md#label-sets), also `"0"` for none:
+
+```json
+[{"setting": "annotation_revision", "value": "2", "why": "damaged"}]
+```
+
+`why` is `missing`, `damaged` or `superseded`. The last one is about workspaces that an earlier version of the program also uses. When the
+last snapshot is discarded, this version keeps its labels, register maps and ports for the next one. An earlier version does not
+know that. It makes its next snapshot without them, and its own `discard-snapshots` deletes label sets. This version then
+goes by the snapshot, which is the later choice, and names in `settings_left_out` what it does not have: `annotation_revision`, `maps` or
+`ports`. Choose these again with `select-annotations` or `refresh`.
 
 ## Back up or restore an offline investigation
 
@@ -382,7 +400,9 @@ of decoded traffic. Run a complete search after restoring to have these again. I
 capture root and the desktop's own analysis jobs.
 
 Before copying, the command checks every record that carries a digest and
-everything a snapshot or active pin depends on. If anything is damaged or
+everything a snapshot or active pin depends on. Damaged label sets and register maps
+that no snapshot has do not stop it. They are copied as they are, and the receipt names them in
+`unused_damaged`. If anything else is damaged or
 missing it copies nothing. It exits with `evidence_damaged`, the `total`
 and up to 50 `items`, each naming the record and what is wrong with it.
 After copying it compares every file by SHA-256 and checks all records once more in
