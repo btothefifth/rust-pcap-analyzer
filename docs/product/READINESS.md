@@ -241,16 +241,22 @@ Sessions, files and records are always compared as a whole.
 
 ### A second reader for a real recorder
 
-If TShark is installed, it reads the first 5,000 packets of up to five finished files, spread over the run. Function,
-addresses, points, values, quality and times are compared field by field with the rows of the workspace. `second_reader` in the receipt says
+If TShark is installed, it reads the first 5,000 packets of up to five finished files, spread over the run. Both ends, the VLANs, function,
+station, points, values, quality, times and the place in the packet are compared field by field with the rows of the workspace. `second_reader` in the receipt says
 which version it was, that this is a sample (`sample`), how large it was, how many messages and points `agree` or `differ`, in which field, and which ones only one of the
 two has. `the_second_reader_agrees` is `failed` if there is any difference. Then one of the two is wrong, and somebody has to look which.
 
-- TShark sees one file alone. What it cannot know is `not_compared`: a message that crosses the edge of a file, a packet that was sent
-  again, and what follows a gap until both agree again.
-- The check passes only if all files of the sample were read, and if at least nine tenths of the messages and of the points of each protocol were
+- `directions` counts each direction of each connection. One of which the two agree on no message is a difference, and so is one that only one of them has.
+- TShark sees one file alone. What it cannot know is `not_compared`: the last message of a direction, which can go on in the next file, a packet that was sent
+  again, and at most three messages after a gap, until both agree again.
+- The check passes only if all files of the sample were read, and if at least nine tenths of the messages, of the points and of the directions of each protocol were
   compared. `share_compared` is the least of these shares. What TShark never shows is counted apart as `not_shown`. Otherwise it is `not_measured`.
-- It says nothing about pairs. It is no list of what was sent, so the outcome stays `not_qualified`.
+- `protocols_without_a_message` names the protocols that the recorder is set up for and of which TShark saw no message in the sample. That is no fault, and nothing was compared of them.
+- `members_not_compared` names the members of a row of which TShark says nothing: everything about the pair, such as `outcome`, `association` and `reply`, the time of
+  the other half, the names that the program makes, such as `session` and the digests, `first_frame`, `value_type`, and `details` except for the select of
+  IEC 104. Of `scope` only the VLANs are compared, and not the interface or the tunnel. For a message in several packets nobody asks which one has the value, only that it is one of them.
+  `UNTOLD` in `scripts/recorder_reader.py` has the reasons.
+- It is no list of what was sent, so the outcome stays `not_qualified`.
 - Without TShark, or if it breaks off, the check is `not_measured`.
 
 ### What the owner can set

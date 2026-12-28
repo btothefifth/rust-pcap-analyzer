@@ -677,7 +677,7 @@ def audit(root, site, binaries, watch, written, *, seed=0, seconds=0):
         stored = dict(files=0, packets=0)
         ends = written.ends
         records = recorder_ledger.Records(written.records, ends)
-        with second_reader(site, decoded, written) as second:
+        with second_reader(site, decoded, written, place) as second:
 
             def each():
                 for one in recorder_ledger.held(repo, inputs, recorder):
@@ -743,14 +743,15 @@ def located(numbers, row):
 
 
 @contextlib.contextmanager
-def second_reader(site, decoded, written):
-    """TShark, for the traffic of a real recorder. None if nothing is to be compared with it."""
+def second_reader(site, decoded, written, place):
+    """TShark, for the traffic of a real recorder. None if nothing is to be compared with it.
+    `place` has what the rows have to say of the recording."""
     if site.synthetic or not site.ports or not decoded or not recorder_reader.installed():
         yield None
         return
     with tshark_points.Reader(recorder_reader.SECONDS) as reader:
         try:
-            second = recorder_reader.Second(written.files, site.ports, reader)
+            second = recorder_reader.Second(written.files, site.ports, reader, place)
         except (OSError, subprocess.SubprocessError):
             second = None  # It does not even say its version.
         yield second

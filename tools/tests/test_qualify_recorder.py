@@ -885,6 +885,8 @@ class Run(unittest.TestCase):
         self.assertEqual((second["differences"], second["why"]), ([], []))
         self.assertGreaterEqual(second["share_compared"], second["least_share"])
         self.assertEqual(second["compared"].keys(), {*PORTS.values()})
+        self.assertEqual(second["protocols_without_a_message"], [])
+        self.assertIn("outcome", second["members_not_compared"])
         self.assertEqual(receipt["correctness"][check], "passed")
         # That is no list of what was sent.
         self.assertEqual(receipt["correctness"]["every_message_is_found"], "not_measured")

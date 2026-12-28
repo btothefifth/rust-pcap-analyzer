@@ -222,9 +222,8 @@ def differences(row, told, base=None):
         if row["role"] == "response":
             # TShark leaves out the highest bit, which has no meaning.
             status = row["command_status"]
-            same["command_status"] = (None if status is None else str(status & 127)) == told[
-                "status"
-            ]
+            text = str(status & 127) if isinstance(status, int) else status
+            same["command_status"] = text == told["status"]
     else:
         select = dict(name="select", value=True) in row["details"]
         value = told["value"]
