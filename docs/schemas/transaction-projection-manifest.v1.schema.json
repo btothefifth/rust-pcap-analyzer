@@ -20,7 +20,7 @@
         "payload_bytes_omitted": {"type": "boolean"}
       }
     },
-    "schema_version": {"const": 2, "description": "Version of the transaction-row schema."},
+    "schema_version": {"enum": [1, 2], "description": "Version of the transaction-row schema."},
     "builder_sha256": {"$ref": "#/$defs/hash"},
     "inputs": {
       "type": "array",

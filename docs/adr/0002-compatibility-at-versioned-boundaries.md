@@ -18,6 +18,13 @@ golden files in the same commit. Persisted records carry enum codes and
 structured fields, never message text. Core code takes an explicit policy
 parameter; it never infers a consumer's format.
 
+One exception, until the first release: a schema may be widened in place, under
+its number, if its new form accepts every document that the program wrote
+before, and the program still reads them. What an absent member means stands in
+its description, and `CHANGELOG.md` names each schema that was widened. Nobody
+outside the project has such documents yet. After the first release any change
+of a schema is a new version again.
+
 ## Consequences
 
 Output changes are ordinary, reviewed commits with a stated rule instead of
