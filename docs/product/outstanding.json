@@ -181,11 +181,11 @@
     {
      "pull_request": 0,
      "commit": null,
-     "check": "test_recorder_messages, test_recorder_sessions, test_recorder_ledger, test_recorder_reader, test_qualify_recorder; the profiles dnp3, iec104 and three-protocols with a release build",
+     "check": "test_recorder_messages, test_recorder_sessions, test_recorder_ledger, test_recorder_reader, test_recorder_sweep, test_qualify_recorder; the profiles dnp3, iec104 and three-protocols with a release build",
      "fixture": null
     }
    ],
-   "left": "A real recorder has no list of what was sent, so it stays not_qualified. The sample of TShark was tried on made-up files only. In a long run with made-up traffic only a sample of the messages is compared."
+   "left": "A real recorder has no list of what was sent, so it stays not_qualified. The sample of TShark was tried on made-up files only. In a long run with made-up traffic only a sample of the messages is compared. Whether a digest is the right one is not checked, only that it is there, has its form and belongs to one thing."
   },
   {
    "id": "A10",

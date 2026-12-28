@@ -12,10 +12,18 @@
   Now it is `not_qualified` at best, because nobody has a list of its sessions. The owner can name `dnp3_ports` and `iec104_ports`.
 - That check notices [every wrong member](docs/product/READINESS.md#what-is-said-of-each-message) of a row and of a session, and a test fails if a
   schema gets one that nobody compares. The words `open`, `unanswered` and `unresolved` are not taken for one another. After a loss the
-  search must still name a pair as possible if both halves are there. Messages are looked for in all other connections too. TShark must have compared nine
+  search must still name a pair as possible if both halves are there. Messages are looked for in other connections too, in at most 5,000 of them. TShark must have compared nine
   tenths of what it can show, in all files of the sample. In a long run [a random sample](docs/product/READINESS.md#how-much-is-compared) of the messages is
   compared, and the receipt and the names of the checks say so. The lists of what was written are part of `--disk-budget`, and are compressed. New in the
   receipt are `messages_compared`, `certain_pairs`, `bytes_of_the_lists`, `points` in `offered` and more counts in `sessions`. `seconds_to_compare` says what took how long.
+- That check takes no right answer for a fault any more, and lets fewer wrong ones pass. A lost file in which a connection said nothing divides it in two sessions, and
+  after one the search may say `unanswered`, `open` or `unresolved`, as far as the packets show it. The packet that has a value is compared exactly, and in the
+  profiles `dnp3`, `iec104` and `three-protocols` long messages come in several packets. Digests have to be there or not, have their form and belong to one thing only.
+  [What is not checked](docs/product/READINESS.md#what-is-said-of-each-message) is listed. A message on a connection where nobody sent one has a check of its own, which says
+  if only a part of these connections was asked. TShark is held against the ends, the times and all else that it shows, and a direction on which the two never agree is
+  a difference. New in the receipt are `share_of_ids`, `directions`, `protocols_without_a_message` and `members_not_compared`. `SIGTERM` ends the check like Ctrl-C: all its programs stop
+  and its folder goes. An unexpected error while it compares gives a receipt that is `failed`.
+- The `offset` of a [point](docs/search/POINTS.md) names a byte of the packet in `first_frame`, also if a later part of the message was captured before its beginning. Before, it named one of another packet.
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.
