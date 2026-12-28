@@ -28,6 +28,8 @@ SHOWN = 20
 PER_SECOND, AT_LEAST, PIECE = 1500, 300_000, 300
 # How many sessions are looked at in which nobody sent such a message, and how many at once.
 OTHERS, TOGETHER = 5000, 200
+# What a message there is counted as. It has a check of its own.
+ELSEWHERE = "on_another_connection"
 
 
 class Search:
@@ -99,6 +101,11 @@ class Tally:
     def count(self, *verdicts):
         both = [*self.messages.values(), *self.points.values()]
         return sum(counts[verdict] for counts in both for verdict in verdicts)
+
+    @property
+    def elsewhere(self):
+        """How many messages are on connections on which nobody sent any."""
+        return sum(n["unexpected"] for (_, kind), n in self.messages.items() if kind == ELSEWHERE)
 
     def told(self):
         """For a receipt."""
@@ -253,8 +260,8 @@ def _elsewhere(search, sessions, sample, tally):
         for at in range(0, len(those), TOGETHER):
             found = apart.rows(name, sessions=those[at : at + TOGETHER])
             for row in found:
-                nobody = row.get("protocol", "modbus"), "nobody_sent_it"
-                tally.add(tally.messages, nobody, "unexpected")
+                name = row.get("protocol") or "modbus", ELSEWHERE
+                tally.add(tally.messages, name, "unexpected")
     search.counted += apart.counted
     search.given += apart.given
     return dict(other_sessions=len(chosen), of_other_sessions=len(asked))

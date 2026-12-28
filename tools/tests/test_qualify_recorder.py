@@ -259,6 +259,7 @@ class Judgement(unittest.TestCase):
     MESSAGES = (
         *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
         *("every_doubt_has_a_reason", "the_search_counts_the_same"),
+        "no_message_is_on_another_connection",
     )
     SESSIONS = "every_packet_is_in_its_own_session", "every_session_is_as_it_was_sent"
     SECOND = "the_second_reader_agrees"
@@ -330,6 +331,26 @@ class Judgement(unittest.TestCase):
         ):
             self.assertIsNone(self.complete(ports={}, **{name: dict(not_compared=1)})[check])
 
+    def test_a_part_of_the_other_connections_is_not_all_of_them(self):
+        """How many messages were compared says nothing about where else somebody looked."""
+        every, some = Judgement.MESSAGES[-1], "no_message_is_in_the_sample_of_other_connections"
+        for asked, name, absent in ((9, every, some), (5, some, every)):
+            for sample in (False, True):
+                for wrong in (False, True):
+                    tally = recorder_messages.Tally()
+                    tally.add(tally.messages, ("dnp3", "read"), "right")
+                    tally.compared.update(sample=sample, other_sessions=asked, of_other_sessions=9)
+                    if wrong:
+                        kind = "dnp3", recorder_messages.ELSEWHERE
+                        tally.add(tally.messages, kind, "unexpected")
+                    found = dict(tally=tally, search=Namespace(counted=1, given=1), why=[])
+                    checks = qualify_recorder.understood(site(PORTS), Mock(book=self), found)
+                    with self.subTest(asked=asked, sample=sample, wrong=wrong):
+                        self.assertIs(checks[name], not wrong)
+                        self.assertNotIn(absent, checks)
+                        others = {check for check, passed in checks.items() if passed is False}
+                        self.assertEqual(others, {name} if wrong else set())
+
     def test_each_count_fails_the_check_with_its_name(self):
         right = recorder_messages.Tally()
         right.add(right.messages, ("dnp3", "read"), "right")
@@ -380,7 +401,7 @@ class Judgement(unittest.TestCase):
         self.assertEqual(found, always | dict(the_sample_of_messages_is_found=False))
         # Without a single message nobody knows anything.
         found = self.complete(book=self, tally=recorder_messages.Tally())
-        self.assertEqual(found, always | dict.fromkeys(self.MESSAGES))
+        self.assertEqual(found, always | dict.fromkeys(self.MESSAGES[:-1]))
 
     def test_what_a_recorder_lost_is_known_or_not(self):
         def lost(dropped, *cut):

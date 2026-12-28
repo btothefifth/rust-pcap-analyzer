@@ -194,8 +194,10 @@ is not checked.
 `certain_pairs` has for each protocol how many pairs must be certain, because nothing was lost before them, and how many are. More
 is no fault. Fewer is one, and is counted at the message.
 
-Web pages, file transfers and all other connections are asked for messages too, and those of the three protocols for messages of the
-other two. Whatever is found there is `unexpected`.
+Web pages, file transfers and other connections are asked for messages too, and those of the three protocols for messages of the
+other two. Whatever is found there is `unexpected`, with the kind `on_another_connection`, and fails `no_message_is_on_another_connection`. If there are more than
+5,000 of these sessions, a random part of 5,000 is asked. Then the check has the name `no_message_is_in_the_sample_of_other_connections`, also if
+every message that was sent was compared.
 
 One that is missing and another one that is there twice are two faults. `differences` describes the first 20 faults, with the
 protocol, the kind, the field, the number of the file and of the packet, and nothing of the content. The search must also give as many
@@ -235,7 +237,8 @@ pieces. `messages_compared` says so:
 | `share` | The chance of each piece to be compared, from 0 to 1 |
 | `pieces`, `of_pieces` | How many were compared, and how many there are. A piece is one connection in the time of one file |
 | `seed` | Decides which. The same `--seed` with the same traffic takes the same pieces. Without the option it is a random number |
-| `other_sessions`, `of_other_sessions` | In how many of the sessions a message was looked for that nobody sent there. At most 5,000 |
+| `share_of_ids` | For how large a part of the rows it is known that no other one has the same `id` |
+| `other_sessions`, `of_other_sessions` | In how many sessions a message was looked for that nobody sent there, and how many there are. At most 5,000 are asked |
 
 Sessions, files and records are always compared as a whole.
 

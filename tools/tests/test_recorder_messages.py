@@ -479,8 +479,10 @@ class Workspace(Recorded):
             rest = mock.Mock(connections=[one for one in whole if one is not gone])
             rest.messages = self.book.messages
             with self.subTest(protocol), mock.patch.object(type(self), "book", rest):
-                faults, _, _ = self.faults({})
-                self.assertEqual(faults, {(protocol, "nobody_sent_it"): {"unexpected"}})
+                faults, tally, wrong = self.faults({})
+                self.assertEqual(faults, {(protocol, recorder_messages.ELSEWHERE): {"unexpected"}})
+                self.assertEqual(wrong, {"no_message_is_on_another_connection"})
+                self.assertEqual(tally.elsewhere, tally.count("unexpected"))
 
     def test_pages_that_do_not_have_what_the_search_counts(self):
         _, rows = self.certain("dnp3", "command")
@@ -896,6 +898,8 @@ class Pieces(Recorded):
                 dict(tally=tally, search=self.search, why=[]),
             )
             self.assertFalse([name for name in checks if name.startswith("every_message")])
+            # A search in the other connections takes less, and was not cut.
+            self.assertIn("no_message_is_on_another_connection", checks)
             self.assertEqual({*checks.values()}, {True, "not_applicable"})
         self.assertEqual(some[1].told(), again.told())
         self.assertNotEqual(some[1].told(), some[2].told())
@@ -906,6 +910,22 @@ class Pieces(Recorded):
                 self.assertTrue(self.compare(seed=1, rows=self.count)[0].count("missing"))
         finally:
             self.answers.changed = {}
+
+    def test_a_part_of_the_other_connections(self):
+        """The messages are all compared, and the other connections are not all asked."""
+        with mock.patch.object(recorder_messages, "OTHERS", 2):
+            tally, search = self.compare()
+        self.assertFalse(tally.compared["sample"])
+        self.assertEqual(tally.compared["other_sessions"], 2)
+        self.assertGreater(tally.compared["of_other_sessions"], 2)
+        checks = qualify_recorder.understood(
+            mock.Mock(silent=False, ports=SERVICES),
+            mock.Mock(book=self.book),
+            dict(tally=tally, search=search, why=[]),
+        )
+        self.assertIs(checks["every_message_is_found"], True)
+        self.assertNotIn("no_message_is_on_another_connection", checks)
+        self.assertIs(checks["no_message_is_in_the_sample_of_other_connections"], True)
 
     def test_how_much_is_compared(self):
         """All of a short run, and of a long one no more than its time allows."""

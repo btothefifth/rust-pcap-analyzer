@@ -852,6 +852,9 @@ ALL = (
     *("every_message_is_found", "every_message_is_right", "nothing_is_falsely_certain"),
     *("every_doubt_has_a_reason", "the_search_counts_the_same"),
 )
+# The same of the connections on which nobody sent any, for all of them and for a part.
+ELSEWHERE = "no_message_is_on_another_connection"
+SOME_ELSEWHERE = "no_message_is_in_the_sample_of_other_connections"
 SAMPLE = (
     *("the_sample_of_messages_is_found", "the_sample_of_messages_is_right"),
     *("nothing_in_the_sample_is_falsely_certain", "every_doubt_in_the_sample_has_a_reason"),
@@ -861,7 +864,7 @@ SAMPLE = (
 
 def understood(site, written, found):
     """The same for the messages."""
-    names = ALL
+    names = *ALL, ELSEWHERE
     second = "the_second_reader_agrees"
     if site.silent:
         return dict.fromkeys((*names, second), NOT_APPLICABLE)
@@ -872,10 +875,12 @@ def understood(site, written, found):
     tally, search = ((found or {}).get(name) for name in ("tally", "search"))
     if tally is None:
         return dict.fromkeys(names, False) | checks
-    if tally.compared["sample"]:
-        names = SAMPLE
+    names, other = SAMPLE if tally.compared["sample"] else ALL, tally.compared
+    whole = other["other_sessions"] == other["of_other_sessions"]
+    checks[ELSEWHERE if whole else SOME_ELSEWHERE] = not tally.elsewhere
+    unfound = tally.count("missing", "duplicated", "unexpected") - tally.elsewhere
     each = (
-        not tally.count("missing", "duplicated", "unexpected") and not found["why"],
+        not unfound and not found["why"],
         not tally.count("wrong_value", "wrong_quality", "wrong_time", "wrong_partner"),
         not tally.count("falsely_certain"),
         not tally.count("uncertain_without_a_reason"),
