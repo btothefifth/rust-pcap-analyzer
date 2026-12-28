@@ -106,6 +106,28 @@ pub(crate) fn supported(b: &[u8]) -> bool {
     matches!(b.first().map(|f| f & 0x7f), Some(1..=6 | 15 | 16 | 20..=24))
         || matches!(b, [43] | [43, 14, ..] | [0xab, ..])
 }
+/// The size of the PDU that begins with `b`, by its function and the count in it. `None` if they
+/// do not tell.
+fn size(b: &[u8], role: Role) -> Option<usize> {
+    let counted = |at: usize| Some(at + 1 + usize::from(*b.get(at)?));
+    let request = role == Role::Request;
+    match (*b.first()?, request) {
+        (0x80.., false) => Some(2),
+        (1..=4, true) | (5 | 6, _) | (15 | 16, false) => Some(5),
+        (1..=4 | 23, false) | (20 | 21, _) => counted(1),
+        (15 | 16, true) => counted(5),
+        (22, _) => Some(7),
+        (23, true) => counted(9),
+        (24, true) => Some(3),
+        (24, false) => Some(3 + usize::from(word(b, 1).ok()?)),
+        (43, true) if b.get(1) == Some(&14) => Some(4),
+        _ => None,
+    }
+}
+/// Whether a PDU of `len` bytes can begin with `b`.
+pub(crate) fn begins(b: &[u8], len: usize, role: Role) -> bool {
+    role == Role::Unknown || size(b, role).is_none_or(|size| size == len)
+}
 pub(crate) fn parse(b: &[u8], role: Role) -> Result<Pdu> {
     #[cfg(feature = "test-instrumentation")]
     super::instrumentation::PARSES.with(|n| n.set(n.get() + 1));
@@ -386,4 +408,45 @@ fn device(b: &[u8], request: bool) -> Result<Pdu> {
     })()
     .err();
     Ok(Pdu::DevicePage(objects, terminal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_that_a_beginning_tells_is_the_one_that_fits() {
+        use Role::{Request, Response};
+        let whole: [(Role, &[u8]); 19] = [
+            (Request, &[3, 0, 1, 0, 2]),
+            (Response, &[3, 4, 0, 1, 0, 2]),
+            (Request, &[1, 0, 1, 0, 2]),
+            (Response, &[1, 1, 3]),
+            (Request, &[5, 0, 1, 0xff, 0]),
+            (Response, &[6, 0, 1, 0, 9]),
+            (Request, &[15, 0, 1, 0, 9, 2, 1, 1]),
+            (Response, &[15, 0, 1, 0, 9]),
+            (Request, &[16, 0, 1, 0, 1, 2, 0, 9]),
+            (Response, &[16, 0, 1, 0, 1]),
+            (Request, &[20, 7, 6, 0, 1, 0, 2, 0, 1]),
+            (Response, &[20, 4, 3, 6, 0, 1]),
+            (Request, &[21, 9, 6, 0, 1, 0, 2, 0, 1, 0, 5]),
+            (Request, &[22, 0, 1, 0, 2, 0, 3]),
+            (Request, &[23, 0, 1, 0, 1, 0, 2, 0, 1, 2, 0, 9]),
+            (Response, &[23, 2, 0, 9]),
+            (Request, &[24, 0, 1]),
+            (Response, &[24, 0, 4, 0, 1, 0, 9]),
+            (Response, &[0x83, 2]),
+        ];
+        for (role, pdu) in whole {
+            parse(pdu, role).unwrap();
+            for end in 1..=pdu.len() {
+                assert!(begins(&pdu[..end], pdu.len(), role), "{pdu:?} to {end}");
+            }
+            assert_eq!(size(pdu, role), Some(pdu.len()), "{pdu:?}");
+            assert!(!begins(pdu, pdu.len() + 1, role), "{pdu:?}");
+        }
+        // A function that nobody knows can have any size.
+        assert!(begins(&[90, 1], 40, Request));
+    }
 }

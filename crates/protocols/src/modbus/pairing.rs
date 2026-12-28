@@ -11,7 +11,7 @@
 //! with the same identifier. Where the capture lacks bytes, that takes a client
 //! which waits for each response. Otherwise they are ambiguous before a missing
 //! partner is reported.
-use super::{competing_witnesses, observation_prefix, ModbusMessage, Role};
+use super::{competing_witnesses, observation_prefix, ModbusMessage, Role, LEAST};
 use crate::tcp::{Acknowledgement, Missing};
 use crate::transaction::{
     self, Admission, Admitted, Budget, Competes, Context, Evidence, Pairing, Place, Side, Single,
@@ -185,13 +185,20 @@ impl Pairing for ModbusPairing {
     }
 
     fn sizes(&self, side: Side) -> (u64, u64) {
-        // The unit and transaction header takes 7 bytes. A function code follows, and in a
-        // response at least one byte more.
-        (if side == Side::Request { 8 } else { 9 }, 260)
+        let least = if side == Side::Request {
+            LEAST
+        } else {
+            LEAST + 1
+        };
+        (least as u64, 260)
     }
 
     fn partner_size(&self, side: Side, summary: &PairSummary) -> Option<u64> {
         super::transaction::partner_size(side, summary.summary.as_ref()?)
+    }
+
+    fn hides(&self, message: &&ModbusMessage) -> bool {
+        message.hides()
     }
 
     fn competing_prefix(&self, message: &&ModbusMessage) -> Option<([u8; 32], String)> {

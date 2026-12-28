@@ -87,12 +87,8 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
             talk.plan(5, Event::Check(station));
         }
     }
-    let mut last = Poll {
-        n: 0,
-        station: 0,
-        sequence: 0,
-        function: 1,
-    };
+    // The last request that a device answers.
+    let mut last = None;
     while let Some(event) = talk.next() {
         let ended = talk.asked >= habits.exchanges;
         match event {
@@ -114,14 +110,15 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
                     sequence: state.sequence,
                     function,
                 };
-                last = ask(&mut talk, &mut states, poll);
+                let poll = ask(&mut talk, &mut states, poll);
+                last = Some(poll).filter(answers).or(last);
             }
             Event::Late(poll) => {
                 let state = &mut states[usize::from(poll.station)];
                 if state.waits && state.sequence == poll.sequence && last_of(&talk, poll) {
                     state.waits = false;
                     if !ended && talk.random.chance(habits.retries) {
-                        last = ask(&mut talk, &mut states, poll);
+                        last = Some(ask(&mut talk, &mut states, poll));
                     } else {
                         talk.plan(1, Event::Ask(poll.station));
                     }
@@ -191,12 +188,15 @@ pub fn talk(habits: Habits, random: &mut Random) -> (Captured, Truth) {
         }
     }
     // The last thing that the capture has is the first half of a second answer.
-    let bytes = frames(
-        1,
-        10 + last.station,
-        &answer(last, 0, false, false, false, ANSWERS[0]),
-    );
-    talk.end(20000, bytes, What::Answer(last.n))
+    let (bytes, what) = last.map_or((Vec::new(), What::Other), |last| {
+        let bytes = answer(last, 0, false, false, false, ANSWERS[0]);
+        (frames(1, 10 + last.station, &bytes), What::Answer(last.n))
+    });
+    talk.end(20000, bytes, what)
+}
+
+fn answers(poll: &Poll) -> bool {
+    poll.function != FUNCTIONS[2]
 }
 
 /// Whether the master sent no other request with that number since.

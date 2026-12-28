@@ -36,7 +36,7 @@ ENUM = {
         "ambiguous",
         "unresolved",
     ),
-    "reply": ("accepted", "exception"),
+    "reply": ("accepted", "exception", "unclear"),
     "address_basis": (
         "direct_wire_field",
         "starting_address_plus_record_ordinal",

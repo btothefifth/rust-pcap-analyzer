@@ -144,6 +144,9 @@ pub enum Verdict {
     /// The same at the edge of a flow whose connection goes on in another one: the missing
     /// side may lie there.
     MissingInOtherFlow(Side),
+    /// The same beside a message that nobody can read, where the missing side can lie in that
+    /// one ([`Pairing::hides`]).
+    MissingInUnreadable(Side),
     /// One message that does not enter pairing.
     Single(Single),
 }
@@ -209,6 +212,12 @@ impl Verdict {
             }
             Self::MissingInOtherFlow(Side::Request) => {
                 (Incomplete, "request_may_lie_in_another_flow")
+            }
+            Self::MissingInUnreadable(Side::Response) => {
+                (Incomplete, "response_may_lie_in_unreadable_message")
+            }
+            Self::MissingInUnreadable(Side::Request) => {
+                (Incomplete, "request_may_lie_in_unreadable_message")
             }
             Self::Single(single) => match single {
                 Single::Incomplete => (Incomplete, "application_fragments_missing"),
@@ -600,6 +609,11 @@ pub trait Pairing {
     fn loss_blocks_pairing(&self) -> bool {
         false
     }
+    /// Whether other messages of its side can lie in this one. Nobody can read it, so its length can
+    /// be wrong, and then it goes on over those that came after it.
+    fn hides(&self, _message: &Self::Message<'_>) -> bool {
+        false
+    }
     /// The capture and competing-evidence prefix of a message that does not
     /// pair, if the protocol keeps such evidence.
     fn competing_prefix(&self, _message: &Self::Message<'_>) -> Option<([u8; 32], String)> {
@@ -800,6 +814,37 @@ impl<W: Copy> Spare<W> {
     }
 }
 
+/// Where the messages of a flow lie that others can lie in ([`Pairing::hides`]).
+#[derive(Default)]
+struct Hiding {
+    /// Where the first request begins in its stream.
+    requests: Option<i64>,
+    /// The last packet of the last response. It can have an answer to whatever came before it.
+    responses: Option<u64>,
+}
+impl Hiding {
+    fn add(&mut self, side: Side, place: Option<Place>) {
+        match side {
+            Side::Request => {
+                let start = place.map_or(i64::MIN, |place| place.start);
+                self.requests = Some(self.requests.map_or(start, |first| first.min(start)));
+            }
+            Side::Response => {
+                let last = place.map_or(u64::MAX, |place| place.last);
+                self.responses = self.responses.max(Some(last));
+            }
+        }
+    }
+    fn answers<S, R>(&self, request: &Member<'_, S, R>) -> bool {
+        let sent = request.place.map_or(0, |place| place.first);
+        self.responses.is_some_and(|last| sent < last)
+    }
+    fn asks<S, R>(&self, response: &Member<'_, S, R>) -> bool {
+        let to = response.acknowledged.unwrap_or(i64::MAX);
+        self.requests.is_some_and(|first| first < to)
+    }
+}
+
 /// The place in each stream from which on something competes with a group.
 struct Since([i64; 2]);
 impl Since {
@@ -868,6 +913,8 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
     // (flow, key), with their capture when known: a group with a member they
     // could answer has no support for an absence or for a unique pair.
     let mut held: BTreeMap<(usize, P::Key), Vec<Kept<W>>> = BTreeMap::new();
+    // The messages of each capture and flow that others can lie in.
+    let mut hiding: BTreeMap<(Option<[u8; 32]>, usize), Hiding> = BTreeMap::new();
     let mut unpaired = Unpaired::default();
     let mut output = Vec::new();
     for input in inputs {
@@ -917,6 +964,10 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                         side.map(|side| Member::new(side, (), context, place, &input.reference));
                     let known = (admission.key.clone(), member);
                     unpaired.entry(context.flow).or_default().push(known);
+                }
+                if let Some(side) = side.filter(|_| pairing.hides(&input.message)) {
+                    let at = (admission.capture, context.flow);
+                    hiding.entry(at).or_default().add(side, place);
                 }
                 let reason = single.err().unwrap_or(Single::UnpairableShapeOrRole);
                 if admission.competes != Competes::No && reason.could_be_the_counterpart() {
@@ -1070,6 +1121,19 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     vec![partner],
                 ),
                 None => (verdict, competing),
+            };
+            let hiding = [Some(capture), None].map(|capture| hiding.get(&(capture, flow)));
+            let mut hiding = hiding.into_iter().flatten();
+            let verdict = match verdict {
+                Verdict::Unanswered
+                    if hiding.any(|all| requests.iter().any(|one| all.answers(one))) =>
+                {
+                    Verdict::MissingInUnreadable(Side::Response)
+                }
+                Verdict::Orphan if hiding.any(|all| responses.iter().any(|one| all.asks(one))) => {
+                    Verdict::MissingInUnreadable(Side::Request)
+                }
+                verdict => verdict,
             };
             output.push(Transaction {
                 flow,

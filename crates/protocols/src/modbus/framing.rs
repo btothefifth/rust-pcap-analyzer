@@ -3,7 +3,9 @@
 //!
 //! A run that starts at its direction's first byte is framed by its length
 //! fields alone, and its framing ends at the first header that breaks the MBAP
-//! rules: nothing says where the next ADU would start.
+//! rules: nothing says where the next ADU would start. The same is true of a header
+//! whose length goes on after the end of the run and is not that of its function:
+//! other ADUs can lie in what it covers.
 //!
 //! Any other run starts at an unknown place, sometimes inside an ADU whose first
 //! part was lost or preceded the capture. MBAP has no start marker or checksum,
@@ -39,7 +41,8 @@ pub enum Piece {
     Skipped(Range<usize>),
     /// The run ends inside this header or ADU.
     Cut(Range<usize>),
-    /// A header of a verified run breaks the MBAP rules, and framing ends.
+    /// A header of a verified run breaks the MBAP rules, or has a length that its function
+    /// cannot have. Framing ends.
     Lost(Range<usize>),
 }
 
@@ -173,9 +176,16 @@ impl<'a> Run<'a> {
     /// length.
     fn begins(&self, at: usize) -> bool {
         let bytes = &self.bytes[at..];
+        let Framing::NeedMore { minimum_total } = mbap::frame(bytes) else {
+            return false;
+        };
         bytes.len() > UNIT_END
-            && matches!(mbap::frame(bytes), Framing::NeedMore { .. })
             && pdu::supported(&bytes[UNIT_END..])
+            && self.goes_on(bytes, minimum_total)
+    }
+    /// Whether the ADU of `total` bytes that starts with `bytes` can have that size.
+    fn goes_on(&self, bytes: &[u8], total: usize) -> bool {
+        bytes.len() <= UNIT_END || pdu::begins(&bytes[UNIT_END..], total - UNIT_END, self.role)
     }
     /// Looks for an ADU from here on.
     fn search(&mut self) -> Option<Piece> {
@@ -218,11 +228,14 @@ impl Iterator for Run<'_> {
             let bytes = &self.bytes[self.at..];
             match mbap::frame(bytes) {
                 Framing::Unit { length } => return self.piece(self.at + length, Piece::Adu),
-                Framing::NeedMore { .. } if self.verified || starts_header(bytes) => {
+                Framing::NeedMore { minimum_total }
+                    if (self.verified || starts_header(bytes))
+                        && self.goes_on(bytes, minimum_total) =>
+                {
                     return self.piece(end, Piece::Cut);
                 }
-                Framing::Invalid(_) if self.verified => return self.piece(end, Piece::Lost),
-                Framing::NeedMore { .. } | Framing::Invalid(_) => self.aligned = false,
+                _ if self.verified => return self.piece(end, Piece::Lost),
+                _ => self.aligned = false,
             }
         }
         self.search()
@@ -359,7 +372,7 @@ mod tests {
         assert!(unread(&[&[9][..], &read].concat(), false));
         // Registers of a write whose header came before the run. They read as the
         // start of an ADU, or as a complete one with another shape.
-        let cut = [0, 5, 0, 0, 0, 100, 1, 3, 0, 1, 0, 2];
+        let cut = [0, 5, 0, 0, 0, 100, 1, 16, 0, 1, 0, 2];
         assert_eq!(pieces(&cut, Role::Request, false), [Cut(0..12)]);
         assert!(unread(&cut, false));
         let whole = [0, 5, 0, 0, 0, 6, 1, 3, 0, 1, 0, 200];
@@ -367,6 +380,30 @@ mod tests {
         assert!(unread(&whole, false));
         // The first byte of a verified run is where a message starts.
         assert!(!unread(&cut, true) && !unread(&whole, true));
+    }
+
+    #[test]
+    fn a_length_that_its_function_cannot_have_does_not_hold_what_follows() {
+        // Both say more than the run has, but only the write can be that long.
+        let read = adu(1, 1, &READ);
+        let write = |count| adu(2, 1, &[&[16, 0, 8, 0, 9, count][..], &[7; 18]].concat());
+        let mut wrong = read.clone();
+        wrong[5] = 50;
+        let run = [&read[..], &wrong, &read].concat();
+        assert_eq!(
+            pieces(&run, Role::Request, true),
+            [Adu(0..12), Lost(12..36)]
+        );
+        assert_eq!(
+            pieces(&run, Role::Request, false),
+            [Adu(0..12), Skipped(12..24), Adu(24..36)]
+        );
+        // Without a role nobody knows what the function says.
+        assert_eq!(pieces(&run, Role::Unknown, true), [Adu(0..12), Cut(12..36)]);
+        for (count, last) in [(18, Cut(12..32)), (17, Lost(12..32))] {
+            let run = [&read[..], &write(count)[..20]].concat();
+            assert_eq!(pieces(&run, Role::Request, true), [Adu(0..12), last]);
+        }
     }
 
     #[test]

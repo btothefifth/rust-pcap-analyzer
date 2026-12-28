@@ -142,7 +142,7 @@
           "row": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "outcome": {"enum": ["open", "unanswered"]},
           "until_ns": {"description": "Null if nobody knows the times.", "type": ["string", "null"], "pattern": "^(0|-?[1-9][0-9]{0,38})$"},
-          "until": {"description": "What came then. connection_end: the connection ended. recording_end: the last packet of the recording. not_followed: the index stopped following the connection, and this is its last packet.", "enum": ["connection_end", "recording_end", "not_followed"]},
+          "until": {"description": "What came then. connection_end: the connection ended. recording_end: the last packet of the recording. group_end: the last packet of this group of its files, and the recording goes on in another group, which can have the reply. not_followed: the index stopped following the connection, and this is its last packet.", "enum": ["connection_end", "recording_end", "group_end", "not_followed"]},
           "waited_ns": {"description": "The time from the request until then.", "type": ["string", "null"], "pattern": "^(0|[1-9][0-9]{0,38})$"}
         }
       },

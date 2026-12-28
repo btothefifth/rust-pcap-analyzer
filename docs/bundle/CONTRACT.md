@@ -71,8 +71,10 @@ The [transaction schema](../schemas/transaction-evidence.v1.schema.json) and
    no invented bytes. Adjacent sequence observations support the gap's
    derivation. Modbus bytes that belong to no message are reported in
    bundles without a candidate, with the reason `no_framed_message`, also
-   when their packet carries a message. Those of DNP3 and IEC 104 have the same reason,
-   in the bundles of the messages around them.
+   when their packet carries a message. A Modbus message whose content does not fit its function, and which
+   others can lie in, is such a range too, with the reason `message_may_hold_others`. The bytes of no
+   message in DNP3 and IEC 104 have the reason `no_framed_message` as well, in the bundles of the messages
+   around them.
    A snapped record attributed to the generation can mark a
    truncated unit. Its reference locates the retained packet, and its
    declared extent describes possible loss.

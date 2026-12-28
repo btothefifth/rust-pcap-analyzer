@@ -214,10 +214,11 @@
       ]
     },
     "reply": {
-      "description": "What the reply says, whichever request it belongs to. Null without a reply.",
+      "description": "What the reply says, whichever request it belongs to. unclear: nobody can read it, because its content is not what its function says. Null without a reply.",
       "enum": [
         "accepted",
         "exception",
+        "unclear",
         null
       ]
     },

@@ -1,5 +1,6 @@
 mod application;
 mod capture;
+mod lost;
 mod maptests;
 mod parts;
 mod replay;

@@ -373,7 +373,8 @@ rendered `transaction:unit:function` text.
   `pcap_evidence_protocols::modbus::framing`. A message's `boundary_verified` flag describes
   the start of its run. Alignment is verified for a run starting at the observed SYN's first
   payload byte. A later gap leaves that alignment intact and starts a new, unverified run.
-- A verified run is framed by its length fields. Its first invalid header ends its framing
+- A verified run is framed by its length fields. Its first invalid header, or the first length that
+  goes past the end of the run and is not that of its function, ends its framing
   (`modbus_framing_lost`), and the unread rest competes with every transaction of the flow.
 - An unverified run may start inside an ADU. The walker looks for one at every byte. It
   accepts a valid header with a supported function whose PDU fits its grammar, when the
@@ -424,6 +425,7 @@ status and reason.
 | orphan | `incomplete` | `request_not_observed` |
 | missing side in transport loss | `incomplete` | `{response,request}_may_lie_in_transport_loss` |
 | missing side in another window | `incomplete` | `{response,request}_may_lie_in_another_flow` |
+| missing side in a message of a wrong length | `incomplete` | `{response,request}_may_lie_in_unreadable_message` |
 | application fragments missing (DNP3) | `incomplete` | `application_fragments_missing` |
 | message incomplete | `incomplete` | `message_incomplete` |
 | no response expected | `observed` | `captured_function_explicitly_suppresses_response` |

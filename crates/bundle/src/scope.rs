@@ -10,12 +10,15 @@ use crate::{
 };
 use pcap_evidence::{
     correlate::{MessageRef, Transaction},
-    engine::{Analysis, ApplicationData},
+    engine::{Analysis, ApplicationAnalysis, ApplicationData},
 };
 use pcap_evidence_core::{provenance::EvidenceBytes, sealed, tcp::FlowResult};
 use pcap_evidence_export::replay_input;
 use pcap_evidence_index::config::IndexEncoder;
-use pcap_evidence_protocols::modbus::transaction_prefix;
+use pcap_evidence_protocols::{
+    modbus::{framing, mbap, transaction_prefix},
+    Framing,
+};
 
 /// The bytes of one message, which DNP3 divides into link frames.
 fn raw<'a>(a: &'a Analysis, r: &MessageRef) -> Result<Vec<&'a EvidenceBytes>> {
@@ -45,6 +48,45 @@ fn frames(raw: &[&EvidenceBytes]) -> (u64, u64) {
     let frames = spans.map(|s| s.packet.frame);
     let first = frames.clone().min().unwrap_or(0);
     (first, frames.max().unwrap_or(0))
+}
+
+/// The Modbus messages of one direction in what this part could not divide after a damaged header. By
+/// their keys and by where they end, the first packet of each. A neighbor that begins after the
+/// damage finds them.
+fn unframed(
+    a: &Analysis,
+    flow: &FlowResult,
+    direction: usize,
+) -> BTreeMap<String, BTreeMap<i64, u64>> {
+    let mut found = BTreeMap::<String, BTreeMap<i64, u64>>::new();
+    let of_direction =
+        |app: &&ApplicationAnalysis| app.flow == flow.id && app.direction == direction;
+    for app in a.applications().iter().filter(of_direction) {
+        let ApplicationData::Modbus(result) = &app.data else {
+            continue;
+        };
+        let lost = result.issues.iter();
+        for issue in lost.filter(|issue| issue.code == framing::LOST) {
+            let from = issue.stream_offset;
+            let chunks = flow.streams[direction].iter().flat_map(|s| &s.chunks);
+            let mut chunks = chunks.filter(|chunk| {
+                (chunk.offset..chunk.offset + chunk.bytes.len() as i64).contains(&from)
+            });
+            let Some(chunk) = chunks.next() else {
+                continue;
+            };
+            let (data, spans) = (chunk.bytes.data(), chunk.bytes.spans());
+            for at in (from - chunk.offset) as usize..data.len() {
+                if let Framing::Unit { length } = mbap::frame(&data[at..]) {
+                    let first = spans[spans.partition_point(|s| s.end <= at)].packet.frame;
+                    let end = chunk.offset + (at + length) as i64;
+                    let key = transaction_prefix(&data[at..]);
+                    found.entry(key).or_default().insert(end, first);
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The messages of one candidate that a part of a longer session reports, as places in
@@ -96,6 +138,7 @@ pub(super) fn reported(
             ends.max().unwrap_or(0)
         })
     };
+    let unframed = [0, 1].map(|direction| unframed(a, flow, direction));
     let (here, previously) = (reached(u64::MAX), reached(part.previous));
     let mine = |side: usize, r: &MessageRef| -> Result<bool> {
         let raw = raw(a, r)?;
@@ -107,15 +150,17 @@ pub(super) fn reported(
         let told = message.acknowledged(&flow.acknowledgements);
         // Whether the requests up to a place in their stream do not suffice, since the
         // response acknowledges more.
-        let beyond = |reached: [i64; 2]| {
-            let asking = 1 - a.applications()[r.application].direction;
-            told.is_some_and(|to| to > reached[asking])
-        };
+        let asking = 1 - a.applications()[r.application].direction;
+        let beyond = |reached: [i64; 2]| told.is_some_and(|to| to > reached[asking]);
         let key = transaction_prefix(message.raw().data());
         let request = match told {
-            Some(to) => ends
-                .get(&key)
-                .and_then(|ends| Some(ends.range(..=to).next_back()?.1)),
+            Some(to) => {
+                let known = [ends.get(&key), unframed[asking].get(&key)].into_iter();
+                let known = known
+                    .flatten()
+                    .filter_map(|ends| ends.range(..=to).next_back());
+                known.max().map(|(_, first)| first)
+            }
             None => requests
                 .get(&key)
                 .and_then(|asked| asked.range(..=first).next_back()),

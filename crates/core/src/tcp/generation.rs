@@ -367,7 +367,8 @@ fn own_reset(inputs: &[Input], at: usize) -> bool {
 
 /// The part of a stream that the capture should hold: the sequence numbers from where to
 /// where the segments of `direction`, the receiver, acknowledged it while the flow was
-/// captured. The sender may have sent what the first packets acknowledge before that. A
+/// captured. Its sender can say that it goes further: a segment without payload has the number
+/// after all that was sent. The sender may have sent what the first packets acknowledge before that. A
 /// flow whose caller left out packets before (`resumes`) or after it (`continues`) can
 /// have more of the stream there. A number further than `max_span` from where the sender
 /// was first seen is not one of this stream.
@@ -401,7 +402,16 @@ fn received(
         .len()
         .saturating_sub(if continues { SKEW } else { 0 });
     let to = highest(end)?;
-    Some((if before(from, to) { from } else { to }, to))
+    let from = if before(from, to) { from } else { to };
+    let own = inputs.iter().enumerate().filter_map(|(i, input)| {
+        let segment = &input.segment;
+        let empty = segment.payload.is_empty() && !segment.fin() && !segment.rst();
+        let said = segment.data_sequence();
+        (input.direction != direction && empty && near(said)).then_some((i < end, said))
+    });
+    let sent = furthest(own.rev(), before);
+    let sent = sent.filter(|sent| before(to, *sent)).unwrap_or(to);
+    Some((from, sent))
 }
 
 /// What a frame with payload says of what its sender had.

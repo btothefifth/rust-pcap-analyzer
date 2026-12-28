@@ -1023,7 +1023,8 @@ fn a_dnp3_message_that_the_caller_cut_is_not_damaged() {
 /// sent something after it had got its first bytes shows that its length can be wrong.
 #[test]
 fn a_length_that_reaches_into_what_the_caller_left_out_can_be_wrong() {
-    let modbus = modbus::adu(7, 1, &[3, 0, 1, 0, 1]);
+    // Nobody knows how long the messages of this function are.
+    let modbus = modbus::adu(7, 1, &[90, 0, 1, 0, 1]);
     let iec = vec![0x68, 14, 0, 0, 0, 0, 100, 1, 6, 0, 1, 0, 0, 0, 0, 20];
     for (whole, length) in [(modbus, 5), (iec, 1)] {
         let mut wrong = whole.clone();
