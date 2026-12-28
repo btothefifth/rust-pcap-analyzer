@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.desktop.investigation import repair
+from tools.desktop.investigation import recorder, repair
 from tools.desktop.investigation.common import Problem, canonical
+from tools.evidence.incoming import Incoming
 from tools.tests.test_damage import POSIX, Damaged, flip
 from tools.tests.test_follow import Following
 from tools.tests.test_rotation_store import declaration, recorded
@@ -79,6 +80,64 @@ class Moved(Following):
         self.repaired("archive/trace_00002.pcap", "original_changed")
         self.repaired("archive/trace_00001.pcap", "original_changed")
         self.repaired("nowhere", "original_missing")
+
+    def test_another_file_is_no_changed_original(self):
+        """Only the name that the original had says that a file is the original."""
+        self.folder.rename(self.archive)
+        self.repaired("archive")
+        (self.archive / "trace_00002.pcap").rename(self.site.root / "away.pcap")
+        for name in ("capture.pcapng", "2.pcap", "trace_2.pcap"):
+            path = self.archive / name
+            path.write_bytes(self.good[:-1] + b"z")
+            with self.subTest(name=name):
+                self.repaired("archive", "original_missing")
+                # Whoever names it for the one capture that is damaged hears of it.
+                self.repaired(f"archive/{name}", "original_changed")
+            path.unlink()
+
+    def test_a_folder_with_very_many_files_is_read_once(self):
+        self.folder.rename(self.archive)
+        for n in range(1, 4):
+            (self.archive / f"trace_0000{n}.pcap").rename(self.archive / f"trace_0{n}.pcap")
+        stored = [self.stored.with_name(f"{n}.pcap") for n in (1, 2, 3)]
+        good = [path.read_bytes() for path in stored]
+        real, looked = Incoming.scandir, []
+
+        def scandir(folder):
+            looked.append(folder.names)
+            return real(folder)
+
+        for path in ("archive", "archive/recorder.json"):
+            for stand in stored:
+                stand.unlink()
+            with self.subTest(path=path), patch.object(Incoming, "scandir", scandir):
+                del looked[:]
+                found = self.site.call("repair-input", dict(input=self.key, path=path))
+            self.assertEqual((found["state"], found["restored_count"]), ("intact", 3))
+            self.assertEqual([stand.read_bytes() for stand in stored], good)
+            self.assertEqual(looked, [("archive",)])
+
+    def test_looking_through_a_folder_can_be_stopped_and_has_a_limit(self):
+        self.folder.rename(self.archive)
+        (self.archive / "trace_00002.pcap").rename(self.archive / "trace_02.pcap")
+        with patch.object(recorder, "MAX_FILES", 3):
+            self.repaired("archive", "recorder_files")
+        self.repaired("archive")
+        self.stored.write_bytes(self.good[:-1] + b"x")
+        flag, real, seen = self.site.workspace.native.flag, recorder.Names.place, []
+
+        def place(names, name):
+            seen.append(name)
+            if len(seen) == 2:
+                flag.set()
+            return real(names, name)
+
+        with patch.object(recorder.Names, "place", place):
+            with self.assertRaises(Problem) as caught:
+                self.site.call("repair-input", dict(input=self.key, path="archive"))
+        self.assertEqual(caught.exception.code, "import_cancelled")
+        self.assertEqual(len(seen), 2)
+        self.repaired("archive")
 
 
 def files_of(root):

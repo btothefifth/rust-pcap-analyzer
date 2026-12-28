@@ -14,9 +14,9 @@ again."""
 
 import os
 import shutil
-from contextlib import closing, suppress
+from contextlib import closing
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..resources import publish_state
 from . import health, ingest, job_store, recorder, rotation
@@ -73,15 +73,17 @@ class _Originals:
     """Where the original of a capture may still be: under the name that the workspace has for it,
     or where a person says that it is now. Only its digest decides whether it is the one."""
 
-    def __init__(self, root, path, flag):
-        self.root, self.path, self.flag = root, path, flag
+    def __init__(self, root, path, flag, alone=False):
+        self.root, self.path, self.flag, self.alone = root, path, flag, alone
         # The digest of each file that was read in full, by its name and what the system says.
         self.known = {}
+        # The recorder's names and its files by their place in them.
         self._others = None
+        self._too_many = False
 
     def places(self, item):
-        """The files that it can be, the likely ones first. Those that only have the number of the
-        capture in a recorder's name for it are marked."""
+        """The files that it can be, the likely ones first, each with whether it must be the one:
+        it has the name of the original, or a person named it for this capture alone."""
         n, (_, _, own) = item["member"], item["object"]["key"].rpartition("/")
         if self.path is None:
             yield incoming(self.root, item["object"]["key"]), True
@@ -89,30 +91,47 @@ class _Originals:
         given = incoming(self.root, self.path)
         folder = given if given.is_dir() else given.parent
         if folder is not given and given.suffix.lower() != ".json":
-            yield given, True
+            yield given, self.alone or given.name == own
         for name in (own, f"{n}.pcap", "capture.pcapng"):
-            yield folder / name, True
+            yield folder / name, name == own
         if self._others is None:
             self._others = self._recorded(given, folder)
         names, files = self._others
-        place = names and names.place(own)
-        for file in files if place is not None else ():
-            if names.place(file.name) == place:
+        if names is not None:
+            for file in files.get(names.place(own), ()):
                 yield file, False
 
     def _recorded(self, given, folder):
         """How a recorder names its files if its description is here, and the files that it has."""
         description = folder / DESCRIPTION if folder is given else given
         if description.suffix.lower() != ".json" or not description.is_file():
-            return None, []
-        with suppress(Problem, OSError):
+            return None, {}
+        try:
             found = recorder.load(self.root, "/".join(description.names))
-            files = []
-            for place in (folder, incoming(self.root, found.folder or ".")):
+            places = {
+                place.names: place
+                for place in (
+                    folder,
+                    incoming(self.root, None if found.folder == "." else found.folder),
+                )
+            }
+            files, count = {}, 0
+            for place in places.values():
                 with place.scandir() as entries:
-                    files += [place / entry.name for entry in entries]
-            return found.names, sorted(files, key=lambda file: file.names)
-        return None, []
+                    for entry in entries:
+                        check_cancel(self.flag)
+                        count += 1
+                        if count > recorder.MAX_FILES:
+                            self._too_many = True
+                            return None, {}
+                        if (number := found.names.place(entry.name)) is not None:
+                            files.setdefault(number, []).append(place / entry.name)
+        except (Problem, OSError):
+            check_cancel(self.flag)
+            return None, {}
+        return found.names, {
+            n: sorted(row, key=lambda file: file.names) for n, row in files.items()
+        }
 
     def fetch(self, item, target):
         """Copy the original to a place of our own. Return why that was not possible."""
@@ -130,7 +149,8 @@ class _Originals:
                 target.unlink()
             if named:
                 why = "original_changed"
-        return why
+        # It can be one of those that were too many to look at.
+        return "recorder_files" if self._too_many and why == "original_missing" else why
 
 
 class _NotWritten(Exception):
@@ -163,7 +183,7 @@ class _Repair:
     def __init__(self, workspace, data, wrong, path):
         self.workspace, self.repo, self.data = workspace, workspace.repo, data
         self.directory = data["directory"]
-        self.originals = _Originals(workspace.capture_root, path, workspace.native.flag)
+        self.path = path
         self.stage = self.repo.path / health.STAGE / data["generation"]
         self.wrong = {row["file"]: row for row in wrong}
         self.objects = {
@@ -180,6 +200,8 @@ class _Repair:
     def run(self):
         """Repair what can be repaired."""
         lost, index = [], []
+        known = self._known()
+        inside = known | {str(parent) for name in known for parent in PurePosixPath(name).parents}
         if moved := self._moved():
             self.left += [
                 dict(_left(row, "folder_moved"), led_to=moved) for row in self.wrong.values()
@@ -194,9 +216,12 @@ class _Repair:
                 index.append(name)
             elif name in self.data["dependencies"]:
                 self.leave(name)
-            elif not any(known.startswith(name + "/") for known in self._known()):
+            elif name not in inside:
                 set_aside(self.repo, self.directory / name)
                 self.restored.append(name)
+        self.originals = _Originals(
+            self.workspace.capture_root, self.path, self.workspace.native.flag, len(lost) == 1
+        )
         sizes = {row["member"]: row["bytes"] for row in self.data["objects"]}
         work = Work(
             sum(self.objects[name]["bytes"] for name in lost),
@@ -390,7 +415,6 @@ def operate(workspace, op, request):
 def repair(workspace, data, path, restored, left):
     wrong = health.inspect(workspace.repo, data)
     if not wrong:
-        health.unmark(data)
         return
     work = _Repair(workspace, data, wrong, path)
     try:
@@ -398,6 +422,6 @@ def repair(workspace, data, path, restored, left):
     finally:
         restored += work.restored
         left += work.left
-    # A program had a second name for the captures, which changed what the system says of them.
-    if not health.inspect(workspace.repo, data):
-        health.unmark(data)
+    # A program had a second name for the captures, which changed what the system says of them. And
+    # it uses those again that are sound.
+    health.inspect(workspace.repo, data)
