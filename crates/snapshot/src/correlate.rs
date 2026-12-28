@@ -70,7 +70,9 @@ pub fn dnp3_confirmation_candidates(
                 BoundaryEvidence::Flows(flows) => {
                     let flow = bound_flow(application, flows, &mut charge)?;
                     (
-                        flow.is_none_or(|flow| flow.has_transport_loss() || contradicts(flow)),
+                        flow.is_none_or(|flow| {
+                            flow.has_transport_loss() || contradicts(flow) || unproven(flow)
+                        }),
                         boundary_verified(application, flow),
                     )
                 }
@@ -94,7 +96,7 @@ pub fn dnp3_confirmation_candidates(
     dnp3_confirmations::confirmation_candidates(&inputs, limits, spent)
 }
 
-use crate::engine::replay::contradicts;
+use crate::engine::replay::{contradicts, unproven};
 use crate::engine::{Analysis, ApplicationAnalysis, ApplicationData};
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::tcp::FlowResult;

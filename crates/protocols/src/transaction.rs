@@ -167,6 +167,14 @@ impl Verdict {
     pub fn is_pair(self) -> bool {
         Self::PAIRS.iter().any(|(pair, _)| *pair == self)
     }
+    /// The same for a caller who cannot tell whether the two sides are of one connection.
+    pub fn possible(self) -> Self {
+        match self {
+            Self::Pair => Self::PairUnverifiedBoundary,
+            Self::PairByOrder => Self::PairByOrderUnverifiedBoundary,
+            other => other,
+        }
+    }
     /// The verdict's status, from the one status vocabulary.
     pub fn status(self) -> EvidenceStatus {
         self.vocabulary().0

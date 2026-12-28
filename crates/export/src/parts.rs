@@ -273,13 +273,19 @@ impl Row {
         })
     }
 
-    fn document(self, later: Later) -> J {
+    fn document(self, later: Later, joined: bool) -> J {
         let (start, start_unverified) = match self.start {
             None => (J::Null, J::Null),
             Some(Ok(start)) => (start.to_string().into(), J::Null),
             Some(Err(reason)) => (J::Null, reason.into()),
         };
         let (later, later_unverified) = match later {
+            // The replay of a part tells whether two halves belong together. This has read only
+            // what each of them says.
+            Later::Known(ended, all) if joined => {
+                let unsure = all.into_keys().map(|sequence| (sequence, false)).collect();
+                (Later::text(ended, &unsure).into(), J::Null)
+            }
             Later::Known(ended, all) => (Later::text(ended, &all).into(), J::Null),
             Later::Unknown(reason) => (J::Null, reason.into()),
         };
@@ -527,7 +533,7 @@ impl Divider {
         Ok((divider, through))
     }
 
-    fn document(mut self, session: &str) -> J {
+    fn document(mut self, session: &str, joined: bool) -> J {
         self.close(true);
         if self.start < self.packets.len() {
             self.row(self.packets.len());
@@ -544,7 +550,7 @@ impl Divider {
         let mut later = later.into_iter().flatten();
         let parts = self.parts.into_iter().map(|row| {
             let next = later.next();
-            row.document(next.unwrap_or(Later::Unknown("role_unknown")))
+            row.document(next.unwrap_or(Later::Unknown("role_unknown")), joined)
         });
         J::object([
             ("schema", SCHEMA.into()),
@@ -653,9 +659,9 @@ fn plan(
     }
     let mut left = limits.max_document_bytes;
     let mut plans = Vec::new();
-    for ((divider, _), id) in dividers.into_iter().zip(&sessions.ids) {
+    for (session, ((divider, _), id)) in dividers.into_iter().zip(&sessions.ids).enumerate() {
         let state = keep.then(|| divider.save(id, through).ok()).flatten();
-        let document = divider.document(id);
+        let document = divider.document(id, sessions.joined.contains(&session));
         left -= 1 + document.encoded_len_bounded(left.saturating_sub(1))?;
         plans.push(Plan { document, state });
     }

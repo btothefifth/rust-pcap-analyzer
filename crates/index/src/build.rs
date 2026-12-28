@@ -835,13 +835,17 @@ fn pass(
         RangeWriter::create(&out.join(RANGE_INDEX), &budget, config.max_metadata_records)?;
     let mut carry = rotation.as_mut().map(|r| r.take_state(config));
     let base = carry.as_ref().map_or(0, |c| c.through);
-    let mut interfaces = rotation
-        .as_ref()
-        .map(|r| InterfaceMap::new(r.header, r.member))
-        .transpose()?;
+    // A packet of a declared line belongs to it before anything joins it, because the pieces of
+    // a divided packet can have other marks on each side.
+    let lines = rotation.as_ref().map(|r| r.header);
+    let lines = lines.filter(|header| !header.lines.is_empty());
     let mut state = Pass {
         base,
-        chained: rotation.is_some(),
+        interfaces: rotation
+            .as_ref()
+            .map(|r| InterfaceMap::new(r.header, r.member))
+            .transpose()?,
+        placed: lines.is_some(),
         ledger: carry.as_mut().map_or_else(
             || Ledger::new(config),
             |c| std::mem::replace(&mut c.ledger, Ledger::new(config)),
@@ -876,7 +880,7 @@ fn pass(
         while let Some(record) = reader.next_record()? {
             records += 1;
             range.record(&record)?;
-            if let Some(map) = &mut interfaces {
+            if let Some(map) = &mut state.interfaces {
                 map.record(&record)?;
             }
             let Some(packet) = Packet::of(&record) else {
@@ -885,7 +889,7 @@ fn pass(
             packets += 1;
             let time = packet.meta.timestamp.and_then(|t| t.unix_nanos().ok());
             let physical = (packet.meta.section, packet.meta.interface);
-            let interface = match &interfaces {
+            let interface = match &state.interfaces {
                 Some(map) => (0, map.logical(physical)?),
                 None => physical,
             };
@@ -921,15 +925,20 @@ fn pass(
             }
             let frame = global(base, packet.meta.frame)?;
             state.ledger.sweep(frame, interface, time)?;
-            let place =
-                |scope: &mut Scope| interfaces.as_ref().map_or(Ok(()), |map| map.apply(scope));
+            let place = |scope: &mut Scope| {
+                if let Some(header) = lines {
+                    (scope.section, scope.interface) = interface;
+                    header.join(scope);
+                }
+                Ok(())
+            };
             walk.packet_in_scope(&packet, &place, &mut state, &mut Forward)?;
             state.settle_walk()?;
         }
         state.finishing = true;
         walk.finish(&mut state)?;
         state.settle_pending()?;
-        if let Some(map) = &interfaces {
+        if let Some(map) = &state.interfaces {
             map.finish()?;
             state.ledger.sweep_all()?;
             state.flush_open()?;
@@ -1418,8 +1427,10 @@ fn global(base: u64, frame: u64) -> Result<u64> {
 /// unassigned with the last diagnostic that named it.
 struct Pass {
     base: u64,
-    /// Whether this is a member of a chain, where a session can go on.
-    chained: bool,
+    /// Those of a member of a chain, where a session can go on.
+    interfaces: Option<InterfaceMap>,
+    /// Whether the scopes are those of the chain already.
+    placed: bool,
     ledger: Ledger,
     /// `birth << 64 | frame`, one per assigned packet.
     rows: KeySort,
@@ -1540,7 +1551,7 @@ impl Pass {
 
     fn tcp(&mut self, arrival: Arrival<'_>, segment: &TcpSegment) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = arrival.datagram.scope.clone();
+        let scope = self.logical_scope(&arrival.datagram.scope)?;
         let bytes = segment.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.tcp(scope, segment, u)
@@ -1549,7 +1560,7 @@ impl Pass {
 
     fn udp(&mut self, arrival: Arrival<'_>, udp: &UdpDatagram) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = arrival.datagram.scope.clone();
+        let scope = self.logical_scope(&arrival.datagram.scope)?;
         let bytes = udp.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.udp(scope, udp, u)
@@ -1577,6 +1588,14 @@ impl Pass {
         Ok(())
     }
 
+    fn logical_scope(&self, physical: &Scope) -> Result<Scope> {
+        let mut scope = physical.clone();
+        if let Some(map) = self.interfaces.as_ref().filter(|_| !self.placed) {
+            map.apply(&mut scope)?;
+        }
+        Ok(scope)
+    }
+
     fn flush_open(&mut self) -> Result<()> {
         for session in self.ledger.sessions() {
             if session.last_frame > self.base || session.ambiguous_in_member {
@@ -1593,7 +1612,7 @@ impl Pass {
             Self::queue(
                 &mut self.sessions,
                 &session,
-                self.chained.then_some(session.end),
+                self.interfaces.as_ref().map(|_| session.end),
             )?;
             self.late_syn += u64::from(session.late_syn_after_data);
             self.session_count += 1;
@@ -1727,7 +1746,7 @@ impl PacketObserver for Pass {
             address: m.datagram.destination,
             port: destination_port,
         };
-        let scope = m.datagram.scope.clone();
+        let scope = self.logical_scope(&m.datagram.scope)?;
         let bytes = m.datagram.payload.len() as u64;
         self.unit(members, self.frame, self.time, bytes, |l, u| {
             l.other(protocol, scope, source, destination, ports, u)

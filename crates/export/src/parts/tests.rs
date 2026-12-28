@@ -305,8 +305,8 @@ fn a_plan_that_goes_on_is_the_one_that_read_everything() {
                 *seen.entry(start).or_insert(0) += 1;
             }
             assert_eq!(
-                often.document(SESSION).encode(),
-                whole.document(SESSION).encode()
+                often.document(SESSION, false).encode(),
+                whole.document(SESSION, false).encode()
             );
         }
     }
@@ -337,7 +337,7 @@ fn nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there() {
             divider.push(packet);
         }
         divider.severed = severed;
-        let text = divider.document(SESSION).encode();
+        let text = divider.document(SESSION, false).encode();
         let count = |what: &str| text.matches(what).count();
         [
             count(r#""start_unverified":"connection_cut""#),
@@ -351,6 +351,33 @@ fn nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there() {
     let [after, certain, unknown] = plan(Some(199), false);
     assert_eq!((certain, unknown), (silent - 1, 1));
     assert!((5..silent / 2).contains(&after), "{after} of {silent}");
+}
+
+/// Whoever reads the packets for the parts does not ask whether two halves belong together.
+#[test]
+fn a_later_answer_on_a_line_is_only_possible() {
+    let mut line = Line::new(3, 0, 100);
+    line.send(0, &message(MODBUS, 0, 1));
+    (2..90).for_each(|id| line.send(0, &message(MODBUS, 0, id)));
+    line.send(1, &message(MODBUS, 1, 1));
+    let plan = |joined| {
+        let mut divider = Divider::new(Size {
+            packets: 20,
+            payload_bytes: 10_000,
+        });
+        line.packets.iter().for_each(|packet| divider.push(packet));
+        divider.document(SESSION, joined).encode()
+    };
+    let (port, joined) = (plan(false), plan(true));
+    let first = line.sent[0].1;
+    assert!(port.contains(&format!(r#""later":"{first}""#)), "{port}");
+    assert_eq!(
+        joined,
+        port.replace(
+            &format!(r#""later":"{first}""#),
+            &format!(r#""later":"?{first}""#)
+        )
+    );
 }
 
 #[test]
@@ -382,7 +409,7 @@ fn a_damaged_state_is_refused_or_harmless() {
                 Err(_) => refused += 1,
                 Ok((mut divider, _)) => {
                     after.iter().for_each(|packet| divider.push(packet));
-                    divider.document(SESSION);
+                    divider.document(SESSION, false);
                 }
             }
         }
@@ -407,7 +434,7 @@ fn the_largest_numbers_are_refused_or_harmless() {
         state[at..at + 8].fill(255);
         if let Ok((mut divider, _)) = Divider::new(size).load(&state, SESSION) {
             after.iter().for_each(|packet| divider.push(packet));
-            divider.document(SESSION);
+            divider.document(SESSION, false);
         }
     }
 }

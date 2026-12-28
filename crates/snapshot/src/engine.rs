@@ -537,7 +537,7 @@ fn analyze_capture(
         ..
     } = ledger;
     let frames = replay.map_or(&[][..], |replay| replay.frames);
-    replay::check_sides(&mut flows, &packets, frames);
+    replay::check_lines(&mut flows, &packets, frames);
     let registry = ProbeRegistry::applications()?;
     let mut applications = Vec::new();
     let mut selections = Vec::with_capacity(flows.len());
@@ -615,23 +615,16 @@ fn analyze_capture(
         }
         selections.push(selection);
     }
-    let pair = |flows: &[FlowResult]| {
-        let found = crate::correlate::transactions_with_flows(
-            &applications,
-            &config.limits,
-            crate::correlate::BoundaryEvidence::Flows(flows),
-            &|flow| replay.map_or([false; 2], |replay| replay.goes_on(flow)),
-        );
-        match found {
-            Ok(t) => (t, None),
-            Err(e) => (Vec::new(), Some(e)),
-        }
+    let (mut transactions, correlation_error) = match crate::correlate::transactions_with_flows(
+        &applications,
+        &config.limits,
+        crate::correlate::BoundaryEvidence::Flows(&flows),
+        &|flow| replay.map_or([false; 2], |replay| replay.goes_on(flow)),
+    ) {
+        Ok(t) => (t, None),
+        Err(e) => (Vec::new(), Some(e)),
     };
-    let (mut transactions, mut correlation_error) = pair(&flows);
-    // Only the pairs show that the clocks of a line are too far apart.
-    if replay::check_clocks(&mut flows, &applications, &transactions, &packets, frames) {
-        (transactions, correlation_error) = pair(&flows);
-    }
+    replay::prove_pairs(&mut flows, &applications, &mut transactions);
     let (dnp3_confirmation_candidates, dnp3_confirmation_error) =
         match crate::correlate::dnp3_confirmation_candidates(
             &applications,

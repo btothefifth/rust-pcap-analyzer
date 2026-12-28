@@ -13,6 +13,8 @@ pub struct Sessions {
     pub(crate) members: Vec<Frames>,
     /// Those that end where something is missing, in one of the members.
     pub(crate) severed: BTreeSet<usize>,
+    /// Those on a line that two ports recorded.
+    pub(crate) joined: BTreeSet<usize>,
     pub(crate) ports: Ports,
 }
 
@@ -98,7 +100,7 @@ impl Sessions {
         let range = numbers().min().unwrap_or(0)..=numbers().max().unwrap_or(0);
         let mut missing: BTreeSet<_> = wanted.values().copied().collect();
         let mut members = Vec::new();
-        let mut severed = BTreeSet::new();
+        let (mut severed, mut joined) = (BTreeSet::new(), BTreeSet::new());
         for input in inputs {
             let gap = input.boundary == Some("chain_gap");
             let mut ranges = BTreeMap::new();
@@ -110,6 +112,14 @@ impl Sessions {
                 |_, row| {
                     if let Some(&i) = wanted.get(&*row.string("identity")?) {
                         missing.remove(&i);
+                        let interface: u32 = row
+                            .raw("scope.interface")?
+                            .parse()
+                            .map_err(|_| bad("export_scope"))?;
+                        let header = input.member.header.as_ref();
+                        if header.is_some_and(|h| h.lines.iter().any(|line| line.id == interface)) {
+                            joined.insert(i);
+                        }
                         if gap
                             || matches!(
                                 &*row.string("end.reason")?,
@@ -171,6 +181,7 @@ impl Sessions {
             range,
             members,
             severed,
+            joined,
             ports: Ports::default(),
         })
     }

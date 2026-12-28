@@ -10,6 +10,7 @@ use pcap_evidence_index::range::RangeIndex;
 use pcap_evidence_index::{ErrorCode, IndexConfig, LedgerFull, ObjectIdentity};
 use pcap_evidence_testkit::capture::PcapNg;
 use pcap_evidence_testkit::json::{self, Value};
+use pcap_evidence_testkit::packet::{Ethernet, Ipv4, ETHERTYPE_IPV4};
 use pcap_evidence_testkit::scratch;
 use std::fs;
 use std::path::Path;
@@ -281,4 +282,45 @@ fn the_sides_of_a_line_go_on_as_one_connection_with_a_clock_each() {
     );
     let scopes: Vec<_> = births(alone).into_iter().map(|(_, scope)| scope).collect();
     assert_eq!(scopes, [7, 9, 7, 9, 7]);
+}
+
+/// The pieces of a divided packet are joined by the interface that the file gives them. A new
+/// section of the file has another one, whatever the declaration says. Only on a line the
+/// declaration comes first, because each side can have marks of its own.
+#[test]
+fn a_packet_divided_over_two_sections_is_whole_only_on_a_line() {
+    let dir = scratch!("chain-scope-divided");
+    let mut declaration = rotations(&dir);
+    declaration.members.truncate(1);
+    let (whole, ip) = (udp((A, 1234), (B, 5678), &[7; 40]), 14 + 20);
+    let datagram = &whole[ip..];
+    let piece = |offset, more, data: &[u8]| {
+        let header = Ipv4::new(A, B, 17).fragment(offset, more);
+        Ethernet::new(ETHERTYPE_IPV4).frame(&header.packet(data))
+    };
+    let capture = PcapNg::new()
+        .interface_with_options(1, 0, ETH0)
+        .packet(0, 10, &piece(0, true, &datagram[..24]))
+        .section()
+        .interface_with_options(1, 0, ETH0)
+        .packet(0, 11, &piece(24, false, &datagram[24..]));
+    fs::write(dir.join("first"), capture.bytes()).unwrap();
+    let mapping = Mapping {
+        section: 1,
+        ..declaration.members[0].mappings[0].clone()
+    };
+    declaration.members[0].mappings.push(mapping);
+    let mut lined = declaration.clone();
+    lined.header.epoch = [6; 32];
+    lined.header.lines = vec![Line {
+        id: 12,
+        sides: [7, 9],
+        vlans: vec![],
+        tolerance_ns: 1,
+    }];
+    for (declaration, expected) in [(declaration, 0), (lined, 1)] {
+        let chain = Chain::open(&dir, declaration, settings()).unwrap();
+        commit(&chain, &dir, 1);
+        assert_eq!(sessions(&chain, 1).len(), expected);
+    }
 }

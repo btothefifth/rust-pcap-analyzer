@@ -42,7 +42,7 @@ pub struct OnLine {
     pub second: bool,
     /// The VLAN stack that the line has in the place of the one in the packet.
     pub vlans: Option<Vlans>,
-    /// How much earlier than its request a reply can seem to be.
+    /// How far apart the clocks of the two sides can be.
     pub tolerance_ns: u64,
 }
 
@@ -70,19 +70,29 @@ impl Vlans {
 
 /// Both directions of a connection came in on one side, or one direction on both.
 const SIDES: &str = "line_sides_disagree";
-/// A reply came earlier than its request by more than the clocks may differ.
+/// One side acknowledged what the other one cannot have sent by then.
+const NUMBERS: &str = "line_numbers_disagree";
+/// One side acknowledged something before it was sent, by more than the clocks may differ.
 const CLOCKS: &str = "line_clocks_disagree";
+/// Nothing contradicts the line, but the packets do not show either that a request and its
+/// response belong together.
+const UNPROVEN: &str = "line_sides_unproven";
 
 /// Whether a connection contradicts the line that somebody declared. Then nobody knows which of
 /// its packets belong together.
 pub(crate) fn contradicts(flow: &FlowResult) -> bool {
-    [SIDES, CLOCKS]
+    [SIDES, NUMBERS, CLOCKS]
         .iter()
         .any(|name| flow.anomalies.contains(name))
 }
 
-/// Mark the connections whose directions do not have a side each.
-pub(super) fn check_sides(
+/// Whether the packets do not show that the two halves of a connection belong together.
+pub(crate) fn unproven(flow: &FlowResult) -> bool {
+    flow.apart.as_ref().is_some_and(|apart| !apart.shown)
+}
+
+/// Mark the connections that contradict their line.
+pub(super) fn check_lines(
     flows: &mut [FlowResult],
     packets: &[super::PacketObservation],
     frames: &[ReplayFrame],
@@ -97,60 +107,63 @@ pub(super) fn check_sides(
         }
     }
     for flow in flows {
-        let Some([a, b]) = seen.get(&flow.id) else {
+        let Some(apart) = &flow.apart else {
             continue;
         };
-        if (0..2).any(|side| a[side] && b[side]) || [a, b].contains(&&[true; 2]) {
-            flow.anomalies.push(SIDES);
-        }
+        let [a, b] = seen.get(&flow.id).copied().unwrap_or_default();
+        let sides = (0..2).any(|side| a[side] && b[side]) || [a, b].contains(&[true; 2]);
+        let found = [
+            (SIDES, sides),
+            (NUMBERS, apart.numbers_disagree),
+            (CLOCKS, apart.clocks_disagree),
+        ];
+        let found = found.into_iter().filter(|(_, found)| *found);
+        flow.anomalies.extend(found.map(|(name, _)| name));
     }
 }
 
-/// Mark the connections with a reply that is too early. Whether some are new.
-pub(super) fn check_clocks(
+/// On a line a pair is only possible unless the packets around it show that its two halves belong
+/// together. Mark the connections where that is so.
+pub(super) fn prove_pairs(
     flows: &mut [FlowResult],
     applications: &[super::ApplicationAnalysis],
-    transactions: &[super::Transaction],
-    packets: &[super::PacketObservation],
-    frames: &[ReplayFrame],
-) -> bool {
-    if frames.iter().all(|frame| frame.line.is_none()) {
-        return false;
+    transactions: &mut [super::Transaction],
+) {
+    if flows.iter().all(|flow| flow.apart.is_none()) {
+        return;
     }
     let messages: Vec<_> = applications
         .iter()
         .map(|a| a.data.message_packets())
         .collect();
-    let time = |id: &PacketId| {
-        let packet = packets.get(id.frame as usize - 1)?;
-        packet.metadata.timestamp?.unix_nanos().ok()
+    let packets = |refs: &[crate::correlate::MessageRef]| -> Vec<PacketId> {
+        let ids = refs
+            .iter()
+            .flat_map(|r| &messages[r.application][r.message]);
+        ids.copied().collect()
     };
-    let mut early = BTreeSet::new();
-    for t in transactions.iter().filter(|t| t.verdict.is_pair()) {
-        let times = |refs: &[crate::correlate::MessageRef]| -> Vec<i128> {
-            let ids = refs
-                .iter()
-                .flat_map(|r| &messages[r.application][r.message]);
-            ids.filter_map(time).collect()
-        };
-        let (asked, replied) = (times(&t.requests), times(&t.responses));
-        let Some((asked, replied)) = asked.iter().max().zip(replied.iter().max()) else {
+    let mut unproven = BTreeSet::new();
+    for t in transactions {
+        let Some(apart) = flows.get(t.flow).and_then(|flow| flow.apart.as_ref()) else {
             continue;
         };
-        let Some(first) = t.requests.first() else {
-            continue;
-        };
-        let line = messages[first.application][first.message]
-            .first()
-            .and_then(|id| frames.get(id.frame as usize - 1)?.line);
-        if line.is_some_and(|line| asked - replied > i128::from(line.tolerance_ns)) {
-            early.insert(applications[first.application].flow);
+        if !apart.shown {
+            unproven.insert(t.flow);
+        }
+        let possible = t.verdict.possible();
+        if possible != t.verdict && !apart.pair(&packets(&t.requests), &packets(&t.responses)) {
+            t.verdict = possible;
+            if let Some((verdict, _)) = &mut t.modbus_pair {
+                *verdict = possible;
+            }
+            unproven.insert(t.flow);
         }
     }
-    for flow in flows.iter_mut().filter(|flow| early.contains(&flow.id)) {
-        flow.anomalies.push(CLOCKS);
+    for flow in flows {
+        if unproven.contains(&flow.id) && !contradicts(flow) {
+            flow.anomalies.push(UNPROVEN);
+        }
     }
-    !early.is_empty()
 }
 
 /// The packets of a replay, one scope for each.
@@ -182,6 +195,9 @@ impl<'a> Replay<'a> {
             resumes,
             continues: frames.last().is_some_and(|f| f.continues && holds(f, last)),
             starts: self.start.filter(|_| resumes).map(|start| start.sequences),
+            line_ns: frames
+                .get(first.frame as usize - 1)
+                .and_then(|frame| Some(frame.line?.tolerance_ns)),
         }
     }
 
@@ -195,8 +211,12 @@ impl<'a> Replay<'a> {
 
     /// Whether packets of the connection can be missing before and after those of a flow, so that
     /// it can have the other side of a transaction there. A flow with the handshake has no packets
-    /// before it, and a closed one has none after it.
+    /// before it, and a closed one has none after it. On a line the other half can be of another
+    /// connection, and then the right one is elsewhere.
     pub(super) fn goes_on(&self, flow: &FlowResult) -> [bool; 2] {
+        if unproven(flow) {
+            return [true; 2];
+        }
         let frame = |packet: Option<&PacketId>| self.frames.get(packet?.frame as usize - 1);
         [
             flow.midstream && frame(flow.packets.first()).is_some_and(|f| f.epoch != 0),
@@ -633,40 +653,112 @@ mod tests {
         assert_eq!(places.collect::<BTreeSet<_>>().len(), 6);
     }
 
-    /// Two polls. The packets of each direction come in on the side that `sides` says, and those
-    /// of the second side by a clock that is `apart` ahead.
-    fn on_a_line(sides: [usize; 2], stray: Option<usize>, apart: i64) -> Analysis {
+    /// A device that a computer polls. Each packet has a direction, its numbers and its time.
+    #[derive(Clone)]
+    struct Sent {
+        way: usize,
+        flags: u8,
+        numbers: [u32; 2],
+        data: Vec<u8>,
+        micros: i64,
+    }
+
+    /// How a connection goes: from where each side counts, how many registers the replies have,
+    /// how many requests wait at a time, and whether its start is there.
+    #[derive(Clone)]
+    struct Talk {
+        first: [u32; 2],
+        registers: Vec<u8>,
+        waiting: usize,
+        opens: bool,
+        acknowledges: bool,
+    }
+
+    impl Talk {
+        fn new(first: [u32; 2], registers: &[u8]) -> Self {
+            Self {
+                first,
+                registers: registers.to_vec(),
+                waiting: 1,
+                opens: true,
+                acknowledges: true,
+            }
+        }
+
+        fn packets(&self) -> Vec<Sent> {
+            let mut next = self.first;
+            let mut all: Vec<Sent> = Vec::new();
+            let mut send = |way: usize, flags: u8, data: Vec<u8>| {
+                let mine = next[way];
+                let theirs = if flags == 0x02 { 0 } else { next[1 - way] };
+                next[way] = mine
+                    .wrapping_add(data.len() as u32)
+                    .wrapping_add(u32::from(flags & 0x02 != 0));
+                all.push(Sent {
+                    way,
+                    flags,
+                    numbers: [mine, theirs],
+                    data,
+                    micros: 1_000 * all.len() as i64,
+                });
+            };
+            if self.opens {
+                for (way, flags) in [(0, 0x02), (1, 0x12), (0, 0x10)] {
+                    send(way, flags, vec![]);
+                }
+            }
+            let mut id = 0u8;
+            for some in self.registers.chunks(self.waiting) {
+                for (n, count) in some.iter().enumerate() {
+                    let id = id + n as u8;
+                    send(0, 0x18, vec![0, id, 0, 0, 0, 6, 1, 3, 0, 9, 0, *count]);
+                }
+                for count in some {
+                    let bytes = 2 * *count;
+                    let mut data = vec![0, id, 0, 0, 0, 3 + bytes, 1, 3, bytes];
+                    data.resize(data.len() + usize::from(bytes), id);
+                    send(1, 0x18, data);
+                    if self.acknowledges {
+                        send(0, 0x10, vec![]);
+                    }
+                    id += 1;
+                }
+            }
+            all
+        }
+    }
+
+    /// Record packets on a line. `side` says for each one on which side, or that it was lost.
+    fn on_a_line(packets: &[Sent], side: impl Fn(usize, &Sent) -> Option<usize>) -> Analysis {
+        recorded(packets, side, true)
+    }
+
+    fn recorded(
+        packets: &[Sent],
+        side: impl Fn(usize, &Sent) -> Option<usize>,
+        line: bool,
+    ) -> Analysis {
         let ends = [([10, 0, 0, 1], 40000), ([10, 0, 0, 2], 502)];
         let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
-        let (mut next, mut frames) = ([9001, 5001], Vec::new());
-        let polls = (0..2u8).flat_map(|id| {
-            let request = vec![0, id, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1];
-            [(0, request), (1, vec![0, id, 0, 0, 0, 5, 1, 3, 2, 0, id])]
-        });
-        let opening = [(0, 0x02), (1, 0x12), (0, 0x10)].map(|(side, flags)| (side, flags, vec![]));
-        let polls = polls.map(|(side, data)| (side, 0x18, data));
-        for (n, (way, flags, data)) in opening.into_iter().chain(polls).enumerate() {
-            let [(from, port), (to, to_port)] = [ends[way], ends[1 - way]];
+        let mut frames = Vec::new();
+        for (n, sent) in packets.iter().enumerate() {
+            let Some(side) = side(n, sent) else {
+                continue;
+            };
+            let [(from, port), (to, to_port)] = [ends[sent.way], ends[1 - sent.way]];
             let mut tcp = Tcp::new(port, to_port);
-            tcp.flags = flags;
-            tcp.sequence = next[way];
-            tcp.acknowledgment = if flags == 0x02 { 0 } else { next[1 - way] };
-            let segment = tcp.segment_ipv4(from, to, &data);
+            tcp.flags = sent.flags;
+            [tcp.sequence, tcp.acknowledgment] = sent.numbers;
+            let segment = tcp.segment_ipv4(from, to, &sent.data);
             let frame =
                 Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment));
-            let side = if stray == Some(n) {
-                1 - sides[way]
-            } else {
-                sides[way]
-            };
-            let time = 10_000_000 + n as i64 + apart * side as i64;
+            let time = 1_000_000_000 + sent.micros;
             capture = capture.packet(side as u32, time as u64, &frame);
-            next[way] += data.len() as u32 + u32::from(flags & 0x02 != 0);
             frames.push(ReplayFrame {
-                line: Some(OnLine {
+                line: line.then_some(OnLine {
                     second: side == 1,
                     vlans: Vlans::new(&[7]),
-                    tolerance_ns: 1_000_000,
+                    tolerance_ns: 1_000_000_000,
                 }),
                 ..LOGICAL
             });
@@ -674,30 +766,258 @@ mod tests {
         analyze_replay(&capture.bytes(), Config::default(), &frames).unwrap()
     }
 
+    fn sure(analysis: &Analysis) -> usize {
+        let sure = |t: &&crate::engine::Transaction| {
+            matches!(t.verdict, Verdict::Pair | Verdict::PairByOrder)
+        };
+        analysis.transactions.iter().filter(sure).count()
+    }
+
+    fn told(analysis: &Analysis) -> Vec<&'static str> {
+        let all = [SIDES, NUMBERS, CLOCKS, UNPROVEN].into_iter();
+        all.filter(|name| {
+            let mut flows = analysis.flows().iter();
+            flows.any(|flow| flow.anomalies.contains(name))
+        })
+        .collect()
+    }
+
     #[test]
     fn a_line_joins_its_sides_unless_the_packets_contradict_it() {
-        // The clocks count microseconds, and may be 1000 of them apart.
+        let talk = Talk::new([9000, 5000], &[1; 4]);
+        // The clocks may be a second apart, and each packet takes a millisecond.
         for (sides, stray, apart, anomaly) in [
             ([0, 1], None, 0, None),
             ([1, 0], None, 0, None),
-            ([0, 1], None, 5_000_000, None),
-            ([0, 1], None, -1_000, None),
-            ([0, 1], None, -1_002, Some(CLOCKS)),
-            ([1, 0], None, 1_002, Some(CLOCKS)),
+            ([0, 1], None, 999_000, None),
+            ([0, 1], None, -999_000, None),
+            ([0, 1], None, 5_000_000, Some(CLOCKS)),
+            ([0, 1], None, -5_000_000, Some(CLOCKS)),
+            ([1, 0], None, 5_000_000, Some(CLOCKS)),
             ([0, 0], None, 0, Some(SIDES)),
             ([0, 1], Some(6), 0, Some(SIDES)),
         ] {
-            let analysis = on_a_line(sides, stray, apart);
+            let mut packets = talk.packets();
+            for sent in &mut packets {
+                sent.micros += apart * sent.way as i64;
+            }
+            let analysis = on_a_line(&packets, |n, sent| {
+                Some(if stray == Some(n) {
+                    1 - sides[sent.way]
+                } else {
+                    sides[sent.way]
+                })
+            });
             let [flow] = analysis.flows() else { panic!() };
             assert_eq!(flow.key.scope.vlans, [7]);
-            let told: Vec<_> = [SIDES, CLOCKS]
-                .into_iter()
-                .filter(|name| flow.anomalies.contains(name))
-                .collect();
-            assert_eq!(told, Vec::from_iter(anomaly), "{sides:?} {stray:?} {apart}");
-            let sure = |t: &&crate::engine::Transaction| t.verdict == Verdict::Pair;
-            let pairs = analysis.transactions.iter().filter(sure).count();
-            assert_eq!(pairs, if anomaly.is_some() { 0 } else { 2 });
+            assert_eq!(
+                told(&analysis),
+                Vec::from_iter(anomaly),
+                "{sides:?} {stray:?} {apart}"
+            );
+            assert_eq!(sure(&analysis), if anomaly.is_some() { 0 } else { 4 });
         }
+        // One direction on both sides, and the other one on none.
+        let requests = |n: usize, sent: &Sent| (sent.way == 0).then_some(n % 2);
+        assert!(told(&on_a_line(&talk.packets(), requests)).contains(&SIDES));
+    }
+
+    /// Requests of one connection and replies of another one with the same addresses.
+    fn halves(ours: &Talk, theirs: &Talk) -> Vec<Sent> {
+        let of = |talk: &Talk, way: usize| {
+            let all = talk.packets().into_iter();
+            all.filter(move |sent| sent.way == way)
+        };
+        let mut packets: Vec<_> = of(ours, 0).chain(of(theirs, 1)).collect();
+        packets.sort_by_key(|sent| sent.micros);
+        packets
+    }
+
+    const CASES: usize = 2_000;
+
+    /// The numbers from which a generator of small random numbers goes on.
+    fn random(state: &mut u64, below: u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state % below
+    }
+
+    #[test]
+    fn halves_of_two_connections_give_no_certain_pair() {
+        const HALF: u32 = 1 << 31;
+        let near = [
+            0, 1, 2, 5, 11, 12, 22, 24, 36, 100, 1_000, 20_000, 5_000_000,
+        ];
+        let far = [
+            900_000_000,
+            2_000_000_000,
+            3_000_000_000,
+            HALF - 1,
+            HALF,
+            HALF + 1,
+        ];
+        let mut apart: Vec<u32> = near.iter().chain(&far).copied().collect();
+        apart.extend(near.iter().map(|n: &u32| n.wrapping_neg()));
+        let mut state = 20_261_227;
+        let (mut cases, mut marked, mut port) = (0, 0, 0);
+        // Near zero and near half the numbers, so that some of them go over the end.
+        for first in [
+            [9_000, 5_000],
+            [u32::MAX - 50, HALF - 40],
+            [HALF - 60, u32::MAX - 30],
+        ] {
+            for (client, server) in apart
+                .iter()
+                .flat_map(|a| apart.iter().map(move |b| (*a, *b)))
+            {
+                if (client, server) == (0, 0) {
+                    continue;
+                }
+                // Most of these fit only if the clients count alike.
+                for kind in 0..if client == 0 { 8 } else { 1 } {
+                    let mut random = |below| random(&mut state, below);
+                    let kind = if client == 0 { kind } else { random(8) };
+                    let mut sizes = |same: bool| {
+                        (0..12)
+                            .map(|_| if same { 1 } else { 1 + random(3) as u8 })
+                            .collect::<Vec<_>>()
+                    };
+                    let ours = Talk {
+                        opens: kind & 1 != 0,
+                        acknowledges: kind & 2 != 0,
+                        ..Talk::new(first, &sizes(kind & 4 == 0))
+                    };
+                    let theirs = Talk {
+                        first: [first[0].wrapping_add(client), first[1].wrapping_add(server)],
+                        registers: sizes(kind & 4 == 0),
+                        ..ours.clone()
+                    };
+                    let packets = halves(&ours, &theirs);
+                    let lossy = random(2) == 1;
+                    let lost: Vec<_> = packets.iter().map(|_| lossy && random(8) == 0).collect();
+                    let here = |n: usize, sent: &Sent| (!lost[n]).then_some(sent.way);
+                    let analysis = on_a_line(&packets, here);
+                    port += usize::from(sure(&recorded(&packets, here, false)) > 0);
+                    assert_eq!(
+                        sure(&analysis),
+                        0,
+                        "{first:?} {client} {server} {kind} {lossy}"
+                    );
+                    cases += 1;
+                    marked += usize::from(!told(&analysis).is_empty());
+                }
+            }
+        }
+        assert!(
+            marked > cases * 9 / 10 && port > 0,
+            "{marked} {port} of {cases}"
+        );
+    }
+
+    /// The clients count alike, as those do that always begin with the same number. The replies
+    /// then answer the requests of both. Only a reply that has the numbers of the right one can
+    /// be taken for it, because nobody could tell those two apart.
+    #[test]
+    fn a_reply_of_another_device_is_certain_only_with_all_numbers_of_the_right_one() {
+        let mut state = 4_711;
+        let (mut wrong, mut alike, mut unseen) = (0, 0, 0);
+        for case in 0..CASES {
+            let mut random = |below| random(&mut state, below);
+            let mut sizes = || (0..12).map(|_| 1 + random(3) as u8).collect::<Vec<_>>();
+            let (ours, theirs) = (sizes(), sizes());
+            let ours = Talk {
+                waiting: 1 + random(3) as usize,
+                opens: random(2) == 0,
+                acknowledges: random(2) == 0,
+                ..Talk::new([9_000, u32::MAX - 60], &ours)
+            };
+            let theirs = Talk {
+                first: [
+                    9_000,
+                    (u32::MAX - 60)
+                        .wrapping_add(random(81) as u32)
+                        .wrapping_sub(40),
+                ],
+                registers: if random(4) == 0 {
+                    ours.registers.clone()
+                } else {
+                    theirs
+                },
+                ..ours.clone()
+            };
+            let packets = halves(&ours, &theirs);
+            let right: Vec<_> = ours.packets().into_iter().filter(|s| s.way == 1).collect();
+            let lossy = random(2) == 1;
+            let kept: Vec<_> = (packets
+                .iter()
+                .filter(|_| !(lossy && random(8) == 0))
+                .cloned())
+            .collect();
+            wrong += sure(&recorded(&kept, |_, sent| Some(sent.way), false));
+            let analysis = on_a_line(&kept, |_, sent| Some(sent.way));
+            for t in analysis
+                .transactions
+                .iter()
+                .filter(|t| t.verdict == Verdict::Pair)
+            {
+                let reply = t.responses[0];
+                let packets = analysis.applications()[reply.application]
+                    .data
+                    .message_packets();
+                let reply = &kept[packets[reply.message][0].frame as usize - 1];
+                // The second byte is the number of the exchange.
+                let same = right
+                    .iter()
+                    .find(|sent| sent.data.get(1) == reply.data.get(1));
+                // Several replies can take as many bytes as the right ones together. Only what the
+                // client acknowledges between them shows that.
+                let hidden = ours.waiting > 1 && (lossy || !ours.acknowledges);
+                let equal = same.unwrap().numbers == reply.numbers;
+                assert!(equal || hidden, "{case}");
+                alike += 1;
+                unseen += usize::from(!equal);
+            }
+        }
+        assert!(wrong > 50 * alike && unseen < 5, "{wrong} {alike} {unseen}");
+    }
+
+    #[test]
+    fn two_halves_of_one_connection_have_the_pairs_of_one_port() {
+        let mut state = 7;
+        let (mut all, mut fewer) = (0, 0);
+        for case in 0..400 {
+            let mut random = |below| random(&mut state, below);
+            let first = [random(1 << 32) as u32, random(1 << 32) as u32];
+            let registers: Vec<_> = (0..20).map(|_| 1 + random(3) as u8).collect();
+            let talk = Talk {
+                waiting: 1 + case % 4,
+                opens: case % 3 != 0,
+                acknowledges: case % 5 != 0,
+                ..Talk::new(first, &registers)
+            };
+            let mut packets = talk.packets();
+            let apart = random(1_990_000) as i64 - 995_000;
+            for sent in &mut packets {
+                sent.micros += apart * sent.way as i64;
+            }
+            let lossy = random(2) == 1;
+            let lost: Vec<_> = packets.iter().map(|_| lossy && random(8) == 0).collect();
+            let here = |n: usize, sent: &Sent| (!lost[n]).then_some(sent.way);
+            let line = on_a_line(&packets, here);
+            let port = recorded(&packets, here, false);
+            assert!(
+                told(&line).iter().all(|name| *name == UNPROVEN),
+                "{case}: {:?}",
+                told(&line)
+            );
+            assert!(sure(&line) <= sure(&port));
+            all += sure(&port);
+            fewer += sure(&port) - sure(&line);
+            if !lossy {
+                assert_eq!(sure(&line), sure(&port), "{case}");
+            }
+        }
+        assert!(all > 1_000 && fewer <= all / 100, "{fewer} of {all}");
     }
 }

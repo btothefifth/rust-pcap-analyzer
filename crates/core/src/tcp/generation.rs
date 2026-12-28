@@ -1,6 +1,7 @@
 //! TCP generation ownership: which connection instance owns each segment.
 mod checkpoint;
 
+use super::apart::Apart;
 use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamResult};
 use super::ending::{End, Ending};
 use super::loss::{HeaderDisposition, UnretainedHeader};
@@ -139,9 +140,13 @@ pub struct FlowResult {
     /// What the sender of each packet with payload had got by then, in frame order. It
     /// tells what the packet can answer, whatever the order of the capture says.
     pub acknowledgements: Arc<[Acknowledgement]>,
+    /// What the numbers say of the two halves, if the caller says that each direction was
+    /// recorded on a port of its own ([`Cut::line_ns`]).
+    pub apart: Option<Apart>,
 }
 
-/// What a caller says of a flow whose connection has more packets than it gave.
+/// What a caller says of a flow: whether its connection has more packets than it gave, and whether
+/// it was recorded in two halves.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Cut {
     /// It left out earlier packets. A message cut off there is not a lost one.
@@ -151,6 +156,9 @@ pub struct Cut {
     /// Where the first message of each direction begins that the packets before do not have
     /// completely. The caller knows that nothing was lost up to there.
     pub starts: Option<[u32; 2]>,
+    /// Each direction comes from a port of its own, and somebody said that they are one line. The
+    /// clocks of the ports differ by at most so many nanoseconds.
+    pub line_ns: Option<u64>,
 }
 
 /// How far a packet acknowledged the stream of the other direction.
@@ -1306,6 +1314,8 @@ impl TcpTracker {
             let (mut a, mut b) = (assembler(0)?, assembler(1)?);
             let received = [1, 0].map(|other| received(&flow.inputs, other, edges, max_span));
             let told = acknowledgements(&flow.inputs);
+            let apart = cut.line_ns;
+            let apart = apart.map(|apart| Apart::of(&flow.inputs, max_span, apart));
             let mut ending = Ending::default();
             for input in &flow.inputs {
                 ending.push(input.direction, &input.segment.header());
@@ -1406,6 +1416,7 @@ impl TcpTracker {
                 anomalies: flow.state.anomalies,
                 uncertain_payload: flow.uncertain_payload,
                 acknowledgements: acknowledgements.into(),
+                apart,
             });
         }
         Ok(output)

@@ -776,7 +776,7 @@ impl<'a> Windows<'a> {
         let cut = Cut {
             resumes: a.resumes,
             continues,
-            starts: None,
+            ..Cut::default()
         };
         let flows = match a.tracker.take() {
             Some(tracker) => tracker.finish_observing(
