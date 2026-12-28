@@ -88,7 +88,7 @@
             "pattern": "^(0|[1-9][0-9]*)$"
           },
           "start": {
-            "description": "Give this to --start with the part. The name of the protocol if it is not Modbus, then SEQUENCE_A,SEQUENCE_B: where the first message of each direction begins that the packets before the shown ones do not have whole. Then the identifiers of each request from before that has no response yet and whose identifiers come again. Null for a part that shows the first packet of the session, or if start_unverified says why there is none.",
+            "description": "Give this to --start with the part. The name of the protocol if it is not Modbus, then SEQUENCE_A,SEQUENCE_B: where the first message of each direction begins that the packets before the shown ones do not have whole. Then the identifiers of each request from before that has no response yet and whose identifiers come again. One that reads Modbus registers or bits has two more numbers, the first item and how many, if the part shows its response and no other request can have that. Null for a part that shows the first packet of the session, or if start_unverified says why there is none.",
             "anyOf": [
               {
                 "type": "string",

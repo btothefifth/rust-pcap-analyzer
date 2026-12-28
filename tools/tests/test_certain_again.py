@@ -81,6 +81,43 @@ class CertainAgain(unittest.TestCase):
         print(f"{again} of {SEEDS} connections are certain again, {after} polls after a loss")
         self.assertGreater(3 * again, SEEDS)
 
+    def test_a_late_answer_names_its_register_only_if_that_is_certain(self):
+        """Some answers come after so many polls that an earlier part has the question. The part
+        with the answer knows what was asked, unless packets are missing or an answer came twice."""
+        named, unnamed = [0, 0], 0
+        for seed in range(SEEDS):
+            rng = random.Random(seed)
+            numbers, trouble = rng.choice((70, 65536)), seed % 2 * 0.004
+            built, owed = Plant().connect("a"), []
+            for n in range(300):
+                message = ask(n, n % numbers)
+                built.at(1 + n).send("a", 0, message, lost=rng.random() < trouble)
+                owed.append((n + rng.randrange(20, 60) * (rng.random() < 0.05), n))
+                for due in sorted(one for one in owed if one[0] <= n):
+                    owed.remove(due)
+                    for _ in range(1 + (rng.random() < trouble)):
+                        reply = tell(due[1], due[1] % numbers)
+                        built.send("a", 1, reply, lost=rng.random() < trouble)
+            site = Site(self, {("x.pcap", "local"): built})
+            with small(40), self.subTest(seed=seed):
+                rows = pages(site)
+                alone = [row for row in rows if row["outcome"] == "asked_earlier"]
+                for row in alone[:3]:
+                    # The second program makes the rows of this one again, and compares them.
+                    names = ("analysis_key", "bundle_sha256")
+                    key, sha = (row[name] for name in names)
+                    site.call("open-job", dict(snapshot=site.pin, key=key, bundle_sha256=sha))
+                for row in alone:
+                    if row["address_basis"] == "earlier_request":
+                        self.assertEqual(int(row["value"]), 1000 + row["address"])
+                        named[seed % 2] += 1
+                    else:
+                        self.assertIsNone(row["address"])
+                        unnamed += 1
+                        self.assertTrue(trouble)
+        self.assertGreater(min(named), 2)
+        self.assertGreater(unnamed, 0)
+
     def polls(self, count, *lost):
         """One poll after the other, always with the same number. The capture lacks these packets,
         counted from the first request."""

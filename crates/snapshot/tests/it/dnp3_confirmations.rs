@@ -1116,6 +1116,7 @@ fn resumed(input: &[u8], sequences: [u32; 2]) -> engine::Analysis {
         protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
         sequences,
         open: Default::default(),
+        reads: Default::default(),
     };
     let replay = engine::Replay {
         frames: &[replayed(true, false); 2],
@@ -1223,6 +1224,7 @@ fn an_old_handshake_does_not_set_the_place_of_its_sender() {
         protocol: pcap_evidence_protocols::ProtocolId::Dnp3,
         sequences: [7000, now],
         open: Default::default(),
+        reads: Default::default(),
     };
     let replay = engine::Replay {
         frames: &[replayed(true, false); 3],

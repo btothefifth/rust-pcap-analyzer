@@ -375,6 +375,12 @@ pub(crate) fn form(bytes: &[u8], role: Role) -> Option<String> {
     }
     correlation_token(bytes, role)
 }
+/// The first item and the number of items that a request with this [`form`] reads.
+pub(crate) fn reads(form: &[u8]) -> Option<[u16; 2]> {
+    let form = std::str::from_utf8(form).ok()?;
+    let [_, start, count] = parts(form, "modbus-pdu-v2:read:")?;
+    Some([start, count])
+}
 /// Whether the [`form`] of a response is one to that of a request.
 pub(crate) fn forms_fit(request: &[u8], response: &[u8]) -> bool {
     let of = |form| std::str::from_utf8(form).unwrap_or_default();

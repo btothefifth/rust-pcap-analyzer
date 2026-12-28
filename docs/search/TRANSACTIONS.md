@@ -323,7 +323,10 @@ a wider `selector` finds no more rows.
   is long before the end.
   - If the part with the reply still shows the request, the row of the reply has everything:
     both times, the address and how sure the match is.
-  - Otherwise its `outcome` is `asked_earlier`, and the addresses of its values are not known there.
+  - Otherwise its `outcome` is `asked_earlier`. If nothing is missing and only one request can have this reply,
+    the row still has the addresses of its values, and `read` in a search over exchanges. `address_basis` is
+    `earlier_request`: what the request reads comes from the [start](../export/CONTRACT.md#parts-of-a-long-session)
+    of the part, so there is no reference to its bytes. In all other cases the addresses are not known there.
   - If packets are missing, or several requests with the same number wait, nobody can say
     whether a request got a late reply. Its `outcome` is then `unresolved`. In the whole
     connection, or in a part that shows the other requests too, it can be `ambiguous`.

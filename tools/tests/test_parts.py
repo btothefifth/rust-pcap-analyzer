@@ -197,13 +197,18 @@ class Parts(unittest.TestCase):
                     apart.update(row["outcome"] for row in alone)
                     where = dict(relation="exchanges", where=dict(role="response"))
                     self.assertEqual(pages(split, **where), alone)
+                    # A reply says which registers it is about, also without its request.
+                    reads = {r["response_time_ns"]: r["read"] for r in asked.values()}
+                    for row in alone:
+                        self.assertEqual(row["read"], reads[row["response_time_ns"]])
                     found = pages(split)
                     self.assertEqual({row["id"] for row in found}, items.keys())
                     self.assertEqual(len(found), len(items))
                     for row in found:
                         want = items[row["id"]]
-                        self.assertEqual(row["value"], want["value"])
-                        self.assertIn(row["address"], (want["address"], None))
+                        self.assertEqual(
+                            (row["address"], row["value"]), (want["address"], want["value"])
+                        )
         self.assertEqual(apart.keys(), {"requests", "answered", "exception", "asked_earlier"})
         self.assertEqual(apart.total(), 2 * apart["requests"])
         self.assertGreater(apart["requests"], 30)

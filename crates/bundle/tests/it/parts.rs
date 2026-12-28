@@ -633,6 +633,38 @@ fn a_device_on_another_port_says_the_same_once_that_port_is_known() {
     }
 }
 
+/// A start is only a statement of whoever divided the session. The response itself shows how many
+/// registers it has.
+#[test]
+fn a_late_answer_names_its_register_only_if_it_has_as_many_as_the_start_says() {
+    let mut link = Link::new();
+    link.send(0, &request(500, 9), &[], &[]);
+    for round in 0..60 {
+        link.poll(round, round);
+    }
+    link.send(1, &answer(500, 9), &[], &[]);
+    (60..70).for_each(|round| link.poll(round, round));
+    let run = Run::new(&link.source.bytes());
+    let parts = run.parts(60, ANY);
+    let reads = |part: &&Part| {
+        part.start
+            .as_ref()
+            .is_some_and(|start| !start.reads.is_empty())
+    };
+    let part = parts.iter().find(reads).unwrap();
+    let late = |more: u16| {
+        let mut part = part.clone();
+        let reads = &mut part.start.as_mut().unwrap().reads;
+        reads.values_mut().for_each(|[_, count]| *count += more);
+        let [_, rows] = run.rows(Some(part));
+        let mut rows = rows.at("projection").array_at("rows").iter();
+        let row = rows.find(|row| row.str_at("outcome") == "asked_earlier");
+        row.unwrap().at("address_basis").as_str().map(str::to_owned)
+    };
+    assert_eq!(late(0).as_deref(), Some("earlier_request"));
+    assert_eq!(late(1), None);
+}
+
 /// The evidence for one transaction has a limit, and a client can send all requests with one
 /// identifier.
 #[test]

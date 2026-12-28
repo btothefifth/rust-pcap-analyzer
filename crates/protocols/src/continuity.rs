@@ -18,7 +18,7 @@
 //! loss, from the next packet that begins with a message. It is not certain then, and says so.
 use crate::transaction::{matched, OVERLAP};
 use crate::wire::TcpHeader;
-use crate::{Framing, ProtocolId};
+use crate::{modbus, Framing, ProtocolId};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
@@ -40,15 +40,24 @@ pub struct Start {
     /// Requests from before that have no response yet, as far as the caller needs them. A
     /// response with these identifiers can belong to one of them.
     pub open: BTreeSet<Key>,
+    /// What some of them read: the first item and how many. Every response after the place that is
+    /// to a request from before with these identifiers has those items.
+    pub reads: BTreeMap<Key, [u16; 2]>,
 }
-/// `[PROTOCOL,]SEQUENCE,SEQUENCE[,KEY...]`, where Modbus has no name.
+/// `[PROTOCOL,]SEQUENCE,SEQUENCE[,KEY[:ITEM:COUNT]...]`, where Modbus has no name.
 impl fmt::Display for Start {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.protocol != ProtocolId::Modbus {
             write!(f, "{},", self.protocol.as_str())?;
         }
         write!(f, "{},{}", self.sequences[0], self.sequences[1])?;
-        self.open.iter().try_for_each(|key| write!(f, ",{key}"))
+        for key in &self.open {
+            write!(f, ",{key}")?;
+            if let Some([item, count]) = self.reads.get(key) {
+                write!(f, ":{item}:{count}")?;
+            }
+        }
+        Ok(())
     }
 }
 impl FromStr for Start {
@@ -64,7 +73,20 @@ impl FromStr for Start {
         let mut fields = fields.split(',');
         let mut sequence = || fields.next().and_then(|n| n.parse().ok()).ok_or(());
         let sequences = [sequence()?, sequence()?];
-        let open = fields.map(Key::from_str).collect::<Result<_, _>>()?;
+        let (mut open, mut reads) = (BTreeSet::new(), BTreeMap::new());
+        for field in fields {
+            let mut numbers = field.rsplitn(3, ':');
+            let mut number = || numbers.next().and_then(|n| n.parse().ok());
+            let read = number().zip(number());
+            let read = read.zip(numbers.next().and_then(|key| key.parse().ok()));
+            open.insert(match read {
+                Some(((count, item), key @ Key::Modbus(_))) => {
+                    reads.insert(key, [item, count]);
+                    key
+                }
+                _ => field.parse()?,
+            });
+        }
         if !wire::all_of(&open, protocol) {
             return Err(());
         }
@@ -72,6 +94,7 @@ impl FromStr for Start {
             protocol,
             sequences,
             open,
+            reads,
         };
         // One start has one spelling, because it is part of what identifies a result.
         (start.to_string() == text).then_some(start).ok_or(())
@@ -167,6 +190,8 @@ pub enum Event {
         sequence: u32,
         end: u32,
         packet: u64,
+        /// The first item that it reads, and how many.
+        read: Option<[u16; 2]>,
     },
     /// One of the requests with these identifiers got its response. Its sender had got
     /// everything before the sequence number `acknowledged`, so it answers one of those.
@@ -835,6 +860,7 @@ impl Continuity {
                     sequence: sent.sequence,
                     end: sent.end,
                     packet: sent.packet,
+                    read: modbus::reads(&said.form),
                 });
                 let message = Message {
                     at: sent.end,
@@ -1146,8 +1172,9 @@ pub(crate) mod tests {
             protocol: ProtocolId::Modbus,
             sequences: [u32::MAX, 0],
             open: [key(3), key(65535)].into(),
+            reads: [(key(65535), [0, 125])].into(),
         };
-        let text = "4294967295,0,3:1:6,65535:1:6";
+        let text = "4294967295,0,3:1:6,65535:1:6:0:125";
         assert_eq!(start.to_string(), text);
         assert_eq!(text.parse(), Ok(start));
         assert_eq!("7,8".parse::<Start>().unwrap().open, BTreeSet::new());
@@ -1165,6 +1192,11 @@ pub(crate) mod tests {
             "7,8,3:256:3",
             "7,8,3:1:3:4",
             "7,8,3:1:03",
+            "7,8,3:1:3:4:05",
+            "7,8,3:1:3:4:65536",
+            "7,8,3:1:3:4:5:6",
+            "7,8,3:1:3,3:1:3:4:5",
+            "dnp3,7,8,d1:2:3:4:5",
             "7,8,4:1:3,3:1:3",
             "7,8,3:1:3,3:1:3",
         ] {
@@ -1373,6 +1405,7 @@ pub(crate) mod tests {
             sequence: 1,
             end: 13,
             packet: 3,
+            read: None,
         };
         assert_eq!(link.reader.events(), [asked]);
     }
@@ -1583,6 +1616,7 @@ pub(crate) mod tests {
             sequence,
             end: sequence + 12,
             packet,
+            read: None,
         };
         let answered = |id, acknowledged| Event::Answered {
             key: key(id),

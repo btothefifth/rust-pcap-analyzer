@@ -88,10 +88,12 @@
     "unit_id": {"type": "integer", "minimum": 0, "maximum": 255},
     "address": {"anyOf": [{"$ref": "#/$defs/u16"}, {"type": "null"}]},
     "address_basis": {
+      "description": "What gives the address. An earlier_request is in another part of the connection. The start of this part says what it reads.",
       "enum": [
         "direct_wire_field",
         "starting_address_plus_record_ordinal",
         "pairing_read_mapping",
+        "earlier_request",
         null
       ]
     },
@@ -161,7 +163,7 @@
         "properties": {
           "source_function": {"enum": [3, 4, 23]},
           "response_reference": {"$ref": "#/$defs/hash"},
-          "address_basis": {"enum": ["pairing_read_mapping", null]}
+          "address_basis": {"enum": ["pairing_read_mapping", "earlier_request", null]}
         }
       }
     },
@@ -217,10 +219,33 @@
       },
       "else": {
         "properties": {
-          "address_reference": {"$ref": "#/$defs/hash"},
-          "start_reference": {"$ref": "#/$defs/hash"},
           "starting_address": {"$ref": "#/$defs/u16"},
           "address_basis": {"type": "string"}
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "address_basis": {
+            "enum": ["direct_wire_field", "starting_address_plus_record_ordinal", "pairing_read_mapping"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "address_reference": {"$ref": "#/$defs/hash"},
+          "start_reference": {"$ref": "#/$defs/hash"}
+        }
+      }
+    },
+    {
+      "if": {"properties": {"address_basis": {"enum": ["earlier_request"]}}},
+      "then": {
+        "properties": {
+          "address_reference": {"type": "null"},
+          "start_reference": {"type": "null"},
+          "outcome": {"enum": ["asked_earlier"]}
         }
       }
     },

@@ -7,6 +7,9 @@
   connections counts what the missing bytes can hold, and begins a new part where only one history fits.
   Good polls alone prove nothing: a device that is one reply behind gives them too. [How it
   works](docs/search/TRANSACTIONS.md#after-a-lost-packet), and the [rules](docs/adr/0008-what-is-certain.md#after-a-loss).
+- A late reply names its register although another part of the connection has the request, if nothing is missing and no other
+  request can have it. `address_basis` is then `earlier_request`, which is new in `transaction-row.v2`, and the `start` of a
+  part can have `:ITEM:COUNT` after an identifier of Modbus. The earlier schema refuses rows with it.
 - Connections of these protocols with more than 96 packets are divided in the same way in one file as in a rotation. So the first search
   after this update decodes them again. A state that the reader kept between two files (`--checkpoint`) is refused by this version
   (`planner_state`). The workspace makes a new one from the packets without help. Cases that were saved stay as they are.

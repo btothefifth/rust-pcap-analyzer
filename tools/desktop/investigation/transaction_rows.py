@@ -122,6 +122,22 @@ def flow_scopes(result):
     }
 
 
+def _waiting(text):
+    """A request that waits at the start of a part, and what it reads if the planner says that.
+    Only then the identifiers of Modbus have two more numbers."""
+    fields = text.split(":")
+    if len(fields) != 5 or not text[0].isdigit():
+        return text, None
+    return ":".join(fields[:3]), tuple(map(int, fields[3:]))
+
+
+def _key(message):
+    """The identifiers as the planner has them."""
+    fields = message["fields"]
+    key = [fields[name][0]["value"] for name in ("transaction_id", "unit_id", "function")]
+    return ":".join(map(str, (*key[:2], key[2] & 0x7F)))
+
+
 class _Beside:
     """What is known about a request beyond the messages of its flow: how its connection ended, and
     what the planner says about the packets that a part of a connection does not show."""
@@ -135,7 +151,7 @@ class _Beside:
         self.begins = part["first"] == part["first_frame"]
         start, later = part.get("start"), part.get("later")
         # The name of the protocol and two sequence numbers come first. None is an identifier.
-        self.open = None if start is None else start.split(",")
+        self.open = None if start is None else dict(map(_waiting, start.split(",")))
         self.later = None if later is None else later.split(",")
 
     def reply_to(self, flow, sequence):
@@ -158,13 +174,17 @@ class _Beside:
             return "no_request"
         if self.open is None:
             return "unresolved"
-        return "no_request" if set(keys).isdisjoint(self.open) else "asked_earlier"
+        return "no_request" if self.open.keys().isdisjoint(keys) else "asked_earlier"
 
     def request_of_message(self, response):
-        fields = response["fields"]
-        key = [fields[name][0]["value"] for name in ("transaction_id", "unit_id", "function")]
-        key[2] &= 0x7F
-        return self.request_of([":".join(map(str, key))])
+        return self.request_of([_key(response)])
+
+    def read_earlier(self, pair, message):
+        """The first item and the number of items that the request of a response reads, if an
+        earlier part has it and the planner says so."""
+        if self.begins or not self.open or pair["reason"] != "request_not_observed":
+            return None
+        return self.open.get(_key(message))
 
 
 def _reported(bundle, side, message):
@@ -272,6 +292,18 @@ def _address(word, function, ordinal, request, response, pair, candidate, refs):
     )
 
 
+def _address_earlier(first, ordinal):
+    """No bundle of this part has the request, so there is nothing to refer to."""
+    _require(0 <= first <= first + ordinal <= 65535)
+    return dict(
+        address=first + ordinal,
+        address_basis="earlier_request",
+        address_reference=None,
+        starting_address=first,
+        start_reference=None,
+    )
+
+
 def _time(message):
     timestamp = message and message["timestamp"]
     return (timestamp["unix_ns"], timestamp["raw"]) if timestamp else (None, None)
@@ -355,6 +387,8 @@ def _exchanges(bundle, messages, matched, base, beside):
         function = fields["function"][0]["value"] & 0x7F
         asked = request and request["fields"]
         read, write = (_span(asked, names, function) for names in (_READS, _WRITES))
+        if not asking and (earlier := beside.read_earlier(pair, msg)):
+            read = dict(zip(("start", "quantity"), earlier, strict=True))
         kinds = [k for k, names in (("read", _READS), ("write", _WRITES)) if function in names]
         identity = dict(
             schema=EXCHANGE,
@@ -417,6 +451,7 @@ def _items(bundle, messages, matched, candidate, packets, base, beside):
         outcome = _outcome(bundle, msg["role"], request, response, beside)
         first = min(m["first"] for m in (request, response) if m)
         words = fields[_ITEMS[msg["role"]][function]]
+        earlier = None if writing else beside.read_earlier(pair, msg)
         space = _SPACES[function]
         for ordinal, word in enumerate(words):
             value = word["value"]
@@ -441,7 +476,12 @@ def _items(bundle, messages, matched, candidate, packets, base, beside):
                 server=msg["server"],
                 unit_id=fields["unit_id"][0]["value"],
             )
-            address = _address(word, function, ordinal, request, response, pair, candidate, refs)
+            if earlier and earlier[1] == len(words):
+                address = _address_earlier(earlier[0], ordinal)
+            else:
+                address = _address(
+                    word, function, ordinal, request, response, pair, candidate, refs
+                )
             yield dict(
                 **identity,
                 id=_id(_NAME, base, msg, ordinal),

@@ -423,6 +423,32 @@ fn no_part_begins_so_early_that_it_shows_the_start_of_the_session() {
     assert_eq!(firsts, ["1", "98"]);
 }
 
+/// A response comes long after its request. If a packet is missing after it, another response with
+/// the same number can be to a request that nobody saw.
+#[test]
+fn a_start_says_what_a_late_response_reads_only_if_nothing_is_missing() {
+    for (lost, says) in [(None, true), (Some(130), false)] {
+        let mut line = Line::new(3, 0, 100);
+        line.send(0, &message(MODBUS, 0, 500));
+        for id in 0..200 {
+            line.send(0, &message(MODBUS, 0, id));
+            line.send(1, &message(MODBUS, 1, id));
+            if id == 60 {
+                line.send(1, &message(MODBUS, 1, 500));
+            }
+        }
+        lost.map(|at| line.packets.remove(at));
+        let mut divider = Divider::new(Size {
+            packets: 100,
+            payload_bytes: 10_000,
+        });
+        line.packets.iter().for_each(|packet| divider.push(packet));
+        let text = divider.document(SESSION).encode();
+        assert!(text.contains(",500:1:3"));
+        assert_eq!(text.contains(",500:1:3:"), says);
+    }
+}
+
 #[test]
 fn a_damaged_state_is_refused_or_harmless() {
     let mut refused = 0;

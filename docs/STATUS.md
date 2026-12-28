@@ -666,7 +666,7 @@ points about the workspace:
   was open before the capture began has no verified reply at all.
 - A response that comes long after its request, in another
   [part](search/TRANSACTIONS.md#long-connections) of the connection, has a row of its own. If that part does
-  not show the request any more, the row has no register address, and a written value stays
+  not show the request any more, the row has a register address only if nothing is missing. A written value stays
   unconfirmed in the timeline.
 - Live recordings, shared workspaces and one exported part or session still take
   16 MiB each in the Investigator.

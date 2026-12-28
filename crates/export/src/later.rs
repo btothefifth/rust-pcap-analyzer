@@ -1,9 +1,10 @@
 //! What the packets after a part say about the requests in it. A response can come long after
 //! its request. Without this, the part with the request would call it unanswered.
+use crate::edges::MARGIN;
 use pcap_evidence_core::{tcp::ending::End, Result};
 use pcap_evidence_protocols::continuity::{
     after,
-    state::{self, load_keys, load_total, save_count, save_key, Decoder, Encoder},
+    state::{self, load_key, load_keys, load_total, save_count, save_key, Decoder, Encoder},
     Event, Key,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -111,6 +112,16 @@ struct Asked {
     sequence: u32,
     end: u32,
     packet: u64,
+    read: Option<[u16; 2]>,
+}
+
+/// The response in the packet `answered` belongs to a request of the packet `asked` that reads
+/// this, and to no other one.
+struct Read {
+    key: Key,
+    asked: u64,
+    answered: u64,
+    items: [u16; 2],
 }
 
 /// Requests with the same identifiers. A part never calls one of them unanswered if it shows a
@@ -136,6 +147,8 @@ pub(crate) struct Requests {
     parts: Vec<Closed>,
     /// What concerns the part that is not closed yet.
     found: Vec<Found>,
+    /// Those whose response is so much later that a part can show it without the request.
+    reads: Vec<Read>,
 }
 
 impl Requests {
@@ -158,12 +171,14 @@ impl Requests {
                     sequence,
                     end,
                     packet,
+                    read,
                 } => {
                     let waiting = self.waiting.entry(key).or_default();
                     waiting.asked.push_back(Asked {
                         sequence,
                         end,
                         packet,
+                        read,
                     });
                     if waiting.asked.len() > SAME {
                         waiting.due += 1;
@@ -187,6 +202,15 @@ impl Requests {
                         self.waiting.remove(&key);
                     }
                     let sure = sure && !self.lossy && !self.doubted.contains(&key);
+                    if let (true, [Asked { packet, read, .. }]) = (sure, &before[..]) {
+                        let far = now.saturating_sub(*packet) > MARGIN as u64;
+                        self.reads.extend(read.filter(|_| far).map(|items| Read {
+                            key,
+                            asked: *packet,
+                            answered: now,
+                            items,
+                        }));
+                    }
                     self.tell(before, now, sure);
                 }
                 Event::Doubted(key) => {
@@ -240,6 +264,26 @@ impl Requests {
         }
     }
 
+    /// What the requests before the packet `first` read that have their response in a packet up to
+    /// `last`. Not if there are two of them with the same identifiers, or another response.
+    pub(crate) fn reads(&self, first: u64, last: u64) -> BTreeMap<Key, [u16; 2]> {
+        let mut all = BTreeMap::new();
+        let within = |read: &&Read| read.asked < first && (first..=last).contains(&read.answered);
+        for read in self.reads.iter().filter(within) {
+            let one = all.entry(read.key).or_insert(Some(read.items));
+            if self.doubted.contains(&read.key) || *one != Some(read.items) {
+                *one = None;
+            }
+        }
+        let one = |(key, items): (Key, Option<_>)| Some((key, items?));
+        all.into_iter().filter_map(one).collect()
+    }
+
+    /// No part shows the packets before `first` any more.
+    pub(crate) fn forget(&mut self, first: u64) {
+        self.reads.retain(|read| read.answered >= first);
+    }
+
     /// The next part ends with the packet `last`, and shows those up to `shown_to`.
     pub(crate) fn close(&mut self, last: u64, shown_to: u64) {
         self.parts.push(Closed {
@@ -266,6 +310,7 @@ impl Requests {
             lossy,
             parts,
             found,
+            reads,
         } = self;
         out.u64(*packets);
         out.u8(u8::from(*lossy));
@@ -278,6 +323,8 @@ impl Requests {
                 out.u32(asked.sequence);
                 out.u32(asked.end);
                 out.u64(asked.packet);
+                out.u8(u8::from(asked.read.is_some()));
+                asked.read.iter().flatten().for_each(|n| out.u16(*n));
             }
         }
         save_count(out, doubted.len())?;
@@ -306,6 +353,13 @@ impl Requests {
             out.option_u32(found.sequence);
             out.u8(u8::from(found.sure));
         }
+        save_count(out, reads.len())?;
+        for read in reads {
+            save_key(out, &read.key);
+            out.u64(read.asked);
+            out.u64(read.answered);
+            read.items.iter().for_each(|n| out.u16(*n));
+        }
         Ok(())
     }
 
@@ -321,6 +375,10 @@ impl Requests {
                         sequence: from.u32()?,
                         end: from.u32()?,
                         packet: from.u64()?,
+                        read: match from.boolean()? {
+                            true => Some([from.u16()?, from.u16()?]),
+                            false => None,
+                        },
                     });
                 }
                 Ok(Waiting { asked, due })
@@ -352,6 +410,14 @@ impl Requests {
                 since: from.u64()?,
                 sequence: from.option_u32()?,
                 sure: from.boolean()?,
+            });
+        }
+        for _ in 0..from.u32()? {
+            requests.reads.push(Read {
+                key: load_key(from)?,
+                asked: from.u64()?,
+                answered: from.u64()?,
+                items: [from.u16()?, from.u16()?],
             });
         }
         Ok(requests)
@@ -446,6 +512,7 @@ mod tests {
                 sequence,
                 end: sequence + 12,
                 packet,
+                read: None,
             },
         )
     }
@@ -657,6 +724,52 @@ mod tests {
             answered(21, 2),
         ];
         assert_eq!(later(30, &told, &[])[0], Ok("?200,?400,500".into()));
+    }
+
+    #[test]
+    fn a_part_knows_what_a_late_response_reads_only_if_that_is_certain() {
+        let asks = |packet, id, item| {
+            let mut told = asked(packet, id);
+            if let Event::Asked { read, .. } = &mut told.1 {
+                *read = Some([item, 1]);
+            }
+            told
+        };
+        let told = [
+            asks(1, 1, 10),
+            asks(2, 2, 20),
+            asks(3, 3, 30),
+            asks(4, 4, 40),
+            asks(5, 5, 50),
+            asked(6, 6),
+            // It comes so early that each part with it has its request as well.
+            answered(37, 5),
+            // The first response was sent before the second request with this number came.
+            asks(39, 1, 11),
+            answered_before(41, 1, 3),
+            answered(42, 2),
+            // Two requests can have this one.
+            asks(43, 3, 30),
+            answered(44, 3),
+            answered(45, 6),
+            doubted(47, 2),
+            answered(95, 1),
+            answered(96, 4),
+        ];
+        let mut requests = Requests::default();
+        for packet in 1..=100 {
+            let events = told.iter().filter(|(at, _)| *at == packet);
+            requests.push(&events.map(|(_, event)| *event).collect::<Vec<_>>());
+        }
+        let reads = |first, last| -> Vec<_> { requests.reads(first, last).into_iter().collect() };
+        assert_eq!(reads(40, 90), [(key(1), [10, 1])]);
+        assert_eq!(reads(90, 95), [(key(1), [11, 1])]);
+        // The part shows the responses to both.
+        assert_eq!(reads(40, 100), [(key(4), [40, 1])]);
+        // The part has the request itself.
+        assert_eq!(reads(1, 90), []);
+        requests.forget(50);
+        assert_eq!(requests.reads.len(), 2);
     }
 
     #[test]

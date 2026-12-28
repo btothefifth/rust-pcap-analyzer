@@ -186,10 +186,12 @@ impl Reader {
     /// What the packets before a part say about it. It owns the packets from place `own` on, and
     /// shows some more. After a loss among those the start is where everything is certain again, and
     /// the replay leaves out the messages before that.
+    /// Before the first step there are `gone` packets.
     fn start(
         &self,
         Range { start, end }: Range<usize>,
         own: usize,
+        gone: usize,
     ) -> std::result::Result<Start, &'static str> {
         let (Some(continuity), Some(mut shown)) = (&self.continuity, self.steps.get(start..end))
         else {
@@ -236,12 +238,27 @@ impl Reader {
         if open.len() > MOST_OPEN {
             return Err("too_many_open_requests");
         }
-        let open = open.into_keys().collect();
+        // Packets count from 1.
+        let mut reads = self
+            .requests
+            .reads((gone + from) as u64 + 1, (gone + end) as u64);
+        reads.retain(|key, _| open.contains_key(key) && self.has_all(from, end));
         Ok(Start {
             protocol,
             sequences,
-            open,
+            open: open.into_keys().collect(),
+            reads,
         })
+    }
+}
+
+impl Reader {
+    /// Whether nothing is missing among the packets of these steps, also nothing for which others
+    /// still wait.
+    fn has_all(&self, from: usize, end: usize) -> bool {
+        let now = self.continuity.as_ref().map(Continuity::sequences);
+        let mut after = self.steps[end..].iter().map(|step| step.before).chain(now);
+        after.any(|start| start.is_ok()) && self.steps[from..].iter().all(|s| s.broken.is_none())
     }
 }
 
@@ -281,7 +298,12 @@ impl Row {
             out.text(start.protocol.as_str())?;
             start.sequences.iter().for_each(|n| out.u32(*n));
             state::save_count(out, start.open.len())?;
-            start.open.iter().for_each(|key| state::save_key(out, key));
+            for key in &start.open {
+                state::save_key(out, key);
+                let read = start.reads.get(key);
+                out.u8(u8::from(read.is_some()));
+                read.into_iter().flatten().for_each(|n| out.u16(*n));
+            }
         }
         Ok(())
     }
@@ -298,12 +320,22 @@ impl Row {
                 false => None,
                 true => Some(match state::load_reason(from)? {
                     Some(reason) => Err(reason),
-                    None => Ok(Start {
-                        protocol: ProtocolId::from_name(&from.text(16)?)
-                            .ok_or_else(|| malformed("unknown protocol"))?,
-                        sequences: [from.u32()?, from.u32()?],
-                        open: state::load_keys(from, |_| Ok(()))?.into_keys().collect(),
-                    }),
+                    None => {
+                        let protocol = ProtocolId::from_name(&from.text(16)?)
+                            .ok_or_else(|| malformed("unknown protocol"))?;
+                        let sequences = [from.u32()?, from.u32()?];
+                        let open = state::load_keys(from, |from| match from.boolean()? {
+                            true => Ok(Some([from.u16()?, from.u16()?])),
+                            false => Ok(None),
+                        })?;
+                        let read = |(key, read): (&Key, &Option<_>)| Some((*key, (*read)?));
+                        Ok(Start {
+                            protocol,
+                            sequences,
+                            reads: open.iter().filter_map(read).collect(),
+                            open: open.into_keys().collect(),
+                        })
+                    }
                 }),
             },
         })
@@ -427,8 +459,8 @@ impl Divider {
         let shown = self.shown..edges::shown_to(&self.packets, end);
         let shown_to = shown.end;
         // The first one shows the start of the session itself.
-        let start =
-            (self.gone + shown.start > 0).then(|| self.reader.start(shown.clone(), self.start));
+        let start = (self.gone + shown.start > 0)
+            .then(|| self.reader.start(shown.clone(), self.start, self.gone));
         let shown = &self.packets[shown];
         let times = |packets: &[Seen]| {
             let times = || packets.iter().filter_map(|p| p.time);
@@ -469,6 +501,8 @@ impl Divider {
             self.gone += spent;
             (self.start, self.shown) = (end - spent, shown - spent);
             (self.full, self.payload) = (self.start, 0);
+            let shown = (self.gone + self.shown) as u64 + 1;
+            self.reader.requests.forget(shown);
             // Such a part is uncertain from its first packet on.
             let steps = &self.reader.steps[..=self.start];
             let broken = |step: &Step| step.broken.is_some();

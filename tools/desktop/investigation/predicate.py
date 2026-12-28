@@ -41,6 +41,7 @@ ENUM = {
         "direct_wire_field",
         "starting_address_plus_record_ordinal",
         "pairing_read_mapping",
+        "earlier_request",
     ),
     "association": ("verified", "candidate", "ambiguous", "none"),
     "framing": ("verified", "candidate"),

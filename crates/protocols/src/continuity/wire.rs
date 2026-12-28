@@ -927,6 +927,7 @@ mod tests {
             sequence,
             end,
             packet: 9,
+            read: None,
         };
         let inner = start + long[0].len() as u32;
         let end = inner + dnp3(0, 10, 0xc2, 1).len() as u32;

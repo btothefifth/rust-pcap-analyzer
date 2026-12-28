@@ -106,7 +106,9 @@ enum After {
 /// what the packets say that a part of it does not show.
 pub(super) struct Beside {
     begins: bool,
-    open: Option<Vec<String>>,
+    /// The identifiers of the requests that wait at the start of the part, and the first item and
+    /// the number of items that some of them read.
+    open: Option<HashMap<String, Option<[i64; 2]>>>,
     after: After,
 }
 
@@ -129,7 +131,10 @@ impl Beside {
         Ok(Self {
             begins: part.first == *part.owned.start(),
             // The name of the protocol and two sequence numbers come first. None is an identifier.
-            open: part.declared.as_ref().map(|all| split(all)),
+            open: match &part.declared {
+                Some(all) => Some(split(all).into_iter().map(waiting).collect::<Result<_>>()?),
+                None => None,
+            },
             after: After::Part(part.later.as_ref().map(|all| split(all))),
         })
     }
@@ -164,21 +169,37 @@ impl Beside {
         }
         match &self.open {
             None => "unresolved",
-            Some(open) if keys.iter().any(|key| open.contains(key)) => "asked_earlier",
+            Some(open) if keys.iter().any(|key| open.contains_key(key)) => "asked_earlier",
             Some(_) => "no_request",
         }
     }
 
     fn request_of_message(&self, response: &Message<'_>) -> Result<&'static str> {
-        let field = |name| response.value(name)?.int();
-        let key = format!(
-            "{}:{}:{}",
-            field("transaction_id")?,
-            field("unit_id")?,
-            field("function")? & 0x7f
-        );
-        Ok(self.request_of(&[key]))
+        Ok(self.request_of(&[response.key()?]))
     }
+
+    /// What the request of a response reads if an earlier part has it and the planner says so.
+    fn read_earlier(&self, pair: &Pair<'_>, response: &Message<'_>) -> Result<Option<[i64; 2]>> {
+        let alone = pair.reason.text()? == "request_not_observed";
+        let open = self.open.as_ref().filter(|_| alone && !self.begins);
+        let key = response.key()?;
+        Ok(open.and_then(|open| open.get(&key).copied().flatten()))
+    }
+}
+
+/// `KEY` or, for a request of Modbus that reads something, `KEY:ITEM:COUNT`. Only these have five
+/// numbers and no letter.
+fn waiting(text: String) -> Result<(String, Option<[i64; 2]>)> {
+    let fields: Vec<_> = text.split(':').collect();
+    let [number, unit, function, item, count] = fields[..] else {
+        return Ok((text, None));
+    };
+    if !text.starts_with(|c: char| c.is_ascii_digit()) {
+        return Ok((text, None));
+    }
+    let decimal = |text: &str| text.parse().map_err(|_| bad("rows_start"));
+    let read = [decimal(item)?, decimal(count)?];
+    Ok((format!("{number}:{unit}:{function}"), Some(read)))
 }
 
 struct Message<'a> {
@@ -224,6 +245,17 @@ impl<'a> Message<'a> {
     /// Whether it says anything after its function. If not, nobody can read what does come there.
     fn is_readable(&self) -> bool {
         self.fields.keys().any(|name| !HEADER.contains(name))
+    }
+
+    /// The identifiers as the planner has them.
+    fn key(&self) -> Result<String> {
+        let field = |name| self.value(name)?.int();
+        Ok(format!(
+            "{}:{}:{}",
+            field("transaction_id")?,
+            field("unit_id")?,
+            field("function")? & 0x7f
+        ))
     }
 }
 
@@ -583,6 +615,12 @@ impl<'a> Projector<'a> {
             (None, None) => "other",
         };
         let first = [request, response].into_iter().flatten().map(|m| m.first);
+        let read = match self.beside.read_earlier(&of.pair, message)? {
+            Some([start, quantity]) if !asking => {
+                J::object([("start", number(start)?), ("quantity", number(quantity)?)])
+            }
+            _ => span(reads(function))?,
+        };
         let mut row = of.common(message, EXCHANGE, None)?;
         row.extend([
             ("role", message.role().into()),
@@ -590,7 +628,7 @@ impl<'a> Projector<'a> {
             ("operation", operation.into()),
             ("space", space(function).map_or(J::Null, J::from)),
             ("client", message.client.clone()),
-            ("read", span(reads(function))?),
+            ("read", read),
             ("write", span(writes(function))?),
             ("first_frame", J::int(first.min().unwrap_or(0))),
         ]);
@@ -629,6 +667,11 @@ impl<'a> Projector<'a> {
         let space = space(function).ok_or_else(|| bad("rows_function"))?;
         // A message that contradicts itself has a function and no values.
         let words = message.fields.get(name).map_or(&[][..], Vec::as_slice);
+        let earlier = match message.asking {
+            true => None,
+            false => self.beside.read_earlier(&of.pair, message)?,
+        };
+        let earlier = earlier.filter(|[_, count]| usize::try_from(*count) == Ok(words.len()));
         for (ordinal, word) in words.iter().enumerate() {
             require(word.at("status")?.text()? == "observed")?;
             let value = match (space, word.at("value")?) {
@@ -657,7 +700,21 @@ impl<'a> Projector<'a> {
                 ("value", J::Number(value)),
                 ("value_reference", word.at("reference")?.clone()),
             ]);
-            row.extend(of.address(message.asking, word, function, ordinal, request, response)?);
+            row.extend(match earlier {
+                Some([first, _]) => {
+                    let address = first + ordinal as i64;
+                    require((0..=65535).contains(&address))?;
+                    // No bundle has the request, so there is nothing to refer to.
+                    place([
+                        number(address)?,
+                        "earlier_request".into(),
+                        J::Null,
+                        number(first)?,
+                        J::Null,
+                    ])
+                }
+                None => of.address(message.asking, word, function, ordinal, request, response)?,
+            });
             row.extend(outcome.iter().cloned());
             row.extend(times.iter().cloned());
             out.push(J::Object(row));
@@ -788,21 +845,12 @@ impl<'a> Transaction<'a> {
         response: Option<&Message<'a>>,
     ) -> Result<[(&'static str, J); 5]> {
         let ordinal = ordinal as i64;
-        let made = |address: J, basis: J, reference: J, start: J, from: J| {
-            [
-                ("address", address),
-                ("address_basis", basis),
-                ("address_reference", reference),
-                ("starting_address", start),
-                ("start_reference", from),
-            ]
-        };
         let mapping = self.candidate.get("read_mapping").and_then(Tree::known);
         let derived = word.at("address_reference")?;
         if !writing {
             let (Some(request), Some(mapping), Some(_)) = (request, mapping, derived.known())
             else {
-                return Ok(made(J::Null, J::Null, J::Null, J::Null, J::Null));
+                return Ok(place([J::Null, J::Null, J::Null, J::Null, J::Null]));
             };
             let response = response.ok_or_else(|| bad("rows_response"))?;
             require(
@@ -860,14 +908,25 @@ impl<'a> Transaction<'a> {
             }
         };
         require(0 <= first && first + ordinal <= 65535)?;
-        Ok(made(
+        Ok(place([
             number(first + ordinal)?,
             basis.into(),
             reference.clone(),
             number(first)?,
             from.clone(),
-        ))
+        ]))
     }
+}
+
+/// Where a value lies, and what says so.
+fn place([address, basis, reference, start, from]: [J; 5]) -> [(&'static str, J); 5] {
+    [
+        ("address", address),
+        ("address_basis", basis),
+        ("address_reference", reference),
+        ("starting_address", start),
+        ("start_reference", from),
+    ]
 }
 
 /// The scope of each flow. The engine renumbers the sections of connections that follow a

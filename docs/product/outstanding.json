@@ -378,21 +378,28 @@
   },
   {
    "id": "B7",
-   "title": "Between the parts of a long connection a few things get lost or appear twice",
+   "title": "Between the parts of a long connection a few things appear twice, and two capture points are not compared",
    "step": "truth",
    "priority": "P0",
    "needs": [
     "code"
    ],
    "offline_goal": "Independent whole/split exact message IDs and spans, persistent pending/retransmit, cross-sensor comparison on canonical parts.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_certain_again test_a_late_answer_names_its_register_only_if_that_is_certain; tools.tests.test_parts",
+     "fixture": "tools/tests/test_certain_again.py"
+    }
+   ],
+   "left": "The comparison of two capture points cannot read parts. Without the beginning of the connection, a message sent again much later can be listed twice. Directions that are far out of order can lose or repeat a reply."
   },
   {
    "id": "B8",

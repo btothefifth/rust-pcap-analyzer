@@ -206,7 +206,7 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
 
     | Form | Requests |
     | --- | --- |
-    | `transaction:unit:function` | Modbus |
+    | `transaction:unit:function` | Modbus. `:ITEM:COUNT` after it says which registers or bits the request reads. It is there only if the part shows the response but not the request, nothing is missing between them, and no other request can have that response |
     | `dCENTER:STATION:NUMBER` | DNP3, with the application sequence number |
     | `cDIRECTION:STATION:TYPE:ORIGINATOR:OBJECT` | An IEC 104 command, `s` instead of `c` for one that ends a command, and `o` for a message to a station that is neither, but could be refused. The object is the first one that the command names. It is left out if the command names none. |
     | `uKIND:DIRECTION` | An IEC 104 frame that starts (0) or stops (1) the transfer, or tests the link (2) |

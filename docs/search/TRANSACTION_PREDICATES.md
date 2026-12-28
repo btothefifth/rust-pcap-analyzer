@@ -42,7 +42,7 @@ fields also accept `_lt`, `_le`, `_gt` and `_ge`.
 | `revision`, `frame`, `first_frame` | Positive decimal string. The first frame is in export order. |
 | `time_ns`, `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds. `time_ns` is that of the message itself: for a value the request that wrote it or the reply that read it, and for an exchange the message that `role` names. |
 | `epoch`, `session`, `analysis_key`, `map_sha256` | Lowercase SHA-256 hex |
-| `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row |
+| `pairing_status`, `pairing_reason`, `address_basis` | Exact value from the wire row. `address_basis: earlier_request` finds the values of [late replies](TRANSACTIONS.md#long-connections) whose request is in another part. |
 | `association` | `verified`, `candidate`, `ambiguous` or `none`. [How sure it is](TRANSACTIONS.md#how-sure-a-reply-is) that the reply belongs to the request. |
 | `framing` | `verified` or `candidate`. How sure it is where the message begins. |
 | `map_id`, `map_version`, `map_name`, `map_unit`, `map_status`, `map_reason`, `map_conversion` | Exact text in the attached interpretation |
