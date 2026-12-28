@@ -180,7 +180,7 @@
       }
     },
     "connection_ends": {
-      "description": "The connections of which the packets show the end, by the number of the flow in the analysis. closed: both sides sent a FIN and nothing after it. reset: a RST stands exactly where the bytes of its sender end. reset_after_loss: a RST comes after bytes that are missing. A connection that is not here had not ended when the packets do.",
+      "description": "The connections of which the packets show the end, by the number of the flow in the analysis. closed: both sides sent a FIN and nothing after it. reset: a RST stands exactly where the bytes of its sender end. reset_after_loss: a RST comes after bytes that are missing. A connection that is not here had not ended when the packets do. A replay without this list was made by an earlier version, which did not look: it says nothing of how any connection ended.",
       "type": "array",
       "items": {
         "type": "object",
@@ -317,7 +317,6 @@
     "boundaries_sha256",
     "candidate_only_sha256",
     "applied_boundaries",
-    "connection_ends",
     "analysis"
   ],
   "additionalProperties": false
