@@ -122,6 +122,7 @@ impl Rotation {
                 link_type: 1,
                 name: None,
             }],
+            lines: vec![],
         };
         let chain = Chain::open(&root, Declaration { header, members }, config).unwrap();
         let mut store = Local::new(&root);

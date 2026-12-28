@@ -61,6 +61,10 @@ listen, if that is not port 502, 20000 or 2404. They replace the usual port. `pa
 same ones. The manifest has all three lists in `ports`, in ascending order, and leaves the member out for the
 usual ones. The replay and the bundles take the ports from the manifest.
 
+If a session is on a [declared line](../adr/0009-one-line-two-ports.md), each packet has a `line` with the side it came in on, and
+`lines` has the tolerance. The replay joins the two sides by that. If the packets contradict the line, the flow has the anomaly
+`line_sides_disagree` or `line_clocks_disagree`, and none of its pairs is certain.
+
 ## What is verified
 
 The trusted inputs are the protected receipt and version-binding storage,

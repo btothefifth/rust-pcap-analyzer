@@ -24,6 +24,8 @@ from .common import (
 )
 
 SCHEMA = "pcap-evidence.recorder.v1"
+# One that says which two interfaces, or files, are the two directions of one line.
+LINE_SCHEMA = "pcap-evidence.recorder.v2"
 # What the workspace notes about a recorder.
 NOTES = "pcap-evidence.recorder-state.v1"
 _NOTED = frozenset(
@@ -49,6 +51,10 @@ _OPTIONS = dict(
     decode=(),
 )
 _NUMBER = "{n}"
+_LINE = {"sides", "vlans", "tolerance_seconds"}
+MAX_TOLERANCE = 3600
+MAX_VLAN_PAIRS = 256
+SLL2 = 276
 
 
 def notes(path):
@@ -68,12 +74,20 @@ def _count(value, field, low, high):
 
 
 class Names:
-    """`{n}` stands for the number of a file and `*` for anything."""
+    """`{n}` stands for the number of a file and `*` for anything. `{east|west}` stands for either
+    word, where two recordings are the two sides of a line. Their files take turns."""
 
     def __init__(self, pattern):
         _text(pattern, "files", 255)
-        parts = re.split(r"(\{n\}|\*)", pattern)
+        parts = re.split(r"(\{n\}|\*|\{[^{}|]+\|[^{}|]+\})", pattern)
         self.numbered = _NUMBER in parts
+        words = [part for part in parts if "|" in part]
+        self.sides = tuple(words[0][1:-1].split("|")) if words else ()
+        if words:
+            need(len(words) == 1 and self.numbered and "*" not in parts, "files")
+            need(self.sides[0] != self.sides[1], "files")
+            # A side next to the number could take a digit of it.
+            need("}{" not in pattern, "files")
         need("/" not in pattern and "\\" not in pattern, "files")
         need(parts.count(_NUMBER) <= 1 and pattern.count("*") <= 4, "files")
         need(self.numbered or "*" in parts, "files")
@@ -81,7 +95,8 @@ class Names:
         # Two of these side by side would read one name in more than one way.
         need("**" not in pattern and "{n}*" not in pattern and "*{n}" not in pattern, "files")
         self.pattern = pattern
-        rules = {_NUMBER: r"([0-9]{1,15})", "*": ".*?"}
+        rules = {_NUMBER: r"(?P<n>[0-9]{1,15})", "*": ".*?"}
+        rules |= {word: "(?P<side>" + "|".join(map(re.escape, self.sides)) + ")" for word in words}
         self.rule = re.compile("".join(rules.get(p) or re.escape(p) for p in parts), re.DOTALL)
 
     def place(self, name):
@@ -89,14 +104,69 @@ class Names:
         found = None if name.endswith(CHECKSUM) else self.rule.fullmatch(name)
         if found is None:
             return None
-        return int(found[1]) if self.numbered else name
+        if not self.numbered:
+            return name
+        if self.sides:
+            return 2 * int(found["n"]) + self.sides.index(found["side"])
+        return int(found["n"])
+
+    def side(self, place):
+        """Which side of the line a file is, where its name says it."""
+        return place % 2 if self.sides else None
+
+    def told(self, place):
+        """A place as people know it."""
+        return f"{place // 2} {self.sides[place % 2]}" if self.sides else place
+
+    def number(self, place):
+        """What the recorder counted, if there is a number in the name."""
+        return (place // 2 if self.sides else place) if self.numbered else None
 
     def name(self, place, like):
         """What a file that never came would be called, as far as the pattern says."""
         if not self.numbered:
             return place
-        width = len(self.rule.fullmatch(like)[1])
-        return self.pattern.replace(_NUMBER, f"{place:0{width}}")
+        width = len(self.rule.fullmatch(like)["n"])
+        name = self.pattern
+        if self.sides:
+            place, side = divmod(place, 2)
+            name = name.replace("{" + "|".join(self.sides) + "}", self.sides[side])
+        return name.replace(_NUMBER, f"{place:0{width}}")
+
+
+class Line(NamedTuple):
+    """What the operator says of the two directions of one line."""
+
+    # The words in the names of the files, or what the recorder calls its interfaces, or the
+    # numbers that they have in a file.
+    sides: tuple
+    # Pairs of VLAN stacks that are the same network, one of each side.
+    vlans: list
+    tolerance_ns: int
+
+
+def _line(found, names):
+    need(isinstance(found, dict) and found.keys() == _LINE, "line")
+    sides, vlans = found["sides"], found["vlans"]
+    need(isinstance(sides, list) and len(sides) == 2 and sides[0] != sides[1], "line_sides")
+    for side in sides:
+        if type(side) is int:
+            need(0 <= side < 4096, "line_sides")
+        else:
+            _text(side, "line_sides", 4096)
+    need(not names.sides or names.sides == tuple(sides), "line_sides")
+    need(isinstance(vlans, list) and len(vlans) <= MAX_VLAN_PAIRS, "line_vlans")
+    seen = set(), set()
+    for pair in vlans:
+        need(isinstance(pair, list) and len(pair) == 2 and pair[0] != pair[1], "line_vlans")
+        for known, stack in zip(seen, pair, strict=True):
+            need(isinstance(stack, list) and len(stack) <= 8, "line_vlans")
+            need(all(type(tag) is int and 0 <= tag <= 4095 for tag in stack), "line_vlans")
+            # One stack cannot be two networks.
+            need(tuple(stack) not in known, "line_vlans")
+            known.add(tuple(stack))
+    seconds = _count(found["tolerance_seconds"], "line_tolerance_seconds", 1, MAX_TOLERANCE)
+    return Line(tuple(sides), vlans, seconds * 10**9)
 
 
 class Recorder(NamedTuple):
@@ -114,6 +184,7 @@ class Recorder(NamedTuple):
     # To decode in advance, and what it says of them: the ports of each protocol, or nothing.
     ports: tuple
     protocols: dict
+    line: Line | None
 
     @property
     def key(self):
@@ -122,7 +193,8 @@ class Recorder(NamedTuple):
     def epoch(self, place):
         """One recording can take several inputs. Each has a name made from its first file, and
         from the pattern, which says what the place of a file is."""
-        return digest([SCHEMA, "input", self.recording, self.names.pattern, place])
+        said = [SCHEMA, "input", self.recording, self.names.pattern, place]
+        return digest(said if self.line is None else [*said, self.line])
 
     @property
     def version(self):
@@ -153,10 +225,13 @@ def load(root, path):
         raise
     except ValueError:
         found = None
-    need(isinstance(found, dict) and found.get("schema") == SCHEMA, "schema")
-    need(_FIELDS <= found.keys() <= _FIELDS | _OPTIONS.keys(), "recorder")
+    need(isinstance(found, dict) and found.get("schema") in (SCHEMA, LINE_SCHEMA), "schema")
+    fields = _FIELDS | ({"line"} if found["schema"] == LINE_SCHEMA else set())
+    need(fields <= found.keys() <= fields | _OPTIONS.keys(), "recorder")
     found = _OPTIONS | found
     names = Names(found["files"])
+    line = _line(found["line"], names) if "line" in found else None
+    need(line or not names.sides, "files")
     need(found["sealed"] in SEALED, "sealed")
     folder = found["folder"]
     if folder is None:
@@ -170,6 +245,8 @@ def load(root, path):
     if found["missing_after"] is not None:
         _count(found["missing_after"], "missing_after", 1, MAX_FILES)
     each = _count(found["files_per_input"], "files_per_input", 1, MAX_MEMBERS)
+    # The two halves of the same time have to be in one input.
+    need(not names.sides or each % 2 == 0, "files_per_input")
     if found["keep_files"] is not None:
         # The oldest input goes only when others have so many files. A workspace has room for so
         # many inputs, and importing stops there. Half of them are for files that never came,
@@ -192,12 +269,13 @@ def load(root, path):
         names=names,
         folder=folder,
         sealed=found["sealed"],
-        first=found["first"],
+        first=found["first"] if not names.sides or found["first"] is None else 2 * found["first"],
         missing_after=found["missing_after"],
         files_per_input=each,
         keep_files=found["keep_files"],
         ports=tuple(sorted({_count(port, "decode", 1, 65535) for port in decode})),
         protocols=protocols,
+        line=line,
     )
 
 
@@ -270,7 +348,9 @@ def scan(root, recorder):
         raise unreadable("folder", error) from error
     writing = None
     if recorder.sealed == "next_file" and found:
-        writing = found.pop(max(found))
+        # Two recordings write one each.
+        newest = {recorder.names.side(place): place for place in sorted(found)}
+        writing = ", ".join(found.pop(place) for place in newest.values())
     elif recorder.sealed == "sha256":
         open_ = [place for place, name in found.items() if name not in sums]
         writing = found[max(open_)] if open_ else None
@@ -327,9 +407,32 @@ def interfaces(survey):
     return rows
 
 
-def header(point, epoch, survey):
-    """Declare every interface of a file as one that goes on through the input."""
-    kinds = list(dict.fromkeys(kind for _, _, kind in interfaces(survey)))
+def _declared(sides, kinds, line):
+    """The line of these interfaces. Its number is the next one."""
+    vlans, tolerance = line.vlans, str(line.tolerance_ns)
+    return dict(id=len(kinds), sides=sides, vlans=vlans, tolerance_ns=tolerance)
+
+
+def header(point, epoch, surveys, line=None):
+    """Declare every interface of a file as one that goes on through the input. If two recordings
+    are the two sides of a line, there is a file of each."""
+    kinds = [list(dict.fromkeys(kind for _, _, kind in interfaces(one))) for one in surveys]
+    lines = None
+    if len(kinds) == 2:
+        for side, found in zip(line.sides, kinds, strict=True):
+            if len(found) != 1:
+                raise Problem("line_side_unclear", "recorder", "correct_line", side=side)
+        kinds = kinds[0] + kinds[1]
+        lines = [_declared([0, 1], kinds, line)]
+    else:
+        [kinds] = kinds
+        if line:
+            lines = [_declared([_side(kinds, side) for side in line.sides], kinds, line)]
+    if lines:
+        links = {kinds[side][1] for side in lines[0]["sides"]}
+        # Such an interface has the packets of several devices.
+        if len(links) > 1 or SLL2 in links:
+            raise Problem("line_link_types", "recorder", "correct_line")
     return dict(
         capture_point=point,
         epoch=epoch,
@@ -337,11 +440,30 @@ def header(point, epoch, survey):
             dict(id=n, link_type=link_type, name=name)
             for n, (name, link_type, _) in enumerate(kinds)
         ],
-    )
+    ) | ({"lines": lines} if lines else {})
 
 
-def mappings(header, survey):
-    """Say which declared interface each interface of a file is. None if one is not declared."""
+def _side(kinds, side):
+    """The interface that the operator means. Nobody guesses which one it is."""
+    found = [
+        n for n, (name, _, _) in enumerate(kinds) if side == (n if type(side) is int else name)
+    ]
+    if len(found) != 1:
+        raise Problem("line_side_unclear", "recorder", "correct_line", side=side)
+    return found[0]
+
+
+def mappings(header, survey, side=None):
+    """Say which declared interface each interface of a file is. None if one is not declared.
+    `side` is that of a recording with one side of a line only."""
+    if side is not None:
+        row = header["interfaces"][side]
+        rows = [
+            dict(section=section, interface=interface, logical=side)
+            for section, interface, kind in interfaces(survey)
+            if kind == (row["name"], row["link_type"], 0)
+        ]
+        return rows if len(rows) == len(survey["interfaces"]) else None
     known, seen = {}, {}
     for row in header["interfaces"]:
         kind = (row["name"], row["link_type"])

@@ -140,7 +140,7 @@ look like that. It never joins them by itself.
 | 5. Claims | Built for answers, cases and alerts. What a device sent outside of every connection, and what the quality view counts, still come from one program |
 | 6. Groups | Planned after 2 |
 | 4. Proof after a loss | Planned after 3 and 6 |
-| 7. Two cables | Planned |
+| 7. Two cables | Built, see [ADR 0009](0009-one-line-two-ports.md) |
 
 **Moving over.** What was imported stays divided as it was, and earlier snapshots keep their names and
 their words. Rows and plans are made again, under a new version of their format. The names of messages do not contain that

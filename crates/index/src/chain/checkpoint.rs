@@ -170,6 +170,9 @@ impl Context<'_> {
         let mut content = IndexEncoder::default();
         content.text(&text)?;
         carry.encode(&mut content)?;
+        if !self.header.lines.is_empty() {
+            carry.encode_sides(&mut content);
+        }
         if content.0.len() > MAX_STATE {
             return Err(Error::limit("chain_checkpoint_bytes"));
         }
@@ -285,7 +288,10 @@ impl Context<'_> {
         {
             return Err(bad("checkpoint_binding"));
         }
-        let carry = Carry::decode(&mut d, self.config, entry.member)?;
+        let mut carry = Carry::decode(&mut d, self.config, entry.member)?;
+        if !self.header.lines.is_empty() {
+            carry.decode_sides(&mut d, self.header)?;
+        }
         d.finish()?;
         if parsed.raw("through_frame")? != Json::int(carry.through).encode() {
             return Err(bad("checkpoint_frames"));

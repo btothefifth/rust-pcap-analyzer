@@ -104,6 +104,22 @@ def _stop(reason, place, **details):
     return dict(reason=reason, place=place, **details)
 
 
+# What a report says of the place of a file.
+_PLACES = {
+    *("place", "next", "through", "first", "last", "given_up", "decoded"),
+    *("sealed_through", "indexed_through", "searchable_through", "decoded_through"),
+}
+
+
+def _told(value, names, field=None):
+    """A report with each place as people know it. Only two recordings that take turns need it."""
+    if isinstance(value, dict):
+        return {key: _told(item, names, key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_told(item, names, field) for item in value]
+    return names.told(value) if field in _PLACES and type(value) is int else value
+
+
 def _view(row):
     return {k: v for k, v in row.items() if k not in ("signature", "programs", "since", "same")}
 
@@ -331,9 +347,22 @@ class Follower:
     def _plan(self):
         """What comes next, in order, and what stops it after that."""
         items, stop = self._next()
-        if all(item.lost for item in items) and self._full():
-            items = []  # A new input takes its interfaces from a file.
+        if self._full():
+            # A new input takes its interfaces from a file, or from one of each side.
+            sides = {self.recorder.names.side(item.place) for item in items if not item.lost}
+            if not sides:
+                items = []
+            elif self.recorder.names.sides and len(self._first_of_sides()) < 2:
+                items, stop = [], stop or _stop("other_side_missing", items[0].place)
         return items, stop
+
+    def _first_of_sides(self):
+        """The next file of each side that can be read, by side."""
+        found = {}
+        for place in self.ahead:
+            if not self._refused(self.files.sealed[place]):
+                found.setdefault(self.recorder.names.side(place), self.files.sealed[place])
+        return found
 
     def _full(self):
         """Whether the next file needs a new input."""
@@ -479,24 +508,38 @@ class Follower:
     def _group(self, items, fresh):
         """The first of these that go into one input together. The next step takes the rest."""
         into = None if fresh or self._full() else self.inputs[-1]
+        side = self.recorder.names.side
         room = self.recorder.files_per_input
         if into:
             room -= len(into.places)
             header = into.data["declared"]["header"]
-            known = into.data["declared"]["members"][-1]["mappings"]
+            members = zip(into.places, into.data["declared"]["members"], strict=True)
+            known = {side(place): member["mappings"] for place, member in members}
         else:
             # A new input takes its interfaces from a file, even if so many are missing before
             # that one that it is for the next step.
-            survey = self._survey(next(item.name for item in items if not item.lost))
-            if survey is None:
+            if self.recorder.names.sides:
+                first = dict(sorted(self._first_of_sides().items()))
+                if len(first) < 2:
+                    return None
+            else:
+                first = {None: next(item.name for item in items if not item.lost)}
+            surveys = [self._survey(name) for name in first.values()]
+            if not all(surveys):
                 return None
             epoch = self.recorder.epoch(items[0].place)
-            header = recorders.header(self.recorder.point, epoch, survey)
-            known = recorders.mappings(header, survey)
+            header = recorders.header(self.recorder.point, epoch, surveys, self.recorder.line)
+            known = {
+                which: recorders.mappings(header, survey, which)
+                for which, survey in zip(first, surveys, strict=True)
+            }
         rows, size = [], 0
         for item in items[: min(room, ENTRIES)]:
             if item.lost:
-                rows.append((item, known, None))
+                which = side(item.place)
+                # No file of its side came before, but the header says what one has.
+                usual = [dict(section=0, interface=0, logical=which)]
+                rows.append((item, known.get(which, usual), None))
                 continue
             try:
                 survey = self._survey(item.name)
@@ -507,13 +550,13 @@ class Follower:
                 break  # Those before it do not wait for it.
             if survey is None:
                 break
-            mappings = recorders.mappings(header, survey)
+            mappings = recorders.mappings(header, survey, side(item.place))
             if mappings is None:
                 # The recorder listens to something else now, which needs an input of its own.
                 if into and not rows:
                     return self._group(items, True)
                 break
-            known = mappings
+            known[side(item.place)] = mappings
             rows.append((item, mappings, survey))
             size += int(survey["bytes"])
             if size >= BYTES:
@@ -614,7 +657,7 @@ class Follower:
         _, seen = rotation.imported(self.repo, self.manifest, key)
         found = repository.Collected(
             key,
-            dict(schema="pcap-evidence.capture-chain.v1", header=header, members=members),
+            dict(schema=rotation.schema(header), header=header, members=members),
             objects,
             files,
             None,
@@ -664,7 +707,8 @@ class Follower:
             return
         declared = into.data["declared"]
         member = declared["members"][n - 1]
-        if recorders.mappings(declared["header"], survey) != member["mappings"]:
+        side = self.recorder.names.side(place)
+        if recorders.mappings(declared["header"], survey, side) != member["mappings"]:
             problem = Problem("other_interfaces", "member", "import_standalone", member=n)
             self._refuse(name, problem, survey["signature"])
             return
@@ -1114,7 +1158,7 @@ class Follower:
             dict(file=name, **Problem("file_name", "member", "rename_file").as_dict())
             for name in self.files.unusable
         ]
-        return dict(
+        told = dict(
             schema=STATUS,
             recording=self.recorder.recording,
             capture_point=self.recorder.point,
@@ -1166,6 +1210,7 @@ class Follower:
             done=self.done,
             seconds={name: round(value, 3) for name, value in self.took.items()},
         )
+        return _told(told, self.recorder.names) if self.recorder.names.sides else told
 
 
 def step(workspace, request):

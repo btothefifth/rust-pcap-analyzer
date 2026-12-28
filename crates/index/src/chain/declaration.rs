@@ -12,13 +12,18 @@ use pcap_evidence_core::{publish, sealed};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+mod line;
 mod projection;
 #[cfg(test)]
 mod tests;
 
+pub use line::{Line, MAX_TOLERANCE_NS};
+
 const MAGIC: &[u8; 8] = b"PCCHN001";
 const FILE_DOMAIN: &[u8] = b"pcap-evidence.capture-chain.v1\0";
 const HEADER_DOMAIN: &[u8] = b"pcap-evidence.capture-chain.header.v1\0";
+/// The header of a chain with lines. One without them keeps the name that it always had.
+const LINES_DOMAIN: &[u8] = b"pcap-evidence.capture-chain.header.v2\0";
 const MEMBER_DOMAIN: &[u8] = b"pcap-evidence.capture-chain.member.v1\0";
 const MAX_TEXT: usize = 4096;
 const MAX_INTERFACES: usize = 4096;
@@ -40,6 +45,9 @@ pub struct Header {
     pub epoch: [u8; 32],
     /// In strictly increasing logical ID order.
     pub interfaces: Vec<LogicalInterface>,
+    /// Two of these interfaces each that are the two directions of one line, in strictly
+    /// increasing ID order. Nothing else joins what two interfaces recorded.
+    pub lines: Vec<Line>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -104,7 +112,7 @@ impl Header {
                 return Err(bad("invalid logical interface link type or name"));
             }
         }
-        Ok(())
+        line::validate(self)
     }
 
     fn interface(&self, id: u32) -> Result<&LogicalInterface> {
@@ -128,7 +136,12 @@ impl Header {
                 e.text(name)?;
             }
         }
-        Ok(sealed::digest(&[HEADER_DOMAIN, &e.0]))
+        if self.lines.is_empty() {
+            return Ok(sealed::digest(&[HEADER_DOMAIN, &e.0]));
+        }
+        e.u32(self.lines.len() as u32);
+        self.lines.iter().for_each(|line| line.encode(&mut e));
+        Ok(sealed::digest(&[LINES_DOMAIN, &e.0]))
     }
 }
 
@@ -323,9 +336,11 @@ impl InterfaceMap {
         Ok(())
     }
 
+    /// The scope of a connection. A packet of a line belongs to the line.
     pub fn apply(&self, scope: &mut Scope) -> Result<()> {
         scope.interface = self.logical((scope.section, scope.interface))?;
         scope.section = 0;
+        self.header.join(scope);
         Ok(())
     }
 

@@ -5,6 +5,7 @@ use pcap_evidence_testkit::capture::{Pcap, PcapNg};
 use pcap_evidence_testkit::scratch::Scratch;
 
 const SAMPLE: &str = include_str!("../../../tests/fixtures/schema_samples/capture-chain.json");
+const LINES: &str = include_str!("../../../tests/fixtures/schema_samples/capture-chain.v2.json");
 const INPUT: &str = r#"
 {
   "schema": "pcap-evidence.capture-chain.v1",
@@ -199,4 +200,110 @@ fn pcapng_requires_an_exact_unambiguous_declared_name_when_present() {
     d.header.interfaces[0].name = None;
     assert!(check(&d, &named).is_err());
     check(&d, &capture(&[])).unwrap();
+}
+
+/// Interfaces 7 and 8 are the two directions of a line. VLAN 20 of the second one is the
+/// untagged network of the first.
+const LINE: &str =
+    r#"{"id":9, "sides":[8,7], "vlans":[[[],[20]],[[5,6],[]]], "tolerance_ns":"1000"}"#;
+
+fn lined(line: &str) -> String {
+    let two = r#"{"id":8, "link_type":1, "name":null}
+    ], "lines": ["#;
+    INPUT
+        .replace("chain.v1", "chain.v2")
+        .replace("{\"id\":8, \"link_type\":101, \"name\":null}\n    ]", two)
+        .replace("\"lines\": [", &format!("\"lines\": [{line}]"))
+}
+
+#[test]
+fn a_line_makes_another_input_and_round_trips() {
+    let d = Declaration::from_json(&lined(LINE)).unwrap();
+    let text = d.json().unwrap().encode();
+    assert_eq!(text, LINES.trim_end());
+    assert_eq!(Declaration::from_json(&text).unwrap(), d);
+    assert_eq!(Declaration::decode(&d.encode().unwrap()).unwrap(), d);
+    // Every word of it is in the name of the input.
+    let mut names = BTreeSet::from([d.header.digest().unwrap()]);
+    for changed in [
+        LINE.replace("\"id\":9", "\"id\":10"),
+        LINE.replace("[8,7]", "[7,8]"),
+        LINE.replace("[20]", "[21]"),
+        LINE.replace("1000", "1001"),
+    ] {
+        let other = Declaration::from_json(&lined(&changed)).unwrap();
+        assert!(names.insert(other.header.digest().unwrap()), "{changed}");
+    }
+    let mut without = d.clone();
+    without.header.lines.clear();
+    assert!(names.insert(without.header.digest().unwrap()));
+    // One schema has lines, and the other one has none.
+    assert!(Declaration::from_json(&text.replace("chain.v2", "chain.v1")).is_err());
+    assert!(Declaration::from_json(&INPUT.replace("chain.v1", "chain.v2")).is_err());
+}
+
+#[test]
+fn an_unclear_line_is_refused() {
+    for (changed, reason) in [
+        (
+            LINE.replace("\"id\":9", "\"id\":7"),
+            "number of an interface",
+        ),
+        (LINE.replace("[8,7]", "[8,8]"), "two different interfaces"),
+        (LINE.replace("[8,7]", "[8,3]"), "interface"),
+        (LINE.replace("1000", "0"), "tolerance"),
+        (LINE.replace("1000", "3600000000001"), "tolerance"),
+        (LINE.replace("[20]", "[]"), "equal VLAN stacks"),
+        (LINE.replace("[[5,6],[]]", "[[],[7]]"), "two pairs"),
+        (LINE.replace("[20]", "[4096]"), "invalid VLAN stack"),
+        (LINE.replace("[20]", "[1,1,1,1,1,1,1,1,1]"), ""),
+        (LINE.replace("\"id\"", "\"more\":0, \"id\""), ""),
+        (format!("{LINE}, {LINE}"), "ID order"),
+        (
+            format!("{LINE}, {}", LINE.replace("\"id\":9", "\"id\":10")),
+            "in two lines",
+        ),
+    ] {
+        let error = Declaration::from_json(&lined(&changed)).unwrap_err();
+        assert!(error.to_string().contains(reason), "{changed}: {error}");
+    }
+    for (from, to, reason) in [
+        (
+            "\"id\":8, \"link_type\":1",
+            "\"id\":8, \"link_type\":101",
+            "different link types",
+        ),
+        ("\"link_type\":1,", "\"link_type\":276,", "several devices"),
+    ] {
+        let text = lined(LINE).replace(from, to);
+        let error = Declaration::from_json(&text).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_packet_of_a_side_gets_the_line_and_the_network_of_the_first_side() {
+    let d = Declaration::from_json(&lined(LINE)).unwrap();
+    // The first side is interface 8. No stack is guessed.
+    for (interface, vlans, joined) in [
+        (8, &[][..], Some(&[][..])),
+        (7, &[20], Some(&[])),
+        (7, &[], Some(&[5, 6])),
+        (8, &[5, 6], Some(&[5, 6])),
+        (8, &[3], Some(&[3])),
+        (7, &[3], Some(&[3])),
+        // The second side calls another network so.
+        (8, &[20], None),
+        (7, &[5, 6], None),
+        (6, &[], None),
+    ] {
+        let mut found = scope(0, interface);
+        found.vlans = vlans.to_vec();
+        let before = found.clone();
+        d.header.join(&mut found);
+        match joined {
+            Some(stack) => assert_eq!((found.interface, &found.vlans[..]), (9, stack)),
+            None => assert_eq!(found, before),
+        }
+    }
 }

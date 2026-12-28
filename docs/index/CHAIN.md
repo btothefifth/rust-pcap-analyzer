@@ -24,6 +24,13 @@ the declaration with `Declaration::write_new`.
   uses section zero and the logical ID. Physical ordinals and byte offsets
   remain available from that member's range index.
 
+Two of the interfaces can be the two directions of one line. The header then has `lines`, and the schema is
+[v2](../schemas/capture-chain.v2.schema.json). Each has a number that no interface has, the two `sides`, pairs of VLAN
+stacks that are the same network, and a `tolerance_ns`. A session on a line has the number of the line as its `interface`
+and the VLAN stack of the first side. Its records keep their own interface. It may be silent for the tolerance longer before it
+ends, and a clock that was set back is looked for on each side. [ADR 0009](../adr/0009-one-line-two-ports.md) says what is
+refused. A chain without lines stays v1 with the same bytes and names.
+
 The file limit is 8 MiB, with up to 4,096 logical interfaces, 16,384 members
 and 65,536 mappings in total. The declaration may grow by appending entries.
 Every checkpoint binds the header and the whole declaration prefix through

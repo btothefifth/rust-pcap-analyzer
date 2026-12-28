@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::{bad, retrieval::Packet};
+use crate::{bad, retrieval::Packet, selection::Member};
 use pcap_evidence_core::{
     layers::{self, Decoded},
     provenance::{EvidenceBytes, PacketId},
@@ -21,8 +21,67 @@ pub(crate) fn scope_key(row: &str) -> Result<String> {
     Ok(Receipt::parse(row)?.raw("scope")?.to_owned())
 }
 
-pub(crate) fn applies(packet: &Packet, logical: (u32, u32), row: &str) -> Result<bool> {
+/// Where a packet belongs, as the scope of its connection says it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Place {
+    pub section: u32,
+    pub interface: u32,
+    pub line: Option<Side>,
+}
+
+/// The side of a declared line.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Side {
+    pub number: usize,
+    /// The VLAN stack of the line, where it is another one than that of the packet.
+    pub vlans: Option<Vec<u16>>,
+}
+
+impl Place {
+    pub(crate) fn of(m: &Member, packet: &Packet) -> Result<Self> {
+        let physical = (packet.interface.section, packet.interface.interface);
+        let Some(header) = &m.header else {
+            return Ok(Self::on(physical));
+        };
+        let logical = m.logical.get(&physical).copied();
+        let place = Self::on((0, logical.ok_or_else(|| bad("export_logical_interface"))?));
+        let Some((line, number)) = header.line(place.interface) else {
+            return Ok(place);
+        };
+        let own = decode(packet, (0, place.interface)).map_or_else(Vec::new, |d| d.scope.vlans);
+        let mut scope = Scope {
+            section: 0,
+            interface: place.interface,
+            link_interface: None,
+            vlans: own.clone(),
+            tunnel: Default::default(),
+        };
+        header.join(&mut scope);
+        if scope.interface != line.id {
+            return Ok(place);
+        }
+        Ok(Self {
+            section: 0,
+            interface: line.id,
+            line: Some(Side {
+                number,
+                vlans: (scope.vlans != own).then_some(scope.vlans),
+            }),
+        })
+    }
+
+    pub(crate) fn on((section, interface): (u32, u32)) -> Self {
+        Self {
+            section,
+            interface,
+            line: None,
+        }
+    }
+}
+
+pub(crate) fn applies(packet: &Packet, place: &Place, row: &str) -> Result<bool> {
     let session = Receipt::parse(row)?;
+    let logical = (place.section, place.interface);
     if logical
         != (
             number(&session, "scope.section")?,
@@ -32,7 +91,14 @@ pub(crate) fn applies(packet: &Packet, logical: (u32, u32), row: &str) -> Result
         return Ok(false);
     }
     let target = Target::read(&session)?;
-    Ok(decode(packet, logical).is_none_or(|datagram| target.matches(datagram)))
+    let line = place.line.as_ref();
+    let vlans = line.and_then(|line| line.vlans.as_ref());
+    Ok(decode(packet, logical).is_none_or(|mut datagram| {
+        if let Some(vlans) = vlans {
+            datagram.scope.vlans.clone_from(vlans);
+        }
+        target.matches(datagram)
+    }))
 }
 
 /// The outermost datagram of one record, or `None` if it holds no intact one.

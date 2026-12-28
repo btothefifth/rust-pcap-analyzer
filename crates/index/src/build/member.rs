@@ -46,6 +46,8 @@ pub(crate) struct Carry {
     pub(super) births: BTreeMap<u64, Birth>,
     pub(crate) through: u64,
     pub(crate) last_ns: Option<i128>,
+    /// The same for each side of the declared lines.
+    pub(super) sides: BTreeMap<u32, i128>,
 }
 
 impl Carry {
@@ -58,6 +60,7 @@ impl Carry {
             births: BTreeMap::new(),
             through: 0,
             last_ns: None,
+            sides: BTreeMap::new(),
         }
     }
 
@@ -123,7 +126,35 @@ impl Carry {
             births,
             through,
             last_ns,
+            sides: BTreeMap::new(),
         })
+    }
+
+    /// What a chain with lines keeps besides.
+    pub(crate) fn encode_sides(&self, e: &mut IndexEncoder) {
+        e.u32(self.sides.len() as u32);
+        for (side, last) in &self.sides {
+            e.u32(*side);
+            e.option_i128(Some(*last));
+        }
+    }
+
+    pub(crate) fn decode_sides(
+        &mut self,
+        d: &mut Decoder<'_, IndexCodec>,
+        header: &Header,
+    ) -> Result<()> {
+        for _ in 0..d.u32()? {
+            let (side, last) = (d.u32()?, d.option_i128()?);
+            let known = header.line(side).is_some();
+            let last = last
+                .filter(|_| known)
+                .ok_or_else(|| bad("checkpoint_sides"))?;
+            if self.sides.insert(side, last).is_some() {
+                return Err(bad("checkpoint_sides"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -133,13 +164,13 @@ pub(crate) struct Rotation<'a> {
     pub state: Carry,
     pub run: Digest,
     pub used: u64,
-    pub observed_time: bool,
     pub clock_boundary: bool,
 }
 
 impl Rotation<'_> {
     pub(super) fn take_state(&mut self, config: &IndexConfig) -> Carry {
         let mut state = std::mem::replace(&mut self.state, Carry::new(config));
+        state.ledger.set_lines(&self.header.lines);
         state.ledger.mark_rotation(state.last_ns);
         state
     }
@@ -226,6 +257,7 @@ impl Stage {
 
     pub(crate) fn gap(&self, config: &IndexConfig, r: &mut Rotation<'_>) -> Result<()> {
         let c = &mut r.state;
+        c.ledger.set_lines(&r.header.lines);
         c.ledger.mark_rotation(c.last_ns);
         c.ledger.boundary()?;
         let budget = DiskBudget::new(config.max_work_bytes);
@@ -257,6 +289,7 @@ impl Stage {
         }
         closures.finish()?;
         c.last_ns = None;
+        c.sides.clear();
         c.update_births(&id)?;
         r.used = budget.used();
         Ok(())

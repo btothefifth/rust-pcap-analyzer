@@ -265,6 +265,7 @@
   "pcap-evidence.bgp.source-journal.v1": [],
   "pcap-evidence.bgp.source-sequence.v1": [],
   "pcap-evidence.capture-chain.v1": [],
+  "pcap-evidence.capture-chain.v2": [],
   "pcap-evidence.capture-survey.v1": [],
   "pcap-evidence.case-manifest.v1": [],
   "pcap-evidence.chain-checkpoint.v1": [],

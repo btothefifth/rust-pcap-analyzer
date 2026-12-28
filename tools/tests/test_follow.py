@@ -3564,7 +3564,7 @@ class Pattern(unittest.TestCase):
             )
 
         first = survey((0, 0, 1, "a"), (0, 1, 1, None), (0, 2, 1, None), (1, 0, 1, "a"))
-        header = recorder.header("tap", "e", first)
+        header = recorder.header("tap", "e", [first])
         self.assertEqual(
             [(row["id"], row["name"]) for row in header["interfaces"]],
             [(0, "a"), (1, None), (2, None)],

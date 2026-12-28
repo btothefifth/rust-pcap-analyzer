@@ -313,6 +313,8 @@ def _evaluate(
             p["export_interface"],
             p["logical_section"],
             p["logical_interface"],
+            # The side of a declared line decides which packets belong together.
+            *([p["line"]] if "line" in p else []),
             p["scope_sha256"],
         ]
         for p in packets

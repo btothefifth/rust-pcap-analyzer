@@ -252,6 +252,7 @@ impl Member {
             range: self.range.take().into(),
             frames: frames.map(|(&n, choice)| (n, choice.clone())).collect(),
             logical: self.logical.clone(),
+            header: self.header.clone(),
             fragments: fragments.map(|(&n, ids)| (n, ids.clone())).collect(),
             scopes: self.scopes.clone(),
         }

@@ -31,6 +31,126 @@ pub struct ReplayFrame {
     /// What the start of the connection carries, if the caller left that out. It counts
     /// like a configured port.
     pub protocol: Option<ProtocolId>,
+    /// The side of a declared line, if the packet comes from one.
+    pub line: Option<OnLine>,
+}
+
+/// A packet of a line whose two directions come in on two interfaces.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OnLine {
+    /// Whether it is the second one.
+    pub second: bool,
+    /// The VLAN stack that the line has in the place of the one in the packet.
+    pub vlans: Option<Vlans>,
+    /// How much earlier than its request a reply can seem to be.
+    pub tolerance_ns: u64,
+}
+
+/// A VLAN stack, from the outside in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Vlans {
+    tags: [u16; 8],
+    len: u8,
+}
+
+impl Vlans {
+    pub fn new(stack: &[u16]) -> Option<Self> {
+        let mut tags = [0; 8];
+        tags.get_mut(..stack.len())?.copy_from_slice(stack);
+        Some(Self {
+            tags,
+            len: stack.len() as u8,
+        })
+    }
+
+    pub fn stack(&self) -> &[u16] {
+        &self.tags[..usize::from(self.len)]
+    }
+}
+
+/// Both directions of a connection came in on one side, or one direction on both.
+const SIDES: &str = "line_sides_disagree";
+/// A reply came earlier than its request by more than the clocks may differ.
+const CLOCKS: &str = "line_clocks_disagree";
+
+/// Whether a connection contradicts the line that somebody declared. Then nobody knows which of
+/// its packets belong together.
+pub(crate) fn contradicts(flow: &FlowResult) -> bool {
+    [SIDES, CLOCKS]
+        .iter()
+        .any(|name| flow.anomalies.contains(name))
+}
+
+/// Mark the connections whose directions do not have a side each.
+pub(super) fn check_sides(
+    flows: &mut [FlowResult],
+    packets: &[super::PacketObservation],
+    frames: &[ReplayFrame],
+) {
+    // Which sides each direction of a flow came in on.
+    let mut seen: BTreeMap<usize, [[bool; 2]; 2]> = BTreeMap::new();
+    for (packet, frame) in packets.iter().zip(frames) {
+        if let (super::Disposition::Tcp { flow, direction }, Some(line)) =
+            (&packet.disposition, frame.line)
+        {
+            seen.entry(*flow).or_default()[*direction][usize::from(line.second)] = true;
+        }
+    }
+    for flow in flows {
+        let Some([a, b]) = seen.get(&flow.id) else {
+            continue;
+        };
+        if (0..2).any(|side| a[side] && b[side]) || [a, b].contains(&&[true; 2]) {
+            flow.anomalies.push(SIDES);
+        }
+    }
+}
+
+/// Mark the connections with a reply that is too early. Whether some are new.
+pub(super) fn check_clocks(
+    flows: &mut [FlowResult],
+    applications: &[super::ApplicationAnalysis],
+    transactions: &[super::Transaction],
+    packets: &[super::PacketObservation],
+    frames: &[ReplayFrame],
+) -> bool {
+    if frames.iter().all(|frame| frame.line.is_none()) {
+        return false;
+    }
+    let messages: Vec<_> = applications
+        .iter()
+        .map(|a| a.data.message_packets())
+        .collect();
+    let time = |id: &PacketId| {
+        let packet = packets.get(id.frame as usize - 1)?;
+        packet.metadata.timestamp?.unix_nanos().ok()
+    };
+    let mut early = BTreeSet::new();
+    for t in transactions.iter().filter(|t| t.verdict.is_pair()) {
+        let times = |refs: &[crate::correlate::MessageRef]| -> Vec<i128> {
+            let ids = refs
+                .iter()
+                .flat_map(|r| &messages[r.application][r.message]);
+            ids.filter_map(time).collect()
+        };
+        let (asked, replied) = (times(&t.requests), times(&t.responses));
+        let Some((asked, replied)) = asked.iter().max().zip(replied.iter().max()) else {
+            continue;
+        };
+        let Some(first) = t.requests.first() else {
+            continue;
+        };
+        let line = messages[first.application][first.message]
+            .first()
+            .and_then(|id| frames.get(id.frame as usize - 1)?.line);
+        if line.is_some_and(|line| asked - replied > i128::from(line.tolerance_ns)) {
+            early.insert(applications[first.application].flow);
+        }
+    }
+    for flow in flows.iter_mut().filter(|flow| early.contains(&flow.id)) {
+        flow.anomalies.push(CLOCKS);
+    }
+    !early.is_empty()
 }
 
 /// The packets of a replay, one scope for each.
@@ -118,7 +238,8 @@ impl<'a> Scopes<'a> {
         Ok(Self { frames, sections })
     }
 
-    pub(super) fn next(&mut self, frame: u64) -> Result<(u32, u32)> {
+    /// The section and interface of the next packet, and what a declared line says of it.
+    pub(super) fn next(&mut self, frame: u64) -> Result<(u32, u32, Option<OnLine>)> {
         let (f, rest) = self.frames.split_first().ok_or_else(|| {
             Error::new(
                 ErrorCode::SourceMismatch,
@@ -133,7 +254,7 @@ impl<'a> Scopes<'a> {
         } else {
             self.sections[&(f.section, f.epoch)]
         };
-        Ok((section, f.interface))
+        Ok((section, f.interface, f.line))
     }
 
     pub(super) fn finish(self) -> Result<()> {
@@ -212,7 +333,7 @@ pub(super) fn finish_pairs(result: &mut super::Analysis, frames: &[ReplayFrame])
 mod tests {
     use super::*;
     use crate::correlate::Verdict;
-    use crate::engine::{analyze, analyze_replay, Config};
+    use crate::engine::{analyze, analyze_replay, Analysis, Config};
     use pcap_evidence_protocols::transaction::Side;
     use pcap_evidence_testkit::capture::PcapNg;
     use pcap_evidence_testkit::packet::{Ethernet, Ipv4, Tcp, ETHERTYPE_IPV4};
@@ -226,6 +347,7 @@ mod tests {
         continues: false,
         cut: false,
         protocol: None,
+        line: None,
     };
 
     fn fragments() -> Vec<u8> {
@@ -503,8 +625,79 @@ mod tests {
         let mut scopes = Scopes::new(&frames, frames.len()).unwrap();
         let ids: Vec<_> = (1..=7).map(|n| scopes.next(n).unwrap()).collect();
         assert_eq!(ids[0], ids[6]);
-        assert_eq!(ids[2..4], [(u32::MAX, 12), (0, 12)]);
-        assert_eq!(ids[5], (7, 12));
-        assert_eq!(ids.into_iter().collect::<BTreeSet<_>>().len(), 6);
+        assert_eq!(ids[2..4], [(u32::MAX, 12, None), (0, 12, None)]);
+        assert_eq!(ids[5], (7, 12, None));
+        let places = ids
+            .into_iter()
+            .map(|(section, interface, _)| (section, interface));
+        assert_eq!(places.collect::<BTreeSet<_>>().len(), 6);
+    }
+
+    /// Two polls. The packets of each direction come in on the side that `sides` says, and those
+    /// of the second side by a clock that is `apart` ahead.
+    fn on_a_line(sides: [usize; 2], stray: Option<usize>, apart: i64) -> Analysis {
+        let ends = [([10, 0, 0, 1], 40000), ([10, 0, 0, 2], 502)];
+        let mut capture = PcapNg::new().interface(1, 0).interface(1, 0);
+        let (mut next, mut frames) = ([9001, 5001], Vec::new());
+        let polls = (0..2u8).flat_map(|id| {
+            let request = vec![0, id, 0, 0, 0, 6, 1, 3, 0, 9, 0, 1];
+            [(0, request), (1, vec![0, id, 0, 0, 0, 5, 1, 3, 2, 0, id])]
+        });
+        let opening = [(0, 0x02), (1, 0x12), (0, 0x10)].map(|(side, flags)| (side, flags, vec![]));
+        let polls = polls.map(|(side, data)| (side, 0x18, data));
+        for (n, (way, flags, data)) in opening.into_iter().chain(polls).enumerate() {
+            let [(from, port), (to, to_port)] = [ends[way], ends[1 - way]];
+            let mut tcp = Tcp::new(port, to_port);
+            tcp.flags = flags;
+            tcp.sequence = next[way];
+            tcp.acknowledgment = if flags == 0x02 { 0 } else { next[1 - way] };
+            let segment = tcp.segment_ipv4(from, to, &data);
+            let frame =
+                Ethernet::new(ETHERTYPE_IPV4).frame(&Ipv4::new(from, to, 6).packet(&segment));
+            let side = if stray == Some(n) {
+                1 - sides[way]
+            } else {
+                sides[way]
+            };
+            let time = 10_000_000 + n as i64 + apart * side as i64;
+            capture = capture.packet(side as u32, time as u64, &frame);
+            next[way] += data.len() as u32 + u32::from(flags & 0x02 != 0);
+            frames.push(ReplayFrame {
+                line: Some(OnLine {
+                    second: side == 1,
+                    vlans: Vlans::new(&[7]),
+                    tolerance_ns: 1_000_000,
+                }),
+                ..LOGICAL
+            });
+        }
+        analyze_replay(&capture.bytes(), Config::default(), &frames).unwrap()
+    }
+
+    #[test]
+    fn a_line_joins_its_sides_unless_the_packets_contradict_it() {
+        // The clocks count microseconds, and may be 1000 of them apart.
+        for (sides, stray, apart, anomaly) in [
+            ([0, 1], None, 0, None),
+            ([1, 0], None, 0, None),
+            ([0, 1], None, 5_000_000, None),
+            ([0, 1], None, -1_000, None),
+            ([0, 1], None, -1_002, Some(CLOCKS)),
+            ([1, 0], None, 1_002, Some(CLOCKS)),
+            ([0, 0], None, 0, Some(SIDES)),
+            ([0, 1], Some(6), 0, Some(SIDES)),
+        ] {
+            let analysis = on_a_line(sides, stray, apart);
+            let [flow] = analysis.flows() else { panic!() };
+            assert_eq!(flow.key.scope.vlans, [7]);
+            let told: Vec<_> = [SIDES, CLOCKS]
+                .into_iter()
+                .filter(|name| flow.anomalies.contains(name))
+                .collect();
+            assert_eq!(told, Vec::from_iter(anomaly), "{sides:?} {stray:?} {apart}");
+            let sure = |t: &&crate::engine::Transaction| t.verdict == Verdict::Pair;
+            let pairs = analysis.transactions.iter().filter(sure).count();
+            assert_eq!(pairs, if anomaly.is_some() { 0 } else { 2 });
+        }
     }
 }

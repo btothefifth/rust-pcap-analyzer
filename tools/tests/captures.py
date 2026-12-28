@@ -11,6 +11,7 @@ from ipaddress import ip_address
 from pathlib import Path
 
 from scripts import fixture_builder as build
+from scripts import make_fixtures as pcapng
 from tools.desktop.investigation.common import canonical
 from tools.desktop.workspace import Workspace
 from tools.tests.native import binary
@@ -135,11 +136,58 @@ class Plant:
         return self
 
     def pcap(self):
-        """A classic capture with nanosecond times."""
-        out = bytearray(struct.pack("<IHHIIII", 0xA1B23C4D, 2, 4, 0, 0, SNAPLEN, 1))
-        for time, raw, size in self.records:
-            out += struct.pack("<IIII", time // SECOND, time % SECOND, len(raw), size) + raw
-        return bytes(out)
+        return classic(self.records)
+
+
+def from_client(raw):
+    """Whether a frame of a Plant goes to the lower port, where the server listens."""
+    at = 12
+    while raw[at : at + 2] == b"\x81\x00":
+        at += 4
+    ip = at + 2
+    ports = ip + (40 if raw[at : at + 2] == b"\x86\xdd" else 4 * (raw[ip] & 15))
+    source, target = struct.unpack_from("!HH", raw, ports)
+    return source > target
+
+
+def halves(records):
+    """What each port of a tap in the line records: all from the clients, and all to them."""
+    records = list(records)
+    return [[r for r in records if from_client(r[1]) == way] for way in (True, False)]
+
+
+def later(records, seconds):
+    """The same packets by a clock that is ahead by so much."""
+    return [(time + round(seconds * SECOND), *rest) for time, *rest in records]
+
+
+def marked(records, *vlans):
+    """The same packets with these VLAN marks before all others."""
+    marks = b"".join(b"\x81\x00" + struct.pack("!H", vlan) for vlan in vlans)
+    more = len(marks)
+    return [(time, raw[:12] + marks + raw[12:], size + more) for time, raw, size in records]
+
+
+def classic(records, link=1):
+    """A classic capture with nanosecond times."""
+    out = bytearray(struct.pack("<IHHIIII", 0xA1B23C4D, 2, 4, 0, 0, SNAPLEN, link))
+    for time, raw, size in records:
+        out += struct.pack("<IIII", time // SECOND, time % SECOND, len(raw), size) + raw
+    return bytes(out)
+
+
+def ports(**named):
+    """One PCAPNG file of a recorder that listens on several ports: the records of each by the
+    name of its interface, written in the order of their times."""
+    out = pcapng.shb()
+    for name in named:
+        options = pcapng.opt(2, name.encode()) + pcapng.opt(9, b"\x09") + pcapng.opt(0, b"")
+        out += pcapng.block(1, struct.pack("<HHI", 1, 0, SNAPLEN) + options)
+    each = [[(record[0], n, record) for record in one] for n, one in enumerate(named.values())]
+    for time, n, (_, raw, size) in sorted(sum(each, []), key=lambda row: row[:2]):
+        body = struct.pack("<IIIII", n, time >> 32, time & 0xFFFFFFFF, len(raw), size)
+        out += pcapng.block(6, body + pcapng.padded(raw) + pcapng.opt(0, b""))
+    return out
 
 
 def register(name, address, unit="psi", denominator=100):

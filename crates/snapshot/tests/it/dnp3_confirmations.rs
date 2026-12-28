@@ -1107,6 +1107,7 @@ fn replayed(resumes: bool, continues: bool) -> engine::ReplayFrame {
         continues,
         cut: false,
         protocol: Some(pcap_evidence_protocols::ProtocolId::Dnp3),
+        line: None,
     }
 }
 

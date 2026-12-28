@@ -133,6 +133,7 @@ impl Run {
                     name: None,
                 })
                 .to_vec(),
+            lines: vec![],
         };
         let members: Vec<_> = (1..=end)
             .map(|sequence| Member {

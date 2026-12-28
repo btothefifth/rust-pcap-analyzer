@@ -41,6 +41,12 @@ PROPOSED = "chain.next.json"
 _DECLARATION = 1 << 20
 
 
+def schema(header):
+    """The format of a declaration with this header. One that has lines needs a reader that
+    knows them."""
+    return "pcap-evidence.capture-chain." + ("v2" if "lines" in header else "v1")
+
+
 def key(header):
     return digest([header["capture_point"], header["epoch"]])
 

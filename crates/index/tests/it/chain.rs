@@ -27,6 +27,7 @@ pub(crate) fn declaration(n: u32) -> Declaration {
                 link_type: 1,
                 name: None,
             }],
+            lines: vec![],
         },
         members: (1..=n)
             .map(|sequence| Member {

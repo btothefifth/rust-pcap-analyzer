@@ -600,25 +600,18 @@ impl LayerWalk {
         O: PacketObserver + ?Sized,
         P: EvictionPolicy<O> + ?Sized,
     {
-        self.packet_in_scope(
-            packet,
-            packet.meta.section,
-            packet.meta.interface,
-            observer,
-            policy,
-        )
+        self.packet_in_scope(packet, &|_| Ok(()), observer, policy)
     }
 
-    /// Walk a packet in a caller-supplied observation scope. This replaces
-    /// only the container coordinates used for reconstruction. The observer
-    /// sees the original record, and all identifiers and byte offsets still
-    /// refer to that record. Link interfaces, VLANs and tunnels are decoded
-    /// from the bytes as usual, including for loss witnesses.
+    /// Walk a packet in an observation scope that the caller decides. `place`
+    /// gets the scope that the container and the link layer give, once per
+    /// packet, before any fragment or inner layer joins it. The observer sees
+    /// the original record, and all identifiers and byte offsets still refer
+    /// to that record.
     pub fn packet_in_scope<O, P>(
         &mut self,
         packet: &Packet<'_>,
-        section: u32,
-        interface: u32,
+        place: &dyn Fn(&mut Scope) -> Result<()>,
         observer: &mut O,
         policy: &mut P,
     ) -> Result<()>
@@ -643,8 +636,8 @@ impl LayerWalk {
             time: at.time,
         })?;
         let scope = Scope {
-            section,
-            interface,
+            section: meta.section,
+            interface: meta.interface,
             link_interface: None,
             vlans: Vec::new(),
             tunnel: TunnelPath::default(),
@@ -654,19 +647,21 @@ impl LayerWalk {
         match &self.config.decoder {
             Decoder::Direct => {
                 match wire::decode_packet(meta.link_type, packet.data, at.id, scope.clone()) {
-                    Ok(datagram) => {
+                    Ok(mut datagram) => {
                         observer.check()?;
+                        place(&mut datagram.scope)?;
                         self.datagram(datagram, OUTERMOST, at, observer, policy)
                     }
                     Err(error) => {
                         if snapped {
-                            if let Some((scope, header)) = wire::snapped_tcp_with_policy(
+                            if let Some((mut scope, header)) = wire::snapped_tcp_with_policy(
                                 meta.link_type,
                                 packet.data,
                                 at.id,
                                 scope,
                                 policy_cs,
                             ) {
+                                place(&mut scope)?;
                                 let witness = TcpWitness {
                                     scope,
                                     header,
@@ -687,16 +682,22 @@ impl LayerWalk {
             Decoder::Layered(layered) => {
                 let raw = EvidenceBytes::from_packet(packet.data, at.id, 0);
                 match layers::decode(meta.link_type, &raw, scope.clone()) {
-                    Ok(decoded) => self.layer(decoded, &raw, OUTERMOST, at, observer, policy),
+                    Ok(mut decoded) => {
+                        if let Decoded::Ip(datagram) = &mut decoded {
+                            place(&mut datagram.scope)?;
+                        }
+                        self.layer(decoded, &raw, OUTERMOST, at, observer, policy)
+                    }
                     Err(error) => {
                         if snapped {
-                            if let Some(witness) = layers::snapped_tcp(
+                            if let Some(mut witness) = layers::snapped_tcp(
                                 meta.link_type,
                                 &raw,
                                 scope,
                                 layered.max_tunnel_depth,
                                 policy_cs,
                             ) {
+                                place(&mut witness.scope)?;
                                 omitted(witness, at, observer, policy)?;
                             }
                         }

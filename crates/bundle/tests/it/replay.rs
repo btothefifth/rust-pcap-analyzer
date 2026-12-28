@@ -66,6 +66,7 @@ impl Rotation {
                 link_type: 1,
                 name: None,
             }],
+            lines: vec![],
         };
         let members: Vec<_> = (1..=last)
             .map(|sequence| Member {

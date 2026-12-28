@@ -41,7 +41,9 @@ use pcap_evidence_core::pipeline::{
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::reassembly::ReassemblyEvent;
 use pcap_evidence_core::tcp::FlowKey;
-use pcap_evidence_core::wire::{ChecksumPolicy, Datagram, Endpoint, TcpSegment, UdpDatagram};
+use pcap_evidence_core::wire::{
+    ChecksumPolicy, Datagram, Endpoint, Scope, TcpSegment, UdpDatagram,
+};
 use pcap_evidence_core::{hex, publish, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -788,13 +790,20 @@ const OUT_OF_ORDER: i128 = 1_000_000_000;
 
 /// Whether the clock of a file was set back after `last`, the time at the end of the file before.
 /// None of its first packets with a time is as late then. One of them alone can have a wrong time,
-/// and each interface can have a clock of its own.
-fn set_back(source: &Path, config: &IndexConfig, last: i128) -> Result<bool> {
+/// and each interface can have a clock of its own. `side` asks only the packets of that interface.
+fn set_back(
+    source: &Path,
+    config: &IndexConfig,
+    last: i128,
+    side: Option<(u32, u32)>,
+) -> Result<bool> {
     let source = io::BufReader::new(File::open(source)?);
     let mut reader = CaptureReader::new(source, config.reader_limits(), config.parse_mode)?;
     let mut asked = 0;
     while let Some(record) = reader.next_record()? {
-        let time = Packet::of(&record).and_then(|p| p.meta.timestamp?.unix_nanos().ok());
+        let packet = Packet::of(&record)
+            .filter(|p| side.is_none_or(|side| side == (p.meta.section, p.meta.interface)));
+        let time = packet.and_then(|p| p.meta.timestamp?.unix_nanos().ok());
         let Some(time) = time else {
             continue;
         };
@@ -826,12 +835,13 @@ fn pass(
         RangeWriter::create(&out.join(RANGE_INDEX), &budget, config.max_metadata_records)?;
     let mut carry = rotation.as_mut().map(|r| r.take_state(config));
     let base = carry.as_ref().map_or(0, |c| c.through);
+    let mut interfaces = rotation
+        .as_ref()
+        .map(|r| InterfaceMap::new(r.header, r.member))
+        .transpose()?;
     let mut state = Pass {
         base,
-        interfaces: rotation
-            .as_ref()
-            .map(|r| InterfaceMap::new(r.header, r.member))
-            .transpose()?,
+        chained: rotation.is_some(),
         ledger: carry.as_mut().map_or_else(
             || Ledger::new(config),
             |c| std::mem::replace(&mut c.ledger, Ledger::new(config)),
@@ -860,11 +870,13 @@ fn pass(
     let mut records = 0u64;
     let mut packets = 0u64;
     let mut before: Option<i128> = None;
+    // The same for the sides of the declared lines.
+    let mut sides: BTreeMap<u32, Option<i128>> = BTreeMap::new();
     let result = (|| -> Result<()> {
         while let Some(record) = reader.next_record()? {
             records += 1;
             range.record(&record)?;
-            if let Some(map) = &mut state.interfaces {
+            if let Some(map) = &mut interfaces {
                 map.record(&record)?;
             }
             let Some(packet) = Packet::of(&record) else {
@@ -872,37 +884,52 @@ fn pass(
             };
             packets += 1;
             let time = packet.meta.timestamp.and_then(|t| t.unix_nanos().ok());
+            let physical = (packet.meta.section, packet.meta.interface);
+            let interface = match &interfaces {
+                Some(map) => (0, map.logical(physical)?),
+                None => physical,
+            };
             if let (Some(c), Some(r)) = (&mut carry, &mut rotation) {
                 if packets == 1 && time.is_none() && c.last_ns.is_some() {
                     return Err(crate::chain::bad("chain_untimed_start"));
                 }
                 if let Some(now) = time {
-                    if let Some(last) = c.last_ns.filter(|_| !r.observed_time) {
-                        if last > now && set_back(source, config, last)? {
+                    // Each side of a line can have files and a clock of its own.
+                    let side = r.header.line(interface.1).map(|_| interface.1);
+                    let (last, before) = match side {
+                        Some(side) => (
+                            c.sides.get(&side).copied(),
+                            sides.entry(side).or_insert(None),
+                        ),
+                        None => (c.last_ns, &mut before),
+                    };
+                    if let Some(last) = last.filter(|_| before.is_none()) {
+                        let side = side.map(|_| physical);
+                        if last > now && set_back(source, config, last, side)? {
                             state.ledger.boundary()?;
                             r.clock_boundary = true;
                         }
                     }
                     // The last packet alone can have a wrong time as well.
                     let alone = |before: &i128| now - before > config.idle_timeout_ns;
-                    c.last_ns = Some(before.replace(now).filter(alone).unwrap_or(now));
-                    r.observed_time = true;
+                    let last = before.replace(now).filter(alone).unwrap_or(now);
+                    c.last_ns = Some(last);
+                    if let Some(side) = side {
+                        c.sides.insert(side, last);
+                    }
                 }
             }
-            let interface = (packet.meta.section, packet.meta.interface);
-            let interface = match &state.interfaces {
-                Some(map) => (0, map.logical(interface)?),
-                None => interface,
-            };
             let frame = global(base, packet.meta.frame)?;
             state.ledger.sweep(frame, interface, time)?;
-            walk.packet(&packet, &mut state, &mut Forward)?;
+            let place =
+                |scope: &mut Scope| interfaces.as_ref().map_or(Ok(()), |map| map.apply(scope));
+            walk.packet_in_scope(&packet, &place, &mut state, &mut Forward)?;
             state.settle_walk()?;
         }
         state.finishing = true;
         walk.finish(&mut state)?;
         state.settle_pending()?;
-        if let Some(map) = &state.interfaces {
+        if let Some(map) = &interfaces {
             map.finish()?;
             state.ledger.sweep_all()?;
             state.flush_open()?;
@@ -1391,7 +1418,8 @@ fn global(base: u64, frame: u64) -> Result<u64> {
 /// unassigned with the last diagnostic that named it.
 struct Pass {
     base: u64,
-    interfaces: Option<InterfaceMap>,
+    /// Whether this is a member of a chain, where a session can go on.
+    chained: bool,
     ledger: Ledger,
     /// `birth << 64 | frame`, one per assigned packet.
     rows: KeySort,
@@ -1512,7 +1540,7 @@ impl Pass {
 
     fn tcp(&mut self, arrival: Arrival<'_>, segment: &TcpSegment) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = self.logical_scope(&arrival.datagram.scope)?;
+        let scope = arrival.datagram.scope.clone();
         let bytes = segment.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.tcp(scope, segment, u)
@@ -1521,7 +1549,7 @@ impl Pass {
 
     fn udp(&mut self, arrival: Arrival<'_>, udp: &UdpDatagram) -> Result<()> {
         let members = self.take(&arrival.packets);
-        let scope = self.logical_scope(&arrival.datagram.scope)?;
+        let scope = arrival.datagram.scope.clone();
         let bytes = udp.payload.len() as u64;
         self.unit(members, arrival.frame, arrival.time, bytes, |l, u| {
             l.udp(scope, udp, u)
@@ -1549,17 +1577,6 @@ impl Pass {
         Ok(())
     }
 
-    fn logical_scope(
-        &self,
-        physical: &pcap_evidence_core::wire::Scope,
-    ) -> Result<pcap_evidence_core::wire::Scope> {
-        let mut scope = physical.clone();
-        if let Some(map) = &self.interfaces {
-            map.apply(&mut scope)?;
-        }
-        Ok(scope)
-    }
-
     fn flush_open(&mut self) -> Result<()> {
         for session in self.ledger.sessions() {
             if session.last_frame > self.base || session.ambiguous_in_member {
@@ -1576,7 +1593,7 @@ impl Pass {
             Self::queue(
                 &mut self.sessions,
                 &session,
-                self.interfaces.as_ref().map(|_| session.end),
+                self.chained.then_some(session.end),
             )?;
             self.late_syn += u64::from(session.late_syn_after_data);
             self.session_count += 1;
@@ -1710,7 +1727,7 @@ impl PacketObserver for Pass {
             address: m.datagram.destination,
             port: destination_port,
         };
-        let scope = self.logical_scope(&m.datagram.scope)?;
+        let scope = m.datagram.scope.clone();
         let bytes = m.datagram.payload.len() as u64;
         self.unit(members, self.frame, self.time, bytes, |l, u| {
             l.other(protocol, scope, source, destination, ports, u)

@@ -10,7 +10,7 @@ use pcap_evidence_core::pipeline::{
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::sha256;
 use pcap_evidence_core::tcp::{Cut, FlowResult, OverlapPolicy};
-use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint};
+use pcap_evidence_core::wire::{ChecksumPolicy, Endpoint, Scope};
 use pcap_evidence_core::{Error, ErrorCode, Limits, Result};
 use pcap_evidence_protocols::dnp3::Dnp3Result;
 use pcap_evidence_protocols::iec104::Iec104Result;
@@ -18,8 +18,8 @@ use pcap_evidence_protocols::modbus::ModbusResult;
 use pcap_evidence_protocols::ProtocolId;
 
 mod ledger;
-mod replay;
-pub use replay::{Replay, ReplayFrame, Start};
+pub(crate) mod replay;
+pub use replay::{OnLine, Replay, ReplayFrame, Start, Vlans};
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -493,9 +493,16 @@ fn analyze_capture(
             continue;
         };
         if let Some(scopes) = &mut scopes {
-            let (section, interface) = scopes.next(packet.meta.frame)?;
+            let (section, interface, line) = scopes.next(packet.meta.frame)?;
             policy.resume(replay.is_some_and(|replay| replay.resumed(packet.meta.frame)));
-            walk.packet_in_scope(&packet, section, interface, &mut ledger, &mut policy)?;
+            let place = |scope: &mut Scope| {
+                (scope.section, scope.interface) = (section, interface);
+                if let Some(vlans) = line.and_then(|line| line.vlans) {
+                    scope.vlans = vlans.stack().to_vec();
+                }
+                Ok(())
+            };
+            walk.packet_in_scope(&packet, &place, &mut ledger, &mut policy)?;
         } else {
             walk.packet(&packet, &mut ledger, &mut policy)?;
         }
@@ -526,9 +533,11 @@ fn analyze_capture(
         mut packets,
         notices,
         datagrams,
-        flows,
+        mut flows,
         ..
     } = ledger;
+    let frames = replay.map_or(&[][..], |replay| replay.frames);
+    replay::check_sides(&mut flows, &packets, frames);
     let registry = ProbeRegistry::applications()?;
     let mut applications = Vec::new();
     let mut selections = Vec::with_capacity(flows.len());
@@ -606,15 +615,23 @@ fn analyze_capture(
         }
         selections.push(selection);
     }
-    let (transactions, correlation_error) = match crate::correlate::transactions_with_flows(
-        &applications,
-        &config.limits,
-        crate::correlate::BoundaryEvidence::Flows(&flows),
-        &|flow| replay.map_or([false; 2], |replay| replay.goes_on(flow)),
-    ) {
-        Ok(t) => (t, None),
-        Err(e) => (Vec::new(), Some(e)),
+    let pair = |flows: &[FlowResult]| {
+        let found = crate::correlate::transactions_with_flows(
+            &applications,
+            &config.limits,
+            crate::correlate::BoundaryEvidence::Flows(flows),
+            &|flow| replay.map_or([false; 2], |replay| replay.goes_on(flow)),
+        );
+        match found {
+            Ok(t) => (t, None),
+            Err(e) => (Vec::new(), Some(e)),
+        }
     };
+    let (mut transactions, mut correlation_error) = pair(&flows);
+    // Only the pairs show that the clocks of a line are too far apart.
+    if replay::check_clocks(&mut flows, &applications, &transactions, &packets, frames) {
+        (transactions, correlation_error) = pair(&flows);
+    }
     let (dnp3_confirmation_candidates, dnp3_confirmation_error) =
         match crate::correlate::dnp3_confirmation_candidates(
             &applications,

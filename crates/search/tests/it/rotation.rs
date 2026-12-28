@@ -35,6 +35,7 @@ fn chain_at(root: &Path, count: u32, cursor: Option<u64>) -> pcap_evidence_core:
             link_type: 1,
             name: None,
         }],
+        lines: vec![],
     };
     let members: Vec<_> = (1..=count)
         .map(|sequence| Member {

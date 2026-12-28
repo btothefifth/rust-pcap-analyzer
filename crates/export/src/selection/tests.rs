@@ -44,6 +44,7 @@ fn chain(root: &Path) -> Chain {
             link_type: 1,
             name: None,
         }],
+        lines: vec![],
     };
     let members = (1..=3)
         .map(|sequence| Declared {

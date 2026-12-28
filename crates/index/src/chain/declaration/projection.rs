@@ -4,8 +4,17 @@ use crate::receipt::Receipt;
 use pcap_evidence_core::{hex, json::Json};
 
 const SCHEMA: &str = "pcap-evidence.capture-chain.v1";
+/// A chain with lines. A reader that does not know them must not read it as if it had none.
+const LINES_SCHEMA: &str = "pcap-evidence.capture-chain.v2";
 // Root, header and arrays, then the maximum number of objects and their fields.
-const MAX_VALUES: usize = 8 + 4 * MAX_INTERFACES + 9 * MAX_MEMBERS + 4 * MAX_MAPPINGS;
+const MAX_VALUES: usize = 8
+    + 4 * MAX_INTERFACES
+    + 7 * (MAX_INTERFACES / 2)
+    + MAX_STACKS
+    + 9 * MAX_MEMBERS
+    + 4 * MAX_MAPPINGS;
+/// Pairs of VLAN stacks in all lines together, with their marks.
+const MAX_STACKS: usize = 1 << 16;
 
 impl Declaration {
     pub fn json(&self) -> Result<Json> {
@@ -40,17 +49,23 @@ impl Declaration {
                 ("sha256", hex::encode(&member.digest()?).into()),
             ]));
         }
+        let mut fields = vec![
+            ("capture_point", header.capture_point.as_str().into()),
+            ("epoch", hex::encode(&header.epoch).into()),
+            ("interfaces", Json::array(interfaces)),
+        ];
+        if !header.lines.is_empty() {
+            fields.push(("lines", Json::array(header.lines.iter().map(line_json))));
+        }
+        fields.push(("sha256", hex::encode(&header.digest()?).into()));
+        let schema = if header.lines.is_empty() {
+            SCHEMA
+        } else {
+            LINES_SCHEMA
+        };
         Ok(Json::object([
-            ("schema", SCHEMA.into()),
-            (
-                "header",
-                Json::object([
-                    ("capture_point", header.capture_point.as_str().into()),
-                    ("epoch", hex::encode(&header.epoch).into()),
-                    ("interfaces", Json::array(interfaces)),
-                    ("sha256", hex::encode(&header.digest()?).into()),
-                ]),
-            ),
+            ("schema", schema.into()),
+            ("header", Json::object(fields)),
             ("members", Json::Array(members)),
         ]))
     }
@@ -68,10 +83,12 @@ impl Declaration {
             path: String::new(),
         };
         root.fields(&["schema", "header", "members"])?;
-        if root.child("schema").text()? != SCHEMA {
-            return Err(bad("unknown declaration schema"));
-        }
-        let header = root.child("header").header()?;
+        let lines = match root.child("schema").text()?.as_str() {
+            SCHEMA => false,
+            LINES_SCHEMA => true,
+            _ => return Err(bad("unknown declaration schema")),
+        };
+        let header = root.child("header").header(lines)?;
         let members = root
             .child("members")
             .array(MAX_MEMBERS, |field| field.member())?;
@@ -79,6 +96,23 @@ impl Declaration {
         value.validate()?;
         Ok(value)
     }
+}
+
+fn line_json(line: &Line) -> Json {
+    let stack = |stack: &Vec<u16>| Json::array(stack.iter().copied().map(Json::from));
+    Json::object([
+        ("id", line.id.into()),
+        ("sides", Json::array(line.sides.map(Json::from))),
+        (
+            "vlans",
+            Json::array(
+                line.vlans
+                    .iter()
+                    .map(|pair| Json::array(pair.iter().map(stack))),
+            ),
+        ),
+        ("tolerance_ns", Json::int(line.tolerance_ns)),
+    ])
 }
 
 struct Field<'a> {
@@ -155,8 +189,36 @@ impl Field<'_> {
             .collect()
     }
 
-    fn header(&self) -> Result<Header> {
-        self.fields(&["capture_point", "epoch", "interfaces", "sha256"])?;
+    fn pair<T>(&self, read: impl FnMut(Self) -> Result<T>) -> Result<[T; 2]> {
+        let both = self.array(2, read)?;
+        both.try_into()
+            .map_err(|_| bad("expected one value for each side"))
+    }
+
+    fn line(&self) -> Result<Line> {
+        self.fields(&["id", "sides", "vlans", "tolerance_ns"])?;
+        let stack = |field: Self| {
+            field.array(line::MAX_VLANS, |tag| {
+                u16::try_from(tag.number()?).map_err(|_| bad("invalid VLAN stack"))
+            })
+        };
+        Ok(Line {
+            id: self.child("id").number()?,
+            sides: self.child("sides").pair(|side| side.number())?,
+            vlans: self
+                .child("vlans")
+                .array(line::MAX_PAIRS, |pair| pair.pair(stack))?,
+            tolerance_ns: self
+                .child("tolerance_ns")
+                .text()?
+                .parse()
+                .map_err(|_| bad("expected a number of nanoseconds as text"))?,
+        })
+    }
+
+    fn header(&self, lines: bool) -> Result<Header> {
+        let known = ["capture_point", "epoch", "interfaces", "sha256", "lines"];
+        self.fields(&known[..known.len() - usize::from(!lines)])?;
         let header = Header {
             capture_point: self.child("capture_point").text()?,
             epoch: self.child("epoch").hash()?,
@@ -169,7 +231,16 @@ impl Field<'_> {
                     name: (name.raw()? != "null").then(|| name.text()).transpose()?,
                 })
             })?,
+            lines: if lines {
+                self.child("lines")
+                    .array(MAX_INTERFACES / 2, |line| line.line())?
+            } else {
+                Vec::new()
+            },
         };
+        if lines == header.lines.is_empty() {
+            return Err(bad("this declaration schema needs a line"));
+        }
         self.seal(header.digest()?)?;
         Ok(header)
     }

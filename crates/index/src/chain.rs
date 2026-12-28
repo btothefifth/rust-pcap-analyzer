@@ -509,7 +509,6 @@ impl Chain {
             state,
             run: context.run(path.is_none())?,
             used: 0,
-            observed_time: false,
             clock_boundary: false,
         };
         let source = if let Some(path) = path {

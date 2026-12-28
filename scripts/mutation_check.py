@@ -16,6 +16,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 MUTANTS = [
     (
+        "crates/snapshot/src/engine/replay.rs",
+        "            flow.anomalies.push(SIDES);\n",
+        "",
+        "pcap-evidence",
+        "engine::replay::tests",
+        "a_line_joins_its_sides_unless_the_packets_contradict_it",
+    ),
+    (
+        "crates/index/src/chain/declaration.rs",
+        "        self.header.join(scope);\n",
+        "",
+        "pcap-evidence-index",
+        "chain_scope",
+        "the_sides_of_a_line_go_on_as_one_connection_with_a_clock_each",
+    ),
+    (
         "crates/core/src/tcp/generation.rs",
         "            let goes_on = generation >= self.settled",
         "            let goes_on = true",
@@ -162,7 +178,7 @@ MUTANTS = [
     ),
     (
         "crates/index/src/ledger.rs",
-        "                    !now.active(state, self.rules.idle_ns) && (at < last",
+        "                    !now.active(state, idle_ns) && (at < last",
         "                    (at < last",
         "pcap-evidence-index",
         "tracker",
@@ -619,10 +635,9 @@ MUTANTS = [
         "transport_failures_do_not_quarantine_or_prevent_a_healthy_retry",
     ),
     (
-        "crates/core/src/pipeline.rs",
-        "let scope = Scope {\n            section,\n            interface,",
-        "let scope = Scope {\n            section: meta.section,"
-        "\n            interface: meta.interface,",
+        "crates/snapshot/src/engine.rs",
+        "(scope.section, scope.interface) = (section, interface);",
+        "let _ = (&scope, section, interface);",
         "pcap-evidence-export",
         "chain",
         "the_split_field_points_back_to_both_original_records_and_their_exact_bytes",

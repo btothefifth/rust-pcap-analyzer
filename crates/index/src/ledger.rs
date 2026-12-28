@@ -14,6 +14,7 @@
 mod checkpoint;
 
 use crate::build::scope_key;
+use crate::chain::declaration::Line;
 use crate::community_id::{community_id, icmp_ports, Ports};
 use crate::config::{IndexConfig, LedgerFull, TcpPolicy};
 use crate::probe::ProbeState;
@@ -256,6 +257,10 @@ pub struct Ledger {
     /// Those of the tuples that the idle rule found silent but not ended, by their last frame.
     silent: BTreeSet<(u64, u64)>,
     max_silent: usize,
+    /// The declared lines: how much longer than others a connection there may be silent, because
+    /// its other half can come later. And the line of each side.
+    lines: BTreeMap<u32, i128>,
+    sides: BTreeMap<u32, u32>,
     /// The frame of the packet that is read now.
     frame: u64,
     clocks: BTreeMap<Interface, Clock>,
@@ -302,6 +307,8 @@ impl Ledger {
             untimed: BTreeSet::new(),
             silent: BTreeSet::new(),
             max_silent: MAX_SILENT,
+            lines: BTreeMap::new(),
+            sides: BTreeMap::new(),
             frame: 0,
             clocks: BTreeMap::new(),
             clock: Clock::default(),
@@ -313,6 +320,22 @@ impl Ledger {
             cuts: 0,
             forgotten_predecessors: 0,
         }
+    }
+
+    /// Name the declared lines. A checkpoint does not hold them.
+    pub(crate) fn set_lines(&mut self, lines: &[Line]) {
+        let tolerance = |line: &Line| (line.id, i128::from(line.tolerance_ns));
+        self.lines = lines.iter().map(tolerance).collect();
+        let sides = lines
+            .iter()
+            .map(|line| line.sides.map(|side| (side, line.id)));
+        self.sides = sides.flatten().collect();
+    }
+
+    /// How long a tuple of this interface or line may be silent.
+    fn idle_ns(&self, interface: Interface) -> i128 {
+        let tolerance = self.lines.get(&interface.1).copied().unwrap_or(0);
+        self.rules.idle_ns.saturating_add(tolerance)
     }
 
     pub fn open_sessions(&self) -> usize {
@@ -365,7 +388,8 @@ impl Ledger {
             }
             let frame = tuple.last_frame;
             let pause = before.zip(tuple.last_ns).map(|(now, last)| now - last);
-            if pause.is_some_and(|p| p > self.rules.idle_ns) && self.endures(tuple) {
+            let idle_ns = self.idle_ns(tuple.interface());
+            if pause.is_some_and(|p| p > idle_ns) && self.endures(tuple) {
                 self.silent.insert((frame, id));
                 let last = tuple.last_ns.unwrap_or_default();
                 self.by_time.remove(&(tuple.interface(), last, id));
@@ -406,14 +430,23 @@ impl Ledger {
         // There is no hurry, and this takes a moment.
         let due = clock.packets % AGREE as u64 == 0;
         let now = clock.now().filter(|_| due);
-        now.map_or(Ok(()), |now| self.sweep_until(interface, now))
+        now.map_or(Ok(()), |now| self.sweep_clock(interface, now))
+    }
+
+    /// End what is idle by the clock of an interface: its own tuples, and those of its line.
+    fn sweep_clock(&mut self, interface: Interface, now: i128) -> Result<()> {
+        self.sweep_until(interface, now)?;
+        match self.sides.get(&interface.1).copied() {
+            Some(line) => self.sweep_until((interface.0, line), now),
+            None => Ok(()),
+        }
     }
 
     /// The same at the end of a file.
     pub(crate) fn sweep_all(&mut self) -> Result<()> {
         for (interface, clock) in std::mem::take(&mut self.clocks) {
             let now = clock.at_end();
-            now.map_or(Ok(()), |now| self.sweep_until(interface, now))?;
+            now.map_or(Ok(()), |now| self.sweep_clock(interface, now))?;
         }
         Ok(())
     }
@@ -434,7 +467,7 @@ impl Ledger {
     }
 
     fn sweep_until(&mut self, interface: Interface, now: i128) -> Result<()> {
-        let idle_ns = self.rules.idle_ns;
+        let idle_ns = self.idle_ns(interface);
         let idle = |&(_, last, _): &(Interface, i128, u64)| now.saturating_sub(last) > idle_ns;
         // No packet comes any more on an interface of an earlier section.
         while let Some(&(_, _, id)) = self
@@ -516,8 +549,9 @@ impl Ledger {
         let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
         let ends = tuple.ends_idle(self.rules.window == SequenceWindow::Frontier);
         let times = time.zip(tuple.last_ns);
+        let idle_ns = self.idle_ns(tuple.interface());
         let pause = match times {
-            Some((now, last)) if now.saturating_sub(last) > self.rules.idle_ns => Pause::Long,
+            Some((now, last)) if now.saturating_sub(last) > idle_ns => Pause::Long,
             None if self.silent.contains(&(tuple.last_frame, id)) => Pause::Untimed,
             _ => Pause::Short,
         };
@@ -535,13 +569,14 @@ impl Ledger {
         if !tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
             return Ok(());
         }
+        let idle_ns = self.idle_ns(tuple.interface());
         let state = |birth: &u64| self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
         let settled = |birth: &u64| state(birth).is_some_and(GenerationState::settled);
         let last = tuple.sessions.iter().rposition(settled).unwrap_or(0);
         let over = |&(at, &birth): &(usize, &u64)| {
             birth != this
                 && state(&birth).is_some_and(|state| {
-                    !now.active(state, self.rules.idle_ns) && (at < last || !state.endures())
+                    !now.active(state, idle_ns) && (at < last || !state.endures())
                 })
         };
         let sessions = tuple.sessions.iter().enumerate();
@@ -794,6 +829,11 @@ impl Ledger {
         let generations: Vec<u64> = id
             .and_then(|id| self.tuples.get(&id))
             .map_or_else(Vec::new, |t| t.sessions.clone());
+        let scope = &ident.1.scope;
+        let rules = OwnershipRules {
+            idle_ns: self.idle_ns((scope.section, scope.interface)),
+            ..self.rules
+        };
         let decision = {
             let states = generations
                 .iter()
@@ -807,7 +847,7 @@ impl Ledger {
             decide(
                 states.len(),
                 |g| states[g],
-                self.rules,
+                rules,
                 self.ordinal,
                 now,
                 segment,

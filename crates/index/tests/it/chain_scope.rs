@@ -3,7 +3,7 @@
 use crate::support::{config, udp, A, B};
 use pcap_evidence_index::build::{RANGE_INDEX, SESSIONS};
 use pcap_evidence_index::chain::declaration::{
-    Declaration, Header, LogicalInterface, Mapping, Member,
+    Declaration, Header, Line, LogicalInterface, Mapping, Member,
 };
 use pcap_evidence_index::chain::Chain;
 use pcap_evidence_index::range::RangeIndex;
@@ -68,6 +68,7 @@ fn rotations(dir: &Path) -> Declaration {
             capture_point: "tap".into(),
             epoch: [5; 32],
             interfaces: vec![logical(7, "eth0"), logical(9, "eth1")],
+            lines: vec![],
         },
         members: vec![
             member(1, "first", vec![map(0, 0, 7)]),
@@ -218,4 +219,66 @@ fn resume_accepts_new_sort_memory_and_rejects_a_changed_profile() {
         sessions(&resumed, 2)[0].str_at("identity"),
         sessions(&resumed, 1)[0].str_at("identity")
     );
+}
+
+#[test]
+fn the_sides_of_a_line_go_on_as_one_connection_with_a_clock_each() {
+    let dir = scratch!("chain-scope-line");
+    let mut declaration = rotations(&dir);
+    let member = |sequence: usize, logical| {
+        let mut member = declaration.members[0].clone();
+        member.sequence = sequence as u32;
+        member.object.key = format!("part{sequence}");
+        member.mappings[0].logical = logical;
+        member
+    };
+    let (there, back) = (((A, 1234), (B, 5678)), ((B, 5678), (A, 1234)));
+    // The second side is by a clock that is minutes behind. In the end the first one is set back.
+    let parts = [
+        (7, ETH0, 1_000, there),
+        (9, ETH1, 900, back),
+        (7, ETH0, 1_001, there),
+        (9, ETH1, 901, back),
+        (7, ETH0, 950, there),
+    ];
+    declaration.members = Vec::from_iter((1..).zip(parts).map(|(n, part)| member(n, part.0)));
+    for (n, (_, name, seconds, (from, to))) in (1..).zip(parts) {
+        let file = PcapNg::new().interface_with_options(1, 0, name).packet(
+            0,
+            seconds * 1_000_000,
+            &udp(from, to, b"half"),
+        );
+        fs::write(dir.join(format!("part{n}")), file.bytes()).unwrap();
+    }
+    let births = |declaration: Declaration| {
+        let mut seen = Vec::new();
+        for n in 1..=parts.len() as u32 {
+            // Each file finds the state of the one before it on the disk.
+            let chain = Chain::open(&dir, declaration.clone(), settings()).unwrap();
+            commit(&chain, &dir, n);
+            let rows = sessions(&chain, n);
+            // One that a file closes comes before those that begin there.
+            let row = rows.last().unwrap();
+            seen.push((row.u64_at("birth_member"), row.u64_at("scope.interface")));
+            if n == 4 && !declaration.header.lines.is_empty() {
+                assert_eq!(row.dec_at("packets.initiator"), 2);
+                assert_eq!(row.dec_at("packets.responder"), 2);
+            }
+        }
+        seen
+    };
+    let mut alone = declaration.clone();
+    alone.header.epoch = [6; 32];
+    declaration.header.lines = vec![Line {
+        id: 12,
+        sides: [7, 9],
+        vlans: vec![],
+        tolerance_ns: 300_000_000_000,
+    }];
+    assert_eq!(
+        births(declaration),
+        [(1, 12), (1, 12), (1, 12), (1, 12), (5, 12)]
+    );
+    let scopes: Vec<_> = births(alone).into_iter().map(|(_, scope)| scope).collect();
+    assert_eq!(scopes, [7, 9, 7, 9, 7]);
 }

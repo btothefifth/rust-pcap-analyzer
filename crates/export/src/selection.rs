@@ -16,7 +16,7 @@ use part::{At, Between, Window};
 use pcap_evidence_core::{hex, json::Json, Error, Result};
 use pcap_evidence_index::{
     build::{SESSIONS, SESSION_FRAMES, UNASSIGNED},
-    chain::Chain,
+    chain::{declaration::Header, Chain},
     range::RangeIndex,
     receipt::Receipt,
     ObjectIdentity,
@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -76,6 +77,8 @@ pub struct Member {
     range: RefCell<Option<RangeIndex>>,
     pub frames: BTreeMap<u64, Choice>,
     pub logical: BTreeMap<(u32, u32), u32>,
+    /// What the chain declares of its interfaces. None for a single capture.
+    pub header: Option<Arc<Header>>,
     pub fragments: BTreeMap<u64, Vec<String>>,
     pub scopes: BTreeMap<String, String>,
 }

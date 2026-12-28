@@ -49,7 +49,9 @@ def _pattern(path, data):
         made = digest([recorder.SCHEMA, "input", recording, pattern, first])
     except (OSError, Problem, ValueError, KeyError, TypeError):
         return None
-    return names if made == data["entry"]["epoch"] else None
+    # What was said of a line is in the name of an input too, but not in the notes.
+    lines = "lines" in declared["header"] and first is not None
+    return names if lines or made == data["entry"]["epoch"] else None
 
 
 class _Times:
@@ -135,7 +137,7 @@ class Recorded:
                         input=key,
                         member=member,
                         file=file,
-                        number=place if type(place) is int else None,
+                        number=None if place is None else names.number(place),
                         after_ns=None if before is None else str(before),
                         before_ns=None if after is None else str(after),
                         in_time=inside,

@@ -129,6 +129,7 @@ impl Input {
         // The first frame number of a later member follows from its receipt.
         let start = *members.start();
         let mut base = (start == 1).then_some(0);
+        let header = Arc::new(declaration.header.clone());
         for n in members {
             let declared = declaration
                 .members
@@ -140,6 +141,7 @@ impl Input {
                 base,
                 limits,
             )?;
+            input.member.header = Some(header.clone());
             input.follows_gap = n == start && n > 1 && view.is_gap(n - 1)?;
             base = Some(
                 (input.base)
@@ -224,6 +226,7 @@ impl Input {
                 range: None.into(),
                 frames: BTreeMap::new(),
                 logical: BTreeMap::new(),
+                header: None,
                 fragments: BTreeMap::new(),
                 scopes: BTreeMap::new(),
             },

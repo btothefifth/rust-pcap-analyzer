@@ -5,7 +5,7 @@ use crate::{
     manifest::{self, kind},
     ports::Ports,
 };
-use pcap_evidence::engine::Start;
+use pcap_evidence::engine::{OnLine, Start, Vlans};
 use pcap_evidence::protocol::ProtocolId;
 use pcap_evidence_core::{hex, publish};
 use pcap_evidence_index::{receipt::Receipt, ObjectIdentity};
@@ -83,7 +83,48 @@ fn hash(r: &Receipt<'_>, path: &str) -> Result<Digest> {
     hex::decode_array(&r.string(path)?).ok_or_else(|| bad("manifest_digest"))
 }
 
-fn packet(row: &Receipt<'_>) -> Result<Frame> {
+/// The side of a declared line that a packet comes from. `lines` has their tolerances.
+fn on_line(row: &Receipt<'_>, lines: &BTreeMap<u32, u64>) -> Result<Option<OnLine>> {
+    if !row.keys("")?.contains(&"line") {
+        return Ok(None);
+    }
+    let wrong = || bad("manifest_line");
+    let tolerance = lines.get(&number(row, "logical_interface")?).copied();
+    let vlans = match row.raw("line.vlans")? {
+        "null" => None,
+        _ => {
+            let stack = (0..row.array_len("line.vlans")?)
+                .map(|i| {
+                    u16::try_from(number(row, &format!("line.vlans.{i}"))?).map_err(|_| wrong())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Some(Vlans::new(&stack).ok_or_else(wrong)?)
+        }
+    };
+    Ok(Some(OnLine {
+        second: match number(row, "line.side")? {
+            1 => false,
+            2 => true,
+            _ => return Err(wrong()),
+        },
+        vlans,
+        tolerance_ns: tolerance.ok_or_else(wrong)?,
+    }))
+}
+
+fn lines(r: &Receipt<'_>) -> Result<BTreeMap<u32, u64>> {
+    if !r.keys("")?.contains(&"lines") {
+        return Ok(BTreeMap::new());
+    }
+    (0..r.array_len("lines")?)
+        .map(|i| {
+            let id = number(r, &format!("lines.{i}.id"))?;
+            Ok((id, decimal(r, &format!("lines.{i}.tolerance_ns"))?))
+        })
+        .collect()
+}
+
+fn packet(row: &Receipt<'_>, lines: &BTreeMap<u32, u64>) -> Result<Frame> {
     let object = ObjectIdentity {
         store: row.string("origin.object.store")?,
         key: row.string("origin.object.key")?,
@@ -133,6 +174,7 @@ fn packet(row: &Receipt<'_>) -> Result<Frame> {
             continues: false,
             cut: false,
             protocol: None,
+            line: on_line(row, lines)?,
         },
     })
 }
@@ -282,12 +324,14 @@ pub fn read(dir: &Path, snapshot: Option<Digest>, limits: &Limits) -> Result<Inp
         }
         boundaries.push(b);
     }
+    let lines = lines(&r)?;
     let mut frames = Vec::<Frame>::new();
     let mut cuts = BTreeMap::new();
     let mut pairing = BTreeMap::new();
     let mut next = 0;
     for i in 0..count {
-        let mut f = packet(&Receipt::parse(r.raw(&format!("packets.{i}"))?)?)?;
+        let row = Receipt::parse(r.raw(&format!("packets.{i}"))?)?;
+        let mut f = packet(&row, &lines)?;
         if frames.last().is_some_and(|p| p.at >= f.at) {
             return Err(bad("manifest_packet_order"));
         }

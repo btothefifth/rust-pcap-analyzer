@@ -240,7 +240,10 @@ after half a TCP sequence turn and retains complete probe matches at cutoff.
 The [chain contract](index/CHAIN.md) describes the input and session
 coordinates. The portable declaration consists of `PCCHN001`, canonical
 JSON, then SHA-256 over `pcap-evidence.capture-chain.v1`, a NUL and the
-preceding bytes. Header and entry digests use the index codec. A checkpoint
+preceding bytes. Header and entry digests use the index codec. A header with lines has the digest domain
+`pcap-evidence.capture-chain.header.v2`, and after its interfaces the count of lines and for each its number, both sides,
+the count of VLAN pairs, both stacks of each with a one-byte length, and the tolerance as a `u64`. A checkpoint of such a chain has
+the last timestamp of each side after everything else. A checkpoint
 uses the core sealed envelope with magic `PCCHAIN1`, version 1, domain
 `pcap-evidence.chain-checkpoint.v1` followed by a NUL, context digest as
 source ID and label `ledger`. The body is the length-prefixed context JSON,
@@ -256,7 +259,8 @@ classic PCAP or PCAPNG with a SHA-256 over the entire capture and one
 origin per output packet. The [export contract](export/CONTRACT.md)
 defines member numbering, replay scopes and byte-coordinate translation.
 An export of a [part](export/CONTRACT.md#parts-of-a-long-session) of a session
-carries the member `part`.
+carries the member `part`. If packets come from a declared line, the manifest has `lines`, and each of these packets a `line` with
+its side and the VLAN stack that the line has in the place of its own.
 
 ## Analysis report additions
 
