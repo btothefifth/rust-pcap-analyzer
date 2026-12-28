@@ -6,7 +6,7 @@ import {mountPanel, walk} from './dom-harness.test.mjs';
 import {PAIRED, SEVERAL, association, noReplyText} from './pairs.mjs';
 import {pointPanel} from './point-search.mjs';
 import {registerPanel} from './register-search.mjs';
-import {coverageNotes} from './search-panel.mjs';
+import {coverageNotes, portSigns} from './search-panel.mjs';
 
 const {directory, searches} = JSON.parse(readFileSync(new URL(
   '../../tools/tests/fixtures/register_search_queries.json', import.meta.url)));
@@ -238,6 +238,27 @@ test('a search says what was sent beside the sessions, and when nothing was reco
   await ui.press('Search');
   assert.match(ui.text(), /40 packets with data belong to no known connection/);
   assert.doesNotMatch(ui.text(), /searched in full/);
+});
+
+test('a search says that two ports look like one line, and shows what would join them', async () => {
+  const port = (name, interface_, one, link = null) => ({input: 'i'.repeat(64), section: 0, interface: interface_,
+    link_interface: link, name, both_directions: 0, one_direction: one});
+  const declaration = {schema: 'pcap-evidence.recorder.v2', line: {sides: ['east', 1], vlans: [], tolerance_seconds: 10}};
+  const line = {ports: [port('east', 0, 9), port(null, 1, 9)], connections: 9, only_candidate: true, declaration};
+  const [sure] = portSigns({compared: 18, lines: [line]});
+  assert.match(sure.text, /^“east” and interface 1 look like the two directions of one line\. 9 connections of 18 compared have/);
+  assert.doesNotMatch(sure.text, /look at the cables/);
+  assert.match(portSigns({compared: 2, lines: [{...line, only_candidate: false}]})[0].text, /look at the cables first/);
+  assert.match(portSigns({compared: 1, one_way: [port('any', 0, 1, 4)]})[0].text, /^“any”, device 4 has only one direction/);
+  assert.match(portSigns({compared: 2, twice: [{vlans: [[], [20, 7]], connections: 1, examples: []}]})[0].text,
+    /^1 connection may be here twice, with no VLAN mark and with VLAN 20, then 7\. Both are listed/);
+  assert.deepEqual(portSigns(undefined), []);
+  const ui = form(() => result([row(1)], {two_ports: {compared: 18, lines: [line]}}));
+  await ui.press('Search');
+  assert.match(ui.text(), /look like the two directions of one line/);
+  assert.match(ui.text(), /"tolerance_seconds": 10/);
+  // It is a hint, and no word about what was searched.
+  assert.match(ui.text(), /searched in full/);
 });
 
 test('a long session is counted in parts, and a full index asks for a smaller search', async () => {

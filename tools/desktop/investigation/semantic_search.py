@@ -21,6 +21,7 @@ from . import (
     row_outline,
     transaction_rows,
     transaction_store,
+    two_ports,
     views,
 )
 from .common import (
@@ -541,10 +542,12 @@ def search(workspace, request, *, read_only=False, observe=None):
     _need_selector(selector)
     beside = left_out.LeftOut(selector, wanted.protocols)
     times = recorded.Recorded(repo.path, selector)
+    signs = two_ports.Signs(_selected(inputs, selector))
 
     def session(*told):
         beside.session(*told)
         times.session(*told)
+        signs.session(*told)
 
     selected = candidates(inputs, selector, lambda: check_cancel(workspace.native.flag), session)
     notices = health.notices(inputs, selector)
@@ -677,6 +680,8 @@ def search(workspace, request, *, read_only=False, observe=None):
             **page,
             **notices,
         )
+        if hints := signs.result():
+            result["two_ports"] = hints
         from . import quality
 
         with_quality = request.get(

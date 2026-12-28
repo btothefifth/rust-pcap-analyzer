@@ -1,7 +1,7 @@
 // What the searches of messages share: the device field, what a search left out, and its results.
 import {el} from './ui.mjs';
 import {damageNotes} from './damage.mjs';
-import {utcPeriod, utcText} from './model.mjs';
+import {count, utcPeriod, utcText} from './model.mjs';
 import {taskDetails, taskGrid, taskHint, taskInput, taskLine, taskPanel} from './investigation-tools.mjs';
 
 const PAGE = 25;
@@ -115,6 +115,31 @@ export function coverageNotes({counts, reasons, exhausted, missing_members: miss
       spent.map(name => LIMIT_WORDS[name] ?? name.replaceAll('_', ' ')).join(', ') + '. ' + NARROW);
   }
   return notes;
+}
+
+const marks = tags => tags.length ? `VLAN ${tags.join(', then ')}` : 'no VLAN mark';
+const portName = ({name, interface: number, link_interface: link}) =>
+  (name ? `“${name}”` : `interface ${number}`) + (link == null ? '' : `, device ${link}`);
+
+// Signs that a line came in on two ports, or that traffic was recorded twice. The search joined
+// and left out nothing for them. A person can declare what they show.
+export function portSigns({lines = [], one_way: single = [], twice = [], compared} = {}) {
+  return [
+    ...lines.map(({ports: [one, other], connections, only_candidate: only, declaration}) => ({
+      text: `${portName(one)} and ${portName(other)} look like the two directions of one line. ` +
+        `${quantity(connections, 'connection')} of ${count(compared)} compared ` +
+        `${connections === 1 ? 'has' : 'have'} one direction on each, so their requests have no replies here. ` +
+        (only ? '' : 'One of the two fits another interface as well, so look at the cables first. ') +
+        'If you know that it is so, say it in the description of the recorder, and give the recording a new name.',
+      declaration
+    })),
+    ...single.map(port => ({text: `${portName(port)} has only one direction of each connection ` +
+      `(${count(port.one_direction)}). The other one was not recorded there, and nothing here looks like it.`})),
+    ...twice.map(({vlans: [one, other], connections}) => ({
+      text: `${quantity(connections, 'connection')} may be here twice, with ${marks(one)} and with ${marks(other)}. ` +
+        'Both are listed, and one says nothing for the other.'
+    }))
+  ];
 }
 
 // Whether decoding could add to a result: sessions wait, or a decode failed and may be tried again.
@@ -240,6 +265,7 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
       const readings = new Map(data.maps.map(item => [item.row_id, item]));
       const waited = new Map(data.no_reply.map(item => [item.row, item]));
       const notes = [...damageNotes(data), ...coverageNotes(data, things), ...periodNotes(read, counts)];
+      const signs = portSigns(data.two_ports);
       const first = cursors.length * PAGE;
       const more = action('Decode and search again', async () =>
         results(read, query, [], await decodeSessions(send, snapshot, query.selector, relation)));
@@ -256,6 +282,8 @@ export function searchPanel(context, {id, name, hint, relation, things, fields: 
               [counts.ambiguous_pairs, 'with several possible replies']]
               .filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(', ') + '.') : null,
           data.rows.length ? el('small', {}, 'One program made this list. A second one reads the packets again when you show the evidence of a result.') : null,
+          signs.length ? el('ul', {class: 'port-signs'}, signs.map(({text, declaration}) =>
+            el('li', {}, text, declaration ? taskDetails('What to add to the description', declaration) : null))) : null,
           progress ? taskHint(progress) : null,
           canDecode(data) ? more : null),
         ...data.rows.map(row => show(row, readings.get(row.id), () =>

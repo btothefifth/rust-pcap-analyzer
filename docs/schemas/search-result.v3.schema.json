@@ -25,6 +25,43 @@
     "next_cursor"
   ],
   "properties": {
+    "two_ports": {
+      "description": "Signs that two interfaces are the two directions of one line, that an interface has one direction only, or that a connection was recorded twice. They change nothing in the rows. Without this field there are none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compared"],
+      "properties": {
+        "compared": {"description": "How many connections were compared.", "type": "integer", "minimum": 1},
+        "lines": {
+          "type": "array", "minItems": 1, "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ports", "connections", "only_candidate", "declaration"],
+            "properties": {
+              "ports": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/port"}},
+              "connections": {"description": "How many connections have one direction on each of them.", "type": "integer", "minimum": 1},
+              "only_candidate": {"description": "false if one of them fits another interface as well.", "type": "boolean"},
+              "declaration": {"description": "What the description of a recorder has to say to join them.", "type": "object"}
+            }
+          }
+        },
+        "one_way": {"description": "Interfaces with one direction of every connection, where nothing else has the other.", "type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/port"}},
+        "twice": {
+          "type": "array", "minItems": 1, "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["vlans", "connections", "examples"],
+            "properties": {
+              "vlans": {"description": "The two stacks of VLAN marks.", "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "array", "maxItems": 8, "items": {"type": "integer", "minimum": 0, "maximum": 4095}}},
+              "connections": {"type": "integer", "minimum": 1},
+              "examples": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}}
+            }
+          }
+        }
+      }
+    },
     "damaged_inputs": {
       "description": "Inputs of the snapshot that this should have looked at, but whose stored files are damaged. It says nothing about them. Without this field there are none.",
       "type": "array",
@@ -374,5 +411,21 @@
       ]
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "port": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input", "section", "interface", "link_interface", "name", "both_directions", "one_direction"],
+      "properties": {
+        "input": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "section": {"type": "integer", "minimum": 0},
+        "interface": {"type": "integer", "minimum": 0},
+        "link_interface": {"type": ["integer", "null"], "minimum": 0},
+        "name": {"type": ["string", "null"]},
+        "both_directions": {"description": "Connections that it has whole.", "type": "integer", "minimum": 0},
+        "one_direction": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
 }

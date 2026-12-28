@@ -17,6 +17,7 @@ const RECORDER_STOPS = {
   missing_file: 'a file is missing',
   refused_file: 'a file cannot be imported',
   two_files_one_number: 'two files have the same number',
+  other_side_missing: 'the other side of the line has no file yet',
   numbers_jump: 'the numbers jump too far'
 };
 
@@ -93,10 +94,11 @@ function recorderTrouble(report) {
   const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late} = report;
   if (error) found.push(recorderError(error));
   if (stop) {
-    const after = stop.goes_on_after == null ? 'It waits until this is settled.'
+    const after = stop.reason === 'other_side_missing' ? 'It goes on when one comes.'
+      : stop.later_files == null ? 'It needs a decision.'
+      : stop.goes_on_after == null ? 'It waits until this is settled.'
       : `It goes on after ${stop.goes_on_after} later files. ${stop.later_files} came.`;
-    found.push(`Stopped at ${stop.place}: ${RECORDER_STOPS[stop.reason] ?? stop.reason}. ` +
-      (stop.later_files == null ? 'It needs a decision.' : after));
+    found.push(`Stopped at ${stop.place}: ${RECORDER_STOPS[stop.reason] ?? stop.reason}. ${after}`);
   }
   for (const row of report.damaged_inputs ?? []) {
     found.push(`${damagedName(row)} is damaged. New files go on in another input. See Damaged captures.`);

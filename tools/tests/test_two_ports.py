@@ -480,3 +480,57 @@ class Devices(TwoPorts):
                 scopes = {packet.scope for packet in found.values()}
                 self.assertLessEqual(scopes, known)
                 self.assertEqual({'"interface":2' in scope for scope in scopes}, {mark != "other"})
+
+
+class Signs(TwoPorts):
+    """What a search says about ports without a declaration. It joins nothing."""
+
+    def hints(self, *files, **options):
+        self.said(*files, **options)
+        return self.search.get("two_ports")
+
+    def test_the_proposed_declaration_joins_them(self):
+        out, back = halves(talk())
+        for a, b in ((out, back), (out, later(back, 5)), (marked(out, 20), later(back, -5))):
+            raw = ports(east=a, west=b)
+            [found] = self.hints(raw)["lines"]
+            self.assertEqual(self.certain, [])
+            self.assertEqual([port["name"] for port in found["ports"]], ["east", "west"])
+            self.assertEqual((found["connections"], found["only_candidate"]), (1, True))
+            self.assertEqual(found["declaration"]["schema"], recorder.LINE_SCHEMA)
+            self.assertIsNone(self.hints(raw, line=found["declaration"]["line"]))
+            self.assertEqual(len(self.certain), POLLS)
+
+    def test_equal_addresses_on_two_lines_have_no_only_candidate(self):
+        lines = halves(talk()), halves(talk(first=300, seed=1))
+        found = self.hints(ports(a=lines[0][0], b=lines[0][1], c=lines[1][0], d=lines[1][1]))
+        self.assertEqual({row["only_candidate"] for row in found["lines"]}, {False})
+        self.assertEqual(len(found["lines"]), 4)
+
+    def test_whole_connections_and_lost_directions_are_no_line(self):
+        whole = talk()
+        self.assertIsNone(self.hints(ports(both=whole)))
+        self.assertIsNone(self.hints(ports(a=whole, b=talk(first=300, seed=1, port=42001))))
+        [port] = self.hints(ports(east=halves(whole)[0], west=[]))["one_way"]
+        self.assertEqual((port["name"], port["one_direction"]), ("east", 1))
+
+    def test_two_captures(self):
+        site = Site(self, {(f"{n}.pcap", "tap"): classic(h) for n, h in enumerate(halves(talk()))})
+        self.found(site)
+        [found] = self.search["two_ports"]["lines"]
+        self.assertEqual(len({port["input"] for port in found["ports"]}), 2)
+        self.assertEqual(found["declaration"]["files"], "{first|second}_{n}.pcapng")
+
+    def test_the_same_traffic_with_and_without_a_mark(self):
+        whole = talk()
+        both = sorted(whole + later(marked(whole, 20), 0.0001), key=lambda record: record[0])
+        [found] = self.hints(ports(both=both))["twice"]
+        self.assertEqual((found["vlans"], found["connections"]), ([[], [20]], 1))
+        # Both stay, and each says the same.
+        self.assertEqual(len(self.certain), 2 * POLLS)
+        other = later(marked(talk(first=300, seed=1), 20), 3600)
+        self.assertIsNone(self.hints(ports(both=whole + other)))
+
+
+if __name__ == "__main__":
+    unittest.main()

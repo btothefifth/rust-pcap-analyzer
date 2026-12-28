@@ -112,6 +112,7 @@ test('everything that holds up a recorder is named', async () => {
       changed_after_import: {count: 1, first: ['t1']}})},
     {path: 'b', report: report({condition: 'waiting',
       stopped_by: {reason: 'numbers_jump', place: 7, next: 900000}})},
+    {path: 'd', report: report({condition: 'waiting', stopped_by: {reason: 'other_side_missing', place: '7 east'}})},
     {path: 'c', report: {condition: 'failing', more: false,
       error: {error: 'recorder_missing', artifact: 'folder', action: 'supply_folder'}}}
   ]);
@@ -123,6 +124,7 @@ test('everything that holds up a recorder is named', async () => {
     'Decoded results were dropped to make room for newer ones.',
     'Decoding fails: invalid_projection · search.v1 · rebuild',
     'Connections that could not be decoded: 1,500',
+    'Stopped at 7 east: the other side of the line has no file yet. It goes on when one comes.',
     'the numbers jump too far. It needs a decision.', 'recorder_missing · folder · supply_folder']) {
     assert.ok(text().includes(part), part + ' in ' + text());
   }
