@@ -432,6 +432,70 @@ class Ownership(unittest.TestCase):
         with ownership(self.root) as owner:
             self.assertEqual(owner.ended, child.pid)
 
+    @unittest.skipUnless(sys.platform == "linux", "only Linux says so")
+    def test_nobody_has_asked_yet_how_the_killed_owner_ended(self):
+        """Until then the system still has its number."""
+        child, pid = self.start(
+            "work = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],"
+            " stdin=subprocess.PIPE, **inherited())\nprint(work.pid, flush=True)\ntime.sleep(60)\n"
+        )
+        self.addCleanup(lambda: _end(pid))
+        os.kill(pid, signal.SIGSTOP)
+        child.kill()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        os.kill(child.pid, 0)
+        later = threading.Timer(0.5, os.kill, (pid, signal.SIGCONT))
+        later.start()
+        self.addCleanup(later.join)
+        with ownership(self.root) as owner:
+            self.assertEqual(owner.ended, child.pid)
+
+    def test_a_request_to_stop_ends_the_wait_for_an_owner_that_ended(self):
+        child, pid = self.start(
+            "work = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+            " **inherited())\nprint(work.pid, flush=True)\ntime.sleep(60)\n"
+        )
+        self.addCleanup(lambda: _end(pid))
+        child.kill()
+        child.wait()
+        code = (
+            "import signal, sys\n"
+            "from tools.desktop import storage\n"
+            "storage.ENDING = 600\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            # A shell starts what runs in the background without it.
+            "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+            "storage.interruptible()\n"
+            "real = storage.WorkspaceBusy\n"
+            "class Busy(real):\n"
+            "    def __init__(self, path):\n"
+            "        super().__init__(path)\n"
+            "        print('waits', flush=True)\n"
+            "storage.WorkspaceBusy = Busy\n"
+            f"with storage.ownership({str(self.root)!r}):\n    print('taken', flush=True)\n"
+        )
+        for stop in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(stop=stop.name):
+                waits = subprocess.Popen(
+                    [sys.executable, "-B", "-c", code],
+                    cwd=ROOT,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                self.enterContext(waits)
+                self.addCleanup(waits.kill)
+                for _ in range(3):
+                    self.assertEqual(waits.stdout.readline(), b"waits\n")
+                # This one is ignored, like that of a closed terminal under nohup.
+                waits.send_signal(signal.SIGHUP)
+                for _ in range(20):
+                    self.assertEqual(waits.stdout.readline(), b"waits\n")
+                waits.send_signal(stop)
+                output, errors = waits.communicate(timeout=60)
+                self.assertNotIn(b"taken", output)
+                self.assertIn(b"KeyboardInterrupt", errors)
+        self.assertTrue((self.root / OWNER).exists())
+
     def test_markers_without_a_known_locked_owner_are_never_taken_over(self):
         marker = self.root / OWNER
         ended = subprocess.Popen(["true"])
