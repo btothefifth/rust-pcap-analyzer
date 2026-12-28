@@ -31,6 +31,7 @@ PAIRED = {
     "matched_by_order": "verified",
     "candidate_unverified_boundary": "candidate",
     "matched_by_order_unverified_boundary": "candidate",
+    "response_time_before_request": "candidate",
 }
 SEVERAL = frozenset(
     (

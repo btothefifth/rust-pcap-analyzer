@@ -169,6 +169,9 @@ pub struct Acknowledgement {
     /// Where the capture does not show the start of its own stream, the offset up to which
     /// the packets before had acknowledged that. If the packet ends there, it was sent once more.
     pub had: Option<i64>,
+    /// When the packet was captured, in nanoseconds. No more is known of a time that is farther
+    /// from 1970 than 292 years.
+    pub time: Option<i64>,
 }
 impl Acknowledgement {
     /// What `list` says of the packet in `frame`.
@@ -326,6 +329,11 @@ fn within_syn_span(sequence: u32, first: u32, max_span: i64) -> bool {
     sequence_delta(sequence, first).is_ok_and(|delta| (0..=max_span).contains(&delta))
 }
 
+/// How much earlier than a packet the next one can be captured, in nanoseconds. A recorder can
+/// write packets a little out of order, and each of its interfaces can have a clock of its own.
+/// More is a clock that was set back, or files in the wrong order.
+pub const OUT_OF_ORDER: i128 = 1_000_000_000;
+
 /// The capture can hold two packets of a flow in another order than they were sent in,
 /// but only packets this close to each other.
 const SKEW: usize = 32;
@@ -415,6 +423,7 @@ struct Told {
     to: u32,
     /// How far its own direction was acknowledged before it.
     had: Option<u32>,
+    time: Option<i64>,
 }
 impl Told {
     /// The same by places in the `streams`.
@@ -432,6 +441,7 @@ impl Told {
             to,
             skipped: begins.zip(to).is_some_and(|(begins, to)| begins > to),
             had: own.and_then(|own| sequence_delta(self.had?, own.base_sequence?).ok()),
+            time: self.time,
         }
     }
 }
@@ -452,6 +462,7 @@ fn acknowledgements(inputs: &[Input]) -> Vec<Told> {
                 direction,
                 to,
                 had: got[direction],
+                time: input.when.and_then(|when| i64::try_from(when).ok()),
             }));
         }
         let other = &mut got[1 - direction];

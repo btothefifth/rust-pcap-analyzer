@@ -274,6 +274,7 @@ fn modbus_close_window(
                     ambiguous: context.cannot_pair(),
                     acknowledged,
                     silent: context.generation.is_some() && acknowledged.is_none(),
+                    sent: transaction::sent(message.place(), &context.acknowledgements),
                     missing: missing
                         .and_then(|missing| message.missing(missing, direction, acknowledged)),
                     transport_loss: context.transport_loss || unread,
@@ -1158,6 +1159,7 @@ fn iec104_close_window(
                     ambiguous: context.cannot_pair(),
                     acknowledged,
                     silent: context.generation.is_some() && acknowledged.is_none(),
+                    sent: transaction::sent(message.place(), &context.acknowledgements),
                     missing: missing.and_then(|(missing, place)| {
                         transaction::missing(missing, direction, place.end, acknowledged)
                     }),

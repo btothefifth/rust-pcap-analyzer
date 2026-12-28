@@ -11,6 +11,6 @@ pub use assembler::{
 };
 pub use generation::{
     decide, Acknowledgement, Assignment, Capacity, Cut, Decision, FlowKey, FlowResult,
-    GenerationState, Missing, Moment, OwnershipRules, SequenceWindow, TcpTracker,
+    GenerationState, Missing, Moment, OwnershipRules, SequenceWindow, TcpTracker, OUT_OF_ORDER,
 };
 pub use loss::HeaderDisposition;

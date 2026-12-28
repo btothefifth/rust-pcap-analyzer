@@ -134,8 +134,10 @@ receipt says `time_reversal`, and no time tells any more what belongs together:
   a `possible_predecessor`. The connection can be the same, but nobody can show it.
 - All other sessions end there. So do all TCP sessions in tracker mode.
 
-A file in the wrong place has the numbers of an earlier or later time, so nothing goes on with it
-unless the connection had no data in between. The times in a segment stay those of the packets.
+A file in the wrong place has the numbers of an earlier or later time, so most often nothing goes on with it. It
+can happen if the connection had no data in between, or if a device begins each connection with the same numbers and both
+files have it at the same place. The index then calls two connections one. A reply that has an earlier time than its
+request is therefore [never certain](../search/TRANSACTIONS.md#how-sure-a-reply-is). The times in a segment stay those of the packets.
 `first_timestamp_ns` and `last_timestamp_ns` of a session that went on are the earliest and the
 latest of both clocks, so they do not say how long it was. Its `tcp.anomalies` have
 `capture_clock_reversal`.

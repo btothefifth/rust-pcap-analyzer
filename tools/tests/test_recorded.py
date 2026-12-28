@@ -259,8 +259,11 @@ class ClockSetBack(Recording):
                     # The next packet is not exactly the next one, so the reply can be missing.
                     self.assertEqual(rows, [("unresolved", 7, None), ("unresolved", 12, None)])
                 else:
-                    # Both times are those of their packets.
-                    self.assertEqual(rows, [("answered", 12, 5), ("open", 7, None)])
+                    # Both times are those of their packets. Files in the wrong order would look
+                    # the same, so the pair is not certain.
+                    self.assertEqual(rows, [("candidate", 12, 5), ("open", 7, None)])
+                    (pair,) = self.ask(where=dict(outcome="candidate"))["rows"]
+                    self.assertEqual(pair["pairing_reason"], "response_time_before_request")
                     # The connection has times of both clocks, so nobody can tell how long.
                     self.assertEqual(waited, [(None, None)])
 
@@ -289,3 +292,15 @@ class ClockSetBack(Recording):
         for _, request, response in sure:
             self.assertLess(request, response)
             self.assertLess(response, request + 3)
+
+    def test_equal_start_numbers_in_the_wrong_order_make_no_certain_value(self):
+        """Every connection of this client begins with the same numbers. The file with a request
+        for register 2 came before an older one with the value of register 1."""
+        older, later = Plant(), Plant()
+        older.connect("a").at(5).exchange("a", "0300010001", "03020001", tid=77)
+        older.records = older.records[-1:]
+        later.at(14).connect("a").exchange("a", "0300020001", None, tid=77)
+        self.follow({1: later, 2: older})
+        rows = self.ask()["rows"]
+        self.assertEqual([row["outcome"] for row in rows], ["candidate"])
+        self.assertEqual(rows[0]["pairing_reason"], "response_time_before_request")

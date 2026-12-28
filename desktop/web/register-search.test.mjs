@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {mountPanel, walk} from './dom-harness.test.mjs';
-import {PAIRED, SEVERAL, association, noReplyText} from './pairs.mjs';
+import {PAIRED, SEVERAL, association, doubt, noReplyText} from './pairs.mjs';
 import {pointPanel} from './point-search.mjs';
 import {registerPanel} from './register-search.mjs';
 import {coverageNotes} from './search-panel.mjs';
@@ -191,6 +191,13 @@ test('how sure a pair is comes from a closed list of reasons', () => {
   for (const [status, reason] of [['paired', 'matched_by_something_new'], ['paired', 'new_unverified_boundary'],
     ['paired', 'toString'], ['paired', 'identifier_reuse'], ['ambiguous', 'another_reason'], ['unpaired', 'matched_by_order'],
     ['likely', 'response_not_observed']]) assert.throws(() => association({status, reason}), /does not know the pair/, reason);
+});
+
+test('a reply that is not verified says why', () => {
+  assert.equal(doubt('candidate_unverified_boundary', 'Packets are missing.'),
+    'Packets are missing. The reply could belong to another request.');
+  assert.match(doubt('response_time_before_request', 'Packets are missing.'),
+    /^The reply has an earlier time than the request\. .*files are in the wrong order\. The reply could belong to another request\.$/);
 });
 
 test('a missing file is named with its time and with what was found that goes on in it', () => {

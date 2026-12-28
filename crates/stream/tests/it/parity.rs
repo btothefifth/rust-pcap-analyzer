@@ -423,7 +423,8 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
             "matched_by_order_unverified_boundary",
         ),
         // What the packets acknowledge shows the order, also if the clock ran backwards or the
-        // capture holds a request after its response.
+        // capture holds a request after its response. But the second response is so early that
+        // the clock was set back, and it can be from another connection.
         (false, true, Some(5), false, UNIQUE),
         (true, true, Some(5), false, "matched_by_order"),
         (false, true, None, true, UNIQUE),
@@ -446,7 +447,8 @@ fn both_engines_pair_modbus_by_order_only_when_the_identifier_is_reused() {
             .iter()
             .map(|t| t.verdict.reason())
             .collect();
-        assert_eq!(reasons, [reason; 3], "{name}");
+        let second = back.map_or(reason, |_| "response_time_before_request");
+        assert_eq!(reasons, [reason, second, reason], "{name}");
         let comparison = diff::compare(
             &snapshot::reduce(&bytes, &base),
             &stream::reduce(&bytes, &stream_options),

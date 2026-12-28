@@ -1,6 +1,6 @@
 // Find what DNP3 and IEC 104 stations report about their points, and the commands to them.
 import {utcText} from './model.mjs';
-import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
+import {doubt, NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -136,7 +136,8 @@ function pointRow(row, _reading, open, waited) {
         status ? ` · Status ${status}` + (STATUS_WORDS[status] ? ': ' + STATUS_WORDS[status] : '') : '',
         row.pairing_reason.startsWith('matched_by_order') ? el('span',
           {title: 'Several messages have the same number. The reply is the next one after the request.'}, ' · Matched by order') : '',
-        candidate ? el('span', {title: 'The start of the connection or some packets before this reply are missing, or an earlier request with the same number got no reply or two. The reply could belong to another request.'},
+        candidate ? el('span', {title: doubt(row.pairing_reason,
+          'The start of the connection or some packets before this reply are missing, or an earlier request with the same number got no reply or two.')},
           ' · Reply not verified') : '',
         row.framing === 'candidate' ? el('span', {title: 'Packets before this message are missing, so it could begin somewhere else.'},
           ' · Start of message not verified') : ''),
