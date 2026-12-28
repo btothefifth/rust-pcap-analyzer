@@ -799,6 +799,12 @@
      "commit": null,
      "check": "tools/tests/test_recorded.py",
      "fixture": "crates/testkit/src/stations.rs"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "crates/bundle/tests/it/lost.rs",
+     "fixture": "crates/bundle/tests/it/parts.rs Link"
     }
    ],
    "left": null
@@ -823,6 +829,12 @@
      "pull_request": 0,
      "commit": null,
      "check": "tools/tests/test_recorded.py",
+     "fixture": "tools/tests/captures.py Plant"
+    },
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools/tests/test_recorded.py test_the_file_before_a_missing_one_tells_its_time_and_not_an_earlier_one",
      "fixture": "tools/tests/captures.py Plant"
     }
    ],
@@ -1095,6 +1107,24 @@
     "code"
    ],
    "offline_goal": "Keep the last acknowledgment number of each side with the state of a connection, and compare it after a silence.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "D19",
+   "title": "After one damaged Modbus header no pair of the connection is certain",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Unread bytes compete only with the requests that they can answer, by the numbers of the bytes. Pairs before the damage stay certain.",
    "implemented": false,
    "tested": false,
    "measured": false,

@@ -5,25 +5,35 @@
 - "No reply" now says until when. A request without a reply is `open` if the connection had not ended when the recording
   did, and `unanswered` only if both sides closed the connection after it or one broke it off, with nothing missing. A search
   gives until when nobody replied, and how long that was (`no_reply`). This also holds in the parts of a long connection:
-  `later` of a part says if the connection ended while a request waited. Before, everything that the recording did not
+  `later` of a part says if the connection ended while a request waited. If the recording goes on in a later group of files,
+  the end is `group_end`, and not the end of the recording. Before, everything that the recording did not
   follow to an answer was `unanswered`, also at the end of a file that is still being written.
+- A request is `unresolved` if anything shows that its reply can be missing or hidden: a later packet without data whose number
+  is behind a gap, the packet with which the client closes or breaks off the connection, or a damaged message that others can
+  lie in. The same holds before a reset whose number is not the one that was due, because the other side may have ignored it.
+  Before, such a request could be `open`, `unanswered` or, for the reply, `no_request`.
 - What a reply says and which request it belongs to are two statements. If a reply only fits, the `outcome` of the request is
-  `candidate`, and the new `reply` says if it accepts or rejects. Before, a request could be `rejected` or `answered` by a
+  `candidate`, and the new `reply` says if it accepts or rejects, or is `unclear` if nobody can read what it says. Before, a request could be `rejected` or `answered` by a
   reply to another one. An answer to the question about writes says for the request, the reply, the number of
   writes and the search each how sure it is. A write that was seen is certain even if its reply is not. Before, one word stood
   for all, and the number was `verified` although nobody had checked that there are no more.
 - An `alert` of a [baseline](docs/product/BASELINES.md#read-a-result) now rests on evidence that a second program made again: every
-  connection that can have a message with its key, in the baseline and in its time. If there are more than 256, or the time is over,
-  the rest are `candidate_alert`, and `checked` says how many were read. Before, alerts rested on the rows of a search.
+  connection that can have a message with its key, in the baseline and in its time. If there are more than 256, if the time is over,
+  or if one of them was not decoded, the rest are `candidate_alert`, and `checked` says how many were read. Before, alerts rested on the rows of a search.
 - A search names a missing file of a recorder only if it lies in the chosen time or next to it, or if a connection of the answer
   goes across it, and gives the name and the number of the recorder. Before, one missing file made every search in 1,024 files
   incomplete, with a number that counted from the start of the group.
+- A search is `incomplete` if a missing file covers a part of its time. The files beside the gap tell which time that is, and
+  if nobody knows, the file counts.
+- A case with a timeline of another version of the program opens if this version finds the same rows, values, times and changes in
+  its packets. Only the reasons of a row can have other words, and the desktop then says so (`timeline_rebuilt`). Before, no such case opened.
 - All programs share one list of the reasons of a pair. One that meets an unknown reason refuses it. Before, every
   reason that did not end in a certain word counted as certain.
 - **Formats.** New versions: `transaction-row.v2`, `modbus-exchange.v2`, `point-row.v2`, `search-result.v3` and `v4`,
   `evidence-export.v2`, `investigation-answer.v2`, `anomaly-run.v2`. The names of messages and rows do not change. Rows are made again at the next
   search of a refreshed snapshot, and an earlier program does not read them. Cases, answers, exports and runs of an
   earlier version still open and keep their words. The replay has the new member `connection_ends`.
+  What was kept of the parts of long connections is made again.
 - A device that connects again from the same port keeps its messages. Before, a new connection whose byte numbers
   started within about 4 million of the old ones was left out as a whole, if the old one had not been closed. Now
   [the numbers tell](docs/index/CONTRACT.md#two-connections-with-near-numbers) which connection a packet is of. Only one that both can
