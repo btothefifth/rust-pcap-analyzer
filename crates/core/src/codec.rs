@@ -100,6 +100,9 @@ impl<'a, D: Dialect> Decoder<'a, D> {
     pub fn position(&self) -> usize {
         self.at
     }
+    pub fn at_end(&self) -> bool {
+        self.at == self.bytes.len()
+    }
     pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self
             .at
@@ -188,7 +191,7 @@ impl<'a, D: Dialect> Decoder<'a, D> {
         }
     }
     pub fn finish(self) -> Result<()> {
-        if self.at == self.bytes.len() {
+        if self.at_end() {
             Ok(())
         } else {
             Err(D::malformed(D::RECORD, self.at, "trailing bytes"))

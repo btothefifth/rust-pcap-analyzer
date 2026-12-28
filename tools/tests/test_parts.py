@@ -5,6 +5,7 @@ import struct
 import unittest
 from collections import Counter
 from contextlib import nullcontext
+from copy import deepcopy
 from dataclasses import replace
 from ipaddress import ip_address
 from unittest.mock import Mock, patch
@@ -1019,19 +1020,28 @@ class Rotated(unittest.TestCase):
 
     def test_a_part_knows_that_its_connection_ends_where_something_is_missing(self):
         """The first request gets its reply after a missing file, or after the clock was set
-        back."""
+        back. Only then the numbers of the reply can show that nothing is missing."""
         built = Plant().connect("a").exchange("a", "0300640001", None)
         for n in range(80):
             built.at(1 + n).read("a", n, 1000 + n)
-        after = Plant()
-        after.connections, after.transactions = built.connections, built.transactions
-        after.at(200).send("a", 1, modbus_adu(bytes.fromhex("03020007"), 1))
-        back = Plant()
-        back.records = [(START - 500 * SECOND, *after.records[0][1:])]
-        for files in ((built, None, after), (built, back)):
+        reply = modbus_adu(bytes.fromhex("03020007"), 1)
+
+        def after(seconds, *, lost=0):
+            plant = Plant()
+            plant.connections = deepcopy(built.connections)
+            plant.connections["a"]["sequence"][1] += lost
+            plant.at(seconds).send("a", 1, reply)
+            return plant
+
+        severed = dict(answered=80, unresolved=2)
+        for files, expected in (
+            ((built, None, after(200)), severed),
+            ((built, after(-500, lost=12)), severed),
+            ((built, after(-500)), dict(answered=80, answered_later=1, asked_earlier=1)),
+        ):
             for later in (False, True):
                 site = Site(self, {})
-                with self.subTest(files=len(files), later=later), small():
+                with self.subTest(expected=expected, files=len(files), later=later), small():
                     if later:
                         rotated(site, built)
                         site.pin = site.call("refresh", {})["snapshot"]
@@ -1042,7 +1052,7 @@ class Rotated(unittest.TestCase):
                     site.pin = site.call("refresh", {})["snapshot"]
                     rows = pages(site, relation="exchanges")
                     found = Counter(row["outcome"] for row in rows)
-                    self.assertEqual(found, dict(answered=80, unresolved=2))
+                    self.assertEqual(found, expected)
 
     def test_a_wrong_time_is_no_end_of_a_connection(self):
         """Some packets of others are from the future, also at the end of the first file."""

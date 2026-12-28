@@ -56,6 +56,7 @@ const OPEN = {
 /** Until when a reply could have been seen, and what came then. */
 export function noReplyText({outcome, until, until_ns: end, waited_ns: waited}) {
   const when = [end && utcText(end), UNTIL[until] ?? plain(until)].filter(Boolean).join(', ');
-  return `No reply up to ${when}` + (waited === null ? '. ' : `, ${spanText(waited)} after the request. `) +
+  const long = end && waited === null ? 'How long that was cannot be told, because the clock was set back or a time is missing. ' : '';
+  return `No reply up to ${when}` + (waited === null ? `. ${long}` : `, ${spanText(waited)} after the request. `) +
     (outcome === 'open' ? OPEN[until] ?? 'One can still have come.' : 'A packet that came later belongs to no connection.');
 }

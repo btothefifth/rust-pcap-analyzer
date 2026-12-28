@@ -74,8 +74,8 @@ segment can contain zero local frames. A gap instead writes
 [closure rows](../schemas/session-closure.v1.schema.json).
 
 A forward TCP sequence gap at rotation marks the affected segment. A
-[clock that was set back](#resume-and-audit) ends carried sessions before
-assigning any new packet. If a previous time
+[clock that was set back](#a-clock-that-was-set-back) ends all carried sessions but the
+TCP connections that show that they go on. If a previous time
 exists and the next file starts with an untimed packet, ingestion refuses
 with `chain_untimed_start`. A committed gap resets the time comparison.
 Fragment sets end at each rotation. An unfinished set is accounted for in
@@ -105,22 +105,48 @@ with payload or a FIN and no SYN carries two additional little-endian
 `u32` sequence positions after the generation state, in direction order.
 These range endpoints allow a first SYN in a later member to check the
 earlier assignments. A declared gap at a member boundary still closes the prior
-identity, and so does a clock that was set back there: each of the first 64 packets
-of the member that have a time is more than a second earlier than the last one of
-the earlier members. Less is no other clock, because a recorder can write packets
-a little out of order, single packets can have a wrong time, and each interface can
-have a clock of its own. If the last packet of a member is more than `--idle-ns`
-later than the one before it, that one counts. Completion budgets such as sort memory
-can change on retry.
+identity. After the predecessor links a checkpoint can have one more part: which numbers the
+unseen side of a TCP connection [had come to](CONTRACT.md#silence-of-a-tcp-connection), and which
+connections wait for their next packet after the clock was set back. A checkpoint with this part
+has version 2, and all others keep version 1. This program goes on with both. One that knows only
+version 1 refuses version 2 with `checkpoint_seal`, and nothing is lost by that: the newer program
+can still go on. This program refuses versions it does not know with `unsupported_version` and
+`checkpoint_version`. Completion budgets such as sort memory can change on retry.
 A checkpoint body is limited to 256 MiB and a receipt to 256 KiB. Each
 member has a separate work budget. Total retained output grows with members,
 revisions and interrupted work.
+
+### A clock that was set back
+
+The clock was set back before a member if each of its first 64 packets that have a time is more
+than a second earlier than the last one of the earlier members. Less is no other clock, because a
+recorder can write packets a little out of order, single packets can have a wrong time, and each
+interface can have a clock of its own. If the last packet of a member is more than `--idle-ns`
+later than the one before it, that one counts. Files in the wrong order look the same. So the
+receipt says `time_reversal`, and no time tells any more what belongs together:
+
+- A TCP connection that could go on after a silence waits for its next packet, also over several
+  members. It goes on if that packet is no SYN, starts exactly at the end of what its side had sent
+  and acknowledges exactly what the other side had sent. The index must have seen the end of both.
+  Which packet came first is then told by these numbers.
+- With any other packet, a retransmission or a keep-alive included, the connection ends with
+  `end.reason: chain_boundary` in the member of that packet, and the packet begins another session with
+  a `possible_predecessor`. The connection can be the same, but nobody can show it.
+- All other sessions end there. So do all TCP sessions in tracker mode.
+
+A file in the wrong place has the numbers of an earlier or later time, so nothing goes on with it
+unless the connection had no data in between. The times in a segment stay those of the packets.
+`first_timestamp_ns` and `last_timestamp_ns` of a session that went on are the earliest and the
+latest of both clocks, so they do not say how long it was. Its `tcp.anomalies` have
+`capture_clock_reversal`.
 
 Use a trusted, immutable local store on one filesystem supporting hard links.
 Workers stage under `work/`, bind the object version, sync files and publish
 under `prepared/<receipt digest>/`. An immutable `ready/` marker permits
 retry after preparation. Retry checks the source hash and all artifacts
-before reuse. Only a successful cursor swap publishes the result to readers.
+before reuse. Only a successful cursor swap publishes the result to readers, and before it the
+new checkpoint is read back. If a prepared member has a ledger that nobody can go on from
+(`checkpoint_ledger`), it was never committed, and a retry makes it again.
 A process exit can leave scratch files or unreachable prepared objects.
 There is no automatic garbage collection. Keep the binding and cursor
 directories intact.
@@ -134,6 +160,16 @@ A divergence during replay reports the member in the error offset. A chain
 diverges without any damage if an earlier program of the same format revision
 made it and that program [ended a session differently](CONTRACT.md#known-limits):
 it cut sessions with packet times after `--idle-frames` packets of others, ended open TCP
-connections after `--idle-ns` without a packet, left out the packets of a connection whose numbers were near those of the one before, or cut where a file began a little earlier than the one before ended. Hashes
-detect changes relative to trusted inputs. They cannot establish capture
+connections after `--idle-ns` without a packet, left out the packets of a connection whose numbers
+were near those of the one before, cut where a file began a little earlier than the one before
+ended, or ended every connection where the clock was set back.
+
+The older checkpoints also lack the part of version 2, so a chain diverges at the first member
+where this program writes one. That is a member at whose end the ledger has a TCP session with a
+direction that has no payload and no FIN so far, whose other side acknowledged more than the first
+number that the index knows of it, or acknowledged anything if it knows none. An ordinary example is
+a connection from before the recording whose request is in the first file and whose reply is in the
+second. A chain without such a member, and without one of the differences above, does not diverge.
+
+Hashes detect changes relative to trusted inputs. They cannot establish capture
 completeness or the identity of the party that supplied the files.

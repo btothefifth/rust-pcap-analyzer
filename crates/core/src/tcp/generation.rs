@@ -97,6 +97,9 @@ pub struct GenerationState {
     pub(super) payload_end: [Option<u32>; 2],
     // Furthest stream extent per direction, for a frontier window.
     pub(super) frontier: [Option<Frontier>; 2],
+    // How far the other side says that a direction had come, while the capture has no stream
+    // extent of it. None if that is its anchor.
+    pub(super) told: [Option<u32>; 2],
     pub(super) closed_at: Option<usize>,
     pub(super) rst_seen: bool,
     pub(super) first_payload_at: Option<usize>,
@@ -487,6 +490,11 @@ impl Flow {
     }
 }
 
+/// Whether a number comes after another one of the same direction.
+fn further(sequence: u32, last: u32) -> bool {
+    sequence_delta(sequence, last).is_ok_and(|far| far > 0)
+}
+
 impl GenerationState {
     /// A generation with nothing recorded yet; `midstream` when it began
     /// without an observed opening SYN.
@@ -499,6 +507,7 @@ impl GenerationState {
             fin_next: [None, None],
             payload_end: [None; 2],
             frontier: [None; 2],
+            told: [None; 2],
             closed_at: None,
             rst_seen: false,
             first_payload_at: None,
@@ -568,6 +577,7 @@ impl GenerationState {
         self.fin_next = [None; 2];
         self.payload_end = [None; 2];
         self.frontier = [None; 2];
+        self.told = [None; 2];
         self.closed_at = None;
         self.rst_seen = false;
         self.first_payload_at = None;
@@ -618,7 +628,18 @@ impl GenerationState {
         } else {
             self.anchors[direction].get_or_insert(segment.data_sequence());
         }
+        let peer = 1 - direction;
+        if segment.ack() && self.frontier[peer].is_none() {
+            // One that came late says less.
+            if self.told[peer].is_none_or(|last| further(segment.acknowledgement, last)) {
+                self.told[peer] = Some(segment.acknowledgement);
+            }
+        }
+        for (told, anchor) in self.told.iter_mut().zip(self.anchors) {
+            *told = told.filter(|&told| anchor.is_none_or(|at| further(told, at)));
+        }
         if segment.contributes_stream_extent() {
+            self.told[direction] = None;
             let end = segment
                 .data_sequence()
                 .wrapping_add(segment.payload.len() as u32);
@@ -875,7 +896,7 @@ impl GenerationState {
         max_span: i64,
     ) -> bool {
         let near = |side: usize, n: u32| {
-            let end = self.frontier[side].map(|f| f.sequence);
+            let end = self.frontier[side].map(|f| f.sequence).or(self.told[side]);
             end.or(self.anchors[side])
                 .is_none_or(|at| sequence_delta(n, at).is_ok_and(|far| far.abs() <= max_span))
         };
@@ -883,6 +904,32 @@ impl GenerationState {
             && !self.ended_before(direction, sequence, ack)
             && near(direction, sequence)
             && ack.is_none_or(|ack| near(1 - direction, ack))
+    }
+
+    /// Whether a segment is exactly the next one: it starts at the end of what its sender had
+    /// sent, and acknowledges exactly what the other side had sent. The capture has both ends.
+    pub fn next_exactly(&self, direction: usize, segment: &TcpSegment) -> bool {
+        let end = |side: usize| {
+            let seen = self.fin_next[side].or(self.frontier[side].map(|f| f.sequence));
+            seen.or(self.anchors[side].filter(|_| self.told[side].is_none()))
+        };
+        self.endures()
+            && !segment.syn()
+            && segment.ack()
+            && end(direction) == Some(segment.sequence)
+            && end(1 - direction) == Some(segment.acknowledgement)
+    }
+
+    /// The clock was set back before the next segment, which comes at `when`. A silence counts
+    /// from there.
+    pub fn set_clock_back(&mut self, when: Option<i128>) {
+        self.anomaly(REVERSED);
+        (self.first_ns, self.last_ns) = (when, when);
+    }
+
+    /// The time of its last segment on the clock as it goes now.
+    pub fn last_ns(&self) -> Option<i128> {
+        self.last_ns
     }
 
     /// Whether the generation is within the idle horizon at `when`. An

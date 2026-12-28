@@ -5,6 +5,20 @@
 - A reply is no longer `no_request` if its request can lie in a missing file of a recorder. Before, this held only if the
   connection had been seen before that file, or had a packet in the first file after it. An export of such a connection
   has the boundary `chain_gap` now and pins the files from the missing one on.
+- A clock that was set back between two files of a recorder no longer ends a TCP connection whose next packet has
+  [exactly the next numbers](docs/index/CHAIN.md#a-clock-that-was-set-back) of both sides. Before, each connection was cut there,
+  and all later replies in it were candidates. Any other connection is still cut, so files in the wrong order give no certain pair. The time until when nobody replied is
+  that of the last clock, and a wait across the change has no length. Before, it was measured between two clocks.
+- With one direction only, the index compares after a silence what that side acknowledges with what it acknowledged before.
+  Before, it did not see a new connection whose own numbers were near, and divided one whose other side had sent more than 4 MiB.
+- A recorder no longer stops for good with `checkpoint_ledger` if a connection was opened anew on the same ports and nobody answered,
+  and the older one then went on or the clock was set back. One that stopped goes on after this update.
+- `verify-chain` no longer finds a difference in a good chain if a new connection followed on the same ports after a silence and a file
+  is missing later. It numbered the connections in another order than the import.
+- A checkpoint of a chain can have one more part for these two, and then it has version 2. A program that knows only version 1
+  refuses it, and this one goes on with both. A version that this program does not know is `checkpoint_version` instead of damage.
+  [Which existing chains](docs/index/CHAIN.md#resume-and-audit) `verify-chain` finds a difference in is listed: also one where a file
+  ends between a request and its reply in a connection from before the recording.
 - If a power failure leaves `.owner.lock` in a workspace without content, the next command
   [takes the workspace over and tidies up](docs/product/DEPLOYMENT.md#recover-from-an-interrupted-run).
   Before, every command stopped with `workspace_busy` until the file was deleted by hand.

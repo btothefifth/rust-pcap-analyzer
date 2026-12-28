@@ -86,7 +86,8 @@ class QualityGrowth(Rotation):
         # Wider bins take over at some file, and at last none is wide enough.
         self.assertEqual([self.compare(max_bins=n) for n in (1, 2, 5)], [6, 8, 8])
         self.assertEqual(self.compare(max_bins=10, automatic=False), 2)
-        self.assertEqual(self.compare(max_scopes=12), 6)
+        # The connection that goes on over the jump of the clock is one and not two.
+        self.assertEqual(self.compare(max_scopes=11), 6)
         self.assertEqual(self.compare(source_bytes=600), 3)
         partly = 0
         for size in range(16000, 60000, 1500):

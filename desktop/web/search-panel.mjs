@@ -13,6 +13,7 @@ export const VALUE_CHOICES = [['eq', 'equal to'], ['ne', 'not equal to'], ['gt',
 export const MATCH_CHOICES = [['', 'Any, or no reply'], ['verified', 'Verified only'],
   ['candidate', 'Not verified only']];
 // Which message of an exchange has to lie within the period, and the field with its time.
+const EARLIER = 'The reply has an earlier time than its request. The clock was set back between them, or packets were recorded out of order.';
 const TIME_OF = {'': ['The message shown', 'time_ns'], request: ['Its request', 'request_time_ns'],
   response: ['Its reply', 'response_time_ns']};
 
@@ -214,7 +215,9 @@ export function periodNotes(read, {parts}) {
 // When the message of a row was sent. A tooltip has the times of both messages.
 export function rowTime(row, time) {
   const both = [['Request', row.request_time_ns], ['Reply', row.response_time_ns]].filter(([, at]) => at != null);
-  return el('time', {title: both.map(([name, at]) => name + ' ' + utcText(at)).join(' · ')}, utcText(time));
+  const back = both.length === 2 && BigInt(both[1][1]) < BigInt(both[0][1]);
+  const title = both.map(([name, at]) => name + ' ' + utcText(at)).join(' · ');
+  return el('time', {title}, utcText(time), back ? el('small', {}, ' ', EARLIER) : null);
 }
 
 export function wholeNumber(text, name, maximum) {

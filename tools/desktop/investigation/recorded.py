@@ -1,10 +1,13 @@
 """From when to when was recorded: which missing files concern a search, and until when somebody
 could have seen a reply."""
 
+import hashlib
+import math
+from functools import lru_cache
 from operator import itemgetter
 
 from . import recorder, views
-from .common import Problem, canonical, digest
+from .common import MAX_DOC, Problem, canonical, confined, digest, parse
 from .session_rows import sessions
 
 CLOSURE = "pcap-evidence.session-closure.v1"
@@ -19,6 +22,28 @@ def missing(data):
     if data["projection"] is None:
         return []
     return [int(r["member"]) for r in data["projection"]["members"] if r["status"] == "gap"]
+
+
+@lru_cache(maxsize=1 << 16)
+def _boundary(directory, run, sha256):
+    raw = confined(directory, f"{run}/member.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != sha256:
+        raise Problem("identity_mismatch", "member.json", "restore_dependency")
+    return parse(raw, MAX_DOC)["context"]["boundary"]
+
+
+def set_back(data):
+    """The numbers of the files before which the clock was set back."""
+    if data["projection"] is None:
+        return []
+    found = []
+    for row in data["projection"]["members"]:
+        run = data["runs"][str(row["member"])]
+        if row["status"] == "gap":
+            continue
+        if _boundary(data["directory"], run, row["receipt_sha256"]) == "time_reversal":
+            found.append(int(row["member"]))
+    return found
 
 
 def _over(row):
@@ -91,28 +116,34 @@ class _Times:
     have been set back, so the order is that of the packets and not that of their times."""
 
     def __init__(self):
-        # The file that a connection began in, a packet of it, and the time of that or None.
+        # The files that a connection began and ended in, its first or last packet, and the time of
+        # that or None.
         self.first, self.last = [], []
 
     def add(self, row):
         # A file on its own has no number.
         born = row.get("birth_member", 1)
+        seen = row.get("member", born)
         for side, times in (("first", self.first), ("last", self.last)):
             time = row[side + "_timestamp_ns"]
             # If one of its packets has no time, that can be this one.
             known = time is not None and row["packets_without_timestamp"] == "0"
-            times.append((born, int(row[side + "_frame"]), int(time) if known else None))
+            times.append((born, seen, int(row[side + "_frame"]), int(time) if known else None))
 
-    def until(self, member=None):
-        """The last packet before this file, or of all. A missing file ends every connection."""
-        before = [(frame, time) for n, frame, time in self.last if member is None or n < member]
+    def until(self, member=math.inf, back=()):
+        """The last packet before this file, or of all. A missing file ends every connection.
+        `back` are the files before which the clock was set back. A connection that went on over
+        that has times of both clocks, and nobody knows which of them is of its last packet."""
+        start = max((n for n in back if n < member), default=0)
+        before = [(at, time) for born, n, at, time in self.last if start <= born and n < member]
         return max(before, key=itemgetter(0), default=(0, None))[1]
 
-    def around(self, member):
+    def around(self, member, back=()):
         """The last packet before a missing file and the first one after it. None if there is
         none, or if nobody knows."""
-        after = [(frame, time) for n, frame, time in self.first if n > member]
-        before = self.until(member)
+        end = min((n for n in back if n > member), default=math.inf)
+        after = [(at, time) for born, n, at, time in self.first if born > member and n < end]
+        before = self.until(member, back)
         after = min(after, key=itemgetter(0), default=(0, None))[1]
         if None not in (before, after) and before > after:
             return None, None  # The clock was set.
@@ -144,7 +175,7 @@ class Recorded:
             gaps = missing(data)
             if not gaps:
                 continue
-            here = found.get(key, {})
+            here, back = found.get(key, {}), set_back(data)
             begun = {}
             for name, row in here.items():
                 # Nobody saw it begin, so it began in the last missing file or before that.
@@ -154,7 +185,7 @@ class Recorded:
                         begun.setdefault(before[-1], set()).add(name)
             names = _pattern(self.path, data)
             for member in gaps:
-                before, after = self._of(key).around(member)
+                before, after = self._of(key).around(member, back)
                 across = here.keys() & cut(data, member) | begun.get(member, set())
                 # Somebody who names connections asks for no other one that can be in the file.
                 inside = not self.named and self._chosen(before, after)
@@ -183,11 +214,11 @@ class Recorded:
         start, end = self.window
         return (before is None or before <= end) and (after is None or after >= start)
 
-    def _end(self, key, data):
+    def _end(self, key, data, back):
         """Until when the files of this input go, and what came then."""
         if key not in self.later:
             self.later[key] = _goes_on(self.path, data, self.inputs.values())
-        return self._of(key).until(), "group_end" if self.later[key] else "recording_end"
+        return self._of(key).until(back=back), "group_end" if self.later[key] else "recording_end"
 
     def waited(self, inputs, rows):
         """For each row without a reply until when somebody looked for one, why not longer, and
@@ -197,20 +228,29 @@ class Recorded:
             canonical([data["entry"][k] for k in ("capture_point", "epoch")]): (key, data)
             for key, data in inputs
         }
-        result = []
+        result, clocks = [], {}
         for row in rows:
             if row["outcome"] not in ("open", "unanswered"):
                 continue
             key, data = by_origin[canonical([row["capture_point"], row["epoch"]])]
             session = sessions(data)[row["session"]]
-            until, why = session["last_timestamp_ns"], "connection_end"
+            born, seen = session.get("birth_member", 1), session.get("member", 1)
+            until, why, end = session["last_timestamp_ns"], "connection_end", seen
+            if key not in clocks:
+                clocks[key] = set_back(data)
+            back = clocks[key]
             if row["outcome"] == "open":
                 if session["end"]["reason"] in _FOLLOWED:
-                    until, why = self._end(key, data)
+                    until, why = self._end(key, data, back)
+                    end = math.inf
                 else:
                     why = "not_followed"
             asked = row["request_time_ns"]
             waited = None if None in (until, asked) else int(until) - int(asked)
+            if any(born < n <= end for n in back):
+                # Two times of a clock that was set back say nothing about how long that was.
+                waited = None
+                until = until if end == math.inf else None
             result.append(
                 dict(
                     row=row["id"],

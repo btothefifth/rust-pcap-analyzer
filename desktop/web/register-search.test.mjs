@@ -160,9 +160,12 @@ test('a request without a reply says up to when nothing came, and whether one ca
     'No reply up to 2023-11-14 22:13:20 UTC, when the connection ended, 2 hours after the request. A packet that came later belongs to no connection.');
   assert.equal(waited('open', 'not_followed', null, null),
     'No reply up to the last packet that was seen of the connection. Nobody knows whether the connection ended then, so one can still have come.');
-  assert.equal(waited('open', 'group_end', end, null),
-    'No reply up to 2023-11-14 22:13:20 UTC, the end of this group of its files. The recording goes on in a later group, and nobody looked for one there.');
+  assert.equal(waited('open', 'group_end', end, String(3e9)),
+    'No reply up to 2023-11-14 22:13:20 UTC, the end of this group of its files, 3 s after the request. The recording goes on in a later group, and nobody looked for one there.');
   assert.equal(waited('open', 'a_later_word', null, null), 'No reply up to a later word. One can still have come.');
+  assert.equal(waited('open', 'recording_end', end, null),
+    'No reply up to 2023-11-14 22:13:20 UTC, the end of the recording. How long that was cannot be told, because the clock was ' +
+    'set back or a time is missing. The connection had not ended, so one can still have come.');
   const asked = row(1, {outcome: 'open', reply: null, association: 'none'});
   const ui = form(() => result([asked, row(2)], {no_reply: [
     {row: asked.id, outcome: 'open', until: 'recording_end', until_ns: end, waited_ns: '100000000'}]}));
@@ -183,6 +186,15 @@ test('a word that this page does not know is shown as it is', async () => {
     await ui.press('Search');
     assert.equal(ui.all().find(n => n.className?.startsWith('badge ')).textContent, expected);
   }
+});
+
+test('a reply with an earlier time than its request says why', async () => {
+  const at = row(1).request_time_ns;
+  const ui = form(() => result([row(1, {response_time_ns: String(BigInt(at) + 5n)}), row(2, {response_time_ns: String(BigInt(at) - 5n)})]));
+  await ui.press('Search');
+  const [first, second] = ui.all().filter(n => n.className === 'register-row').map(n => n.textContent);
+  assert.doesNotMatch(first, /earlier time/);
+  assert.match(second, /The clock was set back between them, or packets were recorded out of order/);
 });
 
 test('how sure a pair is comes from a closed list of reasons', () => {

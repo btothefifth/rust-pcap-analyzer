@@ -271,13 +271,8 @@ impl Scan<'_> {
                             .ok_or_else(|| bad("export_cut"))?;
                         self.mark(budget, number, frame, affected, "cut_by_budget")?;
                     }
-                    "chain_boundary" => self.mark(
-                        budget,
-                        number,
-                        0,
-                        affected,
-                        input.boundary.ok_or_else(|| bad("export_boundary"))?,
-                    )?,
+                    // Where the clock was set back, or where a later packet did not go on there.
+                    "chain_boundary" => self.mark(budget, number, 0, affected, "time_reversal")?,
                     _ => {}
                 }
                 if !selected {
@@ -455,6 +450,8 @@ impl Scan<'_> {
                 if let Some((last, prior)) = previous.insert(*key, (i, id)) {
                     for j in last + 1..=i {
                         let reason = match inputs[j].boundary {
+                            // The connection showed by its numbers that it went on.
+                            Some("time_reversal") if prior == id => "member_boundary",
                             Some(reason) => reason,
                             None if inputs[j - 1].boundary == Some("chain_gap") => continue,
                             None => "member_boundary",

@@ -3,6 +3,8 @@ mod checkpoint;
 pub mod cursor;
 pub mod declaration;
 mod store;
+#[cfg(test)]
+mod tests;
 
 use crate::build::{
     create_durable,
@@ -408,9 +410,7 @@ impl Chain {
         let run = context.run(path.is_none())?;
         let ready = self.root.join("ready");
         let marker = ready.join(hex::encode(&run));
-        let entry = if marker.try_exists()? {
-            // The receipt survived a crash before cursor publication. Verify
-            // the source binding and every artifact without another packet walk.
+        let kept = if marker.try_exists()? {
             let bytes = publish::read_bounded(&marker, 64)?;
             let entry = Entry {
                 revision,
@@ -429,7 +429,22 @@ impl Chain {
                     .and_then(|d| d.try_into().ok())
                     .ok_or_else(|| bad("prepared_marker"))?,
             };
-            context.restore(&self.path(entry), entry, true)?;
+            match context.restore(&self.path(entry), entry, true) {
+                Ok(_) => Some(entry),
+                // An earlier program wrote a state that nobody can go on from. It was never
+                // committed, so make the member anew.
+                Err(e) if e.code == ErrorCode::Invariant => {
+                    std::fs::remove_file(&marker)?;
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+        let entry = if let Some(entry) = kept {
+            // The receipt survived a crash before cursor publication. Verify the source binding
+            // as well, without another packet walk.
             if let Some(source) = path {
                 let config = context.config();
                 let (len, digest) = crate::build::hash_source(source, config.max_source_bytes)?;

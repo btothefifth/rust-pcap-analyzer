@@ -15,19 +15,27 @@ use crate::{
     config::{IndexCodec, IndexEncoder},
     range::RangeIndex,
     receipt::Receipt,
-    Error, IndexConfig, Result,
+    Error, ErrorCode, IndexConfig, Result,
 };
 use pcap_evidence_core::{codec::Decoder, hex, json::Json, publish, sealed, sha256};
 use std::path::Path;
 
 pub const CHECKPOINT: &str = "checkpoint.bin";
 pub const BINDING: &str = "member.json";
-const FORMAT: sealed::Format = sealed::Format {
-    magic: b"PCCHAIN1",
-    version: 1,
-    domain: b"pcap-evidence.chain-checkpoint.v1\0",
-    error: |_| bad("checkpoint_seal"),
-};
+/// Version 2 has a last part that version 1 lacks. It is written only where there is something to
+/// say there, and an earlier program refuses it instead of losing that.
+const FORMATS: [sealed::Format; 2] = [
+    format(1, b"pcap-evidence.chain-checkpoint.v1\0"),
+    format(2, b"pcap-evidence.chain-checkpoint.v2\0"),
+];
+const fn format(version: u16, domain: &'static [u8]) -> sealed::Format {
+    sealed::Format {
+        magic: b"PCCHAIN1",
+        version,
+        domain,
+        error: |_| bad("checkpoint_seal"),
+    }
+}
 pub(super) const MAX_RECEIPT: usize = 256 * 1024;
 // A finite read bound independent of a caller's local disk capacity.
 const MAX_STATE: usize = 256 << 20;
@@ -169,18 +177,19 @@ impl Context<'_> {
         let text = binding.encode();
         let mut content = IndexEncoder::default();
         content.text(&text)?;
-        carry.encode(&mut content)?;
+        let more = carry.encode(&mut content)?;
         if content.0.len() > MAX_STATE {
             return Err(Error::limit("chain_checkpoint_bytes"));
         }
+        let format = &FORMATS[usize::from(more)];
         let id = hex::encode(&sha256::digest(text.as_bytes()));
         let label = "ledger";
         let work = used
-            .checked_add(FORMAT.encoded_size(content.0.len(), id.len(), label.len())? as u64)
+            .checked_add(format.encoded_size(content.0.len(), id.len(), label.len())? as u64)
             .filter(|v| *v <= self.config.max_work_bytes)
             .ok_or_else(|| Error::limit("index_work_bytes"))?;
         let file = dir.join(CHECKPOINT);
-        FORMAT.seal(&id, label, &content.0)?.write_new(&file)?;
+        format.seal(&id, label, &content.0)?.write_new(&file)?;
         hook(super::Step::Checkpoint);
         let checkpoint = hash(&file)?;
         let status = if source.is_some() {
@@ -273,11 +282,22 @@ impl Context<'_> {
             },
             source_bytes: MAX_STATE,
         };
-        let bytes = publish::read_bounded(&dir.join(CHECKPOINT), FORMAT.envelope(&bounds)?)?;
+        let limit = FORMATS[0].envelope(&bounds)?;
+        let bytes = publish::read_bounded(&dir.join(CHECKPOINT), limit)?;
         if sha256::digest(&bytes) != entry.checkpoint {
             return Err(bad("checkpoint_digest"));
         }
-        let opened = FORMAT.open(&bytes, &bounds)?;
+        let written =
+            |format: &sealed::Format| bytes.get(8..10) == Some(&format.version.to_le_bytes());
+        let version = FORMATS.iter().position(written).ok_or_else(|| {
+            Error::new(
+                ErrorCode::UnsupportedVersion,
+                u64::from(entry.member),
+                "checkpoint_version",
+                "a newer version of this program wrote this chain, and only that can go on with it",
+            )
+        })?;
+        let opened = FORMATS[version].open(&bytes, &bounds)?;
         let mut d = Decoder::<IndexCodec>::new(opened.source);
         if opened.source_id != hex::encode(&sha256::digest(binding.as_bytes()))
             || opened.checkpoint_id != "ledger"
@@ -285,7 +305,7 @@ impl Context<'_> {
         {
             return Err(bad("checkpoint_binding"));
         }
-        let carry = Carry::decode(&mut d, self.config, entry.member)?;
+        let carry = Carry::decode(&mut d, self.config, entry.member, version > 0)?;
         d.finish()?;
         if parsed.raw("through_frame")? != Json::int(carry.through).encode() {
             return Err(bad("checkpoint_frames"));

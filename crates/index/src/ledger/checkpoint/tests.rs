@@ -85,21 +85,26 @@ fn sctp(l: &mut Ledger, port: u16, frame: u64) -> Result<Outcome> {
 }
 
 fn encode(l: &Ledger) -> Vec<u8> {
-    let mut e = IndexEncoder::default();
-    l.encode_state(&mut e).unwrap();
-    e.0
+    encode_with(l).0
 }
 
-fn decode(bytes: &[u8], c: &IndexConfig, through: u64) -> Result<Ledger> {
+/// The state, and whether it has a last part.
+fn encode_with(l: &Ledger) -> (Vec<u8>, bool) {
+    let mut e = IndexEncoder::default();
+    let more = l.encode_state(&mut e).unwrap();
+    (e.0, more)
+}
+
+fn decode(bytes: &[u8], c: &IndexConfig, through: u64, more: bool) -> Result<Ledger> {
     let mut d = Decoder::new(bytes);
-    let ledger = Ledger::decode_state(&mut d, c, through)?;
+    let ledger = Ledger::decode_state(&mut d, c, through, more)?;
     d.finish()?;
     Ok(ledger)
 }
 
 fn resume(l: &Ledger, c: &IndexConfig, through: u64) -> Ledger {
-    let encoded = encode(l);
-    let mut next = decode(&encoded, c, through).unwrap();
+    let (encoded, more) = encode_with(l);
+    let mut next = decode(&encoded, c, through, more).unwrap();
     assert_eq!(encoded, encode(&next));
     assert_eq!(next.live_births(), l.live_births());
     for (a, b) in l.sessions().zip(next.sessions()) {
@@ -160,7 +165,7 @@ fn generations_preserve_provisional_fins_and_ambiguous_candidates() {
     let mut smaller = c.clone();
     smaller.max_tcp_provisional_fins = 1;
     assert_eq!(
-        decode(&encode(&l), &smaller, 2).err().unwrap().code,
+        decode(&encode(&l), &smaller, 2, true).err().unwrap().code,
         ErrorCode::LimitExceeded
     );
     assert_eq!(tcp(&mut l, 3, 20, 2, &[]), Outcome::Assigned(3));
@@ -197,6 +202,48 @@ fn recency_and_bounded_predecessor_fifo_survive_cuts_and_boundaries() {
     assert_eq!(l.sessions[&5].predecessor, Some(1));
     assert_eq!(l.sessions[&6].predecessor, None);
     assert_eq!(l.live_births(), BTreeSet::from([1, 4, 5, 6]));
+}
+
+/// Of the connections that wait for their next packet after the clock was set back there are never
+/// more than of those that were silent for long. The one without a packet for longest goes first.
+#[test]
+fn only_so_many_connections_wait_after_the_clock_was_set_back() {
+    let c = config();
+    let mut l = Ledger::new(&c);
+    l.max_silent = 1;
+    let start = |l: &mut Ledger, port: u16, frame: u64| {
+        let (from, to) = (endpoint(1, port), endpoint(2, 502));
+        let segment = TcpSegment {
+            source: from,
+            destination: to,
+            sequence: 7,
+            acknowledgement: 0,
+            flags: 16,
+            checksum: Checksum::NotChecked,
+            payload: EvidenceBytes::from_packet(
+                &[1],
+                PacketId {
+                    capture: [0; 32],
+                    frame,
+                    record_offset: 0,
+                },
+                0,
+            ),
+        };
+        l.tcp(scope(), &segment, &unit(frame, 1)).unwrap();
+    };
+    for port in 1..4 {
+        start(&mut l, port, u64::from(port));
+    }
+    l.set_back(4).unwrap();
+    let ended: Vec<_> = l
+        .take_ended()
+        .iter()
+        .map(|s| (s.birth_frame, s.end))
+        .collect();
+    let cut = End::LedgerCut { frame: 4 };
+    assert_eq!(ended, [(1, cut), (2, cut)]);
+    assert_eq!((l.cuts, l.open_sessions()), (2, 1));
 }
 
 #[test]
@@ -237,20 +284,54 @@ fn reject_truncated_or_excessive_state_before_reuse() {
     tcp(&mut l, 2, 101, 16, &[0, 1, 0, 0, 0]);
     sctp(&mut l, 5, 3).unwrap();
     let bytes = encode(&l);
+    // The last part has what the other side acknowledged. Its form has to say that it is there.
+    assert!(decode(&bytes, &c, 3, false).is_err());
+    let (rest, last) = bytes.split_at(bytes.len() - 29);
     for length in 0..bytes.len() {
-        assert!(decode(&bytes[..length], &c, 3).is_err());
+        assert!(decode(&bytes[..length], &c, 3, true).is_err());
+        let read = decode(&bytes[..length], &c, 3, false);
+        assert_eq!(read.is_ok(), length == rest.len());
     }
-    assert!(decode(&bytes, &c, 2).is_err());
+    let one = |birth: u64, side: u8, sequence: u32| {
+        let birth = birth.to_le_bytes();
+        [&birth[..], &[side], &sequence.to_le_bytes()].concat()
+    };
+    let part = |told: &[Vec<u8>], waiting: &[u64]| {
+        let waits = waiting.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let counts = [told.len(), waiting.len()].map(|n| (n as u64).to_le_bytes().to_vec());
+        [&counts[0], &told.concat(), &counts[1], &waits]
+            .map(|v: &Vec<u8>| v.clone())
+            .concat()
+    };
+    assert_eq!(last, part(&[one(1, 1, 0)], &[]));
+    for (told, waiting, valid) in [
+        (vec![one(1, 1, 0)], vec![1], true),
+        (vec![], vec![1], true),
+        (vec![], vec![], false),
+        // The first side has data of its own, and the last session is not TCP.
+        (vec![one(1, 0, 0)], vec![], false),
+        (vec![one(3, 0, 0)], vec![], false),
+        (vec![one(1, 1, 0), one(1, 1, 0)], vec![], false),
+        (vec![], vec![1, 1], false),
+        (vec![], vec![2], false),
+        (vec![], vec![3], false),
+    ] {
+        let state = [rest, &part(&told, &waiting)].concat();
+        let read = decode(&state, &c, 3, true);
+        assert_eq!(read.is_ok(), valid, "{told:?} {waiting:?}");
+        assert!(!valid || encode(&read.unwrap()) == state);
+    }
+    assert!(decode(&bytes, &c, 2, true).is_err());
     c.max_sessions = 1;
-    assert!(decode(&bytes, &c, 3).is_err());
+    assert!(decode(&bytes, &c, 3, true).is_err());
     c.max_sessions = 2;
     c.max_tunnel_depth = 2;
-    assert!(decode(&bytes, &c, 3).is_err());
+    assert!(decode(&bytes, &c, 3, true).is_err());
     c.max_tunnel_depth = 3;
     c.max_probe_bytes = 5;
-    assert!(decode(&bytes, &c, 3).is_err());
+    assert!(decode(&bytes, &c, 3, true).is_err());
     c.max_probe_bytes = 6;
-    let mut r = decode(&bytes, &c, 3).unwrap();
+    let mut r = decode(&bytes, &c, 3, true).unwrap();
     assert_eq!(
         sctp(&mut r, 6, 4).unwrap_err().code,
         ErrorCode::LimitExceeded

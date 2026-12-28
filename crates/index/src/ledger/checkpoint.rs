@@ -9,9 +9,10 @@ use super::*;
 use crate::config::{IndexCodec, IndexEncoder};
 type Decoder<'a> = pcap_evidence_core::codec::Decoder<'a, IndexCodec>;
 
+/// The digests of a checkpoint are checked before it is decoded, so what is wrong here was written so.
 fn invalid(d: &Decoder<'_>, detail: &'static str) -> Error {
     Error::new(
-        ErrorCode::InvalidIndex,
+        ErrorCode::Invariant,
         d.position() as u64,
         "checkpoint_ledger",
         detail,
@@ -19,7 +20,8 @@ fn invalid(d: &Decoder<'_>, detail: &'static str) -> Error {
 }
 
 impl Ledger {
-    pub(crate) fn encode_state(&self, e: &mut IndexEncoder) -> Result<()> {
+    /// Whether the state has a last part, which only few have. Then its form is another one.
+    pub(crate) fn encode_state(&self, e: &mut IndexEncoder) -> Result<bool> {
         e.u64(self.ordinal as u64);
         e.u64(self.sessions.len() as u64);
         for session in self.sessions() {
@@ -43,6 +45,71 @@ impl Ledger {
             let cut = self.cut.get(ident);
             e.u64(cut.ok_or_else(|| invariant("predecessor"))?.birth);
         }
+        Ok(self.encode_more(e))
+    }
+
+    /// What few chains have, after all else. Nothing stands there for the others.
+    fn encode_more(&self, e: &mut IndexEncoder) -> bool {
+        let mut told = Vec::new();
+        for session in self.sessions() {
+            let state = session.tcp.as_ref().map(GenerationState::told);
+            for (side, sequence) in state.into_iter().flatten().enumerate() {
+                told.extend(sequence.map(|n| (session.birth_frame, side, n)));
+            }
+        }
+        let mut waiting: Vec<u64> = (self.tuples.values().filter(|tuple| tuple.set_back))
+            .flat_map(|tuple| tuple.sessions.iter().copied())
+            .collect();
+        waiting.sort_unstable();
+        if told.is_empty() && waiting.is_empty() {
+            return false;
+        }
+        e.u64(told.len() as u64);
+        for (birth, side, sequence) in told {
+            e.u64(birth);
+            e.u8(side as u8);
+            e.u32(sequence);
+        }
+        e.u64(waiting.len() as u64);
+        waiting.into_iter().for_each(|birth| e.u64(birth));
+        true
+    }
+
+    fn decode_more(&mut self, d: &mut Decoder<'_>) -> Result<()> {
+        let mut previous = None;
+        let told = d.u64()?;
+        for _ in 0..told {
+            let at = (d.u64()?, usize::from(d.boolean()?));
+            let sequence = d.u32()?;
+            let session = self.sessions.get_mut(&at.0);
+            let state = session.and_then(|s| s.tcp.as_mut());
+            if previous.replace(at) >= Some(at)
+                || !state.is_some_and(|state| state.restore_told(at.1, sequence))
+            {
+                return Err(invalid(d, "invalid acknowledged position"));
+            }
+        }
+        let mut previous = None;
+        let waiting = d.u64()?;
+        for _ in 0..waiting {
+            let birth = d.u64()?;
+            let session = self.sessions.get(&birth);
+            let state = session.and_then(|s| s.tcp.as_ref());
+            let ident = session.map(|s| (s.protocol, s.key.clone()));
+            let id = ident.and_then(|ident| self.ids.get(&ident));
+            let tuple = id.and_then(|id| self.tuples.get_mut(id));
+            let tuple = tuple.filter(|tuple| tuple.sessions == [birth]);
+            let (Some(tuple), true) = (
+                tuple.filter(|_| previous.replace(birth) < Some(birth)),
+                state.is_some_and(GenerationState::endures),
+            ) else {
+                return Err(invalid(d, "invalid connection before a clock change"));
+            };
+            tuple.set_back = true;
+        }
+        if told == 0 && waiting == 0 {
+            return Err(invalid(d, "empty last part"));
+        }
         Ok(())
     }
 
@@ -50,6 +117,7 @@ impl Ledger {
         d: &mut Decoder<'_>,
         c: &IndexConfig,
         through_frame: u64,
+        more: bool,
     ) -> Result<Self> {
         let mut ledger = Self::new(c);
         let ordinal = d.u64()?;
@@ -116,6 +184,9 @@ impl Ledger {
             {
                 return Err(invalid(d, "invalid predecessor link"));
             }
+        }
+        if more {
+            ledger.decode_more(d)?;
         }
         Ok(ledger)
     }
