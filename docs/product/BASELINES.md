@@ -152,9 +152,11 @@ Before it calls anything an `alert`, it makes the evidence again of every connec
 with that key in the baseline or in that bin, and compares it with the rows. That is what the rule rests on: a new function is new only
 if the whole baseline does not have it.
 
-- `checked` of the run and of each finding has the number of `connections` that were read again, `of` how many.
+- `checked` of the run and of each finding has the number of `connections` that were read again, `of` how many. A connection
+  that was not decoded, or of which nobody knows which side is the device, counts in `of` if it can have such a message.
 - At most 256 connections are read again, which `limits.checks` can change, and that takes at most half of
   the time that is left. A finding beyond that is a `candidate_alert`. Compare a shorter time or fewer devices, or allow more.
+  A connection that takes longer than that is read to its end, and the run does not fail because of it.
 - If the evidence does not agree with the rows, the run stops with an error.
 - The check does not cover `no_alert`, nor the list of packets that belong to no connection.
 

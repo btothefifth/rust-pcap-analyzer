@@ -77,6 +77,11 @@ class Budget:
     def remaining_ms(self):
         return max(0, self.limits["time_ms"] - self._elapsed_ms())
 
+    def leave(self, ms):
+        """Let so much of the time be left. What came before was not to take more than the rest."""
+        late = self._elapsed_ms() - (self.limits["time_ms"] - ms)
+        self.start += max(0, late) * 1000000
+
 
 def fraction(pair):
     return Fraction(pair["numerator"], pair["denominator"])
@@ -503,49 +508,100 @@ def evaluate(rules, points, budget):
     return results, omitted
 
 
+class _Needed:
+    """The connections of one capture point that can have a message of a key, in the baseline and in
+    a bin after it. Many bins and keys need the same ones, so none of them has a list of its own."""
+
+    def __init__(self, reads, budget):
+        # By the scope, the server and the client, or None for each client.
+        self.reads = defaultdict(dict)
+        self.parts = {}
+        for one in reads:
+            budget.check()
+            # Each end can be the server, and the other one is its client.
+            for end, (client, _) in zip(one.ends, reversed(one.ends), strict=True):
+                for name in (client, None):
+                    self.reads[one.scope, end, name][one.key] = one
+
+    def of(self, rule, key, start):
+        """Names what :meth:`find` finds."""
+        server = key["server"]["address"], key["server"]["port"]
+        place = canonical(key["scope"]).decode(), server, key.get("client")
+        baseline = _bins(rule, "baseline")
+        return place, (baseline.start, baseline.stop), (start, start + rule["bin_ns"])
+
+    def find(self, name):
+        """Those of the baseline by their names, and a list of the others."""
+        place, baseline, held = name
+        if (place, baseline) not in self.parts:
+            reads = self.reads.get(place, {})
+            old = {read.key: read for read in _during(reads.values(), *baseline)}
+            others = [read for read in reads.values() if read.key not in old]
+            self.parts[place, baseline] = old, others
+        old, others = self.parts[place, baseline]
+        return old, _during(others, *held)
+
+
+def _during(reads, start, stop):
+    """The reads that share a moment with this time. None is an unknown bound."""
+    return [
+        read
+        for read in reads
+        if (read.start is None or read.start < stop) and (read.end is None or read.end >= start)
+    ]
+
+
 def check(results, points, again, budget):
     """An alert is one if what was read from the packets a second time says the same. That takes
     all connections that can have a message of its key, in the baseline and in its bin: what the
     baseline did not have, no single message shows. `again` reads one of them. The other alerts
     are candidates, and each one says how many of its connections were read. So does the result,
     for all of them."""
-    alerts = []
+    until = budget.remaining_ms() // 2
+    needed, alerts, first, every = {}, defaultdict(list), {}, set()
     for result in results:
         rule, key = result["rule"], result["feature_key"]
         found = [item for item in result["bins"] if item["outcome"] in ALERTS]
         if not found:
             continue
-        reads = points[rule["scope"]["capture_point"]].read
-        reads = [read for read in reads if _concerns(key, read.scope, read.ends)]
-        baseline = _bins(rule, "baseline")
+        point = rule["scope"]["capture_point"]
+        if point not in needed:
+            needed[point] = _Needed(points[point].read, budget)
         for item in found:
-            start = int(item["start_ns"])
-            bins = baseline, range(start, start + rule["bin_ns"], rule["bin_ns"])
-            needed = {
-                read.job["key"]: read.job
-                for read in reads
-                if any(_touched(some, read.start, read.end) for some in bins)
-            }
-            alerts.append((rule, item, needed))
+            name = point, needed[point].of(rule, key, int(item["start_ns"]))
+            alerts[name].append(item)
+            # A rule that uses what is not certain has only candidates.
+            first[name] = first.get(name, False) or not candidate(rule)
+    for point, name in alerts:
+        budget.check()
+        old, new = needed[point].find(name)
+        # Neither can one be more that needs a connection which nobody could read once.
+        unread = any(read.job is None for reads in (old.values(), new) for read in reads)
+        first[point, name] &= not unread
+        every.update(old, (read.key for read in new))
     done = set()
-    until = budget.remaining_ms() // 2
-    # A rule that uses what is not certain has only candidates.
-    for _, _, needed in sorted(alerts, key=lambda alert: candidate(alert[0])):
-        missing = needed.keys() - done
+    for point, name in sorted(alerts, key=lambda name: not first[name]):
+        old, new = needed[point].find(name)
+        jobs = {read.key: read.job for read in (*old.values(), *new)}
+        missing = sorted(key for key, job in jobs.items() if job and key not in done)
         if len(done) + len(missing) > budget.limits["checks"]:
             continue
-        for name in sorted(missing):
-            budget.check()
+        for key in missing:
+            check_cancel(budget.flag)
             if budget.remaining_ms() < until:
                 break
-            again(needed[name])
-            done.add(name)
-    for _, item, needed in alerts:
-        count = len(needed.keys() & done)
-        item["checked"] = dict(connections=count, of=len(needed))
-        if count < len(needed):
-            item["outcome"] = "candidate_alert"
-    every = set().union(*(needed for _, _, needed in alerts))
+            again(jobs[key])
+            done.add(key)
+    for (point, name), items in alerts.items():
+        check_cancel(budget.flag)
+        old, new = needed[point].find(name)
+        count = len(done & old.keys()) + sum(read.key in done for read in new)
+        for item in items:
+            item["checked"] = dict(connections=count, of=len(old) + len(new))
+            if count < len(old) + len(new):
+                item["outcome"] = "candidate_alert"
+    # One of them can take longer than all of them may. That is no reason to have no result.
+    budget.leave(until)
     return dict(connections=len(done), of=len(every))
 
 
