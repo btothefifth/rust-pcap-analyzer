@@ -2,6 +2,9 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- A reply is no longer `no_request` if its request can lie in a missing file of a recorder. Before, this held only if the
+  connection had been seen before that file, or had a packet in the first file after it. An export of such a connection
+  has the boundary `chain_gap` now and pins the files from the missing one on.
 - The [check of a recorder](docs/product/READINESS.md#run-the-check) compares every message and every point of Modbus, DNP3 and
   IEC 104 with a list of what was sent. Before, it did so for Modbus polls only, and had no IEC 104 traffic. It counts apart what is
   right, uncertain, falsely certain, wrong, missing, there twice and sent by nobody, and names the first ones. Each packet is

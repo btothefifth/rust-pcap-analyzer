@@ -155,7 +155,7 @@ impl Selection {
         }
         budget.charge(input.pin.encoded_len_bounded(limits.max_document_bytes)?)?;
         let source = [("capture_point", point.into()), ("epoch", Json::Null)];
-        scan::select(vec![input], options, source, &mut budget)
+        scan::select(vec![input], options, source, &|| Ok(false), &mut budget)
     }
 
     pub fn chain(
@@ -176,7 +176,16 @@ impl Selection {
             ),
             ("epoch", hex::encode(&declaration.header.epoch).into()),
         ];
-        scan::select(inputs, options, source, &mut budget)
+        let first = options.members.as_ref().map_or(1, |read| *read.start());
+        let hidden = || {
+            for n in (1..first).rev() {
+                if view.is_gap(n)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        scan::select(inputs, options, source, &hidden, &mut budget)
     }
 }
 

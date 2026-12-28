@@ -49,6 +49,7 @@ class _Chain:
         self.entries = {}
         self.sessions = {}
         self.gap = None  # The first of the missing files directly before the next.
+        self.lost = None  # The first of the last missing files, however long ago that was.
 
     def read(self, data):
         members = [(m["receipt_sha256"], m["status"]) for m in data["projection"]["members"]]
@@ -75,7 +76,7 @@ class _Chain:
             for row in rows:
                 session = self.sessions[row["identity"]]
                 session.add(number, session.packets[-1])
-            self.gap = self.gap or number
+            self.gap = self.lost = self.gap or number
             return
         for row in rows:
             identity, count = row["identity"], int(row["frames"]["count"])
@@ -85,6 +86,9 @@ class _Chain:
                 first = self.gap or number
                 if prior is not None:
                     first = min(first, self.sessions[prior].members[-1])
+                elif (row["tcp"] or {}).get("midstream") and self.lost:
+                    # It was open before its first packet here, so its request can be there.
+                    first = self.lost
                 session = self.sessions[identity] = _Session(first, prior)
             ambiguous = int(row["ambiguous_frames"])
             if count or ambiguous != session.ambiguous or row["end"]["reason"] in _BREAKS:

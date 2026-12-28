@@ -36,6 +36,8 @@ const GAP: u32 = 7;
 const LONG: u16 = 1000;
 const REUSED: u16 = 1001;
 const QUIET: u16 = 1002;
+/// Not seen before the lost file, nor in the first one after it.
+const LATE: u16 = 1003;
 
 fn ip(protocol: u8, back: bool, payload: impl Fn([u8; 4], [u8; 4]) -> Vec<u8>) -> Vec<u8> {
     let (from, to) = if back {
@@ -247,7 +249,7 @@ fn files() -> Vec<Vec<Vec<u8>>> {
         [long(20), quiet(10), reused].concat(),
         vec![],
         [long(330), vec![udp(13)]].concat(),
-        [long(40), quiet(330)].concat(),
+        [long(40), quiet(330), talk(LATE)(4)].concat(),
         long(10),
         long(10),
         // More connections than the index holds at a time.

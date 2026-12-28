@@ -110,6 +110,21 @@ class MissingFiles(Recording):
                     self.assertEqual([g["session_count"] for g in gaps], [1] * count)
                     self.assertEqual([g["sessions"] for g in gaps], [[session]] * count)
 
+    def test_a_request_can_be_in_the_missing_file_however_late_the_reply_is(self):
+        """The connection is seen for the first time in the second file after the missing one."""
+        for file in 3, 4:
+            built = Plant().connect("busy").connect("late", handshake=False)
+            for n in range(1, 58, 2):
+                built.at(n).read("busy")
+            built.at(25).exchange("late", "0300640001", None, tid=77)
+            built.at(file * 10 + 5).exchange("late", None, "03021234", tid=77)
+            built.at(file * 10 + 6).read("late")
+            built.records.sort()
+            with self.subTest(file=file + 1):
+                self.follow(files(built), 3)
+                rows = self.ask(where=dict(client_port=42001))["rows"]
+                self.assertEqual(rows[0]["outcome"], "unresolved")
+
     def test_the_number_is_that_of_the_recorder_also_in_a_later_group(self):
         self.follow(files(plant()), 5, each=3)
         self.assertEqual(len({row["epoch"] for row in self.ask()["rows"]}), 2)
