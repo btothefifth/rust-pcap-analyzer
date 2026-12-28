@@ -85,13 +85,14 @@ PART = 600  # requests in one result, as the planner divides a connection
 CONNECTIONS = 200
 GAP = 2 * MILLISECOND  # 500 requests a second in all
 POLLS = ((100, 10), (400, 2), (1000, 1), (2000, 1))
+WIDE = tuple((start, 125) for start, _ in POLLS)
 RARE = dict(address=4321, value=60_000)
 
 
-def examples(binaries, scratch):
+def examples(binaries, scratch, polls=POLLS):
     """One real row of each kind."""
     plant = Plant().connect(0)
-    for start, count in POLLS:
+    for start, count in polls:
         plant.read(0, start, *range(count))
     plant.write(0, 100, 7)
     plant.exchange(0, "0300640001", "8302")
@@ -105,13 +106,14 @@ def examples(binaries, scratch):
         with closing(workspace):
             workspace.call("import", dict(path="one.pcap", capture_point="line"))
             request = dict(snapshot=workspace.call("refresh", {})["snapshot"], mode="complete")
-            found = {
-                name: workspace.call("search-transactions", dict(request, relation=name))["rows"]
-                for name in ("exchanges", "items")
-            }
-    exchanges = sorted(found["exchanges"], key=lambda row: int(row["request_time_ns"]))
-    items = {(row["operation"], row["starting_address"]): row for row in found["items"]}
-    return dict(exchanges=exchanges, items=[items["read", 100], items["write", 100]])
+
+            def search(relation, **where):
+                question = dict(request, relation=relation, where=where)
+                return workspace.call("search-transactions", question)["rows"]
+
+            exchanges = sorted(search("exchanges"), key=lambda row: int(row["request_time_ns"]))
+            items = [search("items", operation=name, address=100)[0] for name in ("read", "write")]
+    return dict(exchanges=exchanges, items=items)
 
 
 def projections(count, example, part=PART):
@@ -295,10 +297,12 @@ _PLACE = "time INTEGER, member INTEGER, frame INTEGER, offset INTEGER"
 _KEYS = dict(
     # The rows of one result follow each other, in their order.
     result=("result,time,member,frame,offset", ""),
-    # The rows of all connections follow each other. An index finds those of one kind.
+    # The rows of all connections follow each other. One index finds those of one kind, and one
+    # those of one connection.
     time=(
         "time,member,frame,offset",
-        "CREATE INDEX {0}_kind ON {0}(kind,time,member,frame,offset)",
+        "CREATE INDEX {0}_kind ON {0}(kind,time,member,frame,offset);"
+        "CREATE INDEX {0}_ends ON {0}(ends,time,member,frame,offset)",
     ),
 )
 
@@ -319,8 +323,7 @@ def _tables(cluster):
             f"CREATE TABLE {name}(result INTEGER, {_PLACE}, {more}, {own}, "
             f"PRIMARY KEY({key})) WITHOUT ROWID"
         )
-        if index:
-            yield index.format(name)
+        yield from index.format(name).split(";") if index else ()
 
 
 class _Ends(dict):
@@ -349,6 +352,7 @@ class Typed:
         self.db, self.rows, self.number = None, 0, 0
         self.open = {}
         self.plans = {}
+        self.step = None
 
     def begin(self):
         if self.db is None:
@@ -395,7 +399,7 @@ class Typed:
         names = (name for name in row if name.endswith(("_reference", "_sha256")))
         return bytes.fromhex("".join(row[name] for name in names if row[name]))
 
-    def put(self, number, projection):
+    def put(self, number, projection, since=1):
         result = number + 1
         groups, exchanges, items = {}, [], []
         scope = canonical(projection["exchanges"][0]["scope"]).decode()
@@ -460,7 +464,7 @@ class Typed:
         extent = min(times[0]), max(times[1])
         self.catalog.execute(
             f"INSERT INTO results VALUES ({'?,' * 9}?)",
-            (result, self.number, *names, names[2], 1, FOREVER, *extent),
+            (result, self.number, *names, names[2], since, FOREVER, *extent),
         )
         first, last = extent
         self.catalog.execute(
@@ -484,13 +488,15 @@ class Typed:
             "CREATE TABLE summary AS SELECT relation,kind,min(low) AS low,max(high) AS high "
             "FROM groups GROUP BY relation,kind"
         )
-        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        self.db.execute("PRAGMA journal_mode=DELETE")
-        self.db.close()
+        # A copy in one piece. Whoever still reads the open file is not in the way.
         path = self.folder / f"{self.number:06}"
-        with path.open("rb") as file:
+        packed = path.with_suffix(".new")
+        self.db.execute("VACUUM INTO ?", (str(packed),))
+        self.db.close()
+        with packed.open("rb") as file:
             os.fsync(file.fileno())
             sha = hashlib.file_digest(file, "sha256").hexdigest()
+        packed.replace(path)
         self.catalog.execute("UPDATE segments SET sha256=? WHERE id=?", (sha, self.number))
         self.db, self.rows = None, 0
 
@@ -503,7 +509,10 @@ class Typed:
 
     def _segment(self, number):
         if number not in self.open:
-            uri = f"{(self.folder / f'{number:06}').absolute().as_uri()}?mode=ro&immutable=1"
+            query = "SELECT sha256 IS NOT NULL FROM segments WHERE id=?"
+            (closed,) = self.catalog.execute(query, (number,)).fetchone()
+            uri = (self.folder / f"{number:06}").absolute().as_uri() + "?mode=ro"
+            uri += "&immutable=1" if closed else ""
             self.open[number] = sqlite3.connect(uri, uri=True, isolation_level=None)
         return self.open[number]
 
@@ -515,9 +524,10 @@ class Typed:
             return self.plans[name]
         db, options = self._segment(number), predicate.compile_options(where)
         kinds, ends = {}, _Ends(db)
-        used = db.execute(
-            "SELECT kind,low,high FROM summary WHERE relation=?", (relation,)
-        ).fetchall()
+        query = "SELECT kind,low,high FROM summary WHERE relation=?"
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='summary'").fetchone():
+            query = "SELECT kind,min(low),max(high) FROM groups WHERE relation=? GROUP BY kind"
+        used = db.execute(query, (relation,)).fetchall()
         documents = dict(db.execute("SELECT id,document FROM kinds"))
         fields = (KIND, ITEM_KIND)[relation]
         for kind, low, high in used:
@@ -556,7 +566,7 @@ class Typed:
                 "SELECT result,min(first),max(last) FROM groups WHERE relation=? GROUP BY result"
             )
             rows = db.execute(extents, (relation,))
-            places = {row[0]: [*row[1:], some] for row in rows if row[0] in visible}
+            places = {row[0]: [*row[1:], some, set()] for row in rows if row[0] in visible}
         else:
             groups = db.execute(
                 "SELECT result,kind,ends,first,last,low,high FROM groups "
@@ -566,9 +576,10 @@ class Typed:
         for result, kind, side, first, last, low, high in groups:
             if result not in visible or not possible(kinds[kind][0], ends[side], low, high):
                 continue
-            place = places.setdefault(result, [first, last, set()])
+            place = places.setdefault(result, [first, last, set(), set()])
             place[0], place[1] = min(place[0], first), max(place[1], last)
             place[2].add(kind)
+            place[3].add(side)
         found = self.plans[name] = kinds, ends, places
         return found
 
@@ -599,12 +610,15 @@ class Typed:
         if not kinds:
             return
         table, limit = ("exchanges", "items")[relation], 128
+        sides, name = set().union(*(place[3] for place in places.values())), "kind"
+        if len(sides) == 1:
+            table, name, kinds = f"{table} INDEXED BY {table}_ends", "ends", sides
         while True:
             rows = (
                 self._segment(number)
                 .execute(
                     f"SELECT * FROM {table} WHERE (time,member,frame,offset)<(?,?,?,?) "
-                    f"AND kind IN ({','.join(map(str, sorted(kinds)))}){self._having(where)} "
+                    f"AND {name} IN ({','.join(map(str, sorted(kinds)))}){self._having(where)} "
                     f"ORDER BY time DESC,member DESC,frame DESC,offset DESC LIMIT {limit}",
                     before,
                 )
@@ -615,7 +629,7 @@ class Typed:
                 return
             before, limit = rows[-1][1:5], 1024
 
-    def merged(self, relation, where, after, step=1):
+    def merged(self, relation, where, after, step):
         """All rows that can match, the newest first. A segment or a result is opened only once the
         walk has come to its newest row."""
         before = (FOREVER, 0, 0, 0) if after is None else after
@@ -640,7 +654,7 @@ class Typed:
                 if self.cluster == "time":
                     push(segment, self._by_time(segment, relation, places, before, where))
                     continue
-                for result, (first, last, chosen) in places.items():
+                for result, (first, last, chosen, _) in places.items():
                     if first <= before[0]:
                         held = result, chosen
                         heapq.heappush(heap, (-min(last, before[0]), 1, (result, segment), held))
@@ -651,6 +665,12 @@ class Typed:
                 yield segment, row
                 push(segment, rows)
 
+    def newest(self):
+        """The mark that sees what was written last."""
+        if self.step is None:
+            (self.step,) = self.catalog.execute("SELECT max(since) FROM results").fetchone()
+        return self.step
+
     def page(self, relation, where, limit, after=None):
         """The product's own test decides about each row. Everything before it only leaves out what
         that test would leave out."""
@@ -660,8 +680,8 @@ class Typed:
         # With a mark inside of a message, that message is read again.
         before = after and (*after[:3], after[3] + (skip >= 0))
         page, mark = [], None
-        for segment, row in self.merged(relation, where, before):
-            kinds, ends, _ = self._plan(segment, relation, where, 1)
+        for segment, row in self.merged(relation, where, before, self.newest()):
+            kinds, ends, _ = self._plan(segment, relation, where, self.newest())
             place = row[1:5]
             for ordinal, one in enumerate(self._shown(relation, row, kinds, ends)):
                 if after == place and ordinal <= skip or match(one) is not True:
@@ -708,7 +728,7 @@ class Typed:
         number = ("exchanges", "items").index(relation)
         options, found = predicate.compile_options(where), 0
         for (segment,) in self.catalog.execute("SELECT id FROM segments").fetchall():
-            kinds, ends, places = self._plan(segment, number, where, 1)
+            kinds, ends, places = self._plan(segment, number, where, self.newest())
             for result, kind, side, rows in self._segment(segment).execute(
                 "SELECT result,kind,ends,rows FROM groups WHERE relation=?", (number,)
             ):
@@ -744,11 +764,37 @@ class Typed:
                 db.execute("COMMIT")
 
 
+class Replaced(Typed):
+    """The same, but every tenth result has an end, and a second mark sees another one with the
+    same rows. Those are in a file that is still written while others read it."""
+
+    def __init__(self, folder, segment):
+        super().__init__(folder, segment)
+        self.again = []
+
+    def put(self, number, projection, since=1):
+        super().put(number, projection, since)
+        if since == 1 and number % 10 == 3:
+            self.again.append((number, projection))
+
+    def close(self):
+        if self.db is not None:
+            self.seal()
+        (most,) = self.catalog.execute("SELECT max(id) FROM results").fetchone()
+        self.begin()
+        for number, projection in self.again:
+            self.catalog.execute("UPDATE results SET until=2 WHERE id=?", (number + 1,))
+            self.put(most + number, projection, 2)
+        self.segment = FOREVER
+        self.commit()
+
+
 LAYOUTS = {
     "documents": Documents,
     "one file by time": lambda folder, segment: Typed(folder, FOREVER, "time"),
     "one file by result": lambda folder, segment: Typed(folder, FOREVER, "result"),
     "segments by result": lambda folder, segment: Typed(folder, segment, "result"),
+    "segments, a tenth replaced": Replaced,
     "segments with references": lambda folder, segment: Typed(folder, segment, "result", True),
 }
 QUESTIONS = {
@@ -764,16 +810,15 @@ QUESTIONS = {
 }
 
 
-def ask(folder, layout, question, runs):
-    """In a process of its own: once with nothing in memory, and then again."""
+def ask(folder, layout, question, runs, mark):
+    """In a process of its own: once with nothing in memory, and then again. To find where the
+    hundredth page begins takes another process, before the files are dropped from memory."""
+    if question == "find page 100":
+        return LAYOUTS[layout](folder, 0).walk("exchanges", 99)
     before = peak()
     relation, where = QUESTIONS.get(question, ("exchanges", {}))
-    mark = None
-    if question == "page 100":
-        store = LAYOUTS[layout](folder, 0)
-        mark = store.walk(relation, 99)
-        if layout != "documents":
-            before = peak()
+    if mark:
+        mark = tuple(mark[0]) if type(mark[0]) is list else mark[0], mark[1]
     started = time.perf_counter()
     store = LAYOUTS[layout](folder, 0)
     page, _ = store.page(relation, where, 100, mark)
@@ -819,7 +864,8 @@ def write(store, count, example, part):
 
 
 def rows(arguments):
-    example = examples(arguments.bin.resolve(), arguments.scratch)
+    polls = WIDE if arguments.wide else POLLS
+    example = examples(arguments.bin.resolve(), arguments.scratch, polls)
     found = []
     for count in arguments.requests:
         answers = {}
@@ -834,6 +880,7 @@ def rows(arguments):
                 one = dict(
                     requests=count,
                     requests_per_result=arguments.part_size,
+                    registers=[count for _, count in polls],
                     layout=layout,
                     write_ms_per_1000=spread(times),
                     close_ms=round(closing_ms),
@@ -844,12 +891,15 @@ def rows(arguments):
                 for question in (*QUESTIONS, "page 100"):
                     if question == "page 100" and count < 10_000:
                         continue
-                    tries = []
+                    mark, tries = None, []
+                    if question == "page 100":
+                        mark = child(folder, layout, "find page 100", 0, "null")
                     # Reading all documents takes long, and always the same.
                     slow = layout == "documents" and count >= 10**6
                     for _ in range(1 if slow else arguments.runs):
                         forget(folder)
-                        tries.append(child(folder, layout, question, 1 if slow else arguments.runs))
+                        again = 1 if slow else arguments.runs
+                        tries.append(child(folder, layout, question, again, json.dumps(mark)))
                     # All layouts have to find the same.
                     names = answers.setdefault(question, tries[0]["names"])
                     if any(one["names"] != names for one in tries):
@@ -909,19 +959,32 @@ def tail(arguments):
 _CATALOG = """
 CREATE TABLE sessions(
     id INTEGER PRIMARY KEY, identity BLOB UNIQUE, transport INTEGER, initiator BLOB,
-    initiator_port INTEGER, responder BLOB, responder_port INTEGER, scope INTEGER, first INTEGER
+    initiator_port INTEGER, responder BLOB, responder_port INTEGER, scope INTEGER, first INTEGER,
+    application INTEGER
 );
 CREATE INDEX by_first ON sessions(first);
 CREATE INDEX by_initiator ON sessions(initiator, initiator_port);
 CREATE INDEX by_responder ON sessions(responder, responder_port);
 CREATE TABLE states(
     session INTEGER, since INTEGER, until INTEGER, last INTEGER, packets INTEGER, bytes INTEGER,
-    signs INTEGER, ended INTEGER, member INTEGER, line INTEGER, decoded INTEGER, reason INTEGER,
-    PRIMARY KEY(session, since)
+    signs INTEGER, ended INTEGER, member INTEGER, line INTEGER, PRIMARY KEY(session, since)
 ) WITHOUT ROWID;
 CREATE INDEX newest ON states(last, session) WHERE until=4611686018427387904;
 CREATE INDEX replaced ON states(until) WHERE until<4611686018427387904;
-CREATE INDEX waiting ON states(since) WHERE decoded=0;
+-- For an analysis: before which time all rows of this state are there.
+CREATE TABLE work(
+    analysis INTEGER, session INTEGER, since INTEGER, whole_before INTEGER, reason INTEGER,
+    PRIMARY KEY(analysis, session, since)
+) WITHOUT ROWID;
+CREATE INDEX waiting ON work(analysis, since) WHERE whole_before<4611686018427387904;
+CREATE TABLE results(
+    id INTEGER PRIMARY KEY, analysis INTEGER, session INTEGER, first INTEGER, last INTEGER,
+    replay BLOB, digest BLOB, file INTEGER, lowest INTEGER, highest INTEGER, messages INTEGER,
+    left_out INTEGER, since INTEGER, until INTEGER, settled INTEGER
+);
+CREATE UNIQUE INDEX named ON results(analysis, replay, since);
+CREATE INDEX of_session ON results(session, until);
+CREATE INDEX gone ON results(until) WHERE until<4611686018427387904;
 """
 _AT = "SELECT session,last,packets,bytes FROM states "
 
@@ -950,14 +1013,15 @@ def segments(record, files, stay, come):
 
 
 def put_sessions(db, known, file, lines, kept):
-    """Add what one file says of its sessions, in one transaction. States that none of the
-    last snapshots has can go."""
+    """Add what one file says of its sessions, in one transaction. States and results that none of
+    the last snapshots has can go."""
     db.execute("BEGIN IMMEDIATE")
     for line, raw in enumerate(lines):
         row = json.loads(raw)
         name = bytes.fromhex(row["identity"])
         key = known.get(name)
         packets, size_ = (sum(map(int, row[k].values())) for k in ("packets", "payload_bytes"))
+        last = int(row["last_timestamp_ns"])
         if key is None:
             key = known[name] = len(known) + 1
             ends = [
@@ -966,27 +1030,45 @@ def put_sessions(db, known, file, lines, kept):
                 for part in (row[side]["address"], row[side]["port"])
             ]
             db.execute(
-                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?)",
-                (key, name, 6, *ends, 1, int(row["first_timestamp_ns"])),
+                "INSERT INTO sessions VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (key, name, 6, *ends, 1, int(row["first_timestamp_ns"]), key % 3),
             )
         else:
-            db.execute(
-                "UPDATE states SET until=? WHERE session=? AND since="
-                "(SELECT max(since) FROM states WHERE session=?)",
-                (file, key, key),
-            )
+            for table in ("states", "results"):
+                db.execute(
+                    f"UPDATE {table} SET until=? WHERE session=? AND until={FOREVER}", (file, key)
+                )
         db.execute(
-            "INSERT INTO states VALUES (?,?,?,?,?,?,?,?,?,?,0,NULL)",
-            (key, file, FOREVER, int(row["last_timestamp_ns"]), packets, size_, 3, 0, file, line),
+            "INSERT INTO states VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (key, file, FOREVER, last, packets, size_, 3, 0, file, line),
         )
+        db.execute("INSERT INTO work VALUES (1,?,?,?,NULL)", (key, file, last - MILLISECOND))
     if kept is not None:
-        db.execute("DELETE FROM states WHERE until<=?", (file - kept,))
+        old = db.execute("SELECT session,since FROM states WHERE until<=?", (file - kept,))
+        db.executemany(
+            "DELETE FROM work WHERE analysis=1 AND session=? AND since=?", old.fetchall()
+        )
+        for table in ("results", "states"):
+            db.execute(f"DELETE FROM {table} WHERE until<=?", (file - kept,))
     db.execute("COMMIT")
 
 
 def finish_sessions(db, file):
-    """A round of decoding has come to the end of this file."""
-    db.execute("UPDATE states SET decoded=1 WHERE decoded=0 AND since<=?", (file,))
+    """A round of decoding has come to the end of this file, with one result for each session."""
+    db.execute("BEGIN IMMEDIATE")
+    waiting = db.execute(
+        f"SELECT session,since,whole_before FROM work WHERE whole_before<{FOREVER} AND since<=?",
+        (file,),
+    ).fetchall()
+    for session, since, before in waiting:
+        name = hashlib.sha256(b"%d %d" % (session, since)).digest()
+        times = before, before + MILLISECOND
+        db.execute(
+            f"INSERT INTO results VALUES (NULL,1,?,1,120,?,?,1,?,?,60,0,?,{FOREVER},NULL)",
+            (session, name, name, *times, since),
+        )
+    db.execute(f"UPDATE work SET whole_before={FOREVER} WHERE since<=?", (file,))
+    db.execute("COMMIT")
 
 
 def newest_sessions(db, step, limit=100):
@@ -1008,10 +1090,21 @@ def newest_sessions(db, step, limit=100):
     return found, names
 
 
-def count_work(db, step):
-    """How many sessions are decoded, wait or failed. Nothing has to go through the sessions."""
+def count_work(db, step, analysis):
+    """How many sessions of a snapshot have rows that are not there, and since when."""
     return db.execute(
-        "SELECT decoded,count(*) FROM states WHERE since<=? AND until>? GROUP BY decoded",
+        "SELECT count(*),min(ifnull(w.whole_before,0)) FROM states s LEFT JOIN work w "
+        "ON w.analysis=? AND w.session=s.session AND w.since=s.since "
+        f"WHERE s.since<=? AND s.until>? AND ifnull(w.whole_before,0)<{FOREVER}",
+        (analysis, step, step),
+    ).fetchall()
+
+
+def other_page(db, step, where, order):
+    """The first page in an order without an index, or of the sessions with one application."""
+    return db.execute(
+        "SELECT s.session,s.last FROM states s JOIN sessions n ON n.id=s.session "
+        f"WHERE s.since<=? AND s.until>? AND {where} ORDER BY {order} DESC,s.session LIMIT 100",
         (step, step),
     ).fetchall()
 
@@ -1026,26 +1119,38 @@ def sessions(arguments):
             db = sqlite3.connect(path, isolation_level=None)
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_CATALOG)
-            known, times, latest, lines_bytes = {}, [], {}, 0
+            known, times, rounds, latest, lines_bytes = {}, [], [], {}, 0
             for file, lines in segments(record, files, arguments.stay, arguments.come):
                 times.append(timed(put_sessions, db, known, file, lines, kept)[1])
                 if file < files:
-                    finish_sessions(db, file)
+                    rounds.append(timed(finish_sessions, db, file)[1])
                 lines_bytes += sum(map(len, lines))
                 latest |= dict(enumerate(lines[: arguments.stay]))
                 for line in lines[arguments.stay :]:
                     latest[len(latest)] = line
             one = dict(files=files, snapshots_kept=kept or "all", sessions=len(known))
             one["add_file_ms"] = spread(times[-20:])
+            one["results_of_a_round_ms"] = spread(rounds[-20:] or [0])
             steps = dict(newest=files, one_before=files - 1, middle=files // 2, first=1)
             for name, step in steps.items():
                 if step >= 1 and (kept is None or step > files - kept):
                     runs = [timed(newest_sessions, db, step)[1] for _ in range(9)]
                     one[f"page_{name}_ms"] = spread(runs)
-            one["count_undecoded_ms"] = spread([timed(count_work, db, files)[1] for _ in range(9)])
+            asked = dict(
+                count_waiting=(count_work, 1),
+                count_waiting_for_a_new_analysis=(count_work, 2),
+                page_by_packets=(other_page, "1", "s.packets"),
+                page_of_one_application=(other_page, "n.application=1", "s.last"),
+            )
+            for name, (question, *more) in asked.items():
+                runs = [timed(question, db, files, *more)[1] for _ in range(9)]
+                one[f"{name}_ms"] = spread(runs)
+            finish_sessions(db, files)
             db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            states = db.execute("SELECT count(*) FROM states").fetchone()[0]
-            one |= dict(states=states, catalog_bytes=path.stat().st_size, lines_bytes=lines_bytes)
+            for table in ("states", "results"):
+                one[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            one |= dict(catalog_bytes=path.stat().st_size, lines_bytes=lines_bytes)
+            one["bytes_per_session"] = round(one["catalog_bytes"] / len(known))
             db.close()
             if len(latest) <= session_index.MAX_ROWS:
 
@@ -1196,8 +1301,8 @@ def state(arguments):
 
 def main():
     if sys.argv[1:2] == ["ask"]:
-        folder, layout, question, runs = sys.argv[2:]
-        print(json.dumps(ask(folder, layout, question, int(runs))))
+        folder, layout, question, runs, mark = sys.argv[2:]
+        print(json.dumps(ask(folder, layout, question, int(runs), json.loads(mark))))
         return
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1208,6 +1313,7 @@ def main():
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--requests", type=int, nargs="+", default=[10**4, 10**5, 10**6])
     parser.add_argument("--part-size", type=int, default=PART, help="requests in one result")
+    parser.add_argument("--wide", action="store_true", help="each poll reads 125 registers")
     parser.add_argument("--layouts", nargs="+", choices=LAYOUTS, default=list(LAYOUTS))
     parser.add_argument("--most-documents", type=int, default=10**6)
     parser.add_argument("--files", type=int, nargs="+", default=[1, 10, 100, 1000])
