@@ -267,21 +267,28 @@
   },
   {
    "id": "B2",
-   "title": "A connection that was open before the recording, or that lost a packet, does not become certain again",
+   "title": "A connection that was open before the recording does not become certain, and after some losses neither does another",
    "step": "truth",
    "priority": "P0",
    "needs": [
     "code"
    ],
    "offline_goal": "Protocol-specific proven resync; alternatives & ambiguity. No heuristic certainty.",
-   "implemented": false,
-   "tested": false,
-   "measured": false,
+   "implemented": true,
+   "tested": true,
+   "measured": true,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "continuity::proof::tests (SEEDS=20000: 60,000 connections, 48,406 with a loss, none wrong, 34,096 certain again); parts::tests::a_part_begins_where_everything_is_certain_again_after_a_loss; crates/bundle/tests/it/truth.rs; tools.tests.test_certain_again",
+     "fixture": "tools/tests/test_certain_again.py talk"
+    }
+   ],
+   "left": "A connection whose beginning is not captured, also after a missing file, has nothing to count from. Two or more whole polls lost in a row, and a constant number with a request that got no reply, mostly stay possible."
   },
   {
    "id": "B3",

@@ -152,7 +152,9 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   values, so messages with many small values count like more bytes. A part ends up to a quarter of
   its packets earlier, and at most 256, if nothing is under way there in either
   direction. If it would end inside a message, for example between the fragments of a DNP3 answer,
-  it goes on to the end of that message, up to three times its size. The same session and sizes always give the same parts. Repeat
+  it goes on to the end of that message, up to three times its size. If packets are missing, a part ends early where the ones
+  after them [prove](../adr/0008-what-is-certain.md#after-a-loss) that everything is known again, so that the next one has a `start`.
+  The same session and sizes always give the same parts. Repeat
   `--session ID` to divide more sessions of the same run. Each gets one line, in
   the order asked. Together they are much quicker than one call each.
 - **A session that goes on in more files** need not be read from its start each time. With
@@ -188,7 +190,7 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   [identifiers](../streaming/CONTRACT.md#transactions) of each request that has no response yet
   and whose identifiers come again. It also has the identifiers of messages that nobody can put together any more, for
   example because a response did not fit its request, or came twice. Give it back with `--start` next to `--part`, and the replay of the
-  part is as certain as that of the whole session. The manifest keeps it as `part.start`, and the
+  part is as certain as that of the whole session. After a loss it is more certain. The manifest keeps it as `part.start`, and the
   analysis marks such a stream with `anchored_by_declared_start`.
   - Nothing in the export shows that a start is right, because the packets before are not in it.
     Only `parts`, which reads the whole session, can tell. The workspace runs it again for each
@@ -196,7 +198,7 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
     Whoever gets a [case](../cases/PACKAGES.md) of one part relies on its sender for this.
   - `start` is null for a part that shows the first packet. It is also null if nothing is certain
     there, and then `start_unverified` has the reason: for example `missing_capture_bytes` after a
-    loss, `start_not_captured`, `not_modbus`, `not_dnp3` or `not_iec104` after bytes that are no such message, `bytes_out_of_order` where the capture has packets in
+    loss, as long as a missing request can wait, `start_not_captured`, `not_modbus`, `not_dnp3` or `not_iec104` after bytes that are no such message, `bytes_out_of_order` where the capture has packets in
     another order than they were sent, `inside_a_message` where only a part of a message came
     before, `connection_cut` after a place where the [replay starts again](#how-replay-treats-missing-observations), or
     `too_many_open_requests` above 256.
@@ -239,7 +241,8 @@ target/debug/pcap-session export-session "$run" "$src" "$root/part" "$id" --part
   - Without a `start`, all pairs in a part that does not show the first packet say that the
     boundary is unverified. With one, so do pairs whose identifiers it names.
   - An unassigned fragment that may belong to the session cuts it only in the parts that show it.
-  - Lost bytes leave the pairs after them unverified, in their part and in all later ones. Bytes that the other side
+  - Lost bytes leave the pairs after them unverified in every part that shows them, and in the later ones until one
+    begins where the packets prove that no missing request waits. Bytes that the other side
     [acknowledged](../streaming/CONTRACT.md#transactions) and the capture does not hold
     are lost.
   - A merged capture can hold one side much later than the other. If more than 32

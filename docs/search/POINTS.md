@@ -141,7 +141,8 @@ request names its session or port.
 
 - **Long connections** are [decoded in parts](TRANSACTIONS.md#long-connections). Every point is found once, and
   a reply that is certain in the whole connection is certain in its part too. There are exceptions:
-  - After a lost packet all later parts have only candidates, as with Modbus.
+  - After a lost packet the replies are candidates until the packets prove that no other request can wait, [as with
+    Modbus](TRANSACTIONS.md#after-a-lost-packet). A part that shows the loss has only candidates after it.
   - A request to every station (IEC 104) and secure authentication (DNP3) can get any number of replies. A
     refusal can fit several IEC 104 requests. In later parts, exchanges with the same identifiers are only candidates.
   - A DNP3 answer larger than three parts, which is about 40,000 bytes, is cut. Its values can

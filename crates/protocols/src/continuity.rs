@@ -11,7 +11,8 @@
 //! - the last bytes of each direction, to notice a copy that differs.
 //!
 //! [`Continuity::sequences`] and [`Continuity::open`] give this as a [`Start`]. After a loss, a
-//! contradiction or anything that cannot be read, there is no start any more, only a reason.
+//! contradiction or anything that cannot be read, there is only a reason. After a loss there can be
+//! a start again, but only from a place on where no other history fits the packets: see [`proof`].
 //!
 //! [`Continuity::events`] tells which requests came and which got a response. That goes on after a
 //! loss, from the next packet that begins with a message. It is not certain then, and says so.
@@ -23,8 +24,10 @@ use std::fmt;
 use std::ops::Range;
 use std::str::FromStr;
 
+mod proof;
 pub mod state;
 pub mod wire;
+use proof::{Gone, Hidden, Hole};
 use wire::Progress;
 pub use wire::{goes_on, Act, Key, Purpose, Said, Unit, Wire};
 
@@ -94,12 +97,17 @@ const RECENT: usize = 1 << 16;
 const MESSAGE: usize = 1 << 20;
 /// Segments that may wait for an earlier one, and responses for their request.
 const WAITING: usize = 64;
+/// Requests with the same identifiers, while responses wait for a missing packet.
+const OPEN_AT_ONCE: usize = OVERLAP + WAITING;
 /// Requests without a response. A client can have no more transaction identifiers.
 const OPEN: usize = 1 << 16;
 
 /// One answer, from this direction, that came before all that it can belong to.
+#[derive(Clone)]
 struct Early {
     from: usize,
+    /// The sequence numbers of its first byte and after its last one.
+    place: [u32; 2],
     keys: Vec<Key>,
     /// Whether it says itself that it is an answer. Otherwise it only can be one.
     sure: bool,
@@ -109,18 +117,23 @@ struct Early {
 }
 
 /// What matters of a request or a response for the other one.
+#[derive(Clone)]
 struct Message {
     /// The sequence number after the last byte of a request, or up to where the sender of a
     /// response had got the requests.
     at: u32,
+    /// Up to where the sender of a request had got the responses. None of those is to it.
+    had: Option<u32>,
     /// [`Said::form`]
     form: Vec<u8>,
+    /// [`Said::partner`]
+    partner: [u32; 2],
 }
 
 /// The requests with some identifiers since one that has no response, and the responses since
 /// then. They go together only when there are as many of both: each request can have one of the
 /// responses then, or some of them belong to others.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Open {
     requests: VecDeque<Message>,
     /// In the order in which they came, and always fewer.
@@ -135,6 +148,12 @@ impl Open {
     /// How many of the requests somebody had got who had got everything up to `to`.
     fn sent(&self, to: u32) -> usize {
         self.requests.partition_point(|m| !after(m.at, to))
+    }
+
+    /// Up to where the senders of all these responses had got the requests.
+    fn acknowledged(&self) -> Option<u32> {
+        let all = self.responses.iter().map(|m| m.at);
+        all.reduce(|a, b| if after(a, b) { a } else { b })
     }
 }
 
@@ -162,9 +181,15 @@ pub enum Event {
     Unread { packet: u64 },
     /// Nobody can tell what became of the requests so far that no response belongs to.
     Interrupted,
+    /// From the next packet on everything is certain again, but nobody can tell what became of the
+    /// requests so far.
+    Regained,
+    /// Up to now so many requests with these identifiers can still get a response.
+    Expected { key: Key, count: usize },
 }
 
 /// What one packet carries.
+#[derive(Clone)]
 struct Segment {
     sequence: u32,
     acknowledged: Option<u32>,
@@ -173,6 +198,13 @@ struct Segment {
     /// Whether a response that nobody can read came while this waited. It can be the one to a
     /// request in here.
     doubted: bool,
+}
+
+impl Segment {
+    /// The sequence number after its last byte.
+    fn end(&self) -> u32 {
+        self.sequence.wrapping_add(self.bytes.len() as u32)
+    }
 }
 
 /// A packet with some of the bytes in [`Side::message`].
@@ -228,7 +260,7 @@ impl Sent {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Side {
     /// The sequence number of the first byte, by the SYN.
     first: Option<u32>,
@@ -252,6 +284,24 @@ struct Side {
     unknown: Option<u16>,
     /// How far [`Wire::frame`] has read `message`.
     progress: Progress,
+    /// The next number of an IEC 104 message that carries data, and the last number that this
+    /// direction acknowledged.
+    numbers: [u16; 2],
+    /// Whether it sent a request, of which it can have more than the capture. Those that control the
+    /// link of IEC 104 do not count.
+    asks: bool,
+    /// Whether the capture may lack any request of it, and nobody will ever know. Then none of
+    /// those that come has identifiers which no other one has.
+    hides: bool,
+    /// The requests of it that the capture may lack.
+    hidden: Hidden,
+    /// Bytes before the ones known now that the capture lacks, as long as nobody can tell where they
+    /// end.
+    hole: Option<Hole>,
+    /// Whether `recent` begins after such bytes.
+    resumed: bool,
+    /// Whether packets may be missing after the last byte, and nothing has shown yet that none is.
+    unseen: bool,
 }
 
 impl Side {
@@ -259,6 +309,13 @@ impl Side {
     fn end(&self) -> Option<u32> {
         let last = self.next == self.fin;
         Some(self.next?.wrapping_add(last.into()))
+    }
+
+    /// The sequence number after the last byte that the capture has.
+    fn last(&self) -> Option<u32> {
+        let ends = self.ahead.iter().map(Segment::end);
+        ends.chain(self.next)
+            .reduce(|a, b| if after(a, b) { a } else { b })
     }
 
     /// Whether its sender or the other side says that it has more bytes than the capture.
@@ -276,6 +333,7 @@ pub fn after(a: u32, b: u32) -> bool {
     a.wrapping_sub(b) as i32 > 0
 }
 
+#[derive(Clone)]
 pub struct Continuity {
     sides: [Side; 2],
     /// Without one the first bytes have to say it.
@@ -296,6 +354,10 @@ pub struct Continuity {
     /// [`Unit::weight`] of what the last packet completed.
     weight: u64,
     broken: Option<&'static str>,
+    /// Responses that the capture lacks, of which nobody can tell yet to which requests they are.
+    gone: Vec<Gone>,
+    /// After a loss: this without the loss, but with everything that the missing bytes can hold.
+    proof: Option<Box<Continuity>>,
 }
 
 impl Continuity {
@@ -312,6 +374,8 @@ impl Continuity {
             packets: 0,
             weight: 0,
             broken: None,
+            gone: Vec::new(),
+            proof: None,
         }
     }
 
@@ -330,9 +394,16 @@ impl Continuity {
         self.weight
     }
 
-    /// Why nothing is certain any more.
+    /// Why nothing is certain, or not yet again.
     pub fn broken(&self) -> Option<&'static str> {
         self.broken
+    }
+
+    /// Why the last packet was not certain. It can be the one that shows a loss and that everything
+    /// is certain again after it.
+    pub fn lost(&self) -> Option<&'static str> {
+        let regained = self.events.contains(&Event::Regained);
+        self.broken.or(regained.then_some(LOST))
     }
 
     fn next(&mut self) {
@@ -346,9 +417,11 @@ impl Continuity {
     pub fn skip(&mut self, reason: &'static str) {
         self.next();
         if self.broken != Some(NO_ROLES) {
+            self.suppose();
             self.stop(reason);
             // It can be from either side.
             [0, 1].map(|at| self.unread(at, self.packets));
+            self.unsee();
         }
     }
 
@@ -363,6 +436,8 @@ impl Continuity {
         }
         let begun = |side: &Side| !(side.ahead.is_empty() && side.message.is_empty());
         let held = self.sides.iter().any(begun);
+        self.suppose();
+        self.unsee();
         self.stop(SEVERED);
         // What is only half here never becomes whole.
         while self.sides.iter().any(begun) {
@@ -383,9 +458,17 @@ impl Continuity {
             return;
         }
         let at = direction.min(1);
-        let Err(reason) = self.read(at, header, payload) else {
-            return;
-        };
+        if let Err(reason) = self.read(at, header, payload) {
+            if is_loss(reason) {
+                self.suppose();
+            }
+            self.go_on(at, header, payload, reason);
+        }
+        self.prove(at, header, payload);
+    }
+
+    /// Read what can be read of a packet that is not what had to come.
+    fn go_on(&mut self, at: usize, header: &TcpHeader, payload: &[u8], reason: &'static str) {
         if reason != NO_ROLES {
             self.stop(reason);
             // The connection can go on with this packet.
@@ -426,7 +509,8 @@ impl Continuity {
             self.stop(LOST);
         }
         let half = self.sides.iter().any(|side| !side.message.is_empty());
-        self.answer();
+        // Only what a proof has to explain can be wrong with it.
+        let _ = self.answer();
         if self.has_roles() && (half || !self.early.is_empty()) {
             // A response shows that its sender had got more requests, or something was cut off.
             self.stop(LOST);
@@ -499,8 +583,7 @@ impl Continuity {
         // It asks whether the other side is still there, with anything in place of a byte that
         // the other side has. `TcpTracker` leaves it out as well.
         let end = Some(sequence.wrapping_add(1));
-        let last = side.ahead.is_empty() && end == side.next;
-        let keep_alive = bytes.len() == 1 && !fin && end == side.got && last;
+        let keep_alive = bytes.len() == 1 && !fin && end == side.got && end == side.last();
         if !bytes.is_empty() && !keep_alive {
             let segment = Segment {
                 sequence,
@@ -523,9 +606,15 @@ impl Continuity {
                 *got = to;
             }
         }
-        self.answer();
+        self.answer()?;
         if self.early.len() > WAITING {
-            return Err("response_without_request");
+            // Those that came after the missing ones show that the capture lacks bytes.
+            let lost = !self.sides[1 - at].ahead.is_empty();
+            return Err(if lost {
+                LOST
+            } else {
+                "response_without_request"
+            });
         }
         let kept = self.open.len() + self.doubted.len() + self.refusable.len();
         if self.broken.is_none() && kept > OPEN {
@@ -596,6 +685,8 @@ impl Continuity {
                 }
                 return Err(reason);
             }
+            // Not only after all of them, or many requests seem to wait at a time.
+            self.answer()?;
         }
     }
 
@@ -612,12 +703,15 @@ impl Continuity {
         let mut back = next.wrapping_sub(sequence) as usize;
         let recent = self.sides[at].recent.len();
         if back > recent {
-            if self.broken.is_none() {
-                return Err("copy_of_older_bytes");
-            }
             // It begins before the place where the connection went on. Nobody has those bytes, but
             // others can wait for the end of it.
-            self.unread(at, packet);
+            if self.broken.is_some() {
+                self.unread(at, packet);
+            } else if self.sides[at].resumed {
+                self.events.push(Event::Unread { packet });
+            } else {
+                return Err("copy_of_older_bytes");
+            }
             bytes.drain(..bytes.len().min(back - recent));
             back = recent;
         }
@@ -639,6 +733,7 @@ impl Continuity {
         side.recent.extend(new);
         let excess = side.recent.len().saturating_sub(RECENT);
         side.recent.drain(..excess);
+        side.resumed &= excess == 0;
         side.carriers.push(Carrier {
             from: side.message.len(),
             acknowledged,
@@ -666,6 +761,9 @@ impl Continuity {
                 .map(|places| wire.read(rest, places, at, &mut side.unknown))
                 .collect();
             for unit in units? {
+                if let Some(numbers) = unit.numbers {
+                    self.count(at, numbers)?;
+                }
                 self.weight = self.weight.saturating_add(unit.weight);
                 for (places, said) in unit.said {
                     let places = places.iter().map(|p| start + p.start..start + p.end);
@@ -724,36 +822,48 @@ impl Continuity {
         let asks = match said.act {
             Act::Asks => true,
             Act::Answers | Act::Perhaps => false,
-            Act::Neither => return Ok(()),
+            Act::Neither => {
+                self.sides[at].asks = true;
+                return Ok(());
+            }
         };
         if asks {
             for key in said.keys {
+                self.ask(at, key, &said.form, sent.end);
                 self.events.push(Event::Asked {
                     key,
                     sequence: sent.sequence,
                     end: sent.end,
                     packet: sent.packet,
                 });
-                let form = said.form.clone();
-                self.request(key, Message { at: sent.end, form });
+                let message = Message {
+                    at: sent.end,
+                    had: sent.acknowledged,
+                    form: said.form.clone(),
+                    partner: said.partner,
+                };
+                self.request(at, key, message);
             }
             return Ok(());
         }
         let at_most = sent.acknowledged;
         self.early.push(Early {
             from: at,
+            place: [sent.sequence, sent.end],
             sure: said.act == Act::Answers && !said.unclear,
             hides: said.hides,
             keys: said.keys,
             message: Message {
                 at: at_most.ok_or("response_without_acknowledgement")?,
+                had: None,
                 form: said.form,
+                partner: said.partner,
             },
         });
         Ok(())
     }
 
-    fn request(&mut self, key: Key, message: Message) {
+    fn request(&mut self, at: usize, key: Key, message: Message) {
         if self.broken.is_some() {
             return;
         }
@@ -764,7 +874,9 @@ impl Continuity {
         }
         let open = self.open.entry(key).or_default();
         open.requests.push_back(message);
-        if open.requests.len() > OVERLAP {
+        // The capture can have their responses, which wait for a packet that is missing.
+        let held = !self.sides[1 - at].ahead.is_empty();
+        if open.requests.len() > if held { OPEN_AT_ONCE } else { OVERLAP } {
             self.doubt(key);
         }
     }
@@ -784,16 +896,26 @@ impl Continuity {
     /// Give each response its request, once everything that its sender had got is here. The others
     /// go on waiting, and none waits for another one: the packets of an earlier message can have
     /// been sent once more, after its sender had got more.
-    fn answer(&mut self) {
+    fn answer(&mut self) -> Result<(), &'static str> {
+        if self.early.is_empty() {
+            return Ok(());
+        }
         let ends = [1, 0].map(|other| self.sides[other].end());
-        let known = |early: &Early| match ends[early.from] {
-            Some(end) => !after(early.message.at, end),
-            None => self.broken.is_some(),
-        };
-        let all = std::mem::take(&mut self.early).into_iter();
-        let (known, waiting): (Vec<_>, _) = all.partition(known);
-        self.early = waiting;
-        for early in known {
+        let mut held = [false; 2];
+        for early in std::mem::take(&mut self.early) {
+            let known = match ends[early.from] {
+                Some(end) => !after(early.message.at, end),
+                None => self.broken.is_some(),
+            };
+            // The first one after missing bytes says where they end.
+            if !known || held[early.from] && self.sides[early.from].hole.is_some() {
+                held[early.from] = true;
+                self.early.push(early);
+                continue;
+            }
+            if self.is_missing(&early) {
+                continue;
+            }
             let acknowledged = early.message.at;
             if early.hides {
                 self.events.push(Event::Interrupted);
@@ -814,6 +936,7 @@ impl Continuity {
                     self.answered(key, early.message);
                     self.events.push(Event::Answered { key, acknowledged });
                 }
+                [] if early.sure && self.reveals(&early)? => {}
                 [] if early.sure => {
                     // All requests before it are here. So it is one answer too many, and each
                     // other one with these identifiers could be that of an earlier request.
@@ -839,25 +962,39 @@ impl Continuity {
                     }
                 }
             }
+            self.settle()?;
         }
+        Ok(())
     }
 
-    /// One of the requests got this response. When each of them has one, they have to fit. If not,
-    /// a response came that is not to any of them, and the one that is can still come.
+    /// One of the requests got this response.
     fn answered(&mut self, key: Key, response: Message) {
         if self.broken.is_some() {
             return;
         }
-        let (Some(open), Some(wire)) = (self.open.get_mut(&key), self.wire) else {
+        let Some(open) = self.open.get_mut(&key) else {
             // The key is doubted. The packets that show this message have to know it.
             self.moved.extend([(key, true), (key, false)]);
             return;
         };
-        let sent = open.sent(response.at);
+        let to = response.at;
         open.responses.push(response);
         self.moved.push((key, false));
+        self.match_up(key, to);
+    }
+
+    /// When each of the requests before `to` has a response, they have to fit. If not, a response
+    /// came that is not to any of them, and the one that is can still come.
+    fn match_up(&mut self, key: Key, to: u32) {
+        let (Some(open), Some(wire)) = (self.open.get_mut(&key), self.wire) else {
+            return;
+        };
+        let sent = open.sent(to);
         if open.responses.len() < sent {
             return;
+        }
+        if open.responses.len() > sent {
+            return self.doubt(key);
         }
         let requests: Vec<_> = open.requests.drain(..sent).collect();
         let responses = std::mem::take(&mut open.responses);
@@ -1487,7 +1624,14 @@ pub(crate) mod tests {
         link.send(0, &message(2));
         assert_eq!(link.reader.events(), [asked(2, 13, 5)]);
         link.send(1, &message(2));
-        assert_eq!(link.reader.events(), [answered(2, 25)]);
+        // Both sides went on where they were, so the packet had nothing that matters.
+        let waits = Event::Expected {
+            key: key(1),
+            count: 1,
+        };
+        let events = [answered(2, 25), Event::Regained, waits];
+        assert_eq!(link.reader.events(), events);
+        assert_eq!(link.state(), Ok([25, 13]));
         // Bytes in the middle of a message are no request that anybody knows.
         link.reader.skip("packet_not_readable");
         link.send(0, &message(3)[5..]);
@@ -1521,8 +1665,8 @@ pub(crate) mod tests {
             [
                 Event::Interrupted,
                 asked(1, 13, 3),
-                asked(1, 25, 5),
-                answered(1, 25)
+                answered(1, 25),
+                asked(1, 25, 5)
             ]
         );
         // Half a response can be the one to a request that waits for another one before it. That
@@ -1634,8 +1778,12 @@ pub(crate) mod tests {
             assert_eq!(link.state(), Err(reason));
             assert_eq!(link.reader.broken(), Some(reason));
             assert_eq!(is_loss(reason), [LOST, CUT].contains(&reason));
-            // It stays so, whatever comes.
+            // It stays so, whatever comes. Only packets that may be missing can turn out not to be.
             link.poll(1);
+            if [CUT, "packet_not_readable"].contains(&reason) {
+                assert_eq!(link.state(), Ok(link.next));
+                continue;
+            }
             assert_eq!(link.state(), Err(reason));
             assert_eq!(link.reader.moved(), []);
         }

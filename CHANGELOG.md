@@ -2,6 +2,14 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- After a lost packet, replies become certain again as soon as the packets prove that no missing request can wait.
+  Before, all later replies of a Modbus, DNP3 or IEC 104 connection stayed candidates until it ended. The reader of long
+  connections counts what the missing bytes can hold, and begins a new part where only one history fits.
+  Good polls alone prove nothing: a device that is one reply behind gives them too. [How it
+  works](docs/search/TRANSACTIONS.md#after-a-lost-packet), and the [rules](docs/adr/0008-what-is-certain.md#after-a-loss).
+- Connections of these protocols with more than 96 packets are divided in the same way in one file as in a rotation. So the first search
+  after this update decodes them again. A state that the reader kept between two files (`--checkpoint`) is refused by this version
+  (`planner_state`). The workspace makes a new one from the packets without help. Cases that were saved stay as they are.
 - "No reply" now says until when. A request without a reply is `open` if the connection had not ended when the recording
   did, and `unanswered` only if both sides closed the connection after it or one broke it off, with nothing missing. A search
   gives until when nobody replied, and how long that was (`no_reply`). This also holds in the parts of a long connection:

@@ -93,7 +93,7 @@ workspace keeps two facts of every row, and all screens, exports and rules use t
 
 | `association` | Meaning |
 | --- | --- |
-| `verified` | The capture has the start of the connection and everything that was sent before this reply. The reply answers this request, by its number or by the order of a client that waits for each reply. |
+| `verified` | The capture has the start of the connection and everything that was sent before this reply, or the packets [prove](#after-a-lost-packet) that nothing which is missing matters. The reply answers this request, by its number or by the order of a client that waits for each reply. |
 | `candidate` | It fits this request, but it could answer another one. Something before it is missing, or another request with the same number got no reply or two. |
 | `ambiguous` | Several requests or replies fit, and none is chosen. |
 | `none` | There is no reply, or a reply without its request. |
@@ -116,14 +116,34 @@ that a message begins there, since the bytes could be the middle of a longer one
   packet is missing, and the later replies are candidates. If the program had to stop following a
   silent connection, or a new one took its addresses and ports before it was closed, the request is `open`, and
   `no_reply` says `not_followed`.
-- After a lost packet all later replies in the connection are candidates, since the lost bytes may
-  hold another request with the same number. The replies before it stay verified. If it is not known
+- After a lost packet the next replies in the connection are candidates, since the lost bytes may
+  hold another request with the same number. They can become [certain again](#after-a-lost-packet). The replies
+  before it stay verified. If it is not known
   where bytes are missing, or two packets contradict each other, the whole connection has only candidates.
-- A connection that was open before the capture began has no verified reply at all.
+- A connection that was open before the capture began has no verified reply at all. Nor has the rest of one after a
+  file that is missing.
 - Some clients send every request with one number. After a request without a reply, nobody can say
   whether the device left out that reply or is one reply behind from then on. So the request is
   `ambiguous`, and all later replies with that number are candidates for the request right before
   them. If the device is one behind, each of these values belongs to the request before.
+
+### After a lost packet
+
+Good polls after a loss prove nothing. A device that is one reply behind gives good polls for as long as it likes, each
+with the value of the one before. The replies are `verified` again only from the place on where no other history fits the
+packets. The program counts what the missing bytes can hold. A missing request shows itself when its reply comes, and a missing
+reply when the bytes of the device have room for just that one.
+
+- It takes about 64 more packets of the side that lacks one, because the missing packet can still come late. The
+  replies up to there stay candidates.
+- If one packet is lost, or a request and its reply, that is mostly enough. If two or more whole polls in a row are
+  lost, it is mostly not: requests of other lengths can fill the same bytes.
+- If a request got no reply, all with its number stay uncertain. A client that counts its requests has
+  verified replies again. One that gives each request the same number has none until the connection ends.
+- DNP3 and IEC 104 stations send reports as well. So after a loss in what a station sent, each request that waited then stays open.
+- A connection of 96 packets or fewer is decoded in one piece, and has only candidates after a loss.
+
+[ADR 0008](../adr/0008-what-is-certain.md#after-a-loss) has the rules, what they assume and what chance is left.
   - Requests that overlap are not matched. If one of the replies does not fit its request, for
     example because it has another number of registers, none of them is matched. The same is so if replies
     to requests that overlap do not fit them one for one.
@@ -280,11 +300,10 @@ among them. The `scope` of the selector is not applied to packets without a sess
 
 ## Long connections
 
-One replay holds about 2,000 polls of one register. A longer connection is divided
-into [parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls of one
-register, or 50 polls of 125 registers. In a rotation, such as the files of a recorder, a Modbus connection is divided
-as soon as it has more in it than one part, because it is decoded again when it goes on in the next
-file. Each part is one candidate with its own coverage
+A Modbus, DNP3 or IEC 104 connection is divided into
+[parts](../export/CONTRACT.md#parts-of-a-long-session) of about 600 polls of one
+register, or 50 polls of 125 registers. A new part also begins where a connection is [certain again after a loss](#after-a-lost-packet). It does not matter whether
+the connection is in one file or in several. Each part is one candidate with its own coverage
 record, which names its first and last packet in `part`. A search with `time_ns`
 decodes only the parts that can overlap that time. It returns every row of those parts. To
 get only the rows of that time, also test `time_ns` in `where`, as the desktop does. A row tells `request_time_ns`
@@ -320,7 +339,7 @@ a wider `selector` finds no more rows.
   - The other way round, a reply can be verified in its part and only a candidate in the whole
     connection. This is so if the part ends before a loss whose place is not known, or before two
     packets that contradict each other. It is also so if a later request or reply with the same number makes the
-    order unclear.
+    order unclear, or if the replies are certain again after a loss.
     Everything before the reply was captured, so it is right, but for one case: a device that replies twice to a
     request. The second reply looks like the one to the next request with the same number, until the part ends.
   - Matching by order rests on the messages of one part. A contradiction in another

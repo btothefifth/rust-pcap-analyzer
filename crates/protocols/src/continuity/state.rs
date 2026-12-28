@@ -6,10 +6,11 @@
 //!
 //! What is saved names every field, so that a new one cannot be forgotten.
 use super::{
-    wire::Progress, Carrier, Continuity, Early, Key, Message, Open, Purpose, Segment, Side, Wire,
-    CUT, INSIDE, LOST, MESSAGE, NO_ROLES, RECENT, RESTART, SEVERED, WAITING,
+    proof::{Gone, Hidden, Hole, GROUPS},
+    Carrier, Continuity, Early, Key, Message, Open, Purpose, Segment, Side, Wire, CUT, INSIDE,
+    LOST, MESSAGE, NO_ROLES, OPEN_AT_ONCE, RECENT, RESTART, SEVERED, WAITING,
 };
-use crate::{dnp3, modbus, transaction::OVERLAP, Framing};
+use crate::{dnp3, modbus, Framing};
 use pcap_evidence_core::{
     codec::{self, Dialect},
     Error, ErrorCode, Result,
@@ -212,14 +213,26 @@ pub fn load_keys<T>(
 
 impl Message {
     fn save(&self, out: &mut Encoder) -> Result<()> {
-        let Self { at, form } = self;
+        let Self {
+            at,
+            had,
+            form,
+            partner,
+        } = self;
         out.u32(*at);
+        out.option_u32(*had);
+        partner.iter().for_each(|size| out.u32(*size));
         out.bytes(form)
     }
 
     fn load(from: &mut Decoder<'_>) -> Result<Self> {
         Ok(Self {
             at: from.u32()?,
+            had: from.option_u32()?,
+            partner: match [from.u32()?, from.u32()?] {
+                [least, most] if least <= most => [least, most],
+                _ => return Err(malformed("no length of a message")),
+            },
             form: from.bytes(MESSAGE)?.to_vec(),
         })
     }
@@ -245,7 +258,7 @@ impl Open {
             }
             (0..count).map(|_| Message::load(from)).collect()
         };
-        let requests: VecDeque<_> = all(OVERLAP)?;
+        let requests: VecDeque<_> = all(OPEN_AT_ONCE)?;
         // One waits.
         let most = requests.len().checked_sub(1);
         let most = most.ok_or_else(|| malformed("no request"))?;
@@ -299,6 +312,13 @@ impl Side {
             unknown,
             // Whoever loads this reads the message again.
             progress: _,
+            numbers,
+            asks,
+            hides,
+            hidden,
+            hole,
+            resumed,
+            unseen,
         } = self;
         for number in [first, next, got, fin] {
             out.option_u32(*number);
@@ -314,7 +334,14 @@ impl Side {
         }
         out.bytes(&recent.iter().copied().collect::<Vec<_>>())?;
         save_count(out, ahead.len())?;
-        ahead.iter().try_for_each(|segment| segment.save(out))
+        ahead.iter().try_for_each(|segment| segment.save(out))?;
+        numbers.iter().for_each(|number| out.u16(*number));
+        for one in [asks, hides, resumed, unseen] {
+            out.u8(u8::from(*one));
+        }
+        hidden.save(out);
+        out.u8(u8::from(hole.is_some()));
+        hole.iter().try_for_each(|hole| hole.save(out))
     }
 
     fn load(from: &mut Decoder<'_>) -> Result<Self> {
@@ -335,7 +362,7 @@ impl Side {
             carriers: Vec::new(),
             recent: VecDeque::new(),
             ahead: Vec::new(),
-            progress: Progress::default(),
+            ..Self::default()
         };
         for _ in 0..from.u32()? {
             let carrier = Carrier {
@@ -361,7 +388,102 @@ impl Side {
         for _ in 0..ahead {
             side.ahead.push(Segment::load(from)?);
         }
+        for number in &mut side.numbers {
+            *number = number_of_15_bits(from.u16()?)?;
+        }
+        for one in [
+            &mut side.asks,
+            &mut side.hides,
+            &mut side.resumed,
+            &mut side.unseen,
+        ] {
+            *one = from.boolean()?;
+        }
+        side.hidden = Hidden::load(from)?;
+        side.hole = match from.boolean()? {
+            true => Some(Hole::load(from)?),
+            false => None,
+        };
         Ok(side)
+    }
+}
+
+fn number_of_15_bits(number: u16) -> Result<u16> {
+    match number >> 15 {
+        0 => Ok(number),
+        _ => Err(malformed("no number of a message")),
+    }
+}
+
+impl Hidden {
+    fn save(&self, out: &mut Encoder) {
+        let Self { left, slack } = self;
+        [left, slack].map(|size| out.u64(*size as u64));
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            left: load_total(from)? as usize,
+            slack: load_total(from)? as usize,
+        })
+    }
+}
+
+impl Hole {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        let Self {
+            place,
+            request,
+            beyond,
+            found,
+            sure,
+        } = self;
+        place.iter().for_each(|n| out.u32(*n));
+        out.u8(u8::from(*beyond));
+        out.u8(u8::from(*sure));
+        out.u16(*found);
+        out.u8(u8::from(request.is_some()));
+        request.iter().try_for_each(|(key, end, form)| {
+            save_key(out, key);
+            out.u32(*end);
+            out.bytes(form)
+        })
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            place: [from.u32()?, from.u32()?],
+            beyond: from.boolean()?,
+            sure: from.boolean()?,
+            found: number_of_15_bits(from.u16()?)?,
+            request: match from.boolean()? {
+                false => None,
+                true => Some((load_key(from)?, from.u32()?, from.bytes(MESSAGE)?.to_vec())),
+            },
+        })
+    }
+}
+
+impl Gone {
+    fn save(&self, out: &mut Encoder) -> Result<()> {
+        let Self { bytes, to } = self;
+        out.u64(*bytes as u64);
+        save_count(out, to.len())?;
+        for (key, last) in to {
+            save_key(out, key);
+            out.u32(*last);
+        }
+        Ok(())
+    }
+
+    fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            bytes: match load_total(from)? as usize {
+                0 => return Err(malformed("no missing bytes")),
+                bytes => bytes,
+            },
+            to: load_keys(from, |from| from.u32())?,
+        })
     }
 }
 
@@ -380,6 +502,8 @@ impl Continuity {
             packets,
             weight: _,
             broken,
+            gone,
+            proof,
         } = self;
         out.u64(*packets);
         save_wire(out, *wire);
@@ -397,6 +521,7 @@ impl Continuity {
         save_count(out, early.len())?;
         for Early {
             from,
+            place,
             keys,
             sure,
             hides,
@@ -406,14 +531,32 @@ impl Continuity {
             out.u8(*from as u8);
             out.u8(u8::from(*sure));
             out.u8(u8::from(*hides));
+            place.iter().for_each(|n| out.u32(*n));
             message.save(out)?;
             save_count(out, keys.len())?;
             keys.iter().for_each(|key| save_key(out, key));
         }
-        Ok(())
+        save_count(out, gone.len())?;
+        gone.iter().try_for_each(|gone| gone.save(out))?;
+        out.u8(u8::from(proof.is_some()));
+        proof.iter().try_for_each(|proof| proof.save(out))
     }
 
     pub fn load(from: &mut Decoder<'_>) -> Result<Self> {
+        let mut state = Self::load_one(from)?;
+        if from.boolean()? {
+            let proof = Self::load_one(from)?;
+            // It explains a loss, and has none of its own.
+            if state.broken.is_none() || proof.broken.is_some() || from.boolean()? {
+                return Err(malformed("a proof of nothing"));
+            }
+            state.proof = Some(Box::new(proof));
+        }
+        Ok(state)
+    }
+
+    /// Without its [`Continuity::proof`].
+    fn load_one(from: &mut Decoder<'_>) -> Result<Self> {
         let mut state = Self {
             packets: load_total(from)?,
             wire: load_wire(from)?,
@@ -430,6 +573,7 @@ impl Continuity {
                 from: from.boolean()?.into(),
                 sure: from.boolean()?,
                 hides: from.boolean()?,
+                place: [from.u32()?, from.u32()?],
                 message: Message::load(from)?,
                 keys: Vec::new(),
             };
@@ -437,6 +581,13 @@ impl Continuity {
                 early.keys.push(load_key(from)?);
             }
             state.early.push(early);
+        }
+        let gone = from.u32()? as usize;
+        if gone > GROUPS {
+            return Err(malformed("too many groups of responses"));
+        }
+        for _ in 0..gone {
+            state.gone.push(Gone::load(from)?);
         }
         for side in state
             .sides

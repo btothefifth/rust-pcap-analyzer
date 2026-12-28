@@ -660,8 +660,9 @@ points about the workspace:
 - The timeline, baselines and questions are for Modbus only.
 - An evidence export holds about 4,000 register values with their links. More need several
   exports of shorter periods.
-- After a lost packet no later reply in that connection is
-  [verified](search/TRANSACTIONS.md#how-sure-a-reply-is), however long it stays open. A connection that
+- After a lost packet a reply is [verified](search/TRANSACTIONS.md#after-a-lost-packet) again only once the
+  packets prove that no missing request waits. For two or more lost polls in a row, and for a client with one number for all
+  its requests after one without a reply, that is mostly never. A connection that
   was open before the capture began has no verified reply at all.
 - A response that comes long after its request, in another
   [part](search/TRANSACTIONS.md#long-connections) of the connection, has a row of its own. If that part does
@@ -677,7 +678,7 @@ points about the workspace:
   tell these apart.
 - A DNP3 request without a response leaves all later exchanges with its sequence number, every 16th
   one, only a candidate until the connection ends, also if the station answered all others.
-  An IEC 104 connection has no pairs after a lost packet or after bytes that cannot be read.
+  An IEC 104 connection has no pairs after bytes that cannot be read, and after a lost packet only where it is certain again.
 - A captured BGP session in `pcap-depth analyze` holds at most 128 routes:
   the session gets the depth limits, whose `active` bound (128) counts routes.
   A synthetic session of 32 four-prefix UPDATEs passes and 33 fails with

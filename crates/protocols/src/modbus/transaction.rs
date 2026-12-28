@@ -63,6 +63,26 @@ pub(super) fn partner_size(side: Side, summary: &Summary) -> Option<u64> {
     })
 }
 
+/// The least and the most bytes of the message that belongs to this one, with its header.
+pub(crate) fn partner_sizes(bytes: &[u8], role: Role) -> [u32; 2] {
+    let known = |side| Summary::parse(bytes, role).and_then(|summary| partner_size(side, &summary));
+    match role {
+        // A refusal is shorter than any other response.
+        Role::Request => [9, known(Side::Request).unwrap_or(260) as u32],
+        Role::Response | Role::Unknown => match known(Side::Response) {
+            Some(size) => [size as u32; 2],
+            // A refusal still names the function, and most requests of it have one length.
+            None => match bytes.first().map(|function| function & 0x7f) {
+                Some(1..=6) => [12; 2],
+                Some(15) => [14, 260],
+                Some(16) => [15, 260],
+                Some(22) => [14; 2],
+                _ => [8, 260],
+            },
+        },
+    }
+}
+
 impl Summary {
     pub(super) fn parse(bytes: &[u8], role: Role) -> Option<Self> {
         if !pdu::supported(bytes) {

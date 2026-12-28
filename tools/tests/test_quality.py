@@ -227,13 +227,13 @@ class Quality(unittest.TestCase):
 
         with patch.object(quality_replay.process, "run", measured):
             view = site.call("quality", request)
-        # Neither limit is near.
-        self.assertEqual(len(sizes), 1)
-        self.assertLess(max(sizes[0]), 0.5)
+        # Neither limit is near, in any of the two parts of the connection.
+        self.assertEqual(len(sizes), 2)
+        self.assertLess(max(map(max, sizes)), 0.5)
         found = [row for row in view["rows"] if row.get("source") == "physical_export_stream"]
         self.assertEqual(
             [(row["reason"], row["links"][0]["frame"]) for row in found],
-            [("reconstruction_window_budget", "4096"), ("eof", "4806")],
+            [("reconstruction_window_budget", "4096"), ("eof", "4128"), ("eof", "4806")],
         )
 
     def test_diff_ignores_link_position_and_bounds_the_combined_document(self):

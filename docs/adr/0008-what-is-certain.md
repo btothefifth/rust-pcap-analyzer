@@ -37,7 +37,7 @@ points stays two observations.
 | What comes after a long silence | What it is |
 | --- | --- |
 | A packet whose byte numbers go on where both sides were | The same connection |
-| A packet that goes on after a hole | The same connection, with a gap. Nothing after the gap is certain |
+| A packet that goes on after a hole | The same connection, with a gap. What comes after it is certain only [by proof](#after-a-loss) |
 | A first packet (SYN) with new numbers, accepted by the other side | A new connection |
 | A packet that fits nowhere | A new connection whose beginning is not known |
 
@@ -98,17 +98,73 @@ A search, a case, an answer and an alert name each of them where it matters, and
 in a reply is certain by 1 and 2 even if 4 is not. Which register it is, is not.
 
 **Only a proof makes a pair certain.** No number of good polls does, and no short time between a request and a
-reply. After a loss a pair is certain again only if no other history fits the packets:
+reply. After a loss a pair is certain again only if no other history fits the packets. Time orders the
+possibilities for a person to look at. It decides nothing.
 
-| Protocol | What proves it |
+#### After a loss
+
+A request that the capture lacks can still wait. Then any later reply with its number can be the one to it, and a
+device that is one reply behind gives good pairs for as long as it likes. The first draft of this decision wanted the
+last requests with all identifiers to have their own replies. That is not a proof either, for the same reason.
+
+What proves something is to **count what the missing bytes can hold**. The numbers of TCP say how many are
+missing in each direction. The reader keeps what it knew before the loss, reads on behind the missing bytes with the same
+rules, and is certain again from the place where all of this holds:
+
+| What has to be known | How |
 | --- | --- |
-| All | A new connection from its first packet on |
-| All | A place where the sender had confirmed every byte of the other side, no request can wait, and the last requests with all identifiers in use have their own replies |
-| Modbus | As above. The number of a request alone proves nothing, because clients use it again |
-| DNP3 | As above for the four-bit sequence number, for each station and each direction |
-| IEC 104 | The send and receive numbers of both sides agree again, and no command waits for its confirmation or its end |
+| Where the missing bytes end | At a message. A value inside a message can look like the beginning of one, so that message has to belong to one of the other side. DNP3 has checksums, and in IEC 104 both numbers of the message have to fit |
+| Which requests are missing | A reply without a known request is to a missing one, and says how long that is: 12 bytes for a read. Once these fill the missing bytes of the client, there is no other one. In IEC 104 the numbers of the messages say how many are missing |
+| Which requests got their reply in the missing bytes | All requests are known by then. If the longest replies to all but the one with the shortest cannot fill the missing bytes of the device, each of them has its reply there. If they can, all of these go on waiting |
+| That nothing else is missing | Each side went on where the last known byte ended |
 
-Time orders the possibilities for a person to look at. It decides nothing.
+- A **waiting request** makes only its own number uncertain. A client that counts its requests has certain pairs
+  again although one of them got no reply. For one that gives each request the same number, nothing is certain
+  until that is explained, and maybe never.
+- **DNP3 and IEC 104 stations also report without being asked.** So missing bytes of a station never prove that a
+  request was answered in there. Those requests wait on.
+- A **side that has not asked anything yet** can have begun to in its missing bytes, and nobody would ever know.
+  All its later requests are doubted.
+
+One reader decides this ([`Continuity`](../../crates/protocols/src/continuity/proof.rs)). The planner of long
+connections begins a new part at that place and gives it a [start](../export/CONTRACT.md#parts-of-a-long-session), as for
+any other part. The decoder and the second program need no new rule. A part that shows the loss keeps its candidates.
+
+**What this assumes.** The first two are assumed without a loss as well, and there is no other one about the device. The last two
+are about the bytes that nobody has:
+
+1. A device sends at most one reply to a request, and none without a request or before it. A second reply to one request
+   can take the place of the reply to a missing one.
+2. A device answers only what it has got. A reply says up to which byte that is.
+3. The bytes that are missing hold whole messages of the protocol. If the capture shows a message of the device that nobody can read,
+   it can cover the reply to any request. Then nothing is proven about missing replies any more.
+4. The numbers of TCP go on. A hole of more than 16 MiB is no explanation. One that is longer by a multiple of 4 GiB looks
+   the same as the short one.
+
+**What chance is left.** The first message behind the missing bytes can be a value that looks like one:
+
+| Protocol | What a wrong place has to match by chance | About |
+| --- | --- | --- |
+| Modbus | The number, two zero bytes, the length, the unit, the function and the size of a request that waits, where a segment begins | 1 in 2<sup>64</sup> for each such request, if values have no pattern |
+| DNP3 | The two first bytes, and the checksums of the head and of the data | 1 in 2<sup>48</sup> |
+| IEC 104 | The first byte, the length up to the next message, and two numbers that fit the last ones | 1 in 2<sup>36</sup> |
+
+These are estimates and were not measured. A segment has to begin at that value as well, which happens only if a message is
+larger than a segment or a program sends it in pieces. Registers do have patterns. So a device that stores copies of
+Modbus messages in its registers, and sends them in pieces, can deceive the reader.
+
+**What stays uncertain.**
+
+- A connection whose beginning was not captured. A request from before can wait, and there is nothing to count. The rest
+  of a connection after a missing file is one of these.
+- Two or more polls that are missing with both the requests and the replies, one after the other. Other requests of
+  other lengths fill the same bytes.
+- About 64 packets of a side after a loss. The missing packet can still come late, and only then is it called lost.
+- Connections of up to 96 packets. They are decoded in one piece.
+
+`continuity/proof.rs` tests this with connections made at random, in which the capture lacks packets of one side or both, and compares
+each statement with what was sent. In 60,000 connections, 48,406 of them with a loss, none was wrong. 34,096 (70 %)
+became certain again. Before, none did.
 
 ### 5. A claim rests on evidence that was made again
 
@@ -144,7 +200,7 @@ look like that. It never joins them by itself.
 | 4. Statements | Built for rows, answers, exports, the timeline and the pages |
 | 5. Claims | Built for answers, cases and alerts. What a device sent outside of every connection, and what the quality view counts, still come from one program |
 | 6. Groups | Planned after 2 |
-| 4. Proof after a loss | Planned after 3 and 6 |
+| 4. Proof after a loss | Built. `crates/protocols/src/continuity/proof.rs`, `tools/tests/test_certain_again.py`. It does not depend on 6, which was planned before it |
 | 7. Two cables | Planned |
 
 **Moving over.** What was imported stays divided as it was, and earlier snapshots keep their names and
@@ -155,5 +211,7 @@ version. An earlier program refuses rows that it does not know.
 
 - **A longer limit than two minutes.** It moves the fault to the next slower device.
 - **Certain again after some good polls.** A device that is one reply behind gives good polls for ever.
+- **Certain again when a client has used all its numbers once.** The same device answers each of them, one later.
+- **To let the decoder find the place.** It sees only the packets of one part, and there would be two programs that decide.
 - **`unanswered` after ten seconds.** Slow devices and radio links exist. The time that passed is shown instead.
 - **One group without a limit.** A group is what one index can be read and checked in, and what the disk gives back.

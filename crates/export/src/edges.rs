@@ -15,7 +15,7 @@ use std::net::IpAddr;
 /// The fewest packets a part shows on either side of its own.
 pub(crate) const MARGIN: usize = 32;
 /// How many more it may show to end where both directions are at rest.
-const REACH: usize = 64;
+pub(crate) const REACH: usize = 64;
 /// How many packets on either side say whether a place is at rest.
 const VIEW: usize = 32;
 /// Every packet that can decide the edges next to a place lies within this distance.

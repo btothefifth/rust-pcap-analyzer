@@ -107,6 +107,9 @@ pub struct Said {
     pub refusable: Option<Key>,
     /// What a request and its answer agree in.
     pub form: Vec<u8>,
+    /// How long the other message of the exchange can be, at least and at most. A message of IEC
+    /// 104 counts as one.
+    pub partner: [u32; 2],
 }
 
 impl Said {
@@ -118,6 +121,7 @@ impl Said {
             hides: false,
             refusable: None,
             form: Vec::new(),
+            partner: [1; 2],
         }
     }
 
@@ -136,6 +140,9 @@ pub struct Unit {
     pub said: Vec<(Vec<Range<usize>>, Said)>,
     /// How many bytes of payload would give as much to decode as the values in it.
     pub weight: u64,
+    /// The numbers of an IEC 104 message: its own, and that of the next one which its sender
+    /// expects.
+    pub numbers: Option<[Option<u16>; 2]>,
 }
 
 const NOT_DNP3: &str = "not_dnp3";
@@ -364,16 +371,23 @@ impl Wire {
                     unclear: form.is_none(),
                     hides: modbus::hides(bytes, || form.is_some()),
                     form: form.unwrap_or_default().into_bytes(),
+                    partner: modbus::partner_sizes(&bytes[mbap::HEADER_LEN + 1..], role),
                     ..Said::new(act, vec![Key::Modbus(key)])
                 };
                 Ok(Unit {
                     said: vec![(iter::once(0..bytes.len()).collect(), said)],
-                    weight: 0,
+                    ..Unit::default()
                 })
             }
             Self::Dnp3 => dnp3_unit(bytes),
             Self::Iec104 => iec104_unit(bytes, direction, unknown),
         }
+    }
+
+    /// Whether these bytes of one segment begin with a message, and have all of it.
+    pub(super) fn begins(self, bytes: &[u8]) -> bool {
+        let framing = self.frame(bytes, &mut Progress::default());
+        matches!(framing, Framing::Unit { .. }) && !goes_on(bytes, Some(self.protocol()))
     }
 
     /// Whether an answer can be to a request, by the [`Said::form`] of both.
@@ -471,7 +485,7 @@ fn class(head: &[u8; 2]) -> MessageClass {
 }
 
 /// How far the bytes of unfinished messages are read.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Progress {
     at: usize,
     /// By the addresses of the sender and the receiver.
@@ -480,7 +494,7 @@ pub(super) struct Progress {
     pub(super) complete: Vec<Vec<Range<usize>>>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Unfinished {
     /// Those of a fragment that has not ended.
     frames: Vec<Range<usize>>,
@@ -559,6 +573,8 @@ fn anywhere(bytes: &[u8]) -> EvidenceBytes {
     EvidenceBytes::from_packet(bytes, packet, 0)
 }
 
+/// The shortest request: a frame with nothing but a function.
+pub(super) const DNP3_REQUEST: u32 = 15;
 /// A value takes about as much room as two bytes of a poll without any.
 const DNP3_VALUE: u64 = 2;
 /// The same for IEC 104.
@@ -621,8 +637,12 @@ fn dnp3_unit(bytes: &[u8]) -> Result<Unit, &'static str> {
         let places = frames.map(|place| place.and_then(|p| Some(at(p.start)?..at(p.end)?)));
         let places = places.collect::<Option<Vec<_>>>().ok_or(NOT_DNP3)?;
         unit.said.extend(said.map(|(act, key, unclear)| {
-            let said = Said::new(act, vec![key]);
-            (places, Said { unclear, ..said })
+            let said = Said {
+                unclear,
+                partner: [DNP3_REQUEST, u32::MAX],
+                ..Said::new(act, vec![key])
+            };
+            (places, said)
         }));
         let values = dnp3::objects::decode(
             message.objects(),
@@ -654,7 +674,13 @@ fn iec104_unit(
         }
     }
     let values = message.asdu().map_or(0, |asdu| asdu.object_count);
+    let numbers = match message.control() {
+        Control::I { send, receive } => Some([Some(send), Some(receive)]),
+        Control::S { receive } => Some([None, Some(receive)]),
+        Control::U { .. } => None,
+    };
     Ok(Unit {
+        numbers,
         said: iec104_says(&message, direction)
             .map(|said| (iter::once(0..bytes.len()).collect(), said))
             .into_iter()

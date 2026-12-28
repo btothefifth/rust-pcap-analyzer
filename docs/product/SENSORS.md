@@ -217,7 +217,7 @@ A session without a Modbus exchange cannot be cited, because a case needs one.
   stalled in between looks covered. Between the files of a chain nothing is
   claimed.
 - After a lost TCP segment the pairs of requests and responses in that connection
-  are [not certain any more](../search/TRANSACTIONS.md#how-sure-a-reply-is). Messages are still compared, each
+  are [not certain](../search/TRANSACTIONS.md#after-a-lost-packet) until the packets prove them again. Messages are still compared, each
   with its own `pairing`.
 - A device which rewrites sequence numbers prevents matches by segment.
   Compare by message.

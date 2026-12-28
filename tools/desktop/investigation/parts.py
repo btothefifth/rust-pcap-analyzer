@@ -20,6 +20,10 @@ PAYLOAD = 14000
 # A byte of these protocols can have several values. The planner counts them, but the index of
 # the connections has only the bytes. So this is how many bytes of Modbus one can be worth.
 _DENSE = dict(dnp3=17, iec104=5)
+# A connection of more packets than this can lose some and be certain again after that. Only the
+# planner knows from where on, and a new part begins there. It has at least so many before it
+# (`shows_all` in parts.rs).
+AGAIN = 96
 SIZE = ("--part-packets", "4096", "--part-payload-bytes", str(PAYLOAD))
 _PLANS = 4096
 LISTED = 100  # parts in one answer
@@ -28,7 +32,7 @@ _BATCH = 128  # The longest command line of Windows holds about 400.
 _READ = 4_000_000  # packets
 _STATES, _ROWS = 32 * MIB, 32_000
 # What decides how the sessions are divided.
-RULE = digest([1, *SIZE, MAX_REPLAY, _PACKETS, _PACKET, _REPLAY, _BUNDLE, _DENSE])
+RULE = digest([1, *SIZE, MAX_REPLAY, _PACKETS, _PACKET, _REPLAY, _BUNDLE, _DENSE, AGAIN])
 _STOPS = ("import_cancelled", "native_timeout", "workspace_disk_budget")
 
 
@@ -58,9 +62,10 @@ class Part:
 
 
 def fits(row):
-    """Whether one replay holds this whole session. In the files of a rotation it can go on, and
-    is then decoded again after each file. So if it can have rows, it is divided there as soon as
-    it has more in it than a part. After that only its last part is decoded again."""
+    """Whether one replay holds this whole session, without asking the planner. If the session can
+    have rows, it is divided as soon as it has more in it than a part, or could be certain again
+    after a loss. So it does not matter whether it is in one file or in several. In those of a
+    rotation it can go on, and then only its last part is decoded again."""
     packets, payload = (sum(map(int, row[k].values())) for k in ("packets", "payload_bytes"))
 
     def size(payload):
@@ -68,9 +73,9 @@ def fits(row):
 
     if packets > _PACKETS or size(payload) > MAX_REPLAY:
         return False
-    rotated = row["schema"] == "pcap-evidence.session-segment.v1"
-    if rotated and size(payload) > _BUNDLE * PAYLOAD and suggests(row, service_ports.USUAL):
-        return False
+    if packets > AGAIN or size(payload) > _BUNDLE * PAYLOAD:
+        if suggests(row, service_ports.USUAL):
+            return False
     dense = max((n for name, n in _DENSE.items() if suggests(row, (name,))), default=1)
     return size(dense * payload) <= MAX_REPLAY
 

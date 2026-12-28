@@ -424,6 +424,8 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
     ];
     let kinds = cases.into_iter().flat_map(|(name, habits, least)| {
         let disturbed = least[1] < 100;
+        // One of 200 packets is lost, and later parts are certain again.
+        let again = if disturbed { 0 } else { 30 };
         let lossy = |habits: Habits| Habits {
             network: Network {
                 lost: 5,
@@ -442,17 +444,19 @@ fn a_certain_pair_is_a_true_one_however_the_connection_is_divided() {
         [
             (name, habits, least),
             (name, many, if disturbed { [0, 0] } else { [100, 90] }),
-            (name, lossy(habits), [0, 0]),
-            (name, lossy(many), [0, 0]),
+            (name, lossy(habits), [0, again]),
+            (name, lossy(many), [0, again]),
         ]
     });
     for (name, habits, least) in kinds {
         let (mut all, mut whole, mut parts) = (0, 0, 0);
         let mut silent = [0, 0];
         for _ in 0..runs {
-            let connection = connection(120, habits, &mut random);
+            // It takes some time until something can be certain again.
+            let polls = if least == [0, 30] { 300 } else { 120 };
+            let connection = connection(polls, habits, &mut random);
             let run = Run::new(&connection.capture);
-            all += 120;
+            all += usize::from(polls);
             let docs = run.bundles(None);
             whole += certain(&docs).len();
             silent[0] += unanswered(&connection, &docs, Some("none"));

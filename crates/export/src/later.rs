@@ -130,7 +130,8 @@ pub(crate) struct Requests {
     waiting: BTreeMap<Key, Waiting>,
     /// Identifiers of which nobody can tell any more which response is to which request.
     doubted: BTreeSet<Key>,
-    /// After a loss a response can belong to a request that the capture does not have.
+    /// After a loss a response can belong to a request that the capture does not have, until the
+    /// packets show that no such request waits.
     lossy: bool,
     parts: Vec<Closed>,
     /// What concerns the part that is not closed yet.
@@ -197,10 +198,17 @@ impl Requests {
                     sequence: None,
                     sure: false,
                 }),
-                Event::Interrupted => {
-                    self.lossy = true;
+                Event::Interrupted | Event::Regained => {
+                    self.lossy = *event == Event::Interrupted;
                     for waiting in std::mem::take(&mut self.waiting).into_values() {
                         self.tell(waiting.asked, u64::MAX, false);
+                    }
+                }
+                Event::Expected { key, count } => {
+                    let waiting = self.waiting.entry(key).or_default();
+                    waiting.due = count.saturating_sub(waiting.asked.len());
+                    if waiting.asked.is_empty() && waiting.due == 0 {
+                        self.waiting.remove(&key);
                     }
                 }
             }
@@ -627,6 +635,28 @@ mod tests {
             later(50, &told, &[])[..3],
             [Ok("?600".into()), Ok("none".into()), Ok("2800".into())]
         );
+    }
+
+    #[test]
+    fn a_response_is_sure_again_once_nothing_that_is_missing_can_wait() {
+        let told = [
+            asked(2, 1),
+            (3, Event::Interrupted),
+            (3, Event::Regained),
+            // One with these identifiers waits, and nobody knows which one.
+            (
+                3,
+                Event::Expected {
+                    key: key(1),
+                    count: 1,
+                },
+            ),
+            asked(4, 1),
+            asked(5, 2),
+            answered(20, 1),
+            answered(21, 2),
+        ];
+        assert_eq!(later(30, &told, &[])[0], Ok("?200,?400,500".into()));
     }
 
     #[test]

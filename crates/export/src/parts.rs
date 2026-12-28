@@ -2,7 +2,7 @@
 //! run of the session's packets and shares a few more with its neighbors.
 use crate::{
     bad,
-    edges::{self, Seen, LOOK, MARGIN},
+    edges::{self, Seen, LOOK, MARGIN, REACH},
     later::{Later, Requests},
     ports::Ports,
     retrieval::{each_packet, Packet},
@@ -25,7 +25,10 @@ use pcap_evidence_protocols::{
     },
     ProtocolId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 /// Whether a text is what [`session_parts`] says of the packets after a part.
 pub fn is_later(text: &str) -> bool {
@@ -59,17 +62,22 @@ impl Default for Size {
 /// and nobody can read half of one.
 const STRETCH: u64 = 3;
 
-/// The first number of a state. Another one means that this program cannot read it.
-const STATE: u16 = 8;
+/// The first number of a state. Another one means that this program cannot read it, and has to read
+/// the packets again.
+const STATE: u16 = 9;
 
 /// What one packet changed.
 struct Step {
     /// The start that the packets before it give.
     before: std::result::Result<[u32; 2], &'static str>,
     moved: Vec<(Key, bool)>,
+    /// [`Continuity::lost`]
     broken: Option<&'static str>,
     /// How much there is to decode in what it completed, beyond its payload.
     weight: u64,
+    /// Whether nobody could read it, or packets can be missing before it. A replay begins anew
+    /// there, or takes everything after it for uncertain.
+    blind: bool,
 }
 
 /// Reads the messages of a session to find a [`Start`] for each part.
@@ -80,6 +88,8 @@ struct Reader {
     steps: Vec<Step>,
     requests: Requests,
     ending: Ending,
+    /// [`Step::blind`] of the next one.
+    severed: bool,
 }
 
 /// The direction of a packet, what its ports say of the protocol, and its segment.
@@ -109,6 +119,7 @@ impl Step {
             out.u8(u8::from(*asked));
         }
         out.u64(self.weight);
+        out.u8(u8::from(self.blind));
         Ok(())
     }
 
@@ -127,6 +138,7 @@ impl Step {
             moved,
             broken,
             weight: state::load_total(from)?,
+            blind: from.boolean()?,
         })
     }
 }
@@ -137,13 +149,16 @@ impl Reader {
         let wire = read.as_ref().and_then(|(_, wire, _)| *wire);
         let continuity = self.continuity.get_or_insert_with(|| Continuity::new(wire));
         let before = continuity.sequences();
+        let mut blind = std::mem::take(&mut self.severed);
         match read {
             Some((direction, _, s)) => {
                 let header = s.header();
+                blind |= header.payload_len != Some(s.payload.data().len());
                 self.ending.push(direction, &header);
                 continuity.push(direction, &header, s.payload.data());
             }
             None => {
+                blind = true;
                 self.ending.skip();
                 continuity.skip("packet_not_readable");
             }
@@ -151,8 +166,9 @@ impl Reader {
         self.steps.push(Step {
             before,
             moved: continuity.moved().to_vec(),
-            broken: continuity.broken(),
+            broken: continuity.lost(),
             weight: continuity.weight(),
+            blind,
         });
         self.requests.push(continuity.events());
     }
@@ -163,23 +179,43 @@ impl Reader {
         if let Some(continuity) = &mut self.continuity {
             continuity.cut();
             self.requests.cut(continuity.events());
+            self.severed = true;
         }
     }
 
-    /// What the packets before place `from` say about those from it up to `to`.
-    fn start(&self, from: usize, to: usize) -> std::result::Result<Start, &'static str> {
-        let (Some(continuity), Some(shown @ [first, .., last])) =
-            (&self.continuity, self.steps.get(from..to))
+    /// What the packets before a part say about it. It owns the packets from place `own` on, and
+    /// shows some more. After a loss among those the start is where everything is certain again, and
+    /// the replay leaves out the messages before that.
+    fn start(
+        &self,
+        Range { start, end }: Range<usize>,
+        own: usize,
+    ) -> std::result::Result<Start, &'static str> {
+        let (Some(continuity), Some(mut shown)) = (&self.continuity, self.steps.get(start..end))
         else {
             return Err("start_not_captured");
         };
-        let sequences = first.before?;
+        let margin = &self.steps[start..=own];
+        if !margin.iter().any(|step| step.blind) {
+            let broken = margin[..own - start]
+                .iter()
+                .rposition(|step| step.broken.is_some());
+            let after = broken.map_or(0, |last| last + 1);
+            let certain = margin[after..].iter().position(|step| step.before.is_ok());
+            shown = &shown[certain.map_or(0, |at| after + at)..];
+        }
+        let sequences = shown.first().ok_or("start_not_captured")?.before?;
+        let from = end - shown.len();
         let protocol = continuity.protocol().ok_or("role_unknown")?;
         let mut keys: BTreeSet<_> = moves(shown).map(|(key, _)| key).collect();
-        match last.broken {
+        match shown.iter().find_map(|step| step.broken) {
             None => {}
-            // The replay sees a loss itself, and what it can still read before it.
-            Some(reason) if continuity::is_loss(reason) => keys.extend(continuity.waiting()),
+            // The replay sees a loss itself, and what it can still read before it. Nobody knows what
+            // came after it, so all count that waited then.
+            Some(reason) if continuity::is_loss(reason) => {
+                keys.extend(continuity.waiting());
+                keys.extend(moves(&self.steps[from..]).map(|(key, _)| key));
+            }
             Some(reason) => return Err(reason),
         }
         // Those that wait now, without the ones that came since and with the ones answered.
@@ -315,6 +351,8 @@ struct Divider {
     start: usize,
     shown: usize,
     full: usize,
+    /// Whether a replay of the open part is uncertain there, because of a loss in what it shows.
+    broken: bool,
     payload: u64,
     parts: Vec<Row>,
     /// Whether the session ended because something is missing after it. Its connection can go on.
@@ -332,6 +370,7 @@ impl Divider {
             start: 0,
             shown: 0,
             full: 0,
+            broken: false,
             payload: 0,
             parts: Vec::new(),
             severed: false,
@@ -346,9 +385,16 @@ impl Divider {
         self.close(false);
     }
 
-    /// The first packet that the open part has no room for.
-    fn limit(&mut self) -> Option<usize> {
+    /// The first packet that the open part has no room for, or from which on everything is certain
+    /// again after a loss in this part, and whether it is that. The next part begins there.
+    fn limit(&mut self) -> Option<(usize, bool)> {
         while let Some(p) = self.packets.get(self.full) {
+            let step = &self.reader.steps[self.full];
+            let regained = self.broken && step.before.is_ok() && self.full > self.start;
+            if regained && self.shows_all(self.full) {
+                return Some((self.full, true));
+            }
+            self.broken |= step.broken.is_some();
             let weight = p
                 .payload
                 .saturating_add(self.reader.steps[self.full].weight);
@@ -360,12 +406,20 @@ impl Divider {
             };
             let inside = self.reader.steps[self.full].before == Err(continuity::INSIDE);
             if count > 0 && over(if inside { STRETCH } else { 1 }) {
-                return Some(self.full);
+                return Some((self.full, false));
             }
             self.payload = payload;
             self.full += 1;
         }
         None
+    }
+
+    /// Whether a part that begins here cannot show the start of the session or a packet that makes
+    /// everything after it uncertain.
+    fn shows_all(&self, at: usize) -> bool {
+        let least = MARGIN + REACH;
+        let near = at.saturating_sub(least)..=at;
+        self.gone + at > least && !self.reader.steps[near].iter().any(|step| step.blind)
     }
 
     fn row(&mut self, end: usize) {
@@ -374,7 +428,7 @@ impl Divider {
         let shown_to = shown.end;
         // The first one shows the start of the session itself.
         let start =
-            (self.gone + shown.start > 0).then(|| self.reader.start(shown.start, shown.end));
+            (self.gone + shown.start > 0).then(|| self.reader.start(shown.clone(), self.start));
         let shown = &self.packets[shown];
         let times = |packets: &[Seen]| {
             let times = || packets.iter().filter_map(|p| p.time);
@@ -398,11 +452,15 @@ impl Divider {
 
     /// Close the parts that are full, once the packets which decide their edges are here.
     fn close(&mut self, ended: bool) {
-        while let Some(limit) = self.limit() {
+        while let Some((limit, regained)) = self.limit() {
             if !ended && self.packets.len() < limit + LOOK {
                 return;
             }
-            let end = edges::cut(&self.packets, self.start, limit);
+            let end = if regained {
+                limit
+            } else {
+                edges::cut(&self.packets, self.start, limit)
+            };
             self.row(end);
             let shown = edges::shown_from(&self.packets, end);
             let spent = end.saturating_sub(LOOK);
@@ -411,6 +469,14 @@ impl Divider {
             self.gone += spent;
             (self.start, self.shown) = (end - spent, shown - spent);
             (self.full, self.payload) = (self.start, 0);
+            // Such a part is uncertain from its first packet on.
+            let steps = &self.reader.steps[..=self.start];
+            let broken = |step: &Step| step.broken.is_some();
+            let margin = &steps[self.shown..];
+            let lost = steps.iter().rev().nth(1).is_some_and(broken);
+            self.broken = lost && steps[self.start].before.is_err()
+                || margin.iter().any(|step| step.blind)
+                || self.gone + self.shown == 0 && margin.iter().any(broken);
         }
     }
 
@@ -426,6 +492,7 @@ impl Divider {
             start,
             shown,
             full,
+            broken,
             payload,
             parts,
             severed,
@@ -435,6 +502,7 @@ impl Divider {
             steps,
             requests,
             ending,
+            severed: blind,
         } = reader;
         let mut out = Encoder::default();
         out.u16(STATE);
@@ -447,7 +515,9 @@ impl Divider {
             out.u64(*place as u64);
         }
         out.u64(*payload);
-        out.u8(u8::from(*severed));
+        for one in [severed, broken, blind] {
+            out.u8(u8::from(*one));
+        }
         state::save_count(&mut out, packets.len())?;
         for (packet, step) in packets.iter().zip(steps) {
             packet.save(&mut out)?;
@@ -495,8 +565,10 @@ impl Divider {
             full,
             payload: from.u64()?,
             severed: from.boolean()?,
+            broken: from.boolean()?,
             ..self
         };
+        divider.reader.severed = from.boolean()?;
         // The open part and what lies around it. A longer one would have been closed.
         let count = from.u32()?;
         let most = size.packets.saturating_mul(STRETCH);

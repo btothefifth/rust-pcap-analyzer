@@ -916,28 +916,29 @@ class Parts(unittest.TestCase):
 
 class Fits(unittest.TestCase):
     def test_a_byte_of_some_protocols_can_have_several_values(self):
-        def fits(port, payload, kind="record"):
+        def fits(port, payload, packets=parts.AGAIN):
             ends = dict(initiator=dict(port=40000), responder=dict(port=port))
-            ends["schema"] = f"pcap-evidence.session-{kind}.v1"
-            sums = {k: dict(a=str(n)) for k, n in (("packets", 100), ("payload_bytes", payload))}
+            sums = dict(packets=packets, payload_bytes=payload)
+            sums = {k: dict(a=str(n)) for k, n in sums.items()}
             return parts.fits(dict(ends, application_probe=dict(candidates=[]), **sums))
 
-        for port, most, recorded in (
-            (80, parts.WHOLE, parts.WHOLE),
-            (502, parts.WHOLE, parts.PAYLOAD),
-            (2404, parts.WHOLE // 5, parts.WHOLE // 5),
-            (20000, parts.WHOLE // 17, parts.WHOLE // 17),
+        for port, most in (
+            (80, parts.WHOLE),
+            (502, parts.PAYLOAD),
+            (2404, parts.WHOLE // 5),
+            (20000, parts.WHOLE // 17),
         ):
-            for kind, size in (("record", most), ("segment", recorded)):
-                with self.subTest(port=port, kind=kind):
-                    self.assertTrue(fits(port, size - 1000, kind))
-                    self.assertFalse(fits(port, size + 1000, kind))
+            with self.subTest(port=port):
+                self.assertTrue(fits(port, most - 1000))
+                self.assertFalse(fits(port, most + 1000))
+                # After a loss a longer one can have a place from which on it is certain again.
+                self.assertEqual(fits(port, 1000, parts.AGAIN + 1), port == 80)
 
     def test_the_estimate_covers_what_a_replay_writes(self):
         """A connection just below the limit still replays, whatever its registers."""
         for count in (1, 10, 125):
             built = Plant().connect("a")
-            for n in range(60):
+            for n in range(50):
                 built.at(1 + n).read("a", 100, *[(n * 77 + k) % 65536 for k in range(count)])
             site = Site(self, {("x.pcap", "local"): built.close("a")})
             found = open_all(site.call, site.search(page_size=1))

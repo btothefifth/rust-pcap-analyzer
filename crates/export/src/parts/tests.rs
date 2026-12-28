@@ -314,10 +314,11 @@ fn a_plan_that_goes_on_is_the_one_that_read_everything() {
     assert!(seen.len() > 10, "{seen:?}");
 }
 
-/// The second request never gets a response. The capture lacks something long after it, or after
-/// the last packet.
+/// The second request never gets a response. The capture can lack something long after it, or after
+/// the last packet. Later packets show that it lacks nothing, and the part that begins far enough
+/// from the cut is certain again.
 #[test]
-fn nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there() {
+fn only_the_parts_near_a_cut_are_uncertain_and_what_waited_can_be_answered_there() {
     let plan = |cut: Option<usize>, severed| {
         let mut line = Line::new(3, 0, 100);
         for id in 0..200 {
@@ -338,19 +339,88 @@ fn nothing_after_a_cut_is_certain_and_what_waited_can_be_answered_there() {
         }
         divider.severed = severed;
         let text = divider.document(SESSION).encode();
-        let count = |what: &str| text.matches(what).count();
-        [
-            count(r#""start_unverified":"connection_cut""#),
-            count(r#""later":"none""#),
-            count(r#""later":"?"#),
-        ]
+        let parts: Vec<_> = text.split(r#""first":""#).map(str::to_owned).collect();
+        parts
     };
-    let [none, silent, unknown] = plan(None, false);
-    assert_eq!((none, unknown), (0, 0));
-    assert_eq!(plan(None, true), [0, silent - 1, 1]);
-    let [after, certain, unknown] = plan(Some(199), false);
-    assert_eq!((certain, unknown), (silent - 1, 1));
-    assert!((5..silent / 2).contains(&after), "{after} of {silent}");
+    let count = |parts: &[String], what: &str| {
+        let has = |part: &&String| part.contains(what);
+        parts.iter().filter(has).count()
+    };
+    let (none, some) = (r#""later":"none""#, r#""later":"?"#);
+    let whole = plan(None, false);
+    assert_eq!(count(&whole, some), 0);
+    let severed = plan(None, true);
+    assert_eq!(count(&severed, none), count(&whole, none) - 1);
+    assert_eq!(count(&severed, some), 1);
+    let cut = plan(Some(199), false);
+    assert_eq!(count(&cut, some), 1);
+    let differ = whole.iter().zip(&cut).skip(2);
+    let differ: Vec<_> = differ
+        .filter(|(whole, cut)| whole != cut)
+        .map(|(_, cut)| cut.split('"').next().unwrap())
+        .collect();
+    // Those that show it. Their start counts whatever waits there.
+    assert_eq!(differ, ["160", "180", "200", "220"]);
+    // It is where they begin, because the replay sees the cut itself.
+    let start = |part: &String| -> Vec<String> {
+        let text = part.split(r#""start":"#).nth(1).unwrap();
+        let numbers = text.split([',', '"']).filter(|text| !text.is_empty());
+        numbers.take(2).map(str::to_owned).collect()
+    };
+    let starts = |parts: &[String]| parts.iter().skip(1).map(start).collect::<Vec<_>>();
+    assert_eq!(starts(&whole), starts(&cut));
+    assert_eq!(whole.len(), cut.len());
+}
+
+/// Every request has the same number. Nobody waits any longer for the missing packet once 64 others
+/// wait for it: the responses for their request, or the later packets of its side.
+#[test]
+fn a_part_begins_where_everything_is_certain_again_after_a_loss() {
+    for (lost, first) in [(100, "230"), (101, "232")] {
+        let mut line = Line::new(3, 0, 100);
+        for n in 0..300 {
+            line.send(n % 2, &message(MODBUS, n % 2, 1));
+        }
+        line.packets.remove(lost);
+        let mut divider = Divider::new(Size::default());
+        for packet in &line.packets {
+            divider.push(packet);
+            divider = reload(&divider);
+        }
+        let text = divider.document(SESSION).encode();
+        let firsts = text.split(r#""first":""#).skip(1);
+        let firsts: Vec<_> = firsts.map(|part| part.split('"').next().unwrap()).collect();
+        assert_eq!(firsts, ["1", first]);
+        // Only the start of the session has none.
+        assert_eq!(text.matches(r#""start":null"#).count(), 1);
+        assert_eq!(text.matches(r#""start_unverified":null"#).count(), 2);
+    }
+}
+
+/// The capture lacks the first response, and shows that very early. A part that begins right after
+/// that would show the start of the session, and everything after the loss would be uncertain in it.
+#[test]
+fn no_part_begins_so_early_that_it_shows_the_start_of_the_session() {
+    let mut line = Line::new(3, 0, 100);
+    let requests = (0..70).flat_map(|id| message(MODBUS, 0, id));
+    line.send(0, &requests.collect::<Vec<_>>());
+    let first = line.packets.len();
+    (0..70).for_each(|id| line.send(1, &message(MODBUS, 1, id)));
+    for id in 70..200 {
+        line.send(0, &message(MODBUS, 0, id));
+        line.send(1, &message(MODBUS, 1, id));
+    }
+    line.packets.remove(first);
+    let mut divider = Divider::new(Size::default());
+    line.packets.iter().for_each(|packet| divider.push(packet));
+    let again = |step: &Step| step.before.is_ok();
+    let lost = divider.reader.steps.iter().position(|step| !again(step));
+    let after = &divider.reader.steps[lost.unwrap()..];
+    assert!(lost.unwrap() + after.iter().position(again).unwrap() < 96);
+    let text = divider.document(SESSION).encode();
+    let firsts = text.split(r#""first":""#).skip(1);
+    let firsts: Vec<_> = firsts.map(|part| part.split('"').next().unwrap()).collect();
+    assert_eq!(firsts, ["1", "98"]);
 }
 
 #[test]
