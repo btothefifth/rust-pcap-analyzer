@@ -159,6 +159,14 @@ belongs to: `accepted`, `exception`, or null if there is none.
 
 - A connection ends when both sides closed it, or when one broke it off and no byte before that is missing.
   The end of a file, of a part or of the recording is no end, and neither is silence.
+- Nothing is missing means nothing in the whole recording. One of these can have the other half of a message, and then
+  the outcome is `unresolved`:
+  - A missing file, also if it belongs to another [input](../product/RECORDER.md#limits) of the same recorder, or if somebody removed that input.
+  - A time in which the [recorder stood still](../product/RECORDER.md#when-the-recorder-stood-still), if its files say more than that
+    nothing came.
+  - Another session between the same two ends that can be the same connection. That is so in two inputs of one recording,
+    because a new input begins without the connections of the last one. It is also so if the clock was set back between the
+    files of the two sessions, because then they can be in the wrong order.
 - A later file can turn `open` into anything else. The snapshot of today keeps saying `open`.
 - `no_reply` in a result says of each `open` or `unanswered` request of the page until when nobody replied
   (`until_ns`), how long that was (`waited_ns`), and what came then (`until`): `connection_end`, `recording_end`,
@@ -208,6 +216,16 @@ service. Provide a snapshot and optionally these inputs.
   search. That is so if one lies in the chosen time or next to it, or if a connection of the answer goes into it or
   comes out of it (`sessions`). If nobody can tell, it counts. Each has the `file` name and the `number` that
   the recorder gave it, and `member`, its place in the import. Any of them makes the answer incomplete.
+- `recorder_pauses` is there only if a [recorder stood still](../product/RECORDER.md#when-the-recorder-stood-still) between two of
+  its files and that concerns the search. That is so if it lies in `time_ns`, or anywhere if no time was chosen, or if a
+  connection of the answer was open then. A search that names `sessions` hears only of those that concern them.
+  Each has the times `from_ns` and `until_ns`, a file before it (`after_file`) and one after it (`before_file`), and the `input` of the
+  second one. `because` says how it is known, and what else can look the same:
+  - `stopped` is true if the recorder stopped for sure. Then the answer is incomplete with the reason `recorder_stopped`.
+  - If it is false and `because` is `recorder_times`, somebody can have set the clock instead. The answer is
+    incomplete with the reason `recorder_stopped_or_clock_set`.
+  - With `longer_than_usual` a quiet network looks the same. The pause is then named only if it lies in the chosen time, and it changes no
+    other word of the answer.
 - `include_sessions` set to false leaves out the coverage records (`sessions` is then
   null). The counts and reasons stay. A search of thousands of sessions needs it, because
   a result holds at most 16 MiB, and 8 MiB through the desktop.
@@ -271,8 +289,8 @@ The reasons are `packets_without_session`, `udp_not_decoded` and `time_not_recor
 not get, for example because it was too slow, is in no file and so is not here. A capture that is
 [damaged](../product/DEPLOYMENT.md#when-a-stored-file-is-damaged) is named in `damaged_inputs`, with the reason
 `input_damaged`. The files of one
-[rotation](../product/ROTATED_SESSION.md) count as one recording without a pause, and so does a single file: a
-quiet hour in it was recorded. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)
+[rotation](../product/ROTATED_SESSION.md) count as one recording here, and so does a single file: a
+quiet hour in it was recorded. Where the recorder stood still between two files, `recorder_pauses` says so. A timeline and the quality view do not have `left_out`. A [baseline](../product/BASELINES.md#what-counts-as-covered)
 does not cover the times of those that can have a message of its server, and has each later fragment of that server
 among them. The `scope` of the selector is not applied to packets without a session.
 

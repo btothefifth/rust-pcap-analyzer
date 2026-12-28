@@ -7,11 +7,14 @@ use crate::{Error, ErrorCode, IndexConfig, Result};
 use pcap_evidence_core::capture::{CaptureReader, Format, HashReader, Record, RecordKind};
 use pcap_evidence_core::hex;
 use pcap_evidence_core::json::Json;
+use pcap_evidence_core::time::Timestamp;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 
 const IF_NAME: u16 = 2;
+const ISB_STARTTIME: u16 = 2;
+const ISB_ENDTIME: u16 = 3;
 const ISB_IFRECV: u16 = 4;
 const ISB_IFDROP: u16 = 5;
 const ISB_OSDROP: u16 = 7;
@@ -26,12 +29,27 @@ struct Interface {
     /// last statistics block. The recorder counts from the start of its run,
     /// which is not the start of this file.
     counters: [Option<u64>; 3],
+    /// When the recorder began and when it ended, from the same block, by its
+    /// own clock.
+    ran: [Option<i128>; 2],
 }
 
 impl Interface {
+    fn new(section: u32, id: u32, link_type: u32, name: Option<String>) -> Self {
+        Self {
+            section,
+            id,
+            link_type,
+            name,
+            packets: 0,
+            counters: [None; 3],
+            ran: [None; 2],
+        }
+    }
+
     fn json(&self) -> Json {
         let [received, dropped, os_dropped] = self.counters;
-        Json::object([
+        let mut fields = vec![
             ("section", self.section.into()),
             ("interface", self.id.into()),
             ("link_type", self.link_type.into()),
@@ -40,7 +58,15 @@ impl Interface {
             ("isb_ifrecv", Json::opt_int(received)),
             ("isb_ifdrop", Json::opt_int(dropped)),
             ("isb_osdrop", Json::opt_int(os_dropped)),
-        ])
+        ];
+        // Few recorders say these, so only their files have the fields.
+        for (name, time) in ["isb_starttime_ns", "isb_endtime_ns"]
+            .into_iter()
+            .zip(self.ran)
+        {
+            fields.extend(time.map(|t| (name, Json::int(t))));
+        }
+        Json::object(fields)
     }
 }
 
@@ -77,6 +103,17 @@ fn counters(record: &Record<'_>) -> [Option<u64>; 3] {
     })
 }
 
+/// The first and the last moment of the recording, in the units of its interface.
+fn ran(record: &Record<'_>, unit: Timestamp) -> [Option<i128>; 2] {
+    [ISB_STARTTIME, ISB_ENDTIME].map(|code| {
+        let option = record.options().iter().find(|o| o.code == code)?;
+        let value = record.option_value(option).filter(|v| v.len() == 8)?;
+        let [high, low] = [&value[..4], &value[4..]].map(|v| u64::from(record.endian().u32(v)));
+        let ticks = (high << 32) | low;
+        Timestamp { ticks, ..unit }.unix_nanos().ok()
+    })
+}
+
 /// Read a capture once and describe it. Only the reader's settings of the
 /// configuration matter.
 pub fn survey(source: &Path, config: &IndexConfig) -> Result<Json> {
@@ -95,14 +132,7 @@ pub fn survey(source: &Path, config: &IndexConfig) -> Result<Json> {
             match record.kind() {
                 RecordKind::LegacyHeader(h) => {
                     format = Some(Format::Pcap);
-                    interfaces.push(Interface {
-                        section: 0,
-                        id: 0,
-                        link_type: h.link_word & 0xffff,
-                        name: None,
-                        packets: 0,
-                        counters: [None; 3],
-                    });
+                    interfaces.push(Interface::new(0, 0, h.link_word & 0xffff, None));
                 }
                 RecordKind::Section { id, .. } => {
                     format = Some(Format::PcapNg);
@@ -113,14 +143,7 @@ pub fn survey(source: &Path, config: &IndexConfig) -> Result<Json> {
                     if interfaces.len() >= config.max_metadata_records {
                         return Err(Error::limit("survey_interfaces"));
                     }
-                    interfaces.push(Interface {
-                        section,
-                        id: i.id,
-                        link_type: i.link_type,
-                        name: name(&record)?,
-                        packets: 0,
-                        counters: [None; 3],
-                    });
+                    interfaces.push(Interface::new(section, i.id, i.link_type, name(&record)?));
                 }
                 RecordKind::Packet(meta) => {
                     packets += 1;
@@ -136,9 +159,13 @@ pub fn survey(source: &Path, config: &IndexConfig) -> Result<Json> {
                         }
                     }
                 }
-                RecordKind::Statistics { interface, .. } => {
+                RecordKind::Statistics {
+                    interface,
+                    timestamp,
+                } => {
                     if let Some(i) = interfaces.get_mut(start + *interface as usize) {
                         i.counters = counters(&record);
+                        i.ran = ran(&record, *timestamp);
                     }
                 }
                 _ => {}
@@ -149,8 +176,15 @@ pub fn survey(source: &Path, config: &IndexConfig) -> Result<Json> {
     let read = reader.into_inner().into_inner();
     result.map_err(|e| read.cause(e))?;
     let bytes = read.bytes_read();
+    // Few recorders say when they ran. Only then a reader has to know the later version.
+    let timed = interfaces.iter().any(|i| i.ran != [None; 2]);
+    let schema = if timed {
+        "pcap-evidence.capture-survey.v2"
+    } else {
+        "pcap-evidence.capture-survey.v1"
+    };
     Ok(Json::object([
-        ("schema", "pcap-evidence.capture-survey.v1".into()),
+        ("schema", schema.into()),
         (
             "format",
             match format {

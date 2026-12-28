@@ -4,7 +4,12 @@
 
 - A reply is no longer `no_request` if its request can lie in a missing file of a recorder. Before, this held only if the
   connection had been seen before that file, or had a packet in the first file after it. An export of such a connection
-  has the boundary `chain_gap` now and pins the files from the missing one on.
+  has the boundary `chain_gap` now and pins the files from the missing one on. This holds within one input of 1,024 files or
+  less. For the outcomes of a search it holds in the whole recording.
+- A request is no longer `open` or `unanswered`, and a reply no longer `no_request`, if the other half can be [elsewhere in the
+  recording](docs/search/TRANSACTIONS.md#what-became-of-a-request): in a time in which the recorder is known to have stood still, in a missing
+  file of another input, in the next input, or in a file that came in the wrong order. It is `unresolved` then, in searches, answers and
+  exports. The rows that are kept do not change, so nothing has to be decoded again. The timeline still says what one input shows.
 - A clock that was set back between two files of a recorder no longer ends a TCP connection whose next packet has
   [exactly the next numbers](docs/index/CHAIN.md#a-clock-that-was-set-back) of both sides. Before, each connection was cut there,
   and all later replies in it were candidates. Any other connection is still cut. A reply that was captured more than a second before its
@@ -13,6 +18,13 @@
   that of the last clock, and a wait across the change has no length. Before, it was measured between two clocks.
 - With one direction only, the index compares after a silence what that side acknowledges with what it acknowledged before.
   Before, it did not see a new connection whose own numbers were near, and divided one whose other side had sent more than 4 MiB.
+- A [pause of a recorder](docs/product/RECORDER.md#when-the-recorder-stood-still) between two files is named, in its status and in a search
+  that it concerns (`recorder_pauses`). If the count of lost packets shows that the recorder was started again, the search is incomplete with the reason
+  `recorder_stopped`. If only the times in its files show a stop, its clock can have been set instead, and the reason is
+  `recorder_stopped_or_clock_set`. If a long time without a packet is only much longer than usual, it is called probable. Before, a search in such a
+  time was `complete` without a word. Files that are in a workspace already lack the times for this. The schemas of search
+  results and answers to questions have optional members for it, which earlier schemas refuse. `pcap-index survey` of a recorder that
+  says when it ran is a `capture-survey.v2`.
 - A recorder no longer stops for good with `checkpoint_ledger` if a connection was opened anew on the same ports and nobody answered,
   and the older one then went on or the clock was set back. One that stopped goes on after this update.
 - `verify-chain` no longer finds a difference in a good chain if a new connection followed on the same ports after a silence and a file

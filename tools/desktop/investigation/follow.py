@@ -20,6 +20,7 @@ from . import (
     discard,
     expiry,
     health,
+    pauses,
     recorder_counts,
     renewal,
     repository,
@@ -1071,6 +1072,23 @@ class Follower:
         oldest = round(max(0.0, time.time() - min(since)), 3) if since else None
         return dict(files=len(names), bytes=size, oldest_seconds=oldest)
 
+    def _pauses(self):
+        """Where the recorder stood still, the last ones first."""
+        places, figures = [], []
+        for one in self.inputs:
+            if places and self.recorder.names.numbered and one.places[0] != places[-1] + 1:
+                # Somebody removed what was in between.
+                places.append(None)
+                figures.append(None)
+            places += one.places
+            figures += pauses.figures(one.data)
+        found = pauses.between(figures)
+        latest = found[: -SHOWN - 1 : -1]
+        return dict(
+            count=len(found),
+            latest=[dict(place=places[one.file], **pauses.view(one)) for one in latest],
+        )
+
     def report(self):
         items, stop = self._plan()
         error = self.state["error"]
@@ -1159,6 +1177,7 @@ class Follower:
             files_without_counts=counts.uncounted,
             packets_dropped_by_recorder=counts.dropped,
             missing=_some(sorted(self.gaps)),
+            pauses=self._pauses(),
             refused=_some(refused),
             changed_after_import=_some(sorted(self.state["changed"])),
             too_late=_some(self.ignored),

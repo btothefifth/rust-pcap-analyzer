@@ -45,8 +45,14 @@ def set_back(data):
     return found
 
 
-def _over(row):
+def over(row):
+    """Whether both sides said that they send nothing more."""
     return bool(row and row["tcp"] and all(row["tcp"]["fin_observed"].values()))
+
+
+def followed(row):
+    """Whether the connection was still open when the recording ended."""
+    return row["end"]["reason"] in _FOLLOWED and not over(row)
 
 
 def cut(data, member):
@@ -55,24 +61,32 @@ def cut(data, member):
     rows = views._read_rows(data, member, "sessions", CLOSURE)
     known = sessions(data)
     found = {row["identity"] for row in rows}
-    return {name for name in found if not _over(known.get(name))}
+    return {name for name in found if not over(known.get(name))}
 
 
-def _pattern(path, data):
-    """How the recorder numbers its files. It is only for people, so it may be unknown."""
-    declared = data.get("declared")
-    if declared is None:
+def recording(key, data):
+    """What an input has in common with all others of the same recording: the capture point and the
+    name of the recording. Any other input is alone."""
+    declared, point = data.get("declared"), data["entry"]["capture_point"]
+    if declared is not None and isinstance(point, str):
+        title, _, name = declared["members"][0]["object"]["version"].partition(" ")
+        if title == "recorder":
+            return point, name
+    return (key,)
+
+
+def pattern(path, data):
+    """How the recorder numbers its files. This can be unknown."""
+    declared, about = data.get("declared"), recording(None, data)
+    if len(about) == 1:
         return None
-    title, _, recording = declared["members"][0]["object"]["version"].partition(" ")
-    point = data["entry"]["capture_point"]
-    if title != "recorder" or not isinstance(point, str):
-        return None
+    point, name = about
     try:
-        key = digest([recorder.SCHEMA, point, recording])
-        _, pattern = read_notes(path / "recorders" / f"{key}.json")["seen"]["of"]
-        names = recorder.Names(pattern)
+        key = digest([recorder.SCHEMA, point, name])
+        _, files = read_notes(path / "recorders" / f"{key}.json")["seen"]["of"]
+        names = recorder.Names(files)
         first = names.place(declared["members"][0]["object"]["key"].rpartition("/")[2])
-        made = digest([recorder.SCHEMA, "input", recording, pattern, first])
+        made = digest([recorder.SCHEMA, "input", name, files, first])
     except (OSError, Problem, ValueError, KeyError, TypeError):
         return None
     return names if made == data["entry"]["epoch"] else None
@@ -133,12 +147,14 @@ class Recorded:
     def _over(self, key):
         return self.times.get(key) or _Times()
 
-    def missing(self, inputs, found):
+    def missing(self, inputs, found, reasons, everything):
         """The missing files that lie in the chosen time or next to it, and those that a found
         connection goes into or comes out of. If that cannot be told, a file is one of them.
-        `found` has the sessions of the search with their rows, by input."""
-        result = []
-        for key, data in inputs:
+        `found` has the sessions of the search with their rows, by input. `reasons` has more of
+        them for some files, also of inputs that nobody chose, which are in `everything`."""
+        result, chosen = [], {key for key, _ in inputs}
+        more = sorted({key for key, _ in reasons} - chosen)
+        for key, data in [*inputs, *((key, everything[key]) for key in more)]:
             gaps = missing(data)
             if not gaps:
                 continue
@@ -150,12 +166,13 @@ class Recorded:
                     before = [n for n in gaps if n < row.get("birth_member", 1)]
                     if before:
                         begun.setdefault(before[-1], set()).add(name)
-            names = _pattern(self.path, data)
+            names = pattern(self.path, data)
             for member in gaps:
                 before, after = self._over(key).around(member, back)
                 across = here.keys() & cut(data, member) | begun.get(member, set())
+                across |= reasons.get((key, member), set())
                 # Somebody who names connections asks for no other one that can be in the file.
-                inside = not self.named and self._chosen(before, after)
+                inside = not self.named and key in chosen and self._chosen(before, after)
                 if not across and not inside:
                     continue
                 file = data["objects"][member - 1]["object"]["key"].rpartition("/")[2]

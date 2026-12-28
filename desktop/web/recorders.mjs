@@ -1,5 +1,5 @@
 // Recorders that the server follows: how far their files are imported, and what holds them up.
-import {count} from './model.mjs';
+import {count, utcText} from './model.mjs';
 import {S, StaleResponse} from './state.mjs';
 import {button, el, facts, panel} from './ui.mjs';
 import {damagedName} from './damage.mjs';
@@ -44,6 +44,15 @@ function recorderLosses(dropped) {
 function recorderRestarts({count: often, latest: [last]}) {
   const fell = last.fell.map(row => `${row.interface ?? 'unnamed'} ${count(row.before)} to ${count(row.after)}`);
   return `${count(often)} × · last in file ${last.place}, where its count fell: ${fell.join(', ')}`;
+}
+
+// Times without a packet between two files, of which the last one is told in full.
+function recorderPauses({count: often, latest: [last]}) {
+  const when = last.from_ns === null ? '' : `from ${utcText(last.from_ns)} until ${utcText(last.until_ns)}, `;
+  const why = last.because === 'counts_fell' ? 'it was started again in this time'
+    : last.because === 'longer_than_usual' ? 'much longer than usual, so it probably stood still, or the network was quiet'
+      : last.stopped ? 'it had stopped, as its files say' : 'it had stopped, or somebody set its clock';
+  return `${count(often)} × · last ${when}before file ${last.place}: ${why}`;
 }
 
 // Troubles with files stay known after the file has left the folder.
@@ -155,6 +164,7 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
       'Until searchable': `median ${recorderDelay(report.seconds_to_searchable.median)} · longest ${recorderDelay(report.seconds_to_searchable.longest)}`,
       'Lost by the recorder itself': recorderLosses(dropped),
       ...dropped?.restarts.count && {'Recorder started again': recorderRestarts(dropped.restarts)},
+      ...report.pauses?.count && {'Nothing recorded': recorderPauses(report.pauses)},
       ...uncounted && {'Files without counts': count(uncounted)},
       ...past && {'Files with trouble so far': past},
       ...report.expired && {[`Older than the newest ${count(report.expired.keep_files)} files and removed`]:

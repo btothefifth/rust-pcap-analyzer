@@ -132,6 +132,40 @@ fn every_section_describes_its_own_interfaces() {
         assert_eq!(interfaces[0].dec_at("isb_ifdrop"), 2);
         assert!(interfaces[0].get("isb_osdrop").unwrap().is_null());
         assert!(interfaces[2].get("isb_ifdrop").unwrap().is_null());
+        assert_eq!(found.str_at("schema"), "pcap-evidence.capture-survey.v1");
+    }
+}
+
+#[test]
+fn the_recorder_says_when_it_ran_in_the_units_of_its_interface() {
+    // Two words, the high one first, whatever the order of the bytes.
+    let words = |ticks: u64| ticks.rotate_left(32);
+    for (big, start) in [(false, PcapNg::new()), (true, PcapNg::big_endian())] {
+        let time = |ticks| if big { ticks } else { words(ticks) };
+        let root = scratch!("survey-ran");
+        let block = |times: &[(u16, u64)]| statistics(big, 0, times);
+        let (begun, ended) = (1_700_000_000_000_001, 1_700_000_060_000_000);
+        let milliseconds = [option(big, 9, &[3]), vec![0; 4]].concat();
+        let bytes = start
+            .interface(1, 0)
+            .block(STATISTICS, &block(&[(2, time(begun)), (3, time(ended))]))
+            .section()
+            .interface_with_options(1, 0, &milliseconds)
+            .block(STATISTICS, &block(&[(3, time(1_700_000_061_000))]))
+            .bytes();
+        let found = read(&root, &bytes, &config()).unwrap();
+        let [first, second] = found.array_at("interfaces") else {
+            panic!("{found:?}");
+        };
+        assert_eq!(found.str_at("schema"), "pcap-evidence.capture-survey.v2");
+        assert_eq!(first.dec_at("isb_starttime_ns"), begun * 1000);
+        assert_eq!(first.dec_at("isb_endtime_ns"), ended * 1000);
+        assert!(second.get("isb_starttime_ns").is_none());
+        assert_eq!(second.dec_at("isb_endtime_ns"), 1_700_000_061_000_000_000);
+        if !big {
+            let sample = include_str!("../fixtures/schema_samples/capture-survey.v2.json");
+            assert_eq!(found.to_string(), json::document(sample).to_string());
+        }
     }
 }
 

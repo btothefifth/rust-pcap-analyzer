@@ -10,6 +10,7 @@ from . import (
     drilldown,
     job_key,
     parts,
+    recordings,
     replay,
     service_ports,
     session_rows,
@@ -165,6 +166,8 @@ def resolve(workspace, snapshot, inputs, request):
     if actual != manifest:
         raise Problem("analysis_manifest_mismatch", "evidence_link", "restore_dependency")
     if target == "transaction":
+        whole = recordings.Recordings(workspace.repo.path, inputs)
+        projection = whole.adjust(key, session, projection)
         found = [r for r in projection["rows"] if r["id"] == uid]
     else:
         found = [r for b in bundles for r in b["references"] if r["sha256"] == uid]

@@ -111,7 +111,8 @@ If that part still shows the write, the timeline has the reply like any other. I
 is `response_in_a_later_part`, or `response_may_be_missing` if packets are missing or
 several requests with the same number waited. `no_response_before_the_connection_ended` means that
 the whole connection has no reply. `no_response_before_the_recording_ends` means that there is none
-in what was recorded, and that the connection had not ended.
+in what was recorded, and that the connection had not ended. Both look only at the files of one input. A search of the same
+write also knows [the other places](../search/TRANSACTIONS.md#what-became-of-a-request) where the reply can be, and then says `unresolved`.
 
 ## Pages and limits
 

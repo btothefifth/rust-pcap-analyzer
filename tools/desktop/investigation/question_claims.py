@@ -10,7 +10,7 @@ statements. Each says for itself how sure it is.
 
 from datetime import datetime, timedelta
 
-from . import transaction_rows
+from . import recordings, transaction_rows
 from .common import HEX, Problem, canonical
 
 # The Modbus application protocol names these codes.
@@ -166,17 +166,17 @@ def evidence(workspace, inputs, pin, rows, jobs, waited, room, checkpoint):
     sessions = {}
     for row in rows:
         sessions.setdefault(row["analysis_key"], []).append(row)
-    items = {}
+    items, whole = {}, recordings.Recordings(workspace.repo.path, inputs)
     for selected in sessions.values():
         checkpoint()
         first = selected[0]
-        (data,) = [
-            d
-            for d in inputs.values()
+        ((key, data),) = [
+            (key, d)
+            for key, d in inputs.items()
             if all(d["entry"][k] == first[k] for k in ("epoch", "capture_point", "revision"))
         ]
         result = workspace.replays.reopen(jobs[first["analysis_key"]])
-        projection = transaction_rows.build(result, data)
+        projection = whole.adjust(key, first["session"], transaction_rows.build(result, data))
         bundles = {b["bundle_sha256"]: b for b in result["bundles"]}
         made = {exchange["id"]: exchange for exchange in projection["exchanges"]}
         for row in selected:

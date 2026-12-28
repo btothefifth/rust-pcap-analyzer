@@ -1,4 +1,5 @@
-"""How many packets the files of a recorder have, and what the recorder says about its losses.
+"""How many packets the files of a recorder have, from when to when they are, and what the recorder
+says about its losses.
 
 The counts of a file are kept with it, in the store of its input. The totals are made from the
 files that are there, in the order of the recording. So neither the order in which files came
@@ -25,6 +26,12 @@ class Totals(NamedTuple):
     dropped: dict | None
 
 
+def _all(which, survey, name):
+    """A time that every interface has to say."""
+    said = [row.get(name) for row in survey["interfaces"]]
+    return None if None in said else which(said, key=int)
+
+
 def of(survey):
     """What to keep of a survey beside the file. An interface without a count is left out."""
     rows = []
@@ -35,7 +42,16 @@ def of(survey):
         if any(value is not None for value in said.values()):
             name, link_type, nth = kind
             rows.append(dict(section=section, name=name, link_type=link_type, nth=nth, **said))
-    return dict(packets=survey["packets"], cut=survey["packets_cut_by_snaplen"], interfaces=rows)
+    timed = survey["packets_without_timestamp"] == "0"
+    return dict(
+        packets=survey["packets"],
+        cut=survey["packets_cut_by_snaplen"],
+        interfaces=rows,
+        first_ns=survey["first_timestamp_ns"] if timed else None,
+        last_ns=survey["last_timestamp_ns"] if timed else None,
+        began_ns=_all(min, survey, "isb_starttime_ns"),
+        ended_ns=_all(max, survey, "isb_endtime_ns"),
+    )
 
 
 def _kinds(header):

@@ -184,6 +184,7 @@ file, or what the follower itself printed, can tell.
 | `packets_cut_by_snaplen` | Packets among these that the recorder shortened, so that their end is unknown. |
 | `files_without_counts` | Files that are in `files` but not in the packet counts or the losses, because an earlier version imported them. |
 | `packets_dropped_by_recorder` | What the recorder says it lost itself. `null` if no file says anything. See [below](#what-the-recorder-lost). |
+| `pauses` | Where the recorder [stood still](#when-the-recorder-stood-still) between two files: how often, and the latest 20 with the first file after each. |
 | `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
 | `changed_after_import` | Files in the folder that are different now from what was imported. |
 | `too_late` | Files without a place: they come before the first imported one or before `first` of the description, or their input was removed. Also files with a number that [the rule](#give-up-old-files-by-a-rule) gave up, if they are not the files that it gave up. |
@@ -220,6 +221,39 @@ This is a hint and no error: `condition` stays as it is. If the recording has en
 - If files are brought over in batches, for example every hour, `silent` can appear between two batches.
 - A file that somebody else puts into the folder, for example a missing one, looks like a sign of the recorder too.
 - If the recorder makes a new file by size, files come less often when the traffic is low.
+
+### When the recorder stood still
+
+The numbers of the files go on also if the recorder was off for an hour between two of them. The follower keeps with each file
+its first and its last time and what the recorder says of itself. A pause is in `pauses`, and a [search](../search/TRANSACTIONS.md)
+that it concerns names it. `because` says how much is known:
+
+| `because` | What is known |
+| --- | --- |
+| `counts_fell` | The recorder was started again, because its [count of lost packets](#what-the-recorder-lost) began again. `stopped` is true. Nobody knows for how long it was off. The times are the last one before and the first one after. |
+| `recorder_times` | The recorder wrote into its files when it ended and when it began again, and more than a second lies between. If the count fell there as well, `stopped` is true. If not, `stopped` is false: the recorder stopped, **or its clock was set forward**. Both look the same. |
+| `longer_than_usual` | Only that there is no packet, for more than a minute and much longer than usual. The recorder **probably** stood still. `stopped` is false. |
+
+The first two count like a missing file: a search that they concern is not `complete`, and a request is `unresolved` if its reply can lie
+there. The last one is only named, because a quiet network looks the same. What is usual is told from up to ten steps from one file to
+the next before it, and ten after. The longest quarter of these does not count, because they can have a pause as well:
+
+- If the files come regularly, there is no packet for as long as between two of them and half of their usual distance more.
+- Otherwise it is three times as long as each of these files and as the time between two of them.
+- A file without packets shows that the recorder went on, and a missing file is [named as such](#read-its-status). So
+  nothing is said there.
+
+A recorder that was killed leaves its last file without a count. The files before and after it then show that it was started again, but not
+between which two of them. The pause is then the whole time between those with a count. If the clock was set back as well, or no
+file there has a time, `from_ns` and `until_ns` are null.
+
+This misses some pauses and can be wrong about others. In a file for each hour, less than about half an hour is not noticed. If the network is often
+quiet, a pause has to be much longer than that. If more than a quarter of the files nearby have a pause, that is what is usual. If the
+recorder writes no file while the network is quiet, a quiet night looks like a pause. If it was started again and its count
+is not lower than before, for example because it lost nothing at all, only the times are left. Whether a recorder writes
+these times depends on the program: files that `dumpcap` 4.6 made from a pipe had none. A pause within one file, or beside a file that
+an earlier version imported, is not in `pauses`. One between two inputs is, and a search names that time as
+[`not_recorded`](../search/TRANSACTIONS.md#what-is-in-no-session) too.
 
 ### What the recorder lost
 

@@ -77,6 +77,20 @@ test('what the recorder lost is shown for each interface and never added up', as
   }
 });
 
+test('a time without a recording says how much is known of it', async () => {
+  const last = {place: 11, from_ns: '1700000000000000000', until_ns: '1700003600000000000'};
+  for (const [because, stopped, why] of [['recorder_times', true, 'it had stopped, as its files say'],
+    ['recorder_times', false, 'it had stopped, or somebody set its clock'], ['counts_fell', true, 'it was started again'],
+    ['longer_than_usual', false, 'it probably stood still, or the network was quiet']]) {
+    const {text} = await opened(() => [{path: 'a', report: report({pauses: {count: 2, latest: [{...last, because, stopped}]}})}]);
+    assert.ok(text().includes('Nothing recorded2 × · last from 2023-11-14 22:13:20 UTC until 2023-11-14 23:13:20 UTC, before file 11'), text());
+    assert.ok(text().includes(why), text());
+  }
+  const unknown = {place: 11, from_ns: null, until_ns: null, because: 'counts_fell', stopped: true};
+  const {text} = await opened(() => [{path: 'a', report: report({pauses: {count: 1, latest: [unknown]}})}]);
+  assert.ok(text().includes('1 × · last before file 11: it was started again'), text());
+});
+
 test('trouble stays on the page after its file has gone', async () => {
   const none = {count: 0, latest: []};
   const history = {since: 1, refused: {count: 3, latest: [{file: 't5', error: 'truncated'}]},

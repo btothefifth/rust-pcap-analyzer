@@ -13,9 +13,11 @@ from . import (
     job_key,
     left_out,
     parts,
+    pauses,
     point_predicate,
     predicate,
     recorded,
+    recordings,
     renewal,
     replay,
     row_outline,
@@ -284,10 +286,11 @@ class Filter:
     def __init__(self, where, relation):
         if relation == "points":
             self.match = point_predicate.compile_query(where)
-            self.options = point_predicate.compile_options(where)
+            options = point_predicate.compile_options(where)
         else:
             self.match = predicate.compile_query(where, relation)
-            self.options = predicate.compile_options(where)
+            options = predicate.compile_options(where)
+        self.options = recordings.options(options)
         self.relation = relation
         self.rows, self.missing, self.protocols = row_outline.RELATIONS[relation]
 
@@ -541,6 +544,7 @@ def search(workspace, request, *, read_only=False, observe=None):
     _need_selector(selector)
     beside = left_out.LeftOut(selector, wanted.protocols)
     times = recorded.Recorded(repo.path, selector)
+    whole = recordings.Recordings(repo.path, inputs)
 
     def session(*told):
         beside.session(*told)
@@ -604,12 +608,14 @@ def search(workspace, request, *, read_only=False, observe=None):
                         mode == "complete",
                         seen,
                     )
+            name = job["inputs"]["session"]
+            if projection is not None:
+                projection = whole.adjust(unit.input, name, projection)
             if observe:
                 observe(unit, status, reason, projection)
             found, unknown = wanted.hits(projection) if projection is not None else ([], 0)
             budget.charge("rows", len(found))
             hits += found
-            name = job["inputs"]["session"]
             unread = projection is None and parts.suggests(rows[name], wanted.protocols)
             if found or unknown or unread:
                 concerned[unit.input][name] = rows[name]
@@ -645,7 +651,8 @@ def search(workspace, request, *, read_only=False, observe=None):
 
         chosen = list(_selected(inputs, selector))
         beside = beside.result(chosen, in_time)
-        gaps = times.missing(chosen, concerned)
+        gaps = times.missing(chosen, concerned, whole.missing(concerned), inputs)
+        still = whole.pauses(chosen, selector, concerned)
         budget.within_time()
         manifest = digest([pin, manifests] if read_only else tx.manifest())
         exhausted = sorted(budget.exhausted)
@@ -670,13 +677,15 @@ def search(workspace, request, *, read_only=False, observe=None):
                 exhausted=bool(exhausted),
                 gaps=bool(gaps),
                 damaged=bool(damaged),
-                beside=left_out.reasons(beside),
+                beside=left_out.reasons(beside).union(pauses.reasons(still)),
             ),
             no_reply=times.waited(chosen, page["rows"]),
             **page,
         )
         if damaged:
             result["damaged_inputs"] = damaged
+        if still:
+            result["recorder_pauses"] = still
         from . import quality
 
         with_quality = request.get(

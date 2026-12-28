@@ -7,7 +7,7 @@ only those it needs. The export finds the same files by itself (see selection/sc
 
 import threading
 from array import array
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from contextlib import contextmanager
 
@@ -169,3 +169,10 @@ def changed(data, since):
     could belong to it counts too."""
     with _chain(data) as chain:
         return set(chain.changed(len(data["projection"]["members"]), since))
+
+
+def places(data, session, packets):
+    """The file of each of these packets of a session, which are counted from 1."""
+    with _chain(data) as chain:
+        found = chain.sessions[session]
+        return [found.members[bisect_left(found.packets, n)] for n in packets]

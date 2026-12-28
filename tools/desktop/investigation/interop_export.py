@@ -17,6 +17,7 @@ from . import (
     quality,
     quality_replay,
     recorded,
+    recordings,
     semantic_search,
     service_ports,
     snapshots,
@@ -209,6 +210,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
     structured = not query["fields"]
     seen = set()
     times = recorded.Recorded(workspace.repo.path, {})
+    whole = recordings.Recordings(workspace.repo.path, inputs)
     # Without its result a connection has no transactions here, whatever it holds.
     decoding = None
     if "transaction" in kinds:
@@ -263,6 +265,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
             job, manifest, projection, reason = unit.job, None, None, unit.reason
             if reason is None:
                 manifest, projection = _decoded(workspace, snapshot, data, readings, job)
+                projection = projection and whole.adjust(key, s["identity"], projection)
             if projection is None and reason is None:
                 reason = semantic_search.given_up(readings, job["key"])
             found = projection["rows"] if projection else []

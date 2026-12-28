@@ -237,6 +237,26 @@ test('an incomplete search names what is missing and decodes the rest on request
   assert.match(ui.text(), /2 sessions left to decode.*Write 2500/);
 });
 
+test('a search names a pause of the recorder, and whether that is known', () => {
+  const pause = {input: 'f'.repeat(64), after_file: 'a_7', before_file: 'a_8',
+    from_ns: '1700000000000000000', until_ns: '1700000600000000000'};
+  const note = changes => coverageNotes({counts: {}, reasons: [], exhausted: [], missing_members: [],
+    recorder_pauses: [{...pause, ...changes}]})[0];
+  const where = 'Nothing was recorded from 2023-11-14 22:13:20 UTC until 2023-11-14 22:23:20 UTC, between the files a_7 and a_8. ';
+  assert.equal(note({stopped: true, because: 'recorder_times'}),
+    where + 'The recorder had stopped, as its files say, so any registers of this time are missing here.');
+  assert.equal(note({stopped: false, because: 'recorder_times'}), where + 'The files say that the recorder did not record then. ' +
+    'It had stopped, or somebody set its clock. If it had stopped, any registers of this time are missing here.');
+  assert.ok(note({stopped: false, because: 'longer_than_usual'}).startsWith(where +
+    'That is much longer than usual there, so the recorder probably stood still. A quiet network looks the same.'));
+  // Other files can lie between these two, so this one does not say that nothing was recorded.
+  const again = ': its count of lost packets began again. Nobody knows for how long it stood still.';
+  assert.ok(note({stopped: true, because: 'counts_fell'}).startsWith('The recorder was started again at some time from ' +
+    '2023-11-14 22:13:20 UTC until 2023-11-14 22:23:20 UTC, between the files a_7 and a_8' + again));
+  assert.ok(note({stopped: true, because: 'counts_fell', from_ns: null, until_ns: null}).startsWith(
+    'At some time between the files a_7 and a_8 the recorder was started again' + again));
+});
+
 test('a search says what was sent beside the sessions, and when nothing was recorded', async () => {
   const none = {packets: 0, packets_not_examined: 0, files_not_examined: 0, udp_sessions: 0, not_recorded: []};
   const notes = left => coverageNotes({counts: {}, reasons: [], exhausted: [], missing_members: [], left_out: {...none, ...left}});

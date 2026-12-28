@@ -44,6 +44,24 @@ function missingNote({file, number, after_ns: after, before_ns: before, in_time:
     'Import the chain again once you have the file.';
 }
 
+// A time without a packet between two files of a recorder. Often nobody knows whether it stopped.
+function pauseNote({after_file: before, before_file: after, from_ns: from, until_ns: until, stopped, because}, things) {
+  const files = `between the files ${before} and ${after}`;
+  const missing = `any ${things} of this time are missing here.`;
+  if (because === 'counts_fell') {
+    // There can be other files between the two, and then nobody knows where among them it was.
+    return (from === null ? `At some time ${files} the recorder was started again` :
+      `The recorder was started again at some time from ${utcText(from)} until ${utcText(until)}, ${files}`) +
+      `: its count of lost packets began again. Nobody knows for how long it stood still. Any ${things} of that while are missing here.`;
+  }
+  const where = `Nothing was recorded from ${utcText(from)} until ${utcText(until)}, ${files}.`;
+  if (stopped) return `${where} The recorder had stopped, as its files say, so ${missing}`;
+  return because === 'recorder_times'
+    ? `${where} The files say that the recorder did not record then. It had stopped, or somebody set its clock. If it had stopped, ${missing}`
+    : `${where} That is much longer than usual there, so the recorder probably stood still. ` +
+      `A quiet network looks the same. If it did stand still, ${missing}`;
+}
+
 const quantity = (n, one, many = one + 's') => n + ' ' + (n === 1 ? one : many);
 
 // What was sent and is in no connection that a search can decode.
@@ -72,7 +90,8 @@ function besideNotes({packets, packets_not_examined: unread, files_not_examined:
 
 // Say what a search could not cover, and what to do about it. `coverage` comes from a
 // search result or from an answer, which both report it in the same shape.
-export function coverageNotes({counts, reasons, exhausted, missing_members: missing, left_out: beside}, things = 'registers') {
+export function coverageNotes({counts, reasons, exhausted, missing_members: missing, left_out: beside,
+  recorder_pauses: pauses = []}, things = 'registers') {
   const notes = [];
   // A long session is decoded and counted in parts.
   const unit = counts.parts ? 'session part' : 'session';
@@ -101,6 +120,7 @@ export function coverageNotes({counts, reasons, exhausted, missing_members: miss
     notes.push(`Of ${unread} left out, some lost their capture file. Restore it and refresh.`);
   }
   notes.push(...missing.map(gap => missingNote(gap, things)));
+  notes.push(...pauses.map(pause => pauseNote(pause, things)));
   if (beside) notes.push(...besideNotes(beside, things));
   if (counts.evaluated_with_undecoded_regions) {
     notes.push(`${quantity(counts.evaluated_with_undecoded_regions, unit)} ` + LOST[things]);

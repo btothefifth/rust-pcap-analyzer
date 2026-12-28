@@ -17,7 +17,9 @@ header) and runs advisory probes after transport assignment.
 `pcap-index survey` reads a capture once without indexing it, and prints a
 [`capture-survey.v1`](../schemas/capture-survey.v1.schema.json): its SHA-256, its first and
 last time, the packets that were cut by the snapshot length, and its interfaces with
-their names, packets and the drop counts of the last PCAPNG statistics block. A program
+their names, packets and the drop counts of the last PCAPNG statistics block. If that block says when the
+recorder began and ended, the interface has these times too, and the document is a
+[`capture-survey.v2`](../schemas/capture-survey.v2.schema.json). A program
 that [follows a recorder](../product/RECORDER.md) reads a file this way before it
 declares it.
 

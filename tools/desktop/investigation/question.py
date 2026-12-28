@@ -338,7 +338,9 @@ class Session:
                 "exhausted",
                 "missing_members",
                 "left_out",
+                "recorder_pauses",
             )
+            if k in result
         }
         out.update(
             query=query,

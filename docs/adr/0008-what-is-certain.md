@@ -71,7 +71,7 @@ One word, and it says no more than the capture shows:
 | `open` | No reply up to the end of what is recorded, nothing is missing, and the connection has not ended |
 | `unanswered` | No reply, nothing is missing, and the connection ended after the request |
 | `no_response_expected` | The request asks for none |
-| `unresolved` | Something is missing or cannot be read, and it could have the reply |
+| `unresolved` | Something is missing or cannot be read, and it could have the reply. A time in which the recorder is known to have stood still counts like a missing file |
 | `answered_later`, `asked_earlier`, `no_request` | Where the other half is, or that there is none |
 
 - `open` says until when: the last packet of the recording that was looked at. A search for requests without a reply finds
@@ -134,11 +134,11 @@ look like that. It never joins them by itself.
 
 | Part | State |
 | --- | --- |
-| 2. Silence | Planned first |
-| 3. Outcomes | Built, in version 2 of the rows. The random test in `crates/bundle/tests/it/truth/points.rs` compares them with what was said |
+| 2. Silence | Built, also for one direction only and after a clock that was set back between two files |
+| 3. Outcomes | Built, in version 2 of the rows. What only the whole recording tells, a search adds: known stops of the recorder, missing files of other groups, files in the wrong order. A timeline does not have that yet. The random test in `crates/bundle/tests/it/truth/points.rs` compares them with what was said |
 | 4. Statements | Built for rows, answers, exports, the timeline and the pages |
 | 5. Claims | Built for answers, cases and alerts. What a device sent outside of every connection, and what the quality view counts, still come from one program |
-| 6. Groups | Planned after 2 |
+| 6. Groups | The mark of a missing file stays until a connection is seen again. In another group the outcomes of a search count such a file, and a request that the next group can answer is `unresolved`. The mark in the sessions and exports of another group, and that a group goes on with the connections of the last one, are planned |
 | 4. Proof after a loss | Planned after 3 and 6 |
 | 7. Two cables | Planned |
 
