@@ -206,7 +206,7 @@ def _rows(workspace, snapshot, inputs, query, limits):
     period = views.Filters({k: query[k] for k in ("time_ns",) if query[k] is not None})
     structured = not query["fields"]
     seen = set()
-    times = recorded.Recorded(workspace.repo.path, {})
+    times = recorded.Recorded(workspace.repo.path, {}, inputs)
     # Without its result a connection has no transactions here, whatever it holds.
     decoding = None
     if "transaction" in kinds:

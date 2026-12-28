@@ -62,6 +62,11 @@ test('a write is a fact even if its reply could belong to another request', asyn
   await ui.press('Show writes');
   assert.match(ui.text(), /Writes of which it is not certain whether the device accepted them: 1\./);
   assert.match(ui.text(), /\(function 23\)\. read again from the packetsA matching reply accepts it\. not certainShow evidence/);
+  // A word for how sure it is that this page does not know.
+  Object.assign(statements[1], {outcome: 'later', label: 'later (stored_bundle)'});
+  const other = asking(() => data);
+  await other.press('Show writes');
+  assert.match(other.text(), /A matching reply accepts it\. later \(stored_bundle\)Show evidence/);
 });
 
 test('a claim that the evidence contradicts is not split into what the evidence says', async () => {

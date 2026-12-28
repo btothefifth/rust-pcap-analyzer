@@ -41,7 +41,14 @@ _UNKNOWN = {
 _UNTIL = {
     "connection_end": "the end of the connection",
     "recording_end": "the end of the recording",
-    "not_followed": "the last packet of the connection",
+    "group_end": "the end of this group of its files",
+    "not_followed": "the last packet that was seen of the connection",
+}
+# Why a reply can still have come.
+_OPEN = {
+    "recording_end": "The connection had not ended, so one can still have come.",
+    "group_end": "The recording goes on in a later group, and nobody looked for one there.",
+    "not_followed": "Nobody knows whether the connection ended then, so one can still have come.",
 }
 _SHOWN = 8
 
@@ -237,12 +244,12 @@ def _nothing(write):
     """Until when nobody replied."""
     waited = write["no_reply"]
     if not waited or waited["until_ns"] is None:
-        text = "No reply was recorded" + (f" until {_UNTIL[waited['until']]}." if waited else ".")
+        text = "No reply was recorded" + (f" up to {_UNTIL[waited['until']]}." if waited else ".")
     else:
-        text = f"No reply was recorded until {utc(waited['until_ns'])}, {_UNTIL[waited['until']]}"
+        text = f"No reply was recorded up to {utc(waited['until_ns'])}, {_UNTIL[waited['until']]}"
         text += f", {_long(waited['waited_ns'])} later." if waited["waited_ns"] else "."
     if write["outcome"] == "open":
-        text += " The connection had not ended, so one can still have come."
+        text += " " + _OPEN[waited["until"] if waited else "not_followed"]
     return text
 
 
@@ -260,6 +267,10 @@ def _reply(write):
         )
     if outcome in _UNKNOWN:
         return _UNKNOWN[outcome], "unknown"
+    waited = write["no_reply"]
+    if outcome == "open" and not (waited and waited["until"] == "recording_end"):
+        # Nobody looked at what came after that.
+        return _nothing(write), "unknown"
     if outcome == "exception":
         text = f"The device rejected it with {exception(code)}."
     else:

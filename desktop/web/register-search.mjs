@@ -1,5 +1,5 @@
 // Find reads and writes by device, address, value, outcome and time.
-import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm} from './pairs.mjs';
+import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm, plain} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -79,8 +79,10 @@ function registerRow(row, reading, open, waited) {
   const candidate = row.association === 'candidate';
   const accepted = row.outcome === 'answered';
   const read = row.operation === 'read';
-  const outcome = row.outcome === 'candidate' ? (read && row.reply === 'accepted' ? 'Possibly answered' : CANDIDATE_WORDS[row.reply])
-    : accepted && read ? 'Answered' : OUTCOME_WORDS[row.outcome];
+  const possibly = read && row.reply === 'accepted' ? 'Possibly answered'
+    : CANDIDATE_WORDS[row.reply] ?? OUTCOME_WORDS.candidate;
+  const outcome = row.outcome === 'candidate' ? possibly
+    : accepted && read ? 'Answered' : OUTCOME_WORDS[row.outcome] ?? plain(row.outcome);
   const colour = candidate ? 'candidate' : accepted ? 'observed' : row.outcome === 'exception' ? 'rejected' : 'incomplete';
   const asked = row.client ? row.client.address + ' → ' : '';
   const asks = row.role ? row.role === 'request' : row.operation === 'write';

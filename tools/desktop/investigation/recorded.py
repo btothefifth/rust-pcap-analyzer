@@ -1,6 +1,8 @@
 """From when to when was recorded: which missing files concern a search, and until when somebody
 could have seen a reply."""
 
+from operator import itemgetter
+
 from . import recorder, views
 from .common import Problem, canonical, digest, read_notes
 from .session_rows import sessions
@@ -32,75 +34,105 @@ def cut(data, member):
     return {name for name in found if not _over(known.get(name))}
 
 
-def _pattern(path, data):
-    """How the recorder numbers its files. It is only for people, so it may be unknown."""
+def _recording(data):
+    """The capture point, the name and the folder of the recording that these files are a group of,
+    and the first of them. None if no recorder wrote them."""
     declared = data.get("declared")
     if declared is None:
         return None
-    title, _, recording = declared["members"][0]["object"]["version"].partition(" ")
+    first = declared["members"][0]["object"]
+    title, _, recording = first["version"].partition(" ")
     point = data["entry"]["capture_point"]
     if title != "recorder" or not isinstance(point, str):
         return None
+    folder, _, name = first["key"].rpartition("/")
+    return (point, recording, folder), name
+
+
+def _pattern(path, data):
+    """How the recorder numbers its files. It is not in the identity of the input, so it may be
+    unknown."""
+    found = _recording(data)
+    if found is None:
+        return None
+    (point, recording, _), name = found
     try:
         key = digest([recorder.SCHEMA, point, recording])
         _, pattern = read_notes(path / "recorders" / f"{key}.json")["seen"]["of"]
         names = recorder.Names(pattern)
-        first = names.place(declared["members"][0]["object"]["key"].rpartition("/")[2])
+        first = names.place(name)
         made = digest([recorder.SCHEMA, "input", recording, pattern, first])
     except (OSError, Problem, ValueError, KeyError, TypeError):
         return None
     return names if made == data["entry"]["epoch"] else None
 
 
+def _goes_on(path, data, others):
+    """Whether one of the other inputs has files that the same recorder wrote after these. If
+    nobody knows the order of the two, it can have."""
+    found = _recording(data)
+    if found is None:
+        return False
+    recording, name = found
+    names = _pattern(path, data)
+    for other in others:
+        theirs = _recording(other)
+        if theirs is None or theirs[0] != recording or other["entry"] == data["entry"]:
+            continue
+        if names is None or _pattern(path, other) is None:
+            return True
+        if names.place(theirs[1]) > names.place(name):
+            return True
+    return False
+
+
 class _Times:
-    """The times of the packets in the files of an input, as its connections tell them."""
+    """The times around the missing files of an input, as its connections tell them. The clock can
+    have been set back, so the order is that of the packets and not that of their times."""
 
     def __init__(self):
-        self.first, self.last = {}, {}
-        # The files with packets whose time nobody knows.
-        self.unknown = set()
+        # The file that a connection began in, a packet of it, and the time of that or None.
+        self.first, self.last = [], []
 
     def add(self, row):
         # A file on its own has no number.
-        born, seen = row.get("birth_member", 1), row.get("member", 1)
-        first, last = row["first_timestamp_ns"], row["last_timestamp_ns"]
-        if None in (first, last) or int(row["packets_without_timestamp"]):
-            self.unknown.update((born, seen))
-        if first is not None:
-            self.first[born] = min(self.first.get(born, int(first)), int(first))
-        if last is not None:
-            self.last[seen] = max(self.last.get(seen, int(last)), int(last))
+        born = row.get("birth_member", 1)
+        for side, times in (("first", self.first), ("last", self.last)):
+            time = row[side + "_timestamp_ns"]
+            # If one of its packets has no time, that can be this one.
+            known = time is not None and row["packets_without_timestamp"] == "0"
+            times.append((born, int(row[side + "_frame"]), int(time) if known else None))
 
     def until(self, member=None):
         """The last packet before this file, or of all. A missing file ends every connection."""
-        times = [t for n, t in self.last.items() if member is None or n < member]
-        known = all(member is not None and n >= member for n in self.unknown)
-        return max(times) if times and known else None
+        before = [(frame, time) for n, frame, time in self.last if member is None or n < member]
+        return max(before, key=itemgetter(0), default=(0, None))[1]
 
     def around(self, member):
         """The last packet before a missing file and the first one after it. None if there is
         none, or if nobody knows."""
-        after = [t for n, t in self.first.items() if n > member]
-        before, known = self.until(member), all(n < member for n in self.unknown)
-        after = min(after) if after and known else None
+        after = [(frame, time) for n, frame, time in self.first if n > member]
+        before = self.until(member)
+        after = min(after, key=itemgetter(0), default=(0, None))[1]
         if None not in (before, after) and before > after:
             return None, None  # The clock was set.
         return before, after
 
 
 class Recorded:
-    """Sees each session of the selected captures, like `LeftOut`."""
+    """Sees each session of the selected captures, like `LeftOut`. `inputs` are all of the
+    workspace, whichever were selected."""
 
-    def __init__(self, path, selector):
-        self.path = path
+    def __init__(self, path, selector, inputs):
+        self.path, self.inputs = path, inputs
         self.named = "sessions" in selector
         self.window = views.Filters(selector).window
-        self.times, self.inputs = {}, {}
+        self.times, self.later = {}, {}
 
     def session(self, key, session, row):
         self.times.setdefault(key, _Times()).add(row)
 
-    def _over(self, key):
+    def _of(self, key):
         return self.times.get(key) or _Times()
 
     def missing(self, inputs, found):
@@ -122,7 +154,7 @@ class Recorded:
                         begun.setdefault(before[-1], set()).add(name)
             names = _pattern(self.path, data)
             for member in gaps:
-                before, after = self._over(key).around(member)
+                before, after = self._of(key).around(member)
                 across = here.keys() & cut(data, member) | begun.get(member, set())
                 # Somebody who names connections asks for no other one that can be in the file.
                 inside = not self.named and self._chosen(before, after)
@@ -151,6 +183,12 @@ class Recorded:
         start, end = self.window
         return (before is None or before <= end) and (after is None or after >= start)
 
+    def _end(self, key, data):
+        """Until when the files of this input go, and what came then."""
+        if key not in self.later:
+            self.later[key] = _goes_on(self.path, data, self.inputs.values())
+        return self._of(key).until(), "group_end" if self.later[key] else "recording_end"
+
     def waited(self, inputs, rows):
         """For each row without a reply until when somebody looked for one, why not longer, and
         how long nothing came. If a missing file can hold the reply, the row does not say that
@@ -168,7 +206,7 @@ class Recorded:
             until, why = session["last_timestamp_ns"], "connection_end"
             if row["outcome"] == "open":
                 if session["end"]["reason"] in _FOLLOWED:
-                    until, why = self._over(key).until(), "recording_end"
+                    until, why = self._end(key, data)
                 else:
                     why = "not_followed"
             asked = row["request_time_ns"]

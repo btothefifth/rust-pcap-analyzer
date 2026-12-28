@@ -536,7 +536,7 @@ def search(workspace, request, *, read_only=False, observe=None):
         raise Problem("projection_mismatch", "transaction", "refresh")
     _need_selector(selector)
     beside = left_out.LeftOut(selector, wanted.protocols)
-    times = recorded.Recorded(repo.path, selector)
+    times = recorded.Recorded(repo.path, selector, inputs)
 
     def session(*told):
         beside.session(*told)

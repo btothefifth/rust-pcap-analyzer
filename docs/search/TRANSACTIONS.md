@@ -142,13 +142,13 @@ that a message begins there, since the bytes could be the middle of a longer one
 ## What became of a request
 
 `outcome` says no more than the capture shows, and `reply` says what the reply does, whichever request it
-belongs to: `accepted`, `exception`, or null if there is none.
+belongs to: `accepted`, `exception`, `unclear` if nobody can read what it says, or null if there is none.
 
 | `outcome` | Meaning |
 | --- | --- |
 | `answered`, `exception` | The reply is verified. It accepts the request, or rejects it. |
 | `candidate` | There is a reply that fits, but it could answer another request. `reply` tells what it says. |
-| `open` | There is no reply up to the end of what is recorded. Nothing is missing, and the connection had not ended. |
+| `open` | There is no reply in what was recorded of the connection. Nothing is missing, and no end of the connection was recorded. |
 | `unanswered` | There is no reply, nothing is missing, and the connection ended after the request. |
 | `no_response_expected` | The request asks for none. |
 | `ambiguous`, `unresolved` | Several messages fit, or something is missing that could have the reply. |
@@ -156,10 +156,19 @@ belongs to: `accepted`, `exception`, or null if there is none.
 
 - A connection ends when both sides closed it, or when one broke it off and no byte before that is missing.
   The end of a file, of a part or of the recording is no end, and neither is silence.
+- Anything that shows that a reply is missing makes the request `unresolved`. It can be the number of a later packet, also
+  of one without data, or of the packet with which the client closes or breaks off the connection. A message whose length does
+  not fit its function can have the reply in it.
+- A reset with a number that is not where its sender had come to can be an old one, and the other side then ignores it.
+  Nobody follows the connection after a reset, so a request before such a one is `unresolved`.
 - A later file can turn `open` into anything else. The snapshot of today keeps saying `open`.
 - `no_reply` in a result says of each `open` or `unanswered` request of the page until when nobody replied
-  (`until_ns`), how long that was (`waited_ns`), and what came then (`until`): `connection_end`, `recording_end`,
-  or `not_followed`, if the index stopped following the connection there.
+  (`until_ns`), how long that was (`waited_ns`), and what came then (`until`):
+  - `connection_end`: the connection ended.
+  - `recording_end`: nothing later of this recording is in the snapshot.
+  - `group_end`: the recording goes on, but [the files after that](../product/OUTSTANDING.md#b-pairs-of-request-and-reply)
+    are searched as another input. The reply can be there, with the outcome `no_request`.
+  - `not_followed`: the index stopped following the connection there. Nobody knows if it went on.
 - To find all requests without a reply, ask for both words, as the desktop does.
 - `unanswered` is a statement about the capture. It does not say that the device got the request. If the client
   breaks off the connection, a reply can still be on its way. It then belongs to no connection, and the search
