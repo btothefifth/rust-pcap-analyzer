@@ -14,14 +14,19 @@ any 7-40 digit hexadecimal token that git resolves to a commit object, so
 protocol bytes in examples are not mistaken for one. Links are inline links and
 reference definitions outside fenced blocks and inline code; a fragment naming
 a Markdown heading must match one.
+
+The list of open points has to agree with its record (`scripts/outstanding.py`).
 """
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+from scripts import outstanding
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -188,6 +193,9 @@ def check(names: list[str]) -> list[str]:
 def main() -> int:
     names = tracked_markdown()
     failures = check(names)
+    record = json.loads(outstanding.RECORD.read_text(encoding="utf-8"))
+    page = outstanding.PAGE.read_text(encoding="utf-8")
+    failures += [f"{outstanding.PAGE.name}: {f}" for f in outstanding.failures(record, page)]
     for failure in failures:
         print(f"docs: {failure}", file=sys.stderr)
     print(f"docs: {len(names)} files, {len(failures)} failures")
