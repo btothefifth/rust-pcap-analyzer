@@ -1,6 +1,7 @@
 """Baseline comparisons over real captures, and the exact edges of their rules."""
 
 import hashlib
+import itertools
 import json
 import re
 import struct
@@ -809,6 +810,60 @@ class Checked(Case):
         run = self.compare(site, rule_set("new_peer", certainty="candidate"))
         self.assertEqual(self.alerts(run), dict(new_peer=("candidate_alert", 1, 1)))
 
+    def test_a_connection_that_was_never_decoded_leaves_a_candidate(self):
+        """It can have the client in the baseline."""
+        plant = polling()
+        plant.at(1.2).connect("old", client=INTRUDER).read("old")
+        plant.at(4.5).connect("new", client=INTRUDER).read("new")
+        site = Site(self, {("a.pcap", "local"): in_order(plant)})
+        document = rule_set("new_peer", minimum_coverage=dict(numerator=1, denominator=2))
+        repo = site.workspace.repo
+        ((_, data),) = repo.open_snapshot(repo.load(), site.pin)[1].items()
+        sessions = semantic_search.sessions(data)
+        old = plant.connections["old"]["ends"][0][1]
+        units = semantic_search.units
+
+        def last(*args):
+            def is_old(unit):
+                return sessions[unit.job["inputs"]["session"]]["initiator"]["port"] == old
+
+            return iter(sorted(units(*args), key=is_old))
+
+        with (
+            patch.object(semantic_search, "units", last),
+            patch.dict(semantic_search.MAXIMUM, replay_jobs=2),
+        ):
+            run = self.compare(site, document)
+        self.assertEqual([row["reason"] for row in run["not_evaluated"]], ["replay_budget"])
+        self.assertEqual(self.alerts(run), dict(new_peer=("candidate_alert", 1, 2)))
+        self.assertEqual(run["checked"], dict(connections=1, of=2))
+
+    def test_a_connection_whose_device_nobody_knows_leaves_a_candidate(self):
+        """Both ends have the port of a device. It can have the client in the baseline."""
+        plant = polling()
+        plant.at(1.2).connect("both", client=INTRUDER, port=502).read("both")
+        plant.at(4.5).connect("new", client=INTRUDER).read("new")
+        document = rule_set("new_peer", minimum_coverage=dict(numerator=1, denominator=2))
+        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}), document)
+        self.assertEqual([row["reason"] for row in run["not_evaluated"]], ["message_role_unknown"])
+        self.assertEqual(self.alerts(run), dict(new_peer=("candidate_alert", 1, 2)))
+
+    def test_a_port_that_only_another_file_names_leaves_a_candidate(self):
+        before, after = polling(), Plant()
+        before.at(1.2).connect("old", client=INTRUDER, port=43000).read("old")
+        after.at(4.5).connect("new", client=INTRUDER).read("new")
+        files = {("a.pcap", "local"): in_order(before), ("b.pcap", "local"): after}
+        known = baseline_inputs._known_role
+
+        def named(row):
+            return known(row) and row["initiator"]["port"] != 43000
+
+        document = rule_set("new_peer", minimum_coverage=dict(numerator=1, denominator=2))
+        with patch.object(baseline_inputs, "_known_role", named):
+            run = self.compare(Site(self, files), document)
+        self.assertEqual([row["reason"] for row in run["not_evaluated"]], ["message_role_unknown"])
+        self.assertEqual(self.alerts(run), dict(new_peer=("candidate_alert", 1, 2)))
+
     def test_a_row_that_does_not_come_out_of_its_packets_again_gives_no_run(self):
         site = self.site()
         build = helpers.rows
@@ -1267,6 +1322,81 @@ class Rules(unittest.TestCase):
             outside = rules.Outside(chosen, point, budget)
             counts, _, _ = rules.coverage(chosen, {}, point, (), outside, budget)
             self.assertEqual(counts["baseline"]["covered"], covered)
+
+    def planned(self, clients, reads, **limits):
+        """An alert for each client, and so many connections of each in the baseline."""
+        scope = dict(interface=0, vlans=[])
+        server = dict(address="192.0.2.2", port=502)
+        chosen = rule("new_peer")
+        results = [
+            dict(
+                rule=chosen,
+                feature_key=dict(scope=scope, server=server, unit_id=1, client=f"client {n}"),
+                bins=[dict(start_ns=str(START + 4 * SECOND), outcome="alert")],
+            )
+            for n in range(clients)
+        ]
+        point = baseline_inputs.Point()
+        place = canonical(scope).decode()
+        for n in range(clients * reads):
+            ends = (f"client {n % clients}", 40000), (server["address"], server["port"])
+            at = START + n % 4 * SECOND
+            point.read.append(baseline_inputs.Read(f"{n:08}", str(n), place, ends, at, at))
+        budget = rules.Budget(limits, threading.Event())
+        return results, dict(local=point), budget
+
+    def test_many_connections_and_keys_are_planned_in_time(self):
+        results, points, budget = self.planned(1024, 20, checks=0, time_ms=20000)
+        told = rules.check(results, points, self.fail, budget)
+        self.assertEqual(told, dict(connections=0, of=20480))
+        self.assertEqual({r["bins"][0]["checked"]["of"] for r in results}, {20})
+        budget.flag.set()
+        with self.assertRaisesRegex(Problem, "import_cancelled"):
+            rules.check(*self.planned(1, 1)[:2], self.fail, budget)
+
+    def test_planning_stops_when_the_time_is_over(self):
+        """Each look at the clock takes a millisecond."""
+        for clients, reads in ((1, 2000), (2000, 0)):
+            clock = itertools.count(0, 1000000)
+            with (
+                self.subTest(clients=clients),
+                patch.object(rules.time, "monotonic_ns", lambda clock=clock: next(clock)),
+                self.assertRaisesRegex(Problem, "baseline_limit"),
+            ):
+                results, points, budget = self.planned(clients, reads, time_ms=1000)
+                rules.check(results, points, self.fail, budget)
+
+    def test_an_alert_that_cannot_be_certain_takes_no_place_of_another(self):
+        results, points, budget = self.planned(2, 2, checks=3)
+        read = points["local"].read
+        read.append(read[0]._replace(key="unread", job=None))
+        again = []
+        rules.check(results, points, again.append, budget)
+        self.assertEqual(again, ["1", "3"])
+        outcomes = [result["bins"][0]["outcome"] for result in results]
+        self.assertEqual(outcomes, ["candidate_alert", "alert"])
+
+    def test_reading_again_takes_half_of_the_time_that_is_left(self):
+        for each, count in ((60, 2), (1, 4), (5000, 1)):
+            now = [0]
+            read = []
+            with patch.object(rules.time, "monotonic_ns", lambda now=now: now[0]):
+                results, points, budget = self.planned(4, 1, time_ms=200)
+
+                def again(job, now=now, each=each, read=read):
+                    read.append(job)
+                    now[0] += each * 1000000
+
+                rules.check(results, points, again, budget)
+                # However long one of them took, the run has the time that was promised to it.
+                budget.check()
+                self.assertGreaterEqual(budget.remaining_ms(), 100)
+            with self.subTest(each):
+                self.assertEqual(len(read), count)
+                outcomes = [r["bins"][0]["outcome"] for r in results]
+                self.assertEqual(
+                    sorted(outcomes), ["alert"] * count + ["candidate_alert"] * (4 - count)
+                )
 
     def test_a_rules_document_is_checked_before_anything_runs(self):
         document = rule_set()

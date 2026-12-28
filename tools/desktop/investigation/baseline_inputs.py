@@ -23,9 +23,12 @@ class Loss(NamedTuple):
 
 
 class Read(NamedTuple):
-    """A connection, or a part of a long one, whose messages count, and the times it is from."""
+    """A connection, or a part of a long one, that can have messages which count, and the times it
+    is from."""
 
-    job: dict
+    key: str
+    # None if it was not decoded, or if nobody knows who sent its messages.
+    job: dict | None
     scope: str
     ends: tuple
     start: int | None
@@ -75,6 +78,10 @@ def _known_role(row):
 def _unknown_role(row):
     """It reads as Modbus, but on another port."""
     return not _known_role(row) and "modbus" in row["application_probe"]["candidates"]
+
+
+# Why a connection that was replayed can still have messages that nobody counted.
+_UNDECODED = ("message_role_unknown", "protocol_ambiguous", "ambiguous_excluded")
 
 
 def _place(row):
@@ -367,8 +374,9 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         sessions = semantic_search.sessions(data)
         _captures(data, name, sessions, point, budget.check)
         readable, unknown_role = _selected(sessions, window)
-        for row in unknown_role.values():
+        for key, row in unknown_role.items():
             skipped.add(name, row, "message_role_unknown")
+            point.read.append(Read(f"{name} {key}", None, *_place(row), *_times(row)))
         chosen.update({(name, key): row for key, row in readable.items()})
 
     def observe(unit, status, reason, projection):
@@ -377,18 +385,21 @@ def collect(workspace, pin, snapshot, inputs, window, budget):
         if row is None:
             return
         if projection is None:
-            skipped.add(unit.input, row, reason or "replay_budget", unit.part)
+            reasons = [reason or "replay_budget"]
+        else:
+            reasons = [reason for reason in _UNDECODED if reason in projection["undecoded"]]
+        for reason in reasons:
+            skipped.add(unit.input, row, reason, unit.part)
+        job = None if reasons else unit.job
+        point.read.append(Read(unit.job["key"], job, *_place(row), *_times(row, unit.part)))
+        if projection is None:
             return
         link = dict(snapshot=pin, input=unit.input, session=row["identity"])
         if unit.part:
             link["part"] = unit.part.inputs()
-        point.read.append(Read(unit.job, *_place(row), *_times(row, unit.part)))
         _requests(projection, link, point)
         _readings(projection, link, row, point)
         _unreadable(projection, row, point)
-        for reason in ("message_role_unknown", "protocol_ambiguous", "ambiguous_excluded"):
-            if reason in projection["undecoded"]:
-                skipped.add(unit.input, row, reason, unit.part)
 
     if chosen:
         # A later run finds what this one decoded, and continues.
