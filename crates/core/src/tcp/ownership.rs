@@ -100,9 +100,6 @@ pub enum Class {
     Expired,
     /// Not a possible owner.
     Excluded,
-    /// The segment's SYN or acknowledgement belongs to another handshake.
-    /// `open` reports whether this contradicts a generation still open.
-    ConflictingSyn { open: bool },
     /// A possible owner that is open; its placements were appended.
     Open,
     /// A possible owner whose close was observed; its placements were
@@ -127,8 +124,6 @@ pub struct Survey<P> {
     pub candidates: Vec<Candidate<P>>,
     /// Closed generations whose teardown this segment acknowledges exactly.
     pub final_ack: Vec<usize>,
-    /// A generation still open was contradicted by the segment's handshake fields.
-    pub conflicting_syn: bool,
     /// Every generation is beyond the idle horizon.
     pub all_expired: bool,
 }
@@ -229,7 +224,6 @@ pub fn owner<P: OwnershipPolicy + ?Sized>(
     let mut survey = Survey {
         candidates: Vec::new(),
         final_ack: Vec::new(),
-        conflicting_syn: false,
         all_expired: true,
     };
     let mut placements = Vec::new();
@@ -239,10 +233,6 @@ pub fn owner<P: OwnershipPolicy + ?Sized>(
         survey.all_expired &= class == Class::Expired;
         let closed = match class {
             Class::Expired | Class::Excluded => continue,
-            Class::ConflictingSyn { open } => {
-                survey.conflicting_syn |= open;
-                continue;
-            }
             Class::Open => false,
             Class::Closed { final_ack } => {
                 if final_ack {

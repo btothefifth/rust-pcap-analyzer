@@ -273,13 +273,20 @@
     "code"
    ],
    "offline_goal": "Persistent generation/pending state, >2m/long request/late response/restarts; inactivity not closure.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_silence; tracker::silence_ends_no_connection_that_is_open",
+     "fixture": "tools/tests/test_silence.py"
+    }
+   ],
    "left": null
   },
   {
@@ -388,13 +395,20 @@
     "code"
    ],
    "offline_goal": "Validated new SYN/ACK generation esp reset/close and nearby seq; reject ambiguity instead of lose true new messages.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_reuse.test_a_device_that_connects_again_keeps_all_its_messages; tracker::the_numbers_of_a_packet_tell_which_connection_it_is_of",
+     "fixture": "tools/tests/test_reuse.py"
+    }
+   ],
    "left": null
   },
   {
@@ -443,6 +457,24 @@
     "outside"
    ],
    "offline_goal": "Synthetic adversarial exact pairs and alternatives; no false certainty under indistinguishable application repeat; real prevalence external.",
+   "implemented": false,
+   "tested": false,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [],
+   "left": null
+  },
+  {
+   "id": "B13",
+   "title": "A search can say complete although two different messages claim the same place in a connection",
+   "step": "truth",
+   "priority": "P0",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "A stream with conflicting bytes, or one that could not be reconstructed, makes every search over it incomplete and names the packets.",
    "implemented": false,
    "tested": false,
    "measured": false,
@@ -717,21 +749,28 @@
   },
   {
    "id": "D4",
-   "title": "A reply after more than two minutes counts as no reply",
+   "title": "\"No reply\" does not say that one can still come",
    "step": "truth",
    "priority": "P0",
    "needs": [
     "code"
    ],
    "offline_goal": "B3 fix + pending vs actual closed/no response status in every consumer.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_silence; tracker::silence_ends_no_connection_that_is_open",
+     "fixture": "tools/tests/test_silence.py"
+    }
+   ],
+   "left": "The word `open` for a request on a connection that has not ended."
   },
   {
    "id": "D5",
@@ -821,13 +860,20 @@
     "code"
    ],
    "offline_goal": "Explicit inherent observability/coverage limit; never claim no loss without authority.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_reuse.test_the_last_byte_of_a_connection_is_missed_with_and_without_its_end",
+     "fixture": "tools/tests/test_reuse.py"
+    }
+   ],
    "left": null
   },
   {
@@ -918,13 +964,20 @@
     "code"
    ],
    "offline_goal": "Generation/wrap/duplicate ownership correctness, retain evidence.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_reuse.test_first_packets_that_arrive_again_hide_nothing; tracker::the_numbers_of_a_packet_tell_which_connection_it_is_of",
+     "fixture": "tools/tests/test_reuse.py"
+    }
+   ],
    "left": null
   },
   {
@@ -954,24 +1007,56 @@
     "code"
    ],
    "offline_goal": "Recognize initial seq keepalive consistent with evidence; no false missing.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_reuse.test_a_sign_of_life_before_the_first_question_is_nothing_that_is_missing; tracker::a_sign_of_life_before_the_first_byte_is_of_the_connection",
+     "fixture": "tools/tests/test_reuse.py"
+    }
+   ],
    "left": null
   },
   {
    "id": "D17",
-   "title": "A wrong time can still cut a connection",
+   "title": "Files in the wrong order, or a clock that was set back, cut all connections",
    "step": "truth",
    "priority": "P0",
    "needs": [
     "code"
    ],
    "offline_goal": "Explicit clock domain, seq-aware generation, time inversion and late-file ordering tests.",
+   "implemented": true,
+   "tested": true,
+   "measured": false,
+   "offline_qualified": false,
+   "externally_qualified": false,
+   "deferred": false,
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "full local gate; tools.tests.test_silence; tracker::silence_ends_no_connection_that_is_open",
+     "fixture": "tools/tests/test_silence.py"
+    }
+   ],
+   "left": "A clock set back between two files still ends every connection."
+  },
+  {
+   "id": "D18",
+   "title": "With one direction only, a silence can hide a new connection or divide an old one",
+   "step": "truth",
+   "priority": "P1",
+   "needs": [
+    "code"
+   ],
+   "offline_goal": "Keep the last acknowledgment number of each side with the state of a connection, and compare it after a silence.",
    "implemented": false,
    "tested": false,
    "measured": false,

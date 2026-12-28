@@ -42,9 +42,18 @@ points stays two observations.
 | A packet that fits nowhere | A new connection whose beginning is not known |
 
 The time without packets only decides **which state goes first when room is needed**. A connection that both sides
-closed, or that never got further than its first packet, goes after two minutes. An open one stays, and goes
-only if the ledger is full, the one that was silent longest first. The next connection on the same addresses
-then names it as its predecessor, and says that what lies between is not known.
+closed, or of which the recording has neither data nor the first packets of both sides, goes after two minutes. An open one
+stays, and goes only if there is no room for it, the one that was silent longest first. The next connection on the same
+addresses then names it as its predecessor, and says that what lies between is not known.
+
+"Goes on where both sides were" means that both byte numbers of the packet are at most the largest span (4 MiB) away
+from the last ones of the connection. Two unrelated connections meet this by chance about four times in a million,
+and only if the first packets of the second one are missing. If only one side is known, that is one time in 500.
+That holds for numbers that begin at random, as they should. A device that begins with the same ones after each start can
+seem to go on with its old connection, and nothing in the packets shows the difference.
+
+There is room for 16,384 connections that were silent for more than two minutes, and for 262,144 sessions in all. Each
+one that stays costs about 350 bytes in the state saved after every file.
 
 UDP and the other transports have no byte numbers. They keep the time as their limit, and the name of that
 limit is `idle_time`.

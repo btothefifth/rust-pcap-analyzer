@@ -110,7 +110,7 @@ impl UnretainedHeader {
                 .chain(simultaneous)
                 .find(|&id| {
                     let flow = &flows[id];
-                    self.within_final_idle(flow, idle_ns)
+                    self.within_final_idle(flow, max_span, idle_ns)
                         && self.candidate(flow, max_span) == Some(HeaderCandidate::Open)
                 });
             if let Some(id) = owner {
@@ -122,7 +122,7 @@ impl UnretainedHeader {
         let mut open = false;
         candidates.retain(|candidate| {
             let flow = &flows[*candidate];
-            if !self.within_final_idle(flow, idle_ns) {
+            if !self.within_final_idle(flow, max_span, idle_ns) {
                 return false;
             }
             let candidate = self.candidate(flow, max_span);
@@ -137,12 +137,18 @@ impl UnretainedHeader {
         open
     }
 
-    pub(super) fn within_final_idle(&self, flow: &Flow, idle_ns: i128) -> bool {
+    fn goes_on(&self, flow: &Flow, max_span: i64) -> bool {
+        let state = &flow.state;
+        self.syn_isn.is_none() && state.goes_on(self.direction, self.sequence, self.ack, max_span)
+    }
+
+    pub(super) fn within_final_idle(&self, flow: &Flow, max_span: i64, idle_ns: i128) -> bool {
         self.disposition == HeaderDisposition::Omitted
             || self
                 .time
                 .zip(flow.state.last_ns)
                 .is_none_or(|(seen, last)| seen.saturating_sub(last) <= idle_ns)
+            || self.goes_on(flow, max_span)
     }
 
     fn handshake_allows(&self, flow: &Flow) -> bool {
@@ -274,6 +280,7 @@ impl TcpTracker {
         mut header: UnretainedHeader,
     ) -> Result<UnretainedHeader> {
         let direction = header.direction;
+        let max_span = self.limits.max_stream_span as i64;
         let ids = self.keys.get(key).map_or(&[][..], Vec::as_slice);
         let ids = &ids[..ids.partition_point(|&id| id < header.arrival.first_future_id)];
         self.remaining_loss_checks = self
@@ -302,11 +309,13 @@ impl TcpTracker {
             }
             return Ok(header);
         }
+        let lasting = self.lasting(ids).first().copied();
         for &id in ids {
             let flow = &self.flows[id];
             // Both the sequence origin and the peer SYN's observed data extent
             // can change. Apply the sequence tests once, at finalization.
-            if self.active_at(flow, admission_time) {
+            let goes_on = || Some(id) >= lasting && header.goes_on(flow, max_span);
+            if self.active_at(flow, admission_time) || goes_on() {
                 header.existing.push(id);
             }
         }

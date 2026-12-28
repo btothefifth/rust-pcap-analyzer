@@ -382,21 +382,15 @@ fn a_busy_network_does_not_cut_a_quiet_connection() {
         .filter(|s| s.str_at("transport") == "tcp")
         .map(|s| (indexed.frames_of(s), s.str_at("end.reason")))
         .collect();
-    // Only the pause of eleven seconds is longer than allowed.
-    assert_eq!(
-        polls,
-        [
-            (vec![1, 2, 23, 24, 45, 46], "idle_time"),
-            (vec![67, 68], "capture_end"),
-        ]
-    );
+    // The last pause is longer than allowed, but the numbers of the bytes go on.
+    assert_eq!(polls, [(vec![1, 2, 23, 24, 45, 46, 67, 68], "capture_end")]);
 }
 
 /// Others have a wrong clock: for some packets, or always because they are on another interface.
 #[test]
 fn the_time_of_others_does_not_cut_a_connection() {
-    let ask = tcp(C, S, 100, 500, PSH_ACK, b"ask");
-    let tell = tcp(S, C, 500, 103, PSH_ACK, b"tell");
+    let ask = udp(C, S, b"ask");
+    let tell = udp(S, C, b"tell");
     let other = udp((A, 7), (B, 9), b"x");
     let second = |n: u64| n * 1_000_000;
     for (interface, times) in [
@@ -415,14 +409,9 @@ fn the_time_of_others_does_not_cut_a_connection() {
         let capture = capture.packet(0, second(501), &tell);
         let root = scratch!("clocks");
         let indexed = run(&root, "c", &capture.bytes(), &config("v1")).unwrap();
-        let tcp = indexed
-            .sessions
-            .iter()
-            .filter(|s| s.str_at("transport") == "tcp");
-        let frames: Vec<_> = tcp.map(|s| indexed.frames_of(s)).collect();
-        assert_eq!(
-            frames,
-            [[1, times.len() as u64 + 2]],
+        let last = times.len() as u64 + 2;
+        assert!(
+            indexed.partition().contains(&vec![1, last]),
             "{interface} {times:?}"
         );
     }
@@ -514,6 +503,114 @@ fn a_full_ledger_fails_by_default_and_cuts_with_a_predecessor_when_asked() {
         kept.receipt.dec_at("sessions.predecessor_links_forgotten"),
         0
     );
+}
+
+/// Connections that nobody closed, each silent since its last packet. Where there is no room for
+/// all, the one that was silent longest goes, and its next packet names it.
+#[test]
+fn a_full_ledger_gives_up_what_was_silent_longest() {
+    let root = scratch!("room");
+    let mut c = config("v1");
+    let said = |port, n: u32| tcp((A, port), S, 100 + n, 500, PSH_ACK, b"x");
+    let other = udp((A, 7), (B, 9), b"x");
+    let mut capture = Pcap::new(1).packet(0, 0, &other);
+    // The second connection goes on after the third began.
+    for (at, (port, n)) in [(1, 0), (2, 0), (3, 0), (2, 1)].into_iter().enumerate() {
+        capture = capture.packet(300 * at as u32, 1, &said(port, n));
+    }
+    // Others show that time went on, and then the fourth and the first need room.
+    for n in 0..70 {
+        capture = capture.packet(1200, n, &other);
+    }
+    let capture = capture.packet(1201, 0, &said(4, 0));
+    let capture = capture.packet(1202, 0, &said(1, 1));
+    let mut ends = |sessions: usize| {
+        c.max_sessions = sessions;
+        let indexed = run(&root, &sessions.to_string(), &capture.bytes(), &c)?;
+        let tcp = indexed.sessions.iter();
+        let tcp = tcp.filter(|s| s.str_at("transport") == "tcp");
+        let row = |s: &pcap_evidence_testkit::json::Value| {
+            let end = s.str_at("end.reason").to_owned();
+            let follows = !s.at("possible_predecessor").is_null();
+            (indexed.frames_of(s), end, follows)
+        };
+        Ok::<Vec<_>, pcap_evidence_index::Error>(tcp.map(row).collect())
+    };
+    let row = |frames: &[u64], end: &str, follows| (frames.to_vec(), end.to_owned(), follows);
+    assert_eq!(
+        ends(5).unwrap(),
+        [
+            row(&[2, 77], "capture_end", false),
+            row(&[3, 5], "capture_end", false),
+            row(&[4], "capture_end", false),
+            row(&[76], "capture_end", false),
+        ]
+    );
+    assert_eq!(
+        ends(4).unwrap(),
+        [
+            row(&[2], "ledger_cut", false),
+            row(&[3, 5], "capture_end", false),
+            row(&[4], "ledger_cut", false),
+            row(&[76], "capture_end", false),
+            row(&[77], "capture_end", true),
+        ]
+    );
+    // Those that spoke just now stay.
+    let mut busy = config("v1");
+    busy.max_sessions = 2;
+    let frames = [said(1, 0), said(2, 0), said(3, 0)];
+    let error = run(&root, "busy", &pcap(&frames), &busy).err().unwrap();
+    assert_eq!(error.field, "index_sessions");
+}
+
+/// A connection that had to go for room is named by what goes on, also if somebody tried to open
+/// another one after it.
+#[test]
+fn the_connection_and_not_a_later_attempt_is_named_after_a_cut() {
+    let root = scratch!("room-attempt");
+    let mut c = config("v1");
+    c.max_sessions = 3;
+    let said = |port, n: u32| tcp((A, port), S, 100 + n, 500, PSH_ACK, b"x");
+    let attempt = tcp((A, 1), S, 1 << 24, 0, SYN, b"");
+    let other = udp((A, 7), (B, 9), b"x");
+    let mut capture = Pcap::new(1)
+        .packet(0, 0, &said(1, 0))
+        .packet(1, 0, &attempt);
+    for n in 0..70 {
+        capture = capture.packet(1200, n, &other);
+    }
+    let capture = capture
+        .packet(1201, 0, &said(4, 0))
+        .packet(1202, 0, &said(1, 1));
+    let indexed = run(&root, "room", &capture.bytes(), &c).unwrap();
+    let found = |frame| (indexed.sessions.iter()).find(|s| s.dec_at("birth_frame") == frame);
+    let last = found(74).unwrap();
+    assert_eq!(
+        last.str_at("possible_predecessor"),
+        found(1).unwrap().str_at("identity")
+    );
+}
+
+/// Each silent connection costs a little in every later file, so there is a limit for them.
+#[test]
+fn only_so_many_silent_connections_stay_open() {
+    let root = scratch!("many");
+    let most = 16_384;
+    let mut capture = Pcap::new(1);
+    for n in 0..most + 2 {
+        let client = ((0x0a00_0000u32 + n).to_be_bytes(), 40_000);
+        capture = capture.packet(1, 0, &tcp(client, S, 100, 500, PSH_ACK, b"x"));
+    }
+    for n in 0..70 {
+        capture = capture.packet(500, n, &udp((A, 7), (B, 9), b"x"));
+    }
+    let indexed = run(&root, "many", &capture.bytes(), &config("v1")).unwrap();
+    assert_eq!(indexed.receipt.dec_at("sessions.ledger_cuts"), 2);
+    let cut = |s: &pcap_evidence_testkit::json::Value| s.str_at("end.reason") == "ledger_cut";
+    let cuts: Vec<bool> = indexed.sessions.iter().map(cut).collect();
+    assert_eq!(cuts[..3], [true, true, false]);
+    assert!(!cuts[3..].contains(&true));
 }
 
 #[test]

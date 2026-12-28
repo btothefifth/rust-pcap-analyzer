@@ -113,8 +113,8 @@ class Findings(unittest.TestCase):
                     self.assertLessEqual((whole - found).total(), 1)
 
     def test_a_packet_that_was_left_out_is_told_once(self):
-        # Some packets could belong to two connections, for example if the same two ports are
-        # used again right after a reset, and part of an IP packet can come without its ports.
+        # Some packets could belong to two connections, for example late ones of a connection whose
+        # ports are used again, and part of an IP packet can come without its ports.
         # They are in no connection, and the parts of a long one name them.
         reused, broken = Plant().connect("a"), Plant().connect("a")
         ends = [ip_address(name).packed for name in (CLIENT, SERVER)]
@@ -124,11 +124,11 @@ class Findings(unittest.TestCase):
             if n % 7 == 3:
                 broken.frame(ethernet(ipv4(bytes(16), 6, *ends, fragment=2)))
         reused.send("a", 1, flags=RST)
-        reused.connect("again", port=42000, sequence=(90_000, 1)).read("again", 100, 7)
-        # The request of the second connection is one of those left out, so nobody can say that its
-        # response has none.
+        late = reused.records[103:107]
+        reused.connect("again", port=42000, sequence=(1500, 5500)).read("again", 100, 7)
+        reused.records.extend((reused.now, *packet[1:]) for packet in late)
         for reason, built, count, outcomes in (
-            ("ambiguous_excluded", reused, 4, dict(answered=60, unresolved=1)),
+            ("ambiguous_excluded", reused, 8, dict(answered=61)),
             ("fragment_unassigned", broken, 8, dict(answered=60)),
         ):
             site = Site(self, {("x.pcap", "local"): built})

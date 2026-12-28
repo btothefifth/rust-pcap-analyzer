@@ -3,9 +3,11 @@ mod checkpoint;
 
 use super::assembler::{sequence_delta, OverlapPolicy, StreamAssembler, StreamResult};
 use super::loss::{HeaderDisposition, UnretainedHeader};
-use super::ownership::{self, Basis, Class, Control, Handshake, OwnershipPolicy, Survey};
+use super::ownership::{
+    self, Basis, Candidate, Class, Control, Handshake, OwnershipPolicy, Survey,
+};
 use crate::provenance::PacketId;
-use crate::wire::{Endpoint, Scope, TcpSegment};
+use crate::wire::{Endpoint, Scope, TcpHeader, TcpSegment};
 use crate::{Error, ErrorCode, Limits, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,6 +63,7 @@ impl Input {
     pub(super) fn outside_span(&self, direction: usize, first: u32, max_span: usize) -> bool {
         self.direction == direction
             && self.segment.contributes_stream_extent()
+            && !self.segment.only_asks(first)
             && !within_syn_span(self.segment.data_sequence(), first, max_span as i64)
     }
 }
@@ -569,7 +572,7 @@ impl GenerationState {
     /// Record a segment the generation now owns. `ordinal` is the segment's
     /// position among the segments the driver recorded, in capture order.
     /// Use the same span as in `decide` for a moving frontier. The fixed
-    /// anchor tracker never uses the frontier for ownership.
+    /// anchor tracker asks the frontier only where several generations fit, or after a silence.
     pub fn record(
         &mut self,
         direction: usize,
@@ -759,6 +762,116 @@ impl GenerationState {
             .unwrap_or(true)
     }
 
+    /// Whether the connection can go on after any silence. TCP has no limit for that. A
+    /// connection that both sides closed or one reset does not, and one of which the capture
+    /// has neither data nor both SYNs has nothing to go on with.
+    pub fn endures(&self) -> bool {
+        self.closed_at.is_none()
+            && (self.frontier.iter().any(Option::is_some) || self.syn.iter().all(Option::is_some))
+    }
+    /// Whether the generation is only an attempt so far: a SYN, or one that was refused. That
+    /// can be the first packet of a connection. It can also be an old one that came late, or one
+    /// that nobody answered, and then the connection before it goes on.
+    pub fn opening(&self) -> bool {
+        self.frontier.iter().all(Option::is_none) && !self.syn.iter().all(Option::is_some)
+    }
+    /// Whether the generation had data or ended. One that did neither can be a copy of the
+    /// first packets of the connection before it, and then that one goes on.
+    pub fn settled(&self) -> bool {
+        !self.opening() && (self.closed_at.is_some() || self.frontier.iter().any(Option::is_some))
+    }
+    /// How exactly the numbers of a segment fit what the generation has shown.
+    fn fit(&self, direction: usize, segment: &TcpSegment) -> Fit {
+        // From the number of the SYN to where the side had come to, its FIN included.
+        let within = |side: usize, n: u32| {
+            let first = self.anchors[side]?;
+            let covered = self.frontier[side].map_or(0, |f| f.advanced);
+            let reach = covered.saturating_add(1 + u64::from(self.fin_next[side].is_some()));
+            Some(u64::from(n.wrapping_sub(first).wrapping_add(1)) <= reach)
+        };
+        let sequence = segment.data_sequence();
+        let own = within(direction, sequence);
+        let peer = 1 - direction;
+        let told = segment.ack().then_some(segment.acknowledgement);
+        let acknowledged = told.and_then(|ack| {
+            let within = within(peer, ack)?;
+            // Without a byte of the other side the capture cannot tell how far that is.
+            let unseen = self.frontier[peer].is_none();
+            (within || !unseen).then_some(within)
+        });
+        let known = [own, acknowledged];
+        let contradicted = known.contains(&Some(false));
+        let end = self.frontier[direction].map(|f| f.sequence);
+        // A keep-alive has the number of the byte before, and at most that byte.
+        let asks = segment.payload.len() <= 1 && !segment.fin();
+        let next = |at: u32| at == sequence || (asks && at == sequence.wrapping_add(1));
+        Fit {
+            sides: if contradicted {
+                0
+            } else {
+                known.iter().flatten().count()
+            },
+            contradicted,
+            next: end.or(self.anchors[direction]).is_some_and(next)
+                || self.fin_next[direction] == Some(sequence),
+        }
+    }
+    /// Whether a segment lies before the first byte of one of the sides, as its SYN tells it.
+    /// No loss explains that.
+    fn begins_after(&self, direction: usize, segment: &TcpSegment) -> bool {
+        let far = |side: usize, n: u32| {
+            let isn = self.syn[side].filter(|_| !self.moved_far(side))?;
+            sequence_delta(n, isn).ok()
+        };
+        // One that asks if the other side is there can have the number of the SYN.
+        far(direction, segment.data_sequence()).is_some_and(|far| far < 0)
+            || segment.ack()
+                && far(1 - direction, segment.acknowledgement).is_some_and(|far| far <= 0)
+    }
+    /// The numbers begin again after 4 GB. Behind a quarter of that nobody can tell any more
+    /// what lies before the first one.
+    fn moved_far(&self, side: usize) -> bool {
+        self.frontier[side].is_some_and(|f| f.advanced >= 1 << 30)
+    }
+    /// Whether a side has sent something before this number, which is that of the byte after a
+    /// SYN. Nobody sends anything before the SYN.
+    fn sent_before(&self, side: usize, first: u32) -> bool {
+        self.moved_far(side)
+            || self.anchors[side]
+                .is_some_and(|at| sequence_delta(first, at).is_ok_and(|far| far > 0))
+    }
+    /// Whether an attempt has the first packets of this connection, which was recorded without
+    /// them. A new connection would begin after them.
+    fn begins_with(&self, attempt: &Self) -> bool {
+        (0..2).all(|side| {
+            attempt.anchors[side].is_none_or(|first| {
+                self.syn[side].is_none()
+                    && self.anchors[side]
+                        .is_some_and(|at| sequence_delta(at, first).is_ok_and(|far| far >= 0))
+            })
+        })
+    }
+    /// Whether the numbers of a segment lie near where both sides had come to, and not after
+    /// the end of one. After a silence only such a segment is one of this connection. A number
+    /// of a side of which nothing is known contradicts nothing.
+    pub(super) fn goes_on(
+        &self,
+        direction: usize,
+        sequence: u32,
+        ack: Option<u32>,
+        max_span: i64,
+    ) -> bool {
+        let near = |side: usize, n: u32| {
+            let end = self.frontier[side].map(|f| f.sequence);
+            end.or(self.anchors[side])
+                .is_none_or(|at| sequence_delta(n, at).is_ok_and(|far| far.abs() <= max_span))
+        };
+        self.endures()
+            && !self.ended_before(direction, sequence, ack)
+            && near(direction, sequence)
+            && ack.is_none_or(|ack| near(1 - direction, ack))
+    }
+
     /// Whether the generation is within the idle horizon at `when`. An
     /// unavailable time never becomes an invented expiry.
     pub fn active_at(&self, when: Option<i128>, idle_ns: i128) -> bool {
@@ -770,6 +883,7 @@ impl GenerationState {
 
     fn plausible(&self, direction: usize, segment: &TcpSegment, rules: &OwnershipRules) -> bool {
         (!segment.contributes_stream_extent()
+            || self.syn[direction].is_some_and(|isn| segment.only_asks(isn.wrapping_add(1)))
             || self.admits_stream_start(
                 direction,
                 segment.data_sequence(),
@@ -787,12 +901,11 @@ impl GenerationState {
 
     /// Whether a segment of `direction` lies after the end of either stream. Its sender
     /// has nothing left to send after a FIN, and nobody can acknowledge more than that.
-    fn ended_before(&self, direction: usize, segment: &TcpSegment) -> bool {
+    fn ended_before(&self, direction: usize, sequence: u32, ack: Option<u32>) -> bool {
         let after = |side: usize, n: u32| {
             self.fin_next[side].is_some_and(|end| sequence_delta(n, end).is_ok_and(|far| far > 0))
         };
-        after(direction, segment.sequence)
-            || (segment.ack() && after(1 - direction, segment.acknowledgement))
+        after(direction, sequence) || ack.is_some_and(|ack| after(1 - direction, ack))
     }
 
     fn is_final_ack(&self, direction: usize, segment: &TcpSegment) -> bool {
@@ -812,6 +925,27 @@ impl GenerationState {
             _ => false,
         }
     }
+}
+
+/// How exactly a segment fits a generation.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fit {
+    /// How many of its two numbers lie within what the generation has shown. None if one
+    /// of them lies elsewhere.
+    sides: usize,
+    contradicted: bool,
+    /// The segment starts where its sender had come to.
+    next: bool,
+}
+
+/// The first of `generations` that can go on after a silence: the latest one that had data or
+/// ended. Those after it only opened, and each of them can be the one that goes on.
+pub(super) fn settled<'a>(
+    generations: usize,
+    state: impl Fn(usize) -> &'a GenerationState,
+) -> usize {
+    let settled = (0..generations).rev().find(|&g| state(g).settled());
+    settled.unwrap_or(0)
 }
 
 pub struct TcpTracker {
@@ -868,6 +1002,34 @@ impl TcpTracker {
     }
     pub(super) fn active_at(&self, flow: &Flow, when: Option<i128>) -> bool {
         flow.state.active_at(when, self.idle_ns)
+    }
+    /// Those of the flows `ids` of a key that can go on after a silence.
+    pub(super) fn lasting<'a>(&self, ids: &'a [usize]) -> &'a [usize] {
+        &ids[settled(ids.len(), |g| &self.flows[ids[g]].state)..]
+    }
+    /// Whether one of the connections here can go on after any silence.
+    pub fn endures(&self) -> bool {
+        self.keys.values().any(|ids| {
+            let mut lasting = self.lasting(ids).iter();
+            lasting.any(|&id| self.flows[id].state.endures())
+        })
+    }
+    /// Whether a segment after a silence goes on where a connection of its endpoints was. An
+    /// opening SYN can be a copy of an old one, and what comes after it tells that.
+    pub fn goes_on(&self, scope: Scope, segment: &TcpHeader) -> bool {
+        let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
+        let ack = (segment.flags & 0x10 != 0).then_some(segment.acknowledgement);
+        let span = self.limits.max_stream_span as i64;
+        self.keys.get(&key).is_some_and(|ids| {
+            let mut lasting = self.lasting(ids).iter().map(|&id| &self.flows[id].state);
+            lasting.any(|state| {
+                if segment.flags & 0x02 != 0 {
+                    state.endures()
+                } else {
+                    state.goes_on(direction, segment.sequence, ack, span)
+                }
+            })
+        })
     }
     fn rules(&self) -> OwnershipRules {
         OwnershipRules {
@@ -952,7 +1114,7 @@ impl TcpTracker {
             |generation| &self.flows[history[generation]].state,
             self.rules(),
             self.next_input,
-            when,
+            Moment::at(when),
             segment,
             direction,
         )?;
@@ -1129,7 +1291,7 @@ impl TcpTracker {
                         .zip(flow.state.first_ns)
                         .is_some_and(|(seen, start)| start.saturating_sub(seen) > self.idle_ns);
                     if !expired
-                        && header.within_final_idle(flow, self.idle_ns)
+                        && header.within_final_idle(flow, max_span, self.idle_ns)
                         && header.candidate(flow, max_span).is_some()
                     {
                         flow.note_uncertain(&header);
@@ -1268,7 +1430,9 @@ impl TcpTracker {
 /// The parameters of the tracker's ownership rules.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnershipRules {
-    /// A generation idle longer than this, by packet time, no longer owns a segment.
+    /// After a silence longer than this, by packet time, a generation owns a segment only
+    /// if it is still open, no later one had data or ended, and the segment goes on where it
+    /// was.
     pub idle_ns: i128,
     /// The furthest a segment may sit outside its direction's window.
     pub max_stream_span: i64,
@@ -1292,6 +1456,27 @@ pub enum SequenceWindow {
     Frontier,
 }
 
+/// When a segment came.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Moment {
+    pub time: Option<i128>,
+    /// The generations were silent for long before it. The driver knows that by something else
+    /// than a time.
+    pub silent: bool,
+}
+impl Moment {
+    pub fn at(time: Option<i128>) -> Self {
+        Self {
+            time,
+            silent: false,
+        }
+    }
+    /// Whether a generation is within the idle horizon.
+    pub fn active(&self, state: &GenerationState, idle_ns: i128) -> bool {
+        !self.silent && state.active_at(self.time, idle_ns)
+    }
+}
+
 /// The tracker's ownership decision for one segment, naming generations by
 /// their index in the tuple's history, oldest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1312,11 +1497,12 @@ pub fn decide<'a>(
     state: impl Fn(usize) -> &'a GenerationState,
     rules: OwnershipRules,
     ordinal: usize,
-    when: Option<i128>,
+    when: Moment,
     segment: &TcpSegment,
     direction: usize,
 ) -> Result<Decision> {
     let policy = FlowOwnership {
+        settled: settled(generations, &state),
         state,
         generations,
         rules,
@@ -1326,16 +1512,21 @@ pub fn decide<'a>(
     };
     let (owner, basis) = ownership::owner(&policy, &Control::of(segment, direction))?;
     Ok(match owner {
-        // The most recent generation that already holds this SYN owns it.
+        // The most recent generation that already holds this SYN owns it, if it is a copy.
         ownership::Owner::Existing(found) if basis == Basis::RepeatedSyn => {
-            Decision::Existing(found.last().map(|c| c.generation).ok_or_else(|| {
+            let last = found.last().map(|c| c.generation).ok_or_else(|| {
                 Error::new(
                     ErrorCode::Invariant,
                     0,
                     "tcp_owner",
                     "repeated SYN without owner",
                 )
-            })?)
+            })?;
+            if policy.repeats_opening(last) {
+                Decision::Existing(last)
+            } else {
+                Decision::Ambiguous(vec![last])
+            }
         }
         ownership::Owner::Existing(found) if found.len() == 1 => {
             Decision::Existing(found[0].generation)
@@ -1348,17 +1539,92 @@ pub fn decide<'a>(
     })
 }
 
-/// The tracker's ownership policy: generations expire after the idle horizon,
-/// a closed generation takes only its exact final ACK, and a segment has at
-/// most one owner. Several possible owners make it ambiguous.
+/// The tracker's ownership policy: after the idle horizon only the latest generation
+/// goes on, and only where it was, a closed generation takes only its exact final ACK, and
+/// a segment has at most one owner. Several possible owners make it ambiguous, unless its
+/// numbers show which one it is.
 struct FlowOwnership<'s, F> {
     /// A generation's state, by index in the tuple's history, oldest first.
     state: F,
     generations: usize,
+    /// The first one that can go on after a silence.
+    settled: usize,
     rules: OwnershipRules,
     ordinal: usize,
-    when: Option<i128>,
+    when: Moment,
     segment: &'s TcpSegment,
+}
+
+/// A copy of a SYN that comes after data is at most so late. A recording that has each packet twice
+/// can have it, and nobody can start anew so soon.
+const LATE_COPY_NS: i128 = 1_000_000_000;
+
+impl<'a, F: Fn(usize) -> &'a GenerationState> FlowOwnership<'_, F> {
+    /// Whether an opening SYN with the number of this open generation is a copy of its own. After
+    /// data it can also begin a new connection, of a device that always starts with one number.
+    fn repeats_opening(&self, generation: usize) -> bool {
+        let state = (self.state)(generation);
+        let times = self.when.time.zip(state.first_ns);
+        state.first_payload_at.is_none()
+            || times.is_some_and(|(now, first)| now.saturating_sub(first) <= LATE_COPY_NS)
+    }
+    /// The one of several `candidates` that the numbers of the segment show to be the owner.
+    ///
+    /// Whoever opens a connection has given up the one before on the same ports. So the latest
+    /// one gets what goes on at its very end, what fits it better than any other, and what fits
+    /// none but lies near where it was. An earlier one can have sent the segment too if that fits
+    /// it, and then nobody can tell. It gets nothing that a later one could have, but for one
+    /// case: what looks like a later connection are the first packets of this one, which were
+    /// captured again. A refused attempt has nothing more.
+    fn preferred(&self, candidates: &[Candidate<()>], c: &Control) -> Option<usize> {
+        let max_span = self.rules.max_stream_span;
+        let state = |generation: usize| (self.state)(generation);
+        let refused = |g: usize| state(g).closed_at.is_some() && state(g).opening();
+        let last = (0..self.generations).rev().find(|&g| !refused(g))?;
+        let of = |generation: usize| candidates.iter().position(|x| x.generation == generation);
+        // The other side accepts or refuses an attempt with the number of its SYN.
+        let answered = |x: &Candidate<()>| {
+            let state = state(x.generation);
+            (c.syn() || c.rst() && c.ack() && state.opening())
+                && state.acknowledges_syn(c.peer(), c.acknowledgement) == Some(true)
+        };
+        let possible = |g: usize| !state(g).begins_after(c.direction, self.segment);
+        let mut left = (0..candidates.len()).filter(|&at| possible(candidates[at].generation));
+        if let (Some(at), None) = (left.next(), left.next()) {
+            return (!candidates[at].closed).then_some(at);
+        }
+        let mut open = (0..candidates.len()).filter(|&at| !candidates[at].closed);
+        if let Some(at) = open.find(|&at| answered(&candidates[at])) {
+            // SYNs that carry data can both be acknowledged by one number.
+            if !open.any(|at| answered(&candidates[at])) {
+                return Some(at);
+            }
+        }
+        let fit = |x: &Candidate<()>| state(x.generation).fit(c.direction, self.segment);
+        let earlier = candidates.iter().filter(|x| x.generation < last);
+        let others = earlier.clone().map(|x| fit(x).sides).max().unwrap_or(0);
+        if let Some(at) = of(last).filter(|&at| !candidates[at].closed) {
+            let latest = fit(&candidates[at]);
+            let ack = c.ack().then_some(c.acknowledgement);
+            let near = || state(last).goes_on(c.direction, c.data_sequence(), ack, max_span);
+            // The end of a connection has to be told exactly.
+            let ends = c.rst() || c.fin();
+            if latest.sides > others
+                || (latest.next && !latest.contradicted && latest.sides == others)
+                || (others == 0 && !ends && near())
+            {
+                return Some(at);
+            }
+        }
+        // Any other one that is not only an attempt can have sent the segment as well.
+        let mut open = earlier.filter(|x| !x.closed && !state(x.generation).opening());
+        let first = open.next_back().filter(|_| open.next().is_none())?;
+        let fits = fit(first);
+        let later = (first.generation + 1..=last).filter(|&g| !refused(g));
+        let copied =
+            |g: usize| !state(g).settled() && state(first.generation).begins_with(state(g));
+        (fits.sides == 2 && fits.next && later.clone().all(copied)).then(|| of(first.generation))?
+    }
 }
 
 impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<'_, F> {
@@ -1373,7 +1639,7 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         Handshake {
             syn: f.syn,
             midstream: f.midstream,
-            open: f.closed_at.is_none() && f.active_at(self.when, self.rules.idle_ns),
+            open: f.closed_at.is_none() && self.when.active(f, self.rules.idle_ns),
             quiet: f.first_payload_at.is_none(),
             start: f.anchors,
         }
@@ -1384,13 +1650,20 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
     fn classify(&self, generation: usize, c: &Control, placements: &mut Vec<()>) -> Result<Class> {
         let (f, segment) = ((self.state)(generation), self.segment);
         let (direction, max_span, rules) = (c.direction, self.rules.max_stream_span, &self.rules);
-        if !f.active_at(self.when, self.rules.idle_ns) {
-            return Ok(Class::Expired);
+        let ack = c.ack().then_some(c.acknowledgement);
+        if !self.when.active(f, self.rules.idle_ns) {
+            let goes_on = generation >= self.settled
+                && !c.syn()
+                && f.goes_on(direction, c.sequence, ack, max_span)
+                && f.plausible(direction, segment, rules);
+            if !goes_on {
+                return Ok(Class::Expired);
+            }
+            placements.push(());
+            return Ok(Class::Open);
         }
         if c.syn() && f.acknowledges_syn(c.peer(), c.acknowledgement) == Some(false) {
-            return Ok(Class::ConflictingSyn {
-                open: f.closed_at.is_none() && f.plausible(direction, segment, rules),
-            });
+            return Ok(Class::Excluded);
         }
         if c.syn()
             && f.completes_handshake(
@@ -1405,14 +1678,14 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
             return Ok(Class::Open);
         }
         let reused = f.closed_at.is_some() && generation + 1 < self.generations;
-        if !f.plausible(direction, segment, rules) || (reused && f.ended_before(direction, segment))
+        if !f.plausible(direction, segment, rules)
+            || (reused && f.ended_before(direction, c.sequence, ack))
         {
             return Ok(Class::Excluded);
         }
-        if c.syn() && f.syn[direction].is_some_and(|isn| isn != c.sequence) {
-            return Ok(Class::ConflictingSyn {
-                open: f.closed_at.is_none(),
-            });
+        let sent_before = || f.sent_before(direction, segment.data_sequence());
+        if c.syn() && f.syn[direction].map_or_else(sent_before, |isn| isn != c.sequence) {
+            return Ok(Class::Excluded);
         }
         placements.push(());
         Ok(if f.closed_at.is_some() {
@@ -1424,12 +1697,20 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         })
     }
 
-    fn resolve(&self, survey: Survey<()>, c: &Control) -> ownership::Owner<()> {
+    fn resolve(&self, mut survey: Survey<()>, c: &Control) -> ownership::Owner<()> {
         use ownership::Owner as O;
+        if survey.candidates.len() > 1 {
+            if let Some(at) = self.preferred(&survey.candidates, c) {
+                return O::Existing(vec![survey.candidates.swap_remove(at)]);
+            }
+        }
         let closed = survey.candidates.iter().filter(|x| x.closed).count();
         let open = survey.candidates.len() - closed;
-        if survey.final_ack.len() == 1 && closed == 1 && open == 0 {
-            return O::Existing(survey.candidates);
+        if let ([last], 0) = (&survey.final_ack[..], open) {
+            if closed == 1 || last + 1 == self.generations {
+                survey.candidates.retain(|x| x.generation == *last);
+                return O::Existing(survey.candidates);
+            }
         }
         if closed != 0 {
             return if c.syn() && open == 0 {
@@ -1444,8 +1725,6 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         }
         if open != 0 {
             O::Existing(survey.candidates)
-        } else if survey.conflicting_syn {
-            O::Unassigned("conflicting_syn_for_generation")
         } else if survey.all_expired || c.syn() {
             O::New { midstream: true }
         } else {

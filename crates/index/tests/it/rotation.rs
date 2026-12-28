@@ -3,9 +3,10 @@
 use crate::chain::{declaration, rows};
 use crate::support::*;
 use pcap_evidence_index::build::RECEIPT;
+use pcap_evidence_index::chain::declaration::Member;
 use pcap_evidence_index::chain::{Chain, BINDING};
 use pcap_evidence_index::{Built, ErrorCode, IndexConfig, LedgerFull};
-use pcap_evidence_testkit::capture::Pcap;
+use pcap_evidence_testkit::capture::{Pcap, PcapNg};
 use pcap_evidence_testkit::json;
 use pcap_evidence_testkit::packet::{Ipv4, Udp};
 use pcap_evidence_testkit::scratch;
@@ -229,6 +230,115 @@ fn what_was_silent_ends_with_a_small_file() {
     assert_eq!(ends, ["idle_time", "member_end"]);
 }
 
+/// A station that is asked rarely, and answers late. Between its packets are hours, files without
+/// any of them, and an end of the program.
+#[test]
+fn a_silent_connection_goes_on_in_a_later_file() {
+    let said = |from, to, n, m, bytes: &[u8]| tcp(from, to, n, m, PSH_ACK, bytes);
+    for (hole, coverage) in [(0, "observed"), (500, "sequence_gap")] {
+        let root = scratch!("rotation-silence");
+        let hour = 3600;
+        let files = [
+            vec![
+                tcp(C, S, 1000, 0, SYN, b""),
+                tcp(S, C, 5000, 1001, SYN_ACK, b""),
+                said(C, S, 1001, 5001, b"ask"),
+            ],
+            [1; 70].map(datagram).to_vec(),
+            vec![said(S, C, 5001 + hole, 1004, b"tell")],
+            vec![said(C, S, 1004, 5005 + hole, b"ask")],
+        ];
+        let mut seen = Vec::new();
+        for (n, frames) in (1..).zip(&files) {
+            // Each time the program begins anew.
+            let chain = chain(&root, files.len() as u32, config("v"));
+            let member = commit(&chain, &root, n, n * hour, frames);
+            let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+            assert_eq!(chain.verify(source).unwrap(), n);
+            for s in &member.sessions {
+                if s.str_at("transport") == "tcp" {
+                    let of = |name| s.str_at(name).to_owned();
+                    seen.push((n, of("identity"), of("end.reason"), of("coverage")));
+                }
+            }
+        }
+        let identity = seen[0].1.clone();
+        let row = |n, coverage: &str| {
+            let end = "member_end".to_owned();
+            (n, identity.clone(), end, coverage.to_owned())
+        };
+        assert_eq!(
+            seen,
+            [row(1, "observed"), row(3, coverage), row(4, "observed")]
+        );
+    }
+}
+
+/// At the start of a file nothing shows yet how the time goes on. The end of the file before does.
+/// The packets of others show how late it is when a new connection comes whose own packets have no
+/// time. With data it ends the old one, and what is left on its addresses has no time either.
+#[test]
+fn a_connection_without_times_ends_one_with_times() {
+    let root = scratch!("rotation-untimed");
+    let new = connection(C, S, 1 << 24, 2);
+    for (name, packets, end) in [("data", 3..5, "idle_time"), ("syn", 0..1, "member_end")] {
+        let root = root.join(name);
+        fs::create_dir(&root).unwrap();
+        let chain = chain(&root, 2, config("v"));
+        let mut capture = PcapNg::new().interface(1, 0);
+        // The times are in microseconds.
+        for (i, frame) in connection(C, S, 100, 2)[..5].iter().enumerate() {
+            capture = capture.packet(0, i as u64, frame);
+        }
+        let other = udp((A, 1), (B, 2), b"x");
+        for i in 0..150 {
+            capture = capture.packet(0, 400_000_000 + i, &other);
+        }
+        for frame in &new[packets] {
+            capture = capture.simple_packet(frame.len() as u32, frame);
+        }
+        let path = root.join("1.pcapng");
+        fs::write(&path, capture.bytes()).unwrap();
+        let first = commit_file(&chain, 1, &path);
+        let ends: Vec<_> = (first.sessions.iter())
+            .map(|s| s.str_at("end.reason"))
+            .collect();
+        assert_eq!(ends, [end, "member_end", "member_end"], "{name}");
+        let next = tcp(C, S, (1 << 24) + 3, 0, ACK, b"");
+        commit(&chain, &root, 2, 500, &[next]);
+    }
+}
+
+#[test]
+fn a_new_file_makes_room_with_what_was_silent_before_it() {
+    let root = scratch!("rotation-room");
+    let mut c = config("v");
+    c.max_sessions = 3;
+    let chain = chain(&root, 2, c);
+    let said = |port, n: u32| tcp((A, port), S, 100 + n, 500, PSH_ACK, b"x");
+    let capture = Pcap::new(1)
+        .packet(1000, 0, &said(1, 0))
+        .packet(1010, 0, &said(2, 0))
+        .packet(1500, 0, &said(3, 0))
+        .packet(1500, 1, &said(3, 1));
+    let path = root.join("1.pcap");
+    fs::write(&path, capture.bytes()).unwrap();
+    let first = commit_file(&chain, 1, &path);
+    assert_eq!(first.sessions.len(), 3);
+    // A new one needs room, and then the one that had to go for it goes on.
+    let frames = [said(4, 0), said(1, 1)];
+    let second = commit(&chain, &root, 2, 1501, &frames);
+    let ends: Vec<_> = second
+        .sessions
+        .iter()
+        .map(|s| (s.dec_at("birth_frame"), s.str_at("end.reason")))
+        .collect();
+    let (cut, open) = ("ledger_cut", "member_end");
+    assert_eq!(ends, [(1, cut), (2, cut), (5, open), (6, open)]);
+    let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+    assert_eq!(chain.verify(source).unwrap(), 2);
+}
+
 #[test]
 fn fragments_are_accounted_independently_on_each_side_of_a_rotation() {
     let root = scratch!("rotation-fragments");
@@ -385,8 +495,7 @@ fn a_gap_reports_predecessor_eviction_in_its_own_receipt() {
 fn a_past_ambiguity_does_not_create_segments_in_an_empty_member() {
     let root = scratch!("rotation-ambiguous");
     let chain = chain(&root, 2, config("v"));
-    let mut frames = connection(C, S, 1000, 3);
-    frames.extend(connection(C, S, 1_001, 2));
+    let frames = reused(C, S);
     let first = commit(&chain, &root, 1, 10, &frames);
     assert!(first
         .sessions

@@ -524,18 +524,24 @@ class Coverage(Case):
         )
 
     def test_frames_in_no_connection_are_counted_and_uncover_the_ones_they_may_belong_to(self):
-        plant = polling()
-        # Both connections use one pair of ports and the same sequence numbers.
-        for name in ("first", "second"):
-            plant.at(1.2 if name == "first" else 1.4)
-            plant.connect(name, client=OTHER, port=43000).read(name).close(name)
-        plant.at(1.8).read("second")
-        run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
-        self.assertEqual(self.uncovered(self.row(run, "new_peer", client="192.0.2.1")), [])
-        row = self.row(run, "write_rate")
-        reasons = "ambiguous_excluded", "unassigned_frame"
-        self.assertEqual(self.uncovered(row), [(1, 2, *reasons)])
-        self.assertIn("ambiguous_tcp_generation", run["captures"][0]["unassigned"])
+        # Both connections use one pair of ports and the same sequence numbers. After a loss, what
+        # the second one sent can be of the first.
+        for lost, rule, reasons in (
+            ((), "closed_generation_requires_syn", ["unassigned_frame"]),
+            ((0,), "ambiguous_tcp_generation", ["ambiguous_excluded", "unassigned_frame"]),
+        ):
+            plant = polling()
+            plant.at(1.2).connect("first", client=OTHER, port=43000).read("first").close("first")
+            plant.at(1.4).connect("second", client=OTHER, port=43000)
+            plant.read("second", lost=lost).close("second")
+            plant.at(1.8).read("second")
+            with self.subTest(lost=lost):
+                run = self.compare(Site(self, {("a.pcap", "local"): in_order(plant)}))
+                row = self.row(run, "new_peer", client="192.0.2.1")
+                self.assertEqual(self.uncovered(row), [])
+                row = self.row(run, "write_rate")
+                self.assertEqual(self.uncovered(row), [(1, 2, *reasons)])
+                self.assertIn(rule, run["captures"][0]["unassigned"])
 
     def test_what_goes_on_after_a_reset_uncovers_its_server_and_no_other(self):
         plant = polling()

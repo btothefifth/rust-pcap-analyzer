@@ -344,9 +344,12 @@ class Parts(unittest.TestCase):
         self.assertEqual(found["coverage"], "complete")
 
     def test_a_handshake_that_is_captured_again_begins_no_connection(self):
-        # The network can deliver any packet once more. The part with it lacks the first one.
+        # The network can deliver any packet once more, but not much later. The part with it
+        # lacks the first one.
         for again in ((0,), (1,), (0, 1)):
-            built = plant()
+            built = Plant().connect("a")
+            for n in range(60):
+                built.at(0.01 * (1 + n)).read("a", n, 1000 + n)
             place = len(built.records) * 2 // 3
             time = built.records[place][0]
             built.records[place:place] = [(time, *built.records[n][1:]) for n in again]
@@ -359,6 +362,21 @@ class Parts(unittest.TestCase):
                 self.assertEqual(found["coverage"], "complete")
                 self.assertEqual(content(found), content(expected))
                 self.assertEqual(len(found["rows"]), 60)
+
+    def test_the_same_opening_much_later_leaves_nothing_certain_behind_it(self):
+        # It can be a copy, or a device that began anew and always starts with one number.
+        built = plant()
+        place = len(built.records) * 2 // 3
+        again = built.records[place][0]
+        built.records.insert(place, (again, *built.records[0][1:]))
+        site = Site(self, {("x.pcap", "local"): built})
+        with small():
+            found = site.search(relation="exchanges", page_size=200)
+        certain = "matching_identifiers_not_causality"
+        sure = [row for row in found["rows"] if row["pairing_reason"] == certain]
+        self.assertTrue(0 < len(sure) < 60)
+        self.assertTrue(all(int(row["request_time_ns"]) <= again for row in sure))
+        self.assertEqual(found["coverage"], "incomplete")
 
     def test_a_handshake_that_is_captured_again_shows_that_the_connection_goes_on(self):
         # Neither pause is long enough to end a connection, but both together are.
@@ -392,11 +410,15 @@ class Parts(unittest.TestCase):
             self.assertEqual([(r["address"], r["value"]) for r in result["rows"]], [(0x45, 10)])
 
     def test_after_a_packet_of_which_nobody_knows_the_connection_all_is_uncertain(self):
-        # The client connects again from the same port, and the first connection still goes on.
-        built = Plant().connect("a").connect("b", port=42000, sequence=(200_000, 10_000_000))
-        built.exchange("b", "0300640001", None)
+        # The client connects again from the same port with near numbers, and the first connection
+        # still goes on. A packet that arrives again can be of both, and so can the next question.
+        built = Plant().connect("a")
         for n in range(90):
             built.at(1 + n).read("a", n, 1000 + n)
+            if n == 9:
+                built.connect("b", port=42000, sequence=(1050, 5050))
+                built.exchange("b", "0300640001", None)
+                built.records.append((built.now, *built.records[3 + 2 * 5][1:]))
         captures = {("x.pcap", "local"): built}
         whole, split = Site(self, captures), Site(self, captures)
         expected = whole.search(relation="exchanges", page_size=200)
@@ -404,7 +426,7 @@ class Parts(unittest.TestCase):
             found = split.search(relation="exchanges", page_size=200)
         for result in (expected, found):
             certain = Counter(row["association"] for row in result["rows"])
-            self.assertEqual(certain, {"candidate": 90})
+            self.assertEqual(certain, dict(verified=10, candidate=79, none=2))
 
     def test_a_part_knows_that_answers_are_missing_beside_it(self):
         # The tap loses the server's side for many polls. No part shows both ends of that.

@@ -57,14 +57,7 @@ fn exchange(tail: Tail) -> Vec<u8> {
         tcp(false, 1001, 5001, 0x10, &[]),
         tcp(false, 1001, 5001, 0x18, &request[..9]),
     ];
-    if matches!(tail, Tail::Ambiguous) {
-        // The second generation starts exactly at the next client byte.
-        // Its server sequence is far enough away that the response can
-        // still belong only to the first generation.
-        packets.push(tcp(false, 1009, 0, 2, &[]));
-        packets.push(tcp(true, 10_000_000, 1010, 0x12, &[]));
-    }
-    let skip = usize::from(matches!(tail, Tail::MissingByte));
+    let skip = usize::from(!matches!(tail, Tail::Owned));
     packets.push(tcp(
         false,
         1010 + skip as u32,
@@ -72,7 +65,18 @@ fn exchange(tail: Tail) -> Vec<u8> {
         0x18,
         &request[9 + skip..],
     ));
-    packets.push(response());
+    if matches!(tail, Tail::Ambiguous) {
+        // The response comes, a second connection opens, and then the byte that was missing
+        // arrives. The new one can have it too if the capture lacks packets of its server. The
+        // last packet is only of the first one: it acknowledges what came before the new one.
+        packets.push(response());
+        packets.push(tcp(false, 1009, 0, 2, &[]));
+        packets.push(tcp(true, 4000, 1010, 0x12, &[]));
+        packets.push(tcp(false, 1010, 5001, 0x18, &request[9..10]));
+        packets.push(tcp(true, 5014, 1009, 0x10, &[]));
+    } else {
+        packets.push(response());
+    }
     capture(&packets)
 }
 
@@ -147,7 +151,7 @@ fn one_ambiguous_byte_makes_the_field_message_and_pair_conditional_on_its_source
     let root = scratch!("export-ambiguity");
     let run = Session::first(&root, &exchange(Tail::Ambiguous));
     let (manifest, replay) = run.replay(&root.join("included"), true);
-    assert_eq!(origins(&manifest), [1, 2, 3, 4, 7, 8]);
+    assert_eq!(origins(&manifest), [1, 2, 3, 4, 5, 6, 9, 10]);
     let candidates: Vec<_> = manifest
         .array_at("packets")
         .iter()
@@ -155,7 +159,7 @@ fn one_ambiguous_byte_makes_the_field_message_and_pair_conditional_on_its_source
         .collect();
     assert_eq!(candidates.len(), 1);
     let origin = candidates[0].at("origin");
-    assert_eq!(origin.dec_at("frame"), 7);
+    assert_eq!(origin.dec_at("frame"), 9);
     assert!(replay.array_at("applied_boundaries").is_empty());
 
     let request = replay.at("analysis.applications[0].data.messages[0]");
@@ -165,7 +169,7 @@ fn one_ambiguous_byte_makes_the_field_message_and_pair_conditional_on_its_source
     assert_eq!(field.dec_at("value"), 0xabcd);
     let spans = field.array_at("evidence.spans");
     assert_eq!(spans.len(), 2);
-    assert_eq!((spans[0].dec_at("frame"), spans[1].dec_at("frame")), (4, 7));
+    assert_eq!((spans[0].dec_at("frame"), spans[1].dec_at("frame")), (4, 9));
     let pair = replay.at("analysis.transaction_candidates[0]");
     assert_eq!(pair.str_at("status"), "candidate");
     for dependent in [field, request, pair, pair.at("read_mapping")] {
@@ -182,7 +186,7 @@ fn one_ambiguous_byte_makes_the_field_message_and_pair_conditional_on_its_source
         .has("conditional_on"));
 
     let (excluded, split) = run.replay(&root.join("excluded"), false);
-    assert_eq!(origins(&excluded), [1, 2, 3, 4, 8]);
+    assert_eq!(origins(&excluded), [1, 2, 3, 4, 5, 6, 10]);
     assert_ne!(
         split.str_at("candidate_only_sha256"),
         replay.str_at("candidate_only_sha256")
@@ -191,7 +195,7 @@ fn one_ambiguous_byte_makes_the_field_message_and_pair_conditional_on_its_source
     assert_eq!(cuts.len(), 1);
     assert_eq!(cuts[0].str_at("reason"), "ambiguous_excluded");
     assert_eq!(cuts[0].str_at("kind"), "reconstruction-limiting");
-    assert_eq!(cuts[0].dec_at("frame"), 7);
+    assert_eq!(cuts[0].dec_at("frame"), 9);
     assert_eq!(cuts[0].str_at("missing_bytes"), "unknown");
     assert_eq!(split.array_at("analysis.flows").len(), 2);
     assert!(split

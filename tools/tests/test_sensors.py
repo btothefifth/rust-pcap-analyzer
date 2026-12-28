@@ -446,23 +446,31 @@ class Sensors(unittest.TestCase):
         self.assertIsNone(unresolved["members"][1]["normalized"])
 
     def test_a_packet_without_a_session_limits_the_conversations_it_could_belong_to(self):
-        """A cannot tell to which use of the port the last read belongs. B saw no new handshake."""
+        """The port is used again with numbers that the first connection had passed. A lost a read,
+        so it cannot tell to which use the next one belongs. B saw no new handshake."""
 
-        def reused(plant, lost):
-            plant.at(1).connections["poll"]["sequence"] = [900_000, 700_000]
+        def reused(lost):
+            plant = polls(7)
+            start = [900_000, 700_000]
+            plant.connections["poll"]["sequence"] = [n + 100_000 for n in start]
+            plant.read("poll", 100, 8)
+            plant.send("poll", 0, flags=RST, lost=lost)
+            plant.at(1).connections["poll"]["sequence"] = start
             for side, flags in ((0, 2), (1, 18), (0, 16)):
                 plant.send("poll", side, flags=flags, lost=lost)
-            return plant.read("poll", 100, 9).at(2).connect("end").read("end", 100, 1)
+            plant.read("poll", 100, 9, lost=() if lost else (0, 1))
+            plant.read("poll", 100, 10)
+            return plant.at(2).connect("end").read("end", 100, 1)
 
-        first = polls(7)
-        first.send("poll", 0, flags=RST)
-        self.site(A=reused(first, False), B=reused(polls(7), True))
+        self.site(A=reused(False), B=reused(True))
         result = self.compare("modbus_message")
-        self.assertEqual(result["statuses"], {"candidate": 4, "partial_visibility": 2})
+        self.assertEqual(result["statuses"], {"candidate": 6, "partial_visibility": 4})
         self.assertGreater(result["inputs"]["A"]["excluded"]["ambiguous_tcp_generation"], 0)
         for group in self.absent(result, "A"):
-            self.assertEqual(group["visibility"], PARTLY)
-            self.assertEqual(group["visibility_reasons"], ["uncompared_packets"])
+            lost = group["key"]["transaction_id"] == 3
+            self.assertEqual(group["visibility"], COVERED if lost else PARTLY)
+            reasons = [] if lost else ["uncompared_packets"]
+            self.assertEqual(group["visibility_reasons"], reasons)
 
     def test_noise_without_ip_does_not_limit_an_absence(self):
         plant = polls(7, 8, 9, lost=[(1, 1)])

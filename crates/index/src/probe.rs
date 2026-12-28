@@ -64,6 +64,9 @@ impl ProbeState {
             }
             return;
         };
+        if segment.only_asks(*origin) {
+            return;
+        }
         let at = seq.wrapping_sub(*origin) as usize;
         let Some(tail) = bytes.get(at..) else {
             *prefix = Prefix::decided(std::mem::take(matches), "sequence_gap");

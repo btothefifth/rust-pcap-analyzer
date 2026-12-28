@@ -2,6 +2,7 @@
 //! carried, from its first byte to its frontier, not the reconstruction span
 //! around its first byte.
 use crate::support::*;
+use pcap_evidence_testkit::capture::Pcap;
 use pcap_evidence_testkit::scratch;
 
 const C: End = (A, 40_000);
@@ -125,37 +126,41 @@ fn a_delayed_retransmission_after_reuse_is_never_the_later_sessions() {
     frames.truncate(103);
     frames.push(tcp(C, S, 11_001, 77_001, RST, b""));
     let reset = frames.len() as u64;
-    frames.extend(bulk(1_989, 3, 10));
-    frames.push(tcp(C, S, 2_001, 77_001, PSH_ACK, &[0x5a; 100]));
-    let late = frames.len() as u64;
+    let mut later = bulk(1_989, 3, 10);
+    later.insert(6, tcp(C, S, 2_001, 77_001, PSH_ACK, &[0x5a; 100]));
+    let late = reset + 7;
+    frames.extend(later);
     let indexed = run(&root, "reset", &pcap(&frames), &config).unwrap();
     assert_eq!(indexed.sessions.len(), 2);
     let first: Vec<u64> = (1..=reset).collect();
     assert_eq!(indexed.frames_of(&indexed.sessions[0]), first);
-    assert!(!indexed.frames_of(&indexed.sessions[1]).contains(&late));
-    let reasons = indexed.reasons();
-    assert!(
-        reasons.contains(&(late, "ambiguous_tcp_generation".to_owned())),
-        "{reasons:?}"
+    // Both sides of the new one start again within the numbers of the old one. Only the late
+    // packet can be of either.
+    let second: Vec<u64> = (reset + 1..=frames.len() as u64)
+        .filter(|f| *f != late)
+        .collect();
+    assert_eq!(indexed.frames_of(&indexed.sessions[1]), second);
+    assert_eq!(
+        indexed.reasons(),
+        [(late, "ambiguous_tcp_generation".to_owned())]
     );
 }
 
 /// A tuple reused after a long first generation: a far ISN is a separate
 /// session. So is one near the first generation's frontier, because nothing of that
-/// generation comes after its FIN, and one in the middle of its extent if the numbers
-/// of the server lie after the FIN of the server. If both sides start again within the
-/// old numbers, the packets are ambiguous between the two and never merged into it.
+/// generation comes after its FIN, and one in the middle or at the start of its extent,
+/// because its packets go on exactly where the ones before had come to.
 #[test]
 fn an_advanced_frontier_never_merges_a_reused_tuple() {
     let mut config = config("v1");
     config.max_stream_span = 4_096;
     let first = bulk(1_000, 100, 100);
     let frontier = 1_001 + 100 * 100;
-    for (label, isn, ambiguous) in [
-        ("far", frontier + 100_000, false),
-        ("near", frontier + 500, false),
-        ("middle", 6_000, false),
-        ("start", 1_001, true),
+    for (label, isn) in [
+        ("far", frontier + 100_000),
+        ("near", frontier + 500),
+        ("middle", 6_000),
+        ("start", 1_001),
     ] {
         let root = scratch!("long-reuse");
         let mut frames = first.clone();
@@ -171,15 +176,7 @@ fn an_advanced_frontier_never_merges_a_reused_tuple() {
         let second = indexed.frames_of(&indexed.sessions[1]);
         assert!(second.iter().all(|f| *f > first.len() as u64), "{label}");
         let reasons = indexed.reasons();
-        if ambiguous {
-            assert!(!reasons.is_empty(), "{label}");
-            assert!(
-                reasons.iter().all(|(_, r)| r == "ambiguous_tcp_generation"),
-                "{label}"
-            );
-        } else {
-            assert!(reasons.is_empty(), "{label}: {reasons:?}");
-        }
+        assert!(reasons.is_empty(), "{label}: {reasons:?}");
         assert_ne!(
             indexed.sessions[0].str_at("identity"),
             indexed.sessions[1].str_at("identity")
@@ -242,8 +239,73 @@ fn a_repeated_syn_keeps_an_extent_beyond_half_the_sequence_space() {
     }
     frames.push(tcp(C, S, 1_000, 0, SYN, b""));
     frames.push(tcp(C, S, at(2), server + 1, PSH_ACK, &data));
-    let indexed = run(&root, "resyn", &pcap(&frames), &config).unwrap();
+    // It is a copy only if it comes soon.
+    let capture = Pcap::new(1).packets(&frames, |i| (0, i as u32)).bytes();
+    let indexed = run(&root, "resyn", &capture, &config).unwrap();
     one_session(&indexed, frames.len());
+}
+
+/// Numbers begin again after 4 GB, so behind 2 GB each one looks as if it came before the SYN.
+#[test]
+fn a_connection_that_moved_far_keeps_its_packets_beside_an_attempt() {
+    let root = scratch!("long-attempt");
+    let mut config = config("v1");
+    let span: u32 = (1 << 30) - 1;
+    config.max_stream_span = span as usize;
+    let at = |k: u32| 1_001u32.wrapping_add(k.wrapping_mul(span - 1_000));
+    let said = |k| tcp(C, S, at(k), 77_001, PSH_ACK, &[0x5a; 100]);
+    // An attempt near the first numbers or near the last ones, which is refused. Without the first
+    // packets: behind so much data, a SYN-ACK is none of this connection that came late.
+    for (name, attempt) in [("first", 500), ("last", at(2)), ("unopened", at(3) + 50)] {
+        let opened = name != "unopened";
+        let mut frames = vec![
+            tcp(C, S, 1_000, 0, SYN, b""),
+            tcp(S, C, 77_000, 1_001, SYN_ACK, b""),
+        ];
+        frames.truncate(if opened { 2 } else { 0 });
+        frames.extend((0..4).map(said));
+        let begun = frames.len() as u64;
+        let mut attempts = vec![
+            tcp(C, S, attempt, 0, SYN, b""),
+            tcp(S, C, 0, attempt.wrapping_add(1), RST | ACK, b""),
+        ];
+        if !opened {
+            attempts = vec![tcp(C, S, attempt, 77_001, SYN_ACK, b"")];
+        }
+        let tried: Vec<u64> = (begun + 1..=begun + attempts.len() as u64).collect();
+        frames.extend(attempts);
+        if opened {
+            frames.push(tcp(C, S, at(3) + 100, 77_001, PSH_ACK, b"next"));
+        }
+        let indexed = run(&root, name, &pcap(&frames), &config).unwrap();
+        let mut owned: Vec<u64> = (1..=begun).collect();
+        owned.extend(opened.then_some(frames.len() as u64));
+        assert_eq!(indexed.partition(), [owned, tried]);
+    }
+}
+
+/// The same if the server accepts a new connection: a late packet of the old one is in neither.
+#[test]
+fn a_late_packet_of_a_connection_that_moved_far_is_not_of_the_next_one() {
+    let root = scratch!("long-late");
+    let mut config = config("v1");
+    let span: u32 = (1 << 30) - 1;
+    config.max_stream_span = span as usize;
+    let at = |k: u32| 1_001u32.wrapping_add(k.wrapping_mul(span - 1_000));
+    let said = |k| tcp(C, S, at(k), 77_001, PSH_ACK, &[0x5a; 100]);
+    let mut frames = vec![
+        tcp(C, S, 1_000, 0, SYN, b""),
+        tcp(S, C, 77_000, 1_001, SYN_ACK, b""),
+    ];
+    frames.extend((0..4).map(said));
+    let next = at(2);
+    frames.push(tcp(C, S, next, 0, SYN, b""));
+    frames.push(tcp(S, C, 70_000, next + 1, SYN_ACK, b""));
+    frames.push(tcp(C, S, next + 1, 70_001, PSH_ACK, b"new"));
+    // The old connection waits for this one.
+    frames.push(tcp(C, S, at(3) + 100, 77_001, PSH_ACK, b"late"));
+    let indexed = run(&root, "late", &pcap(&frames), &config).unwrap();
+    assert_eq!(indexed.partition(), [vec![1, 2, 3, 4, 5, 6], vec![7, 8, 9]]);
 }
 
 #[test]

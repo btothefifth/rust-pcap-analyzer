@@ -520,7 +520,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
             .last()
             .unwrap()
             .frame,
-        11
+        12
     );
     let out = run(&bytes, Default::default());
     assert_eq!(
@@ -531,7 +531,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
         1
     );
 
-    // Remove the competing SYN, then snap the last four payload bytes on frame 6.
+    // Remove the reset and the competing SYN, then snap the last four payload bytes on frame 6.
     let mut records = Vec::new();
     let mut offset = 24;
     while offset < bytes.len() {
@@ -543,7 +543,7 @@ fn uncertain_tcp_data_blocks_affected_generations_and_preserves_a_successor() {
     for record in &records[..5] {
         snapped.extend_from_slice(record);
     }
-    let mut tail = records[6][..records[6].len() - 4].to_vec();
+    let mut tail = records[7][..records[7].len() - 4].to_vec();
     let captured = (tail.len() - 16) as u32;
     tail[8..12].copy_from_slice(&captured.to_le_bytes());
     snapped.extend(tail);
@@ -2031,9 +2031,10 @@ fn definitive_fragment_rejection_restores_window_activity() {
             tcp(false, 101, 501, 0x18, &request),
         ];
         frames.extend(tail);
+        // The response goes on where the station was, whatever the time says.
         for (idle_frames, idle_secs, expected_cut) in [
             (3, 60, Some("idle_frame_boundary")),
-            (8, 3, Some("idle_time_boundary")),
+            (8, 3, None),
             (8, 60, None),
         ] {
             let mut c = StreamConfig {
@@ -2326,7 +2327,8 @@ mod provisional_transport {
             for (fragment_time, response_time, paired) in [
                 (124, 123, false),
                 (243, 123, false),
-                (244, 123, true),
+                // The missing bytes go on where the client was, so time says nothing.
+                (244, 123, false),
                 (124, 124, false),
             ] {
                 let mut frames = vec![
@@ -2371,7 +2373,7 @@ mod provisional_transport {
             }
         }
         // Both client SYN extents include the acknowledged position.
-        let frames = [
+        let mut frames = vec![
             tcp(false, 100, 0, 2, REQUEST),
             tcp(true, 372, 101, 0x11, &[]),
             tcp(false, 107, 0, 2, &[]),
@@ -2380,9 +2382,18 @@ mod provisional_transport {
         let mut c = config();
         c.base.limits.max_stream_span = 128;
         c.window_payload = 128;
-        let root = pcap_evidence::engine::analyze(&capture(&frames), c.base.clone()).unwrap();
-        assert!(matches!(&root.packets.last().unwrap().disposition,
-            pcap_evidence::engine::Disposition::Ambiguous { flows } if flows == &[0,1]));
+        // The FIN of the first one contradicts the SYN of the server, which leaves the other.
+        let last = |frames: &[Vec<u8>]| {
+            let root = pcap_evidence::engine::analyze(&capture(frames), c.base.clone()).unwrap();
+            root.packets.last().unwrap().disposition.clone()
+        };
+        assert!(matches!(
+            last(&frames),
+            pcap_evidence::engine::Disposition::Tcp { flow: 1, .. }
+        ));
+        frames.remove(1);
+        assert!(matches!(last(&frames),
+            pcap_evidence::engine::Disposition::Ambiguous { flows } if flows == [0,1]));
         assert!(run(&capture(&frames), c)
             .events
             .iter()
@@ -2501,15 +2512,15 @@ mod provisional_transport {
                     tcp(true, 501, 113, 0x18, RESPONSE),
                     tcp(false, 100_000_000, 0, 2, &[]),
                     tcp(true, 200_000_000, 100_000_001, 0x12, &[]),
+                    tcp(false, 100_000_001, 200_000_001, 0x18, &next),
                 ];
-                let mut seconds = vec![0, 1, 2, 3, 121, 122];
+                let mut seconds = vec![0, 1, 2, 3, 121, 122, 122];
                 if fragments.len() == 2 {
                     seconds.push(122);
                 }
                 frames.extend(fragments);
-                frames.push(tcp(false, 100_000_001, 200_000_001, 0x18, &next));
                 frames.push(tcp(true, 200_000_001, 100_000_013, 0x18, RESPONSE));
-                seconds.extend([completion, 126, 127]);
+                seconds.extend([completion, 127]);
                 let mut c = config();
                 c.window_payload = 46;
                 let events = run(&timed_capture(&frames, &seconds), c).events;
@@ -2641,10 +2652,10 @@ mod provisional_transport {
         let first = ipv4_fragment(&extra, 0..24, true);
         let last = ipv4_fragment(&extra, 24..32, false);
         for (time, bytes, cap, paired) in [
-            (124, 512, 8, true),
+            (124, 512, 8, false),
             (123, 512, 8, false),
             (5, 28, 8, true),
-            (124, 512, 1, true),
+            (124, 512, 1, false),
             (123, 512, 1, false),
         ] {
             for reverse in [false, true] {
@@ -2817,7 +2828,7 @@ mod provisional_transport {
 
     #[test]
     fn fully_observed_empty_fin_preserves_payload_evidence_under_ambiguous_assignment() {
-        let fin = tcp(true, 513, 113, 0x11, &[]);
+        let fin = tcp(true, 512, 113, 0x11, &[]);
         let first = ipv4_fragment(&fin, 0..16, true);
         let last = ipv4_fragment(&fin, 16..20, false);
         for (tail, complete) in [
@@ -2830,8 +2841,10 @@ mod provisional_transport {
                 tcp(true, 500, 101, 0x12, &[]),
                 tcp(false, 101, 501, 0x18, REQUEST),
                 tcp(true, 501, 113, 0x18, RESPONSE),
-                tcp(false, 112, 0, 2, &[]),
-                tcp(true, 512, 113, 0x12, &[]),
+                tcp(true, 512, 113, 0x14, &[]),
+                // The FIN of the connection before is late, or the new one lost packets.
+                tcp(false, 102, 0, 2, &[]),
+                tcp(true, 502, 103, 0x12, &[]),
             ];
             frames.extend(tail);
             let root = assert_pair(&capture(&frames), config(), complete);
@@ -2958,7 +2971,8 @@ mod provisional_transport {
     fn undecided_fragment_timestamp_cannot_cut_the_window() {
         let mut bad = tcp(false, 113, 501, 0x18, REQUEST);
         bad[50] ^= 1;
-        for (response_time, eligible) in [(8000, true), (8001, false)] {
+        // The second is later than allowed, but goes on where the station was.
+        for response_time in [8000, 8001] {
             for fragmented in [false, true] {
                 let mut frames = vec![
                     tcp(false, 100, 0, 2, &[]),
@@ -2990,18 +3004,12 @@ mod provisional_transport {
                 c.base.idle_timeout_ns = 5_000_000;
                 c.base.checksum_policy = pcap_evidence_core::wire::ChecksumPolicy::RequireValid;
                 let events = run(&source, c).events;
-                assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| unqualified_mappings(e.data_json().encode()) > 0),
-                    eligible
-                );
-                assert_eq!(
-                    events
-                        .iter()
-                        .any(|e| e.data_json().encode().contains("idle_time_boundary")),
-                    !eligible
-                );
+                assert!(events
+                    .iter()
+                    .any(|e| unqualified_mappings(e.data_json().encode()) > 0));
+                assert!(!events
+                    .iter()
+                    .any(|e| e.data_json().encode().contains("idle_time_boundary")));
             }
         }
     }

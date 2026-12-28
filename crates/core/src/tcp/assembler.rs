@@ -112,12 +112,16 @@ impl StreamAssembler {
     }
     /// Whether a segment only asks if the other side is still there. It then repeats the last
     /// byte that the other side has `got`, and may have anything in its place. Nobody reads that.
+    /// Before the first byte of the stream, the number of the SYN takes its place.
     pub fn is_keep_alive(&self, sequence: u32, bytes: &[u8], got: Option<u32>) -> bool {
         let &[byte] = bytes else {
             return false;
         };
         let end = sequence.wrapping_add(1);
         let at = |base| sequence_delta(end, base);
+        if self.anchored && !self.trims && self.base == Some(end) {
+            return true;
+        }
         got == Some(end)
             && self.last.is_some_and(|last| last != byte)
             && self.base.is_some_and(|base| at(base) == Ok(self.max))

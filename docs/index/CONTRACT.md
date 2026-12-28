@@ -227,6 +227,8 @@ settings. Tracker mode makes three changes.
    would withdraw its frame assignment. The index cannot retract rows
    already written, so it stops with `index_tcp_late_syn_displacement`
    and publishes no run or new member. The earlier chain head stays valid.
+   A keep-alive of a side whose SYN-ACK is captured after it stops the run too: its one
+   byte lies before the first one of the stream.
 
 The receipt identifies tracker mode by `tcp_tracker_fixed_span` in
 `limitations`. Its profile digest uses the domain
@@ -254,16 +256,13 @@ opening a declared chain. Neither policy reconstructs a TCP stream.
   one further than that is unassigned as `sequence_outside_known_generations`.
   Only the first SYN of a direction sets its origin; a repeated SYN keeps the
   distance already covered. A SYN captured after the SYN-ACK that answered it
-  belongs to the same session. A reused tuple whose sequence numbers fall within
-  an earlier generation's extent, or within the span of it, is ambiguous
-  between the generations, as is a late retransmission of the earlier one
-  that arrives after the reuse; neither is merged into a session. A segment is not
-  ambiguous if its sequence or acknowledgment number lies after the FIN of a closed
-  earlier generation, because nothing of that generation comes later. Once a
-  direction has carried 2^32 bytes less twice the span, its extent covers
-  every sequence number, and every later segment on the tuple that a new
-  generation could also own is ambiguous until the long generation ends.
-- **Ambiguity.** A segment more than one generation could own is unassigned
+  belongs to the same session. A reused tuple can have sequence numbers near those of an
+  earlier generation. Then [its numbers tell](#two-connections-with-near-numbers) which of
+  the two a segment is of. Nothing of a closed generation comes after its FIN.
+  One byte at the number of the SYN is a keep-alive of a side that has not sent anything
+  yet. It belongs to the session and is no byte of the stream.
+- **Ambiguity.** A segment more than one generation could own, and whose numbers do not
+  tell which, is unassigned
   as `ambiguous_tcp_generation`, and its record names every candidate in
   `candidate_sessions`. Each candidate's session record counts such frames in
   `ambiguous_frames` and gives the earliest in `ambiguous_first_frame`, so a
@@ -319,9 +318,11 @@ identity; settings that only change it (the seed) leave identities unchanged.
 
 | Cutoff | Record | What may be claimed |
 | --- | --- | --- |
-| Idle by packet time (`--idle-ns`), both times exact | `end.reason: idle_time` | the next packet of the tuple starts a new session |
-| Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same; TCP tuples end this way too |
+| Idle by packet time (`--idle-ns`), both times exact, except a TCP connection that is [still open](#silence-of-a-tcp-connection) | `end.reason: idle_time` | the next packet of the tuple starts a new session |
+| Idle by frames (`--idle-frames`), only if no packet that completed a unit of the tuple has an exact time | `end.reason: idle_frames` | the same, also with the exception for TCP |
 | End of the capture | `end.reason: capture_end` | only that the capture ended: the connection was not seen to complete, and may continue in a later capture |
+| No room for a TCP connection that was silent for long | it ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
+| More than 64 TCP connections of the same addresses and ports, not in tracker mode | the oldest attempt that nobody answered, or else the oldest one, ends with `end.reason: ledger_cut` and the frame that needed room | later packets of it look like those of another connection; the later sessions do not name it |
 | Ledger full, default `--ledger-full fail` | none | the run fails with `index_sessions` and publishes nothing |
 | Ledger full, `--ledger-full cut` | the least recently seen tuple ends with `end.reason: ledger_cut` and the frame that needed room; a later session of the tuple names it as `possible_predecessor` | coverage of both is partial; the link is a possibility, not a claim |
 | Work bytes, sort memory, metadata records, source bytes, provisional FIN positions | none | the run fails with the budget's field and publishes nothing |
@@ -333,12 +334,73 @@ each interface can have a clock of its own. At the end of a file the later half 
 fewer packets is enough, but never one alone. So a tuple on an interface without any
 more packets stays open. If the ledger is full, the last 64 packets of all interfaces
 end such tuples too. A tuple
-ends as a whole, never one generation at a time. A ledger cut keeps at most
+ends as a whole, except that a TCP generation that was silent for `--idle-ns` ends when a later one goes on. A ledger cut keeps at most
 `--max-sessions` predecessor links; an older cut is forgotten, and the receipt
 counts those in `sessions.predecessor_links_forgotten`: a later session on
 such a tuple names no `possible_predecessor` though a cut ended one. A TCP
-generation closed by FIN or reset stays in the ledger until its tuple ends.
+generation closed by FIN or reset stays in the ledger until then.
 `tcp.closed` records the close itself.
+
+### Two connections with near numbers
+
+A device that connects again from the same port can start near the numbers of the connection before, also while that one was
+never closed. Whoever opens a connection has given up the one before on the same ports. A number of a segment is *exact* for a
+generation if it lies between the SYN and the last byte of its side that the index has seen. The latest generation here is the last
+one that was not a refused attempt. A segment that several generations can own goes to the first of these that applies:
+
+| Generation | Condition |
+| --- | --- |
+| The only one that did not begin later | One of its numbers lies before the first byte of all others, as their SYN tells it. It gets the segment only if it is open. After 1 GiB from one side its numbers no longer count here, because they begin again after 4 GiB |
+| The one it answers | It is a SYN-ACK, or it refuses an attempt, and acknowledges the SYN of this one and of no other that is open |
+| The latest one | More of its numbers are exact there than in any earlier one |
+| The latest one | As many are exact there as in an earlier one, and it starts exactly at the end of what its side had sent |
+| The latest one | No earlier one has both numbers where they can be, both are near where the latest one was, and it is no FIN or RST |
+| The only earlier open one | Both are exact, it starts exactly at that end, and the recording has the opening of no other connection: what looks like one are the first packets of this connection, which was recorded from its middle on. |
+
+Any other is ambiguous. The recording can have lost packets of the latest connection, and what is left can then look exactly like
+more of the one before. So a late packet of the old connection is in neither, and so is one of the new connection behind a loss
+that lies where the old one had been. A search over them says `incomplete`.
+
+One late packet of the old connection is taken for one of the new: the one that starts exactly where the new one waits for its next
+byte, and acknowledges what the new one has sent. The computer that receives it takes it as well, because TCP has nothing else
+to tell them apart. So what a search says is what that computer was told, and not what the sender meant.
+
+An opening SYN with the number of an open connection is a copy of its SYN if that connection has no data yet, or began at most a
+second before. Without packet times nobody can tell the second. Later it can also begin a new connection, of a device that always starts with the same number. Such a SYN is
+ambiguous, and as after every ambiguous packet nothing later in that connection is certain. A SYN-ACK that acknowledges another
+SYN than that of the open connection, or has another number than the one before, begins a new connection. So does a SYN or a
+SYN-ACK whose number lies behind data that the index has seen from the same side: nobody sends data before the SYN.
+A SYN-ACK whose SYN is not there can be a late copy, or the beginning of a new connection. Nothing in the packets after it tells
+which one, so those that fit both are ambiguous.
+
+At most 64 connections of the same addresses and ports are followed at a time, except in tracker mode. If there are more, the oldest attempt that nobody
+answered ends with `ledger_cut`, or else the oldest connection.
+
+### Silence of a TCP connection
+
+TCP sets no limit for a pause. A control computer can ask every five minutes, or say nothing for a day and go on. So
+`--idle-ns` does not end a TCP connection that is open and of which the index has data or the SYNs of both sides, unless a
+later one on the tuple had data or ended. After such a silence the next packet decides:
+
+| Packet | Session |
+| --- | --- |
+| Its sequence number and its acknowledgment number are both at most `--stream-span` away from where the two sides were, and neither lies after the FIN of its side | The same. If bytes are missing between, they are a gap |
+| A SYN, whatever its number | A new one. The old one ends with `idle_time` as soon as the new one has data, or both SYNs and an end. Until then the SYN can be a copy of an old one, or one that is refused |
+| Any other | A new one without a known start. If it has data, the old one ends with `idle_time` |
+
+A closed connection, one of which only the first packet is known, and one without any data end after `--idle-ns` as
+other tuples do. Without packet times, `--idle-frames` packets of others count as the silence. Tracker mode decides in the
+same way, except that a packet more than `--stream-span` from the first byte of its side is never of the same generation. It
+keeps its generations.
+
+Where a side was is known only from its own packets. If the capture has only one direction, the acknowledgment numbers can
+contradict the connection without being noticed. It can also be divided at a silence, if the unseen side sent more than
+`--stream-span` after its SYN was acknowledged.
+
+At most 16,384 connections that were silent for longer than `--idle-ns` stay open. If there are more, or if the ledger
+is full, the one that was silent longest ends with `ledger_cut`, also under `--ledger-full fail`. Each one that stays adds
+about 350 bytes to the checkpoint of every member of a chain. Each one that ended for lack of room, and whose addresses did
+not come back, adds about 100 bytes, for `--max-sessions` of them at most.
 
 ## Known limits
 
@@ -354,19 +416,21 @@ the five TCP entries with `tcp_tracker_fixed_span`,
 - `tcp_segments_beyond_the_span_of_the_extent_unassigned`: a segment more
   than `--stream-span` outside its direction's extent, such as one from before
   the first byte the index saw, is unassigned rather than placed.
-- `tcp_reuse_within_an_extent_ambiguous`: a reused tuple whose sequence
-  numbers fall within an earlier generation's extent, or within the span of
-  it, is ambiguous rather than a new session, and after a direction has
-  carried nearly 2^32 bytes every reuse is (see Long connections).
-- `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time is
-  gone; if packet time then runs backwards, the tracker could still find the
+- `tcp_reuse_within_an_extent_ambiguous`: a packet whose numbers two connections of a tuple
+  have had is ambiguous (see [above](#two-connections-with-near-numbers)). After a direction has
+  carried nearly 2^32 bytes, its extent covers every number, so more packets are. Earlier programs
+  left out all packets of a reused tuple whose numbers were within `--stream-span` of an earlier
+  connection. A build that finds such a run published keeps it as it is.
+- `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time, such as a closed
+  connection, is gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.
 - `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule. It
   concerns only tuples of which no unit was completed by a packet with an exact
   time. Earlier programs applied it to all tuples, so a run of theirs can have such
   an end where the packets have times. They also ended tuples by a single time of any
   interface. A build that finds such a run published keeps it as it is.
-- `--max-sessions` counts the sessions of the last `--idle-ns` of packet time. More
+- `--max-sessions` counts the sessions of the last `--idle-ns` of packet time, since those that
+  were silent for longer make room. More
   than 262,144 different ones within two minutes, as a fast scan of a network
   makes them, stop a build with `index_sessions` unless the number is higher or
   the ledger may be cut (`--ledger-full cut`).
