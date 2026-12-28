@@ -197,6 +197,34 @@ class Reuse(unittest.TestCase):
                 found, how, coverage, _ = self.look(built)
                 self.assertEqual((found, how, coverage), (said, {"verified"}, "complete"))
 
+    def test_an_answer_whose_opening_is_not_there_ends_nothing(self):
+        """The server accepts an opening packet that was not recorded, with an old number."""
+        for before, after in itertools.product((1, 3), (0, 5000)):
+            built, said = Plant().connect("a", port=42000), []
+            self.polls(built, said, before)
+            numbers = built.connections["a"]["sequence"]
+            built.connections["a"]["sequence"] = [1001, 4900]
+            built.send("a", 1, flags=SYN_ACK)
+            built.connections["a"]["sequence"] = numbers
+            built.now += after * SECOND
+            self.polls(built, said, 6 - before)
+            with self.subTest(before=before, after=after):
+                found, how, coverage, _ = self.look(built)
+                self.assertEqual((found, how, coverage), (said, {"verified"}, "complete"))
+
+    def test_an_opening_with_a_question_in_it_is_sent_again(self):
+        """The client asks in its first packet and gets no answer for a second."""
+        built, said = Plant().connect("a", handshake=False), [(0, 1000)]
+        built.send("a", 0, build.modbus_adu(bytes.fromhex("0300000001"), 9, 1), flags=SYN)
+        built.now += SECOND
+        built.records.append((built.now, *built.records[0][1:]))
+        built.now += 1_000_000
+        built.send("a", 1, flags=SYN_ACK)
+        built.send("a", 0, flags=ACK)
+        built.send("a", 1, build.modbus_adu(bytes.fromhex("030203e8"), 9, 1))
+        self.polls(built, said, 5)
+        self.assertEqual(self.look(built), (said, {"verified"}, "complete", 1))
+
     def test_the_last_byte_of_a_connection_is_missed_with_and_without_its_end(self):
         """No message of a protocol that is decoded here ends one byte earlier. The byte number of
         the closing packet alone would not tell: it can be the one of a byte or of the end."""

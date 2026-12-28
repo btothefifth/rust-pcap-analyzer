@@ -814,18 +814,50 @@ impl GenerationState {
             contradicted,
             next: end.or(self.anchors[direction]).is_some_and(next)
                 || self.fin_next[direction] == Some(sequence),
+            has_all: told.is_some_and(|ack| {
+                let end = self.frontier[peer].map(|f| f.sequence);
+                let end = self.fin_next[peer].or(end).or(self.anchors[peer]);
+                end == Some(ack)
+            }),
         }
     }
     /// Whether a segment lies before the first byte of one of the sides, as its SYN tells it.
     /// No loss explains that.
     fn begins_after(&self, direction: usize, segment: &TcpSegment) -> bool {
-        let before = |side: usize, n: u32| {
-            self.syn[side].is_some_and(|isn| sequence_delta(n, isn).is_ok_and(|far| far < 0))
+        let far = |side: usize, n: u32| {
+            let isn = self.syn[side].filter(|_| !self.moved_far(side))?;
+            sequence_delta(n, isn).ok()
         };
-        before(direction, segment.data_sequence())
+        // One that asks if the other side is there can have the number of the SYN.
+        far(direction, segment.data_sequence()).is_some_and(|far| far < 0)
             || segment.ack()
-                && (before(1 - direction, segment.acknowledgement)
-                    || self.syn[1 - direction] == Some(segment.acknowledgement))
+                && far(1 - direction, segment.acknowledgement).is_some_and(|far| far <= 0)
+    }
+    /// The numbers begin again after 4 GB. Behind a quarter of that nobody can tell any more
+    /// what lies before the first one.
+    fn moved_far(&self, side: usize) -> bool {
+        self.frontier[side].is_some_and(|f| f.advanced >= 1 << 30)
+    }
+    /// Whether a side has sent something before this number, which is that of the byte after a
+    /// SYN. Nobody sends anything before the SYN.
+    fn sent_before(&self, side: usize, first: u32) -> bool {
+        self.moved_far(side)
+            || self.anchors[side]
+                .is_some_and(|at| sequence_delta(first, at).is_ok_and(|far| far > 0))
+    }
+    /// Whether all that is there is the answer to a SYN that is not there. It can be a late copy,
+    /// and then the connection before it goes on.
+    fn only_answers(&self) -> bool {
+        self.midstream && self.opening() && self.syn.iter().any(Option::is_some)
+    }
+    /// Whether nothing came after the opening SYNs, which can have data.
+    fn only_opens(&self) -> bool {
+        (0..2).all(|side| {
+            self.frontier[side].is_none_or(|f| {
+                let opened = self.syn[side].map(|isn| (isn, self.syn_sequence_len[side] as u32));
+                opened.is_some_and(|(isn, len)| isn.wrapping_add(len) == f.sequence)
+            })
+        })
     }
     /// Whether an attempt has the first packets of this connection, which was recorded without
     /// them. A new connection would begin after them.
@@ -923,6 +955,8 @@ struct Fit {
     contradicted: bool,
     /// The segment starts where its sender had come to.
     next: bool,
+    /// It acknowledges all that the other side had sent.
+    has_all: bool,
 }
 
 /// The first of `generations` that can go on after a silence: the latest one that had data or
@@ -1552,7 +1586,7 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> FlowOwnership<'_, F> {
     fn repeats_opening(&self, generation: usize) -> bool {
         let state = (self.state)(generation);
         let times = self.when.time.zip(state.first_ns);
-        state.first_payload_at.is_none()
+        state.only_opens()
             || times.is_some_and(|(now, first)| now.saturating_sub(first) <= LATE_COPY_NS)
     }
     /// The one of several `candidates` that the numbers of the segment show to be the owner.
@@ -1608,8 +1642,10 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> FlowOwnership<'_, F> {
         let first = open.next_back().filter(|_| open.next().is_none())?;
         let fits = fit(first);
         let later = (first.generation + 1..=last).filter(|&g| !refused(g));
-        let copied =
-            |g: usize| !state(g).settled() && state(first.generation).begins_with(state(g));
+        let copied = |g: usize| {
+            let answers = || fits.has_all && state(g).only_answers();
+            !state(g).settled() && (state(first.generation).begins_with(state(g)) || answers())
+        };
         (fits.sides == 2 && fits.next && later.clone().all(copied)).then(|| of(first.generation))?
     }
 }
@@ -1670,11 +1706,8 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         {
             return Ok(Class::Excluded);
         }
-        // No side sends anything before its SYN.
-        let sent_before = f.anchors[direction].is_some_and(|first| {
-            sequence_delta(segment.data_sequence(), first).is_ok_and(|far| far > 0)
-        });
-        if c.syn() && f.syn[direction].map_or(sent_before, |isn| isn != c.sequence) {
+        let sent_before = || f.sent_before(direction, segment.data_sequence());
+        if c.syn() && f.syn[direction].map_or_else(sent_before, |isn| isn != c.sequence) {
             return Ok(Class::Excluded);
         }
         placements.push(());

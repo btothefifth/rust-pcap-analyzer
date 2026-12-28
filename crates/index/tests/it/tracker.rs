@@ -608,6 +608,19 @@ fn an_attempt_waits_for_its_answer_and_then_ends() {
         (8, &ack),
     ];
     assert_eq!(run("answered", &answered).0, [[1, 2, 3, 4, 5, 6]]);
+    // The SYN can have the first request with it.
+    let asks = tcp(C, S, 1_000, 0, SYN, b"ask");
+    let answer = tcp(S, C, 9_000, 1_004, SYN_ACK, b"");
+    let tells = tcp(S, C, 9_001, 1_004, PSH_ACK, b"tell");
+    let with_data = [
+        (0, &asks),
+        (3, &asks),
+        (3, &answer),
+        (6, &asks),
+        (6, &answer),
+        (6, &tells),
+    ];
+    assert_eq!(run("data", &with_data).0, [[1, 2, 3, 4, 5, 6]]);
     let (sessions, ends) = run("over", &[(0, &old), (1, &syn), (7200, &again)]);
     assert_eq!(sessions, [vec![1, 3], vec![2]]);
     assert_eq!(ends, ["capture_end", "idle_time"]);
@@ -821,6 +834,25 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
             &[&old[2..], &[old[0], (true, 990, 0, SYN, b"")]],
             next_of_old,
             first,
+        ),
+        // An answer without its SYN can be a late copy. If the old one goes on exactly, it was.
+        (
+            "old-next-stray-answer",
+            &[old, &[(false, 4900, 1001, SYN_ACK, b"")]],
+            next_of_old,
+            first,
+        ),
+        (
+            "old-next-stray-answer-to-another",
+            &[old, &[(false, 5000, 1051, SYN_ACK, b"")]],
+            next_of_old,
+            first,
+        ),
+        (
+            "old-next-waits-stray-answer",
+            &[old, &[(false, 4900, 1001, SYN_ACK, b"")]],
+            (true, 1101, 5150, PSH_ACK, b"x"),
+            0,
         ),
         // The new one acknowledges what the capture lacks of its server.
         (

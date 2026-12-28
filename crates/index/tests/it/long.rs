@@ -245,6 +245,69 @@ fn a_repeated_syn_keeps_an_extent_beyond_half_the_sequence_space() {
     one_session(&indexed, frames.len());
 }
 
+/// Numbers begin again after 4 GB, so behind 2 GB each one looks as if it came before the SYN.
+#[test]
+fn a_connection_that_moved_far_keeps_its_packets_beside_an_attempt() {
+    let root = scratch!("long-attempt");
+    let mut config = config("v1");
+    let span: u32 = (1 << 30) - 1;
+    config.max_stream_span = span as usize;
+    let at = |k: u32| 1_001u32.wrapping_add(k.wrapping_mul(span - 1_000));
+    let said = |k| tcp(C, S, at(k), 77_001, PSH_ACK, &[0x5a; 100]);
+    // An attempt near the first numbers or near the last ones, which is refused. Without the first
+    // packets: behind so much data, a SYN-ACK is none of this connection that came late.
+    for (name, attempt) in [("first", 500), ("last", at(2)), ("unopened", at(3) + 50)] {
+        let opened = name != "unopened";
+        let mut frames = vec![
+            tcp(C, S, 1_000, 0, SYN, b""),
+            tcp(S, C, 77_000, 1_001, SYN_ACK, b""),
+        ];
+        frames.truncate(if opened { 2 } else { 0 });
+        frames.extend((0..4).map(said));
+        let begun = frames.len() as u64;
+        let mut attempts = vec![
+            tcp(C, S, attempt, 0, SYN, b""),
+            tcp(S, C, 0, attempt.wrapping_add(1), RST | ACK, b""),
+        ];
+        if !opened {
+            attempts = vec![tcp(C, S, attempt, 77_001, SYN_ACK, b"")];
+        }
+        let tried: Vec<u64> = (begun + 1..=begun + attempts.len() as u64).collect();
+        frames.extend(attempts);
+        if opened {
+            frames.push(tcp(C, S, at(3) + 100, 77_001, PSH_ACK, b"next"));
+        }
+        let indexed = run(&root, name, &pcap(&frames), &config).unwrap();
+        let mut owned: Vec<u64> = (1..=begun).collect();
+        owned.extend(opened.then_some(frames.len() as u64));
+        assert_eq!(indexed.partition(), [owned, tried]);
+    }
+}
+
+/// The same if the server accepts a new connection: a late packet of the old one is in neither.
+#[test]
+fn a_late_packet_of_a_connection_that_moved_far_is_not_of_the_next_one() {
+    let root = scratch!("long-late");
+    let mut config = config("v1");
+    let span: u32 = (1 << 30) - 1;
+    config.max_stream_span = span as usize;
+    let at = |k: u32| 1_001u32.wrapping_add(k.wrapping_mul(span - 1_000));
+    let said = |k| tcp(C, S, at(k), 77_001, PSH_ACK, &[0x5a; 100]);
+    let mut frames = vec![
+        tcp(C, S, 1_000, 0, SYN, b""),
+        tcp(S, C, 77_000, 1_001, SYN_ACK, b""),
+    ];
+    frames.extend((0..4).map(said));
+    let next = at(2);
+    frames.push(tcp(C, S, next, 0, SYN, b""));
+    frames.push(tcp(S, C, 70_000, next + 1, SYN_ACK, b""));
+    frames.push(tcp(C, S, next + 1, 70_001, PSH_ACK, b"new"));
+    // The old connection waits for this one.
+    frames.push(tcp(C, S, at(3) + 100, 77_001, PSH_ACK, b"late"));
+    let indexed = run(&root, "late", &pcap(&frames), &config).unwrap();
+    assert_eq!(indexed.partition(), [vec![1, 2, 3, 4, 5, 6], vec![7, 8, 9]]);
+}
+
 #[test]
 fn a_retransmission_half_a_sequence_space_behind_still_belongs_to_the_session() {
     let root = scratch!("half-wrap");
