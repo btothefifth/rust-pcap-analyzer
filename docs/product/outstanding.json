@@ -694,13 +694,20 @@
     "code"
    ],
    "offline_goal": "Explicit new epoch/identity proposal and validation, original numbering, restart tests including late members.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_recording.StartedAgain",
+     "fixture": "tools/tests/test_recording.py"
+    }
+   ],
    "left": null
   },
   {
@@ -713,13 +720,20 @@
     "owner"
    ],
    "offline_goal": "Explain configurable safe wait vs skip-with-marked-gap, unaffected feeds continue.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_recording.GoOn",
+     "fixture": "tools/tests/test_recording.py"
+    }
+   ],
    "left": null
   },
   {
@@ -768,13 +782,20 @@
     "code"
    ],
    "offline_goal": "Cadence/time metadata and clock uncertainty, correct time gap scope; silent network vs stopped producer separate.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_recorded.Pauses; tools.tests.test_recorded.Quiet; tools.tests.test_recorded.BetweenFiles; survey::the_recorder_says_when_it_ran_in_the_units_of_its_interface",
+     "fixture": "tools/tests/test_recorded.py"
+    }
+   ],
    "left": null
   },
   {
@@ -988,21 +1009,28 @@
   },
   {
    "id": "D13",
-   "title": "A missing file can still leave a wrong \"no request\"",
+   "title": "A missing file in another storage group is not marked everywhere",
    "step": "truth",
    "priority": "P0",
    "needs": [
     "code"
    ],
    "offline_goal": "Persist gap state until affected flow resumes; repair and tests.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_recorded.MissingFiles.test_a_request_can_be_in_the_missing_file_however_late_the_reply_is; tools.tests.test_recorded.BetweenFiles; selection::a_connection_without_a_packet_since_the_missing_files_keeps_their_mark; selection::a_range_that_begins_between_two_missing_files_is_refused",
+     "fixture": "tools/tests/test_recorded.py"
+    }
+   ],
+   "left": "Outcomes of a search, an answer and an export count a missing file in any group of the recording. The list of sessions, the export of a connection, the pairs and the timeline know only the files of their own group."
   },
   {
    "id": "D14",
@@ -1091,11 +1119,11 @@
     {
      "pull_request": 0,
      "commit": null,
-     "check": "full local gate; tools.tests.test_silence; tracker::silence_ends_no_connection_that_is_open",
-     "fixture": "tools/tests/test_silence.py"
+     "check": "tools.tests.test_recorded.ClockSetBack; tools.tests.test_recorded.BetweenFiles.test_files_in_the_wrong_order_leave_no_request_without_its_reply; rotation::only_the_very_next_segment_goes_on_after_the_clock_was_set_back; random_chains; transaction::a_response_with_an_earlier_time_is_a_candidate_only; selection::a_connection_that_goes_on_after_the_clock_was_set_back_has_no_break",
+     "fixture": "tools/tests/test_recorded.py"
     }
    ],
-   "left": "A clock set back between two files still ends every connection."
+   "left": null
   },
   {
    "id": "D18",
@@ -1106,13 +1134,20 @@
     "code"
    ],
    "offline_goal": "Keep the last acknowledgment number of each side with the state of a connection, and compare it after a silence.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "rotation::a_new_connection_with_near_numbers_of_the_only_side_is_another_one",
+     "fixture": "crates/index/tests/it/rotation.rs"
+    }
+   ],
    "left": null
   },
   {
