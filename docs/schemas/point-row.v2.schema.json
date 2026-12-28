@@ -531,11 +531,11 @@
       "$ref": "#/$defs/hash"
     },
     "first_frame": {
-      "description": "The first packet of the message, in export order.",
+      "description": "The first captured packet with bytes of the message, in export order.",
       "$ref": "#/$defs/positive"
     },
     "offset": {
-      "description": "The place of the first byte of the message in its packet.",
+      "description": "Where the bytes of the message begin in packet first_frame. That is its first byte, unless a later part of it was captured before.",
       "$ref": "#/$defs/u32"
     },
     "member": {

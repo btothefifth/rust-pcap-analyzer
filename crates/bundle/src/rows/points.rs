@@ -755,7 +755,9 @@ struct Seen<'a> {
     said: Said<'a>,
     /// The packet with its first byte, and where that is in it.
     place: [(&'static str, J); 3],
+    /// The first captured packet with some of its bytes, and where they begin in it.
     first: i64,
+    offset: J,
     packet: &'a J,
     framing: &'static str,
     /// The sequence number of its first byte.
@@ -824,10 +826,27 @@ impl<'a> Reader<'a, '_> {
         require(app.at("flow")? == bundle.at("flow")? && app.at("protocol")? == protocol)?;
         let told = app.at("data")?;
         let data = nth(told.at("messages")?, event.at("message")?)?;
-        let packets = data.get("raw").unwrap_or(data).at("packets")?.list()?;
-        let (earliest, first) = self.packets.earliest(packets.iter().map(Ok))?;
-        // Not the first field, which comes some bytes later and can be in another packet.
-        let start = beginning(told, data)?;
+        // Where its first captured bytes are. A later part can have been captured first.
+        let mut earliest: Option<((i64, i64), &J)> = None;
+        // The piece with its first byte, whenever that was captured.
+        let mut start: Option<(i64, &J)> = None;
+        for piece in pieces(told, data)? {
+            for span in piece.at("raw")?.at("spans")?.list()? {
+                let (n, packet) = self.packets.at(span)?;
+                let at = (n, span.at("packet_start")?.int()?);
+                if earliest.is_none_or(|(before, _)| at < before) {
+                    earliest = Some((at, packet));
+                }
+            }
+            let at = piece.at("stream_offset")?.int()?;
+            if start.is_none_or(|(before, _)| at < before) {
+                start = Some((at, piece));
+            }
+        }
+        let ((first, place), packet) = earliest.ok_or_else(|| bad("rows_packets"))?;
+        let (offset, start) = start.ok_or_else(|| bad("rows_frames"))?;
+        // The name of a row has the place of the first byte. That is not the first field, which
+        // comes some bytes later and can be in another packet.
         let spans = start.at("raw")?.at("spans")?.list()?;
         let begin = spans
             .iter()
@@ -841,7 +860,6 @@ impl<'a> Reader<'a, '_> {
             nth(self.analysis.at("flows")?, bundle.at("flow")?)?.at("streams")?,
             direction,
         )?;
-        let offset = start.at("stream_offset")?.int()?;
         let sequence = stream.at("base_sequence")?.int()?.checked_add(offset);
         let sequence = sequence.ok_or_else(|| bad("rows_sequence"))?;
         let said = match protocol.text()? {
@@ -864,7 +882,8 @@ impl<'a> Reader<'a, '_> {
                 ("offset", super::number(begin.at("packet_start")?.int()?)?),
             ],
             first,
-            packet: self.packets.at(earliest)?.1,
+            offset: super::number(place)?,
+            packet,
             framing: if framed { "verified" } else { "candidate" },
         })
     }
@@ -990,7 +1009,7 @@ impl<'a> Reader<'a, '_> {
             ("command_status", status.unwrap_or(J::Null)),
             ("framing", one.framing.into()),
             ("first_frame", J::int(one.first)),
-            one.place[2].clone(),
+            ("offset", one.offset.clone()),
             ("member", span.at("member")?.clone()),
             ("frame", span.at("frame")?.clone()),
             ("time_ns", one.time("unix_ns")?),
@@ -1019,23 +1038,19 @@ fn nth<'a>(list: &'a J, n: &J) -> Result<&'a J> {
     list.list()?.get(n).ok_or_else(|| bad("rows_index"))
 }
 
-/// What has the first bytes of a message: the message itself, or its first DNP3 link frame.
-fn beginning<'a>(told: &'a J, message: &'a J) -> Result<&'a J> {
+/// What has the bytes of a message: the message itself, or its DNP3 link frames.
+fn pieces<'a>(told: &'a J, message: &'a J) -> Result<Vec<&'a J>> {
     if message.get("stream_offset").is_some() {
-        return Ok(message);
+        return Ok(vec![message]);
     }
-    let mut first: Option<(i64, &J)> = None;
+    let mut frames = vec![];
     for fragment in message.at("fragments")?.list()? {
         let fragment = nth(told.at("application_fragments")?, fragment)?;
         for frame in fragment.at("link_frames")?.list()? {
-            let frame = nth(told.at("link_frames")?, frame)?;
-            let at = frame.at("stream_offset")?.int()?;
-            if first.is_none_or(|(before, _)| at < before) {
-                first = Some((at, frame));
-            }
+            frames.push(nth(told.at("link_frames")?, frame)?);
         }
     }
-    Ok(first.ok_or_else(|| bad("rows_frames"))?.1)
+    Ok(frames)
 }
 
 /// The identifiers of the requests that a response from this direction can belong to.

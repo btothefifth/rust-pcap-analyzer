@@ -540,11 +540,11 @@ class Reader:
             self.require(app["flow"] == str(bundle["flow"]))
             self.require(app["protocol"] == bundle["protocol"])
             data = app["data"]["messages"][int(event["message"])]
-            first, packet = min(
-                (self.packets[self.origin(p)] for p in data.get("raw", data)["packets"]),
-                key=lambda p: p[0],
-            )
-            seen.append((role, event, message, read(message), first, packet, data))
+            # Where its first captured bytes are. A later part can have been captured first.
+            spans = [span for piece in _pieces(app, data) for span in piece["raw"]["spans"]]
+            places = ((*self.packets[self.origin(s)], int(s["packet_start"])) for s in spans)
+            first, packet, offset = min(places, key=lambda place: (place[0], place[2]))
+            seen.append((role, event, message, read(message), first, packet, data, offset))
             if here:
                 shown.append((seen[-1], app))
         pair = bundle["pairing"]
@@ -553,9 +553,10 @@ class Reader:
             sides = {one[0]: one for one in seen}
             self.require(len(seen) == 2 and sides.keys() == {"request", "response"})
         for one, app in shown:
-            role, event, message, said, first, packet, data = one
+            role, event, message, said, first, packet, data, offset = one
             alone = partial(self._alone, pair["reason"], app, data, said)
-            # Not the first field, which comes some bytes later and can be in another packet.
+            # The name of a row has the place of the first byte, whenever that was captured. That is
+            # not the first field, which comes some bytes later and can be in another packet.
             (begin,) = (span for span in _begin(app, data)["raw"]["spans"] if span["start"] == "0")
             place = dict(
                 member=begin["member"], frame=begin["frame"], offset=int(begin["packet_start"])
@@ -601,7 +602,7 @@ class Reader:
                     pairing_reason=pair["reason"],
                     pairing_reference=pair["reference"],
                     first_frame=str(first),
-                    offset=place["offset"],
+                    offset=offset,
                     member=span["member"],
                     frame=span["frame"],
                     time_ns=stamp and stamp["unix_ns"],
@@ -634,14 +635,18 @@ class Reader:
         return (int(stream["base_sequence"]) + offset) % 2**32
 
 
-def _begin(app, message):
-    """What has the first bytes of a message: the message itself, or its first DNP3 link frame."""
+def _pieces(app, message):
+    """What has the bytes of a message: the message itself, or its DNP3 link frames."""
     if "stream_offset" in message:
-        return message
+        return [message]
     data = app["data"]
     fragments = (data["application_fragments"][int(i)] for i in message["fragments"])
-    frames = (data["link_frames"][int(i)] for each in fragments for i in each["link_frames"])
-    return min(frames, key=lambda frame: int(frame["stream_offset"]))
+    return [data["link_frames"][int(i)] for each in fragments for i in each["link_frames"]]
+
+
+def _begin(app, message):
+    """The piece with the first byte of a message."""
+    return min(_pieces(app, message), key=lambda piece: int(piece["stream_offset"]))
 
 
 def _answers(message, said, asker):

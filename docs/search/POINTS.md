@@ -117,7 +117,7 @@ The conditions follow the [rules of the register search](TRANSACTION_PREDICATES.
 | `source`, `destination`, `endpoint` | IP address. `endpoint` is either of the two. |
 | `source_port`, `destination_port` | JSON integer from 0 through 65535 |
 | `time_ns`, `request_time_ns`, `response_time_ns` | Signed decimal string in Unix nanoseconds. `time_ns` is that of the message itself. |
-| `offset` | Where the message begins in packet `first_frame`: the number of the byte, counted from 0 |
+| `offset` | Where the bytes of the message begin in packet `first_frame`, the first captured one that has some: the number of the byte, counted from 0. If a later part of the message was captured before its beginning, both name that part. |
 | `frame`, `first_frame`, `revision`, `flow`, `transaction`, `member`, `ordinal`, `session`, `epoch`, `analysis_key`, `capture_point`, `scope`, `vlan`, `vlans`, `interface`, `link_interface`, `section`, `tunnel_path`, `association`, `framing`, `pairing_status`, `pairing_reason` | As in the register search |
 
 A row that lacks what a condition asks for does not meet it, and does not meet the opposite either:

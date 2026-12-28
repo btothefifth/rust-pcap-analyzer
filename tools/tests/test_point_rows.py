@@ -382,6 +382,29 @@ class HandMade(unittest.TestCase):
                     self.assertEqual(row["frame"], "5")
 
 
+    def test_the_place_of_a_message_whose_end_was_captured_first(self):
+        """`offset` is a byte of packet `first_frame`, whichever part that has."""
+        values = (b"\1" + bytes(4) for _ in range(120))
+        for service, name, message in (
+            (stations.DNP3, "one frame", stations.dnp3(130, stations.points(2, 1, 8, b"\x81"))),
+            (stations.DNP3, "frames", stations.dnp3(130, stations.points(30, 1, 8, *values))),
+            (stations.IEC104, "one frame", reports(1, stations.at(8) + b"\1")(0)),
+        ):
+            for cut in (1, 11, len(message) - 2):
+                with self.subTest(name, service=service, cut=cut):
+                    built = Plant().connect("a", service=service)
+                    before = stations.dnp3(130, stations.points(2, 1, 1, b"\x81"), sequence=1)
+                    if service == stations.IEC104:
+                        before = stations.control(0x43)
+                    for part in (before + message[:cut], message[cut:]):
+                        built.send("a", 1, part)
+                    begin, end = built.records[-2:]
+                    built.records[-2:] = (begin[0], *end[1:]), (end[0], *begin[1:])
+                    row = next(row for row in self.rows(built) if row["point"] == 8)
+                    self.assertEqual(said(row, "first_frame", "offset"), ("4", 54))
+                    self.assertEqual(row["time_ns"], str(begin[0]))
+
+
 class Conditions(unittest.TestCase):
     """What a condition means for a row that has or lacks the member."""
 
