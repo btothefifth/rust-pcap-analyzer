@@ -165,6 +165,9 @@ struct Tuple {
     sessions: Vec<u64>,
     last_frame: u64,
     last_ns: Option<i128>,
+    /// The clock was set back after its last packet. Only the very next segment by the numbers of
+    /// TCP shows that its connection goes on.
+    set_back: bool,
 }
 
 impl Tuple {
@@ -244,8 +247,8 @@ pub struct Ledger {
     full: LedgerFull,
     seed: u16,
     ids: BTreeMap<(u8, FlowKey), u64>,
+    /// By the birth of the first session that each had when the member began, or its first one.
     tuples: BTreeMap<u64, Tuple>,
-    next_tuple: u64,
     sessions: BTreeMap<u64, Session>,
     /// Tuples by their last frame, for a full ledger.
     by_frame: BTreeSet<(u64, u64)>,
@@ -253,7 +256,8 @@ pub struct Ledger {
     /// and the others by their last frame.
     by_time: BTreeSet<(Interface, i128, u64)>,
     untimed: BTreeSet<(u64, u64)>,
-    /// Those of the tuples that the idle rule found silent but not ended, by their last frame.
+    /// Those of the tuples that the idle rule found silent but not ended, by their last frame, and
+    /// those that wait for their next packet after the clock was set back.
     silent: BTreeSet<(u64, u64)>,
     max_silent: usize,
     /// The frame of the packet that is read now.
@@ -295,7 +299,6 @@ impl Ledger {
             seed: c.community_id_seed,
             ids: BTreeMap::new(),
             tuples: BTreeMap::new(),
-            next_tuple: 0,
             sessions: BTreeMap::new(),
             by_frame: BTreeSet::new(),
             by_time: BTreeSet::new(),
@@ -341,6 +344,7 @@ impl Ledger {
         self.peak_sessions = self.sessions.len();
         self.clocks.clear();
         self.clock = Clock::default();
+        self.name_tuples();
         self.set_aside(before);
         for session in self.sessions.values_mut() {
             if let Some(state) = &session.tcp {
@@ -355,20 +359,39 @@ impl Ledger {
         }
     }
 
+    /// Name each tuple by the first session that it still has, and tell its last frame by those. A
+    /// checkpoint knows no others, and the order of the tuples decides which link is forgotten.
+    fn name_tuples(&mut self) {
+        self.by_frame.clear();
+        for mut tuple in std::mem::take(&mut self.tuples).into_values() {
+            let Some(&id) = tuple.sessions.first() else {
+                continue;
+            };
+            let left = tuple.sessions.iter().filter_map(|b| self.sessions.get(b));
+            tuple.last_frame = left.map(|s| s.last_frame).max().unwrap_or(tuple.last_frame);
+            if tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
+                self.by_frame.insert((tuple.last_frame, id));
+            }
+            self.ids.insert((tuple.protocol, tuple.key.clone()), id);
+            self.tuples.insert(id, tuple);
+        }
+    }
+
     /// Tell anew which connections were silent for long at the time `before`. A checkpoint does
     /// not say it, and a member must be the same with one or without.
     fn set_aside(&mut self, before: Option<i128>) {
         self.silent.clear();
+        self.by_time.clear();
+        self.untimed.clear();
         for (&id, tuple) in &self.tuples {
             if !tuple.ends_idle(self.rules.window == SequenceWindow::Frontier) {
                 continue;
             }
             let frame = tuple.last_frame;
             let pause = before.zip(tuple.last_ns).map(|(now, last)| now - last);
-            if pause.is_some_and(|p| p > self.rules.idle_ns) && self.endures(tuple) {
+            let long = pause.is_some_and(|p| p > self.rules.idle_ns);
+            if tuple.set_back || long && self.endures(tuple) {
                 self.silent.insert((frame, id));
-                let last = tuple.last_ns.unwrap_or_default();
-                self.by_time.remove(&(tuple.interface(), last, id));
             } else {
                 match tuple.last_ns {
                     Some(last) => self.by_time.insert((tuple.interface(), last, id)),
@@ -546,11 +569,24 @@ impl Ledger {
         };
         let sessions = tuple.sessions.iter().enumerate();
         let ended: Vec<u64> = sessions.filter(over).map(|(_, &birth)| birth).collect();
+        self.end_some(id, &ended, End::IdleTime)
+    }
+
+    /// End some of the connections of a tuple, but not all.
+    fn end_some(&mut self, id: u64, ended: &[u64], end: End) -> Result<()> {
+        if ended.is_empty() {
+            return Ok(());
+        }
+        self.unlist(id)?;
         let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
         tuple.sessions.retain(|birth| !ended.contains(birth));
-        ended
-            .into_iter()
-            .try_for_each(|b| self.end_session(b, End::IdleTime))
+        // Those that stay can all be without a time. After the clock was set back the latest one
+        // of a session is not the time where it goes on, but that of its state is.
+        let left = tuple.sessions.iter().filter_map(|b| self.sessions.get(b));
+        tuple.last_ns = left.filter_map(|s| s.tcp.as_ref()?.last_ns()).max();
+        let (interface, frame, last_ns) = (tuple.interface(), tuple.last_frame, tuple.last_ns);
+        self.list(id, interface, frame, last_ns);
+        ended.iter().try_for_each(|&b| self.end_session(b, end))
     }
 
     /// End every session left, at the end of the capture.
@@ -561,6 +597,69 @@ impl Ledger {
 
     pub(crate) fn boundary(&mut self) -> Result<()> {
         self.end_all(End::ChainBoundary)
+    }
+
+    /// The clock was set back before this frame, so no time says how long anything was silent. A
+    /// TCP connection can still show by its numbers that it goes on ([`Self::rejoin`]).
+    pub(crate) fn set_back(&mut self, frame: u64) -> Result<()> {
+        self.frame = frame;
+        let frontier = self.rules.window == SequenceWindow::Frontier;
+        let ids: Vec<u64> = self.tuples.keys().copied().collect();
+        for id in ids {
+            let tuple = self.tuples.get(&id).ok_or_else(|| invariant("tuple"))?;
+            let latest = self.latest(tuple).filter(|birth| {
+                let state = self.sessions.get(birth).and_then(|s| s.tcp.as_ref());
+                frontier && state.is_some_and(GenerationState::endures)
+            });
+            let Some(latest) = latest else {
+                self.end_tuple(id, End::ChainBoundary)?;
+                continue;
+            };
+            let others = tuple.sessions.iter().copied();
+            let others: Vec<u64> = others.filter(|&birth| birth != latest).collect();
+            self.end_some(id, &others, End::ChainBoundary)?;
+            self.unlist(id)?;
+            let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
+            tuple.set_back = true;
+            self.silent.insert((tuple.last_frame, id));
+        }
+        while self.silent.len() > self.max_silent {
+            self.cut_silent(frame)?;
+        }
+        Ok(())
+    }
+
+    /// The first segment of a tuple after the clock was set back. Its connection goes on if this
+    /// is exactly the next one. Anything else can be of another connection, or from a file in the
+    /// wrong place, and then it ended where the clock was set back.
+    fn rejoin(
+        &mut self,
+        ident: &(u8, FlowKey),
+        direction: usize,
+        segment: &TcpSegment,
+        time: Option<i128>,
+    ) -> Result<()> {
+        let id = self.ids.get(ident).copied();
+        let Some((id, tuple)) = id.and_then(|id| Some((id, self.tuples.get(&id)?))) else {
+            return Ok(());
+        };
+        if !tuple.set_back {
+            return Ok(());
+        }
+        let latest = tuple.sessions.last().copied();
+        let session = latest.and_then(|birth| self.sessions.get_mut(&birth));
+        let state = session.and_then(|s| s.tcp.as_mut());
+        let state = state.ok_or_else(|| invariant("tcp_generation"))?;
+        if !state.next_exactly(direction, segment) {
+            return self.end_tuple(id, End::ChainBoundary);
+        }
+        state.set_clock_back(time);
+        self.unlist(id)?;
+        let tuple = self.tuples.get_mut(&id).ok_or_else(|| invariant("tuple"))?;
+        (tuple.set_back, tuple.last_ns) = (false, time);
+        let (interface, frame) = (tuple.interface(), tuple.last_frame);
+        self.list(id, interface, frame, time);
+        Ok(())
     }
 
     fn end_all(&mut self, end: End) -> Result<()> {
@@ -731,20 +830,19 @@ impl Ledger {
         let id = match self.ids.get(ident) {
             Some(&id) => id,
             None => {
-                let id = self.next_tuple;
-                self.next_tuple += 1;
-                self.ids.insert(ident.clone(), id);
+                self.ids.insert(ident.clone(), birth);
                 self.tuples.insert(
-                    id,
+                    birth,
                     Tuple {
                         protocol: ident.0,
                         key: ident.1.clone(),
                         sessions: Vec::new(),
                         last_frame: birth,
                         last_ns: None,
+                        set_back: false,
                     },
                 );
-                id
+                birth
             }
         };
         self.tuples
@@ -785,6 +883,7 @@ impl Ledger {
     pub fn tcp(&mut self, scope: Scope, segment: &TcpSegment, unit: &Unit) -> Result<Outcome> {
         let (key, direction) = FlowKey::new(scope, segment.source, segment.destination);
         let ident = (6u8, key);
+        self.rejoin(&ident, direction, segment, unit.time)?;
         let (id, pause) = self.pause(&ident, unit.time)?.unzip();
         let mut progress = pause.is_some_and(|pause| pause != Pause::Short);
         let now = Moment {

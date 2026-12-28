@@ -107,10 +107,12 @@ that a message begins there, since the bytes could be the middle of a longer one
   [timeline](../product/PROCESS_TIMELINE.md#values-that-are-not-verified) keeps its values apart
   and does not name it an acknowledgement. A [baseline](../product/BASELINES.md) leaves it out
   unless a rule asks for candidate alerts. An [answer](../product/QUESTIONS.md) marks it.
-- Where a file of a rotation is missing, the clock was set back by more than a second from one file to the next, or a packet fits several
-  connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
+- Where a file of a rotation is missing, or a packet fits several connections, the connection is [cut](../export/CONTRACT.md#how-replay-treats-missing-observations). A request
   without a reply before the cut is `unresolved` and not `open`, as is a reply without its request after it.
-  All later replies are candidates.
+  All later replies are candidates. The same holds if the clock was set back by more than a second from one file to
+  the next, or two files are in the wrong order, unless the next packet of the connection has
+  [exactly the next numbers](../index/CHAIN.md#a-clock-that-was-set-back). Then the pair is as certain as any other, and
+  its reply can have an earlier time than its request. The page says so.
 - A pause does not end a connection. A reply can come hours after its request, also in a later file, if the numbers of its
   bytes [go on where the connection was](../index/CONTRACT.md#silence-of-a-tcp-connection). If they go on after a hole, a
   packet is missing, and the later replies are candidates. If the program had to stop following a
@@ -158,7 +160,9 @@ belongs to: `accepted`, `exception`, or null if there is none.
 - A later file can turn `open` into anything else. The snapshot of today keeps saying `open`.
 - `no_reply` in a result says of each `open` or `unanswered` request of the page until when nobody replied
   (`until_ns`), how long that was (`waited_ns`), and what came then (`until`): `connection_end`, `recording_end`,
-  or `not_followed`, if the index stopped following the connection there.
+  or `not_followed`, if the index stopped following the connection there. If the clock was set back while the
+  connection was open, `waited_ns` is null, because the times do not tell how long that was. `recording_end` is
+  the time of the last packet by the last clock.
 - To find all requests without a reply, ask for both words, as the desktop does.
 - `unanswered` is a statement about the capture. It does not say that the device got the request. If the client
   breaks off the connection, a reply can still be on its way. It then belongs to no connection, and the search

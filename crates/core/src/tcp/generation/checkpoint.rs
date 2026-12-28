@@ -1,6 +1,6 @@
 //! Persist the header state that drives ownership, independently of the
 //! driver's tuple keys, ledger and outer checkpoint format.
-use super::{Frontier, GenerationState, REVERSED, UNTIMED};
+use super::{further, Frontier, GenerationState, REVERSED, UNTIMED};
 use crate::codec::{Decoder, Dialect, Encoder};
 use crate::{Error, Result};
 
@@ -44,6 +44,20 @@ impl GenerationState {
             e.u8(id as u8);
         }
         Ok(())
+    }
+
+    /// What the other side said of each direction. The v1 state does not have it.
+    pub fn told(&self) -> [Option<u32>; 2] {
+        self.told
+    }
+
+    /// Take it back. False if the generation cannot have it.
+    pub fn restore_told(&mut self, direction: usize, sequence: u32) -> bool {
+        let new = self.frontier[direction].is_none()
+            && self.told[direction].is_none()
+            && self.anchors[direction].is_none_or(|at| further(sequence, at));
+        self.told[direction] = Some(sequence);
+        new
     }
 
     /// Read v1 ownership state. Ordinals must precede the next segment.

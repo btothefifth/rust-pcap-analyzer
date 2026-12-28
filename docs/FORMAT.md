@@ -246,6 +246,10 @@ uses the core sealed envelope with magic `PCCHAIN1`, version 1, domain
 source ID and label `ledger`. The body is the length-prefixed context JSON,
 frame base for the next member, optional last timestamp, live birth
 coordinates and header ledger, in [codec order](../crates/index/src/ledger/checkpoint.rs).
+Version 2 has the domain `pcap-evidence.chain-checkpoint.v2` and the same body with one more part at
+its end. This has a count and the acknowledged positions (birth `u64`, side `u8`, sequence `u32`),
+then a count and the births of the TCP sessions that wait after the clock was set back. At least one
+of the counts is not zero, and version 1 has no such part. The context JSON is the same in both.
 A prepared marker holds the 32-byte receipt digest followed by the 32-byte
 checkpoint digest. [Cursor pages](index/CURSOR.md) select committed receipts.
 

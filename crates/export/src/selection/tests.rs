@@ -458,3 +458,42 @@ fn a_range_that_begins_between_two_missing_files_is_refused() {
         assert_eq!(error.field, "export_members", "{first}");
     }
 }
+
+/// The clock was set back before the second file, and the connection has its next packet in the
+/// third. If that is exactly the next one, nothing breaks. If not, the connection ends there.
+#[test]
+fn a_connection_that_goes_on_after_the_clock_was_set_back_has_no_break() {
+    for (sequence, goes_on) in [(104, true), (105, false)] {
+        let dir = Scratch::new("selection-goes-on");
+        let chain = chain(&dir);
+        let start = Pcap::new(1)
+            .packet(200, 0, &tcp(false, 99, 0, 0x02, b""))
+            .packet(200, 1, &tcp(true, 899, 100, 0x12, b""))
+            .packet(200, 2, &tcp(false, 100, 900, 0x18, b"data"));
+        let first = dir.write(&object(1).key, start.bytes());
+        assert!(chain.prepare(1, &first).unwrap().commit().unwrap());
+        let next = tcp(false, sequence, 900, 0x18, b"data");
+        for (n, packet) in [(2, udp(1)), (3, next)] {
+            let path = source(&dir, n, n, &packet);
+            assert!(chain.prepare(n, &path).unwrap().commit().unwrap());
+        }
+        let mut request = options(id(&chain.resolve(1, 1).unwrap().directory, 0));
+        request.with_predecessors = true;
+        if !goes_on {
+            request.sessions = vec![id(&chain.resolve(1, 3).unwrap().directory, 1)];
+        }
+        let selected = Selection::chain(&chain, 1, None, &request, &Limits::default()).unwrap();
+        let expected = if goes_on {
+            vec![(2, 0, "member_boundary"), (3, 0, "member_boundary")]
+        } else {
+            vec![
+                (2, 0, "time_reversal"),
+                (3, 0, "member_boundary"),
+                (3, 0, "time_reversal"),
+                (3, 1, "midstream_start"),
+                (3, 1, "session_link"),
+            ]
+        };
+        assert_eq!(markers(&selected), expected);
+    }
+}

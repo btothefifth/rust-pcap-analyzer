@@ -304,7 +304,9 @@ A request without a response before such a restart is `incomplete`, for the reas
 a closed one has nothing after it. The [parts](#parts-of-a-long-session) of a long session do not ask whether it was closed. A
 connection that was already open when the capture first has it gets the boundary of the last missing files
 before it, also if it was silent in some files since. A clock that was set back counts only directly before the
-first file that has the connection.
+first file that has the connection. `time_reversal` stands where a connection ended because of that, which can be
+[some files later](../index/CHAIN.md#a-clock-that-was-set-back). One that shows by its numbers that it goes on has
+`member_boundary` there.
 
 Unassigned fragment candidates inside the session frame span are verified
 and compared with the known packet scope, addresses and IP protocol.

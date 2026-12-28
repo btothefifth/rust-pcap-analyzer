@@ -376,9 +376,12 @@ other tuples do. Without packet times, `--idle-frames` packets of others count a
 same way, except that a packet more than `--stream-span` from the first byte of its side is never of the same generation. It
 keeps its generations.
 
-Where a side was is known only from its own packets. If the capture has only one direction, the acknowledgment numbers can
-contradict the connection without being noticed. It can also be divided at a silence, if the unseen side sent more than
-`--stream-span` after its SYN was acknowledged.
+If the capture has no data of a side, the last number that the other side acknowledged says where it was. So a capture of one
+direction only notices a new connection by either number. It can still divide a connection at a silence, if the unseen side sent more
+than `--stream-span` in it.
+
+If the clock was set back, no time says how long the silence was. In a chain only
+[the very next packet](CHAIN.md#a-clock-that-was-set-back) then goes on.
 
 At most 16,384 connections that were silent for longer than `--idle-ns` stay open. If there are more, or if the ledger
 is full, the one that was silent longest ends with `ledger_cut`, also under `--ledger-full fail`. Each one that stays adds
@@ -407,6 +410,10 @@ the five TCP entries with `tcp_tracker_fixed_span`,
 - `tcp_clock_reversal_not_reconciled`: a tuple that ended idle by time, such as a closed
   connection, is gone; if packet time then runs backwards, the tracker could still find the
   old generation active, and the index starts a new one.
+- Earlier programs did not compare what one direction acknowledged of the other after a silence. So a run of
+  theirs over a capture with one direction can have one session where there were two, or two where there
+  was one. In a chain they ended every session where the clock was set back. A build that finds such a run
+  published keeps it as it is.
 - `tcp_tuples_also_end_after_idle_frames`: the tracker has no frame idle rule. It
   concerns only tuples of which no unit was completed by a packet with an exact
   time. Earlier programs applied it to all tuples, so a run of theirs can have such

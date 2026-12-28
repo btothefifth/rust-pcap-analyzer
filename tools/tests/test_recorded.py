@@ -3,6 +3,7 @@
 import json
 import unittest
 
+from scripts import fixture_builder as build
 from tools.desktop.investigation import recorder
 from tools.desktop.investigation.common import canonical
 from tools.schemas import Validator
@@ -66,6 +67,17 @@ class Recording(unittest.TestCase):
             (gap["number"], gap["file"], gap["in_time"], gap["session_count"])
             for gap in found["missing_members"]
         ]
+
+
+def set_back(parts, first, seconds):
+    """The clock of the recorder was set back before this file."""
+    for n in range(first, max(parts) + 1):
+        parts[n].records = [(t - seconds * SECOND, *rest) for t, *rest in parts[n].records]
+    return parts
+
+
+def seconds(value):
+    return None if value is None else (int(value) - START) / SECOND
 
 
 def plant():
@@ -222,3 +234,58 @@ class NoReply(Recording):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClockSetBack(Recording):
+    def asked(self, **request):
+        found = self.ask(**request)
+        rows = [
+            (row["outcome"], seconds(row["request_time_ns"]), seconds(row["response_time_ns"]))
+            for row in found["rows"]
+        ]
+        waited = [(seconds(r["until_ns"]), r["waited_ns"]) for r in found["no_reply"]]
+        return rows, waited
+
+    def test_a_reply_belongs_to_its_request_if_nothing_is_missing_between(self):
+        reply = build.modbus_adu(bytes.fromhex("03021234"), 7, 1)
+        for lost in (False, True):
+            built = Plant().connect("a").at(12).exchange("a", "0300640001", None, tid=7)
+            built.at(25).send("a", 1, reply, lost=lost)
+            built.at(27).exchange("a", "0300640001", None, tid=8)
+            with self.subTest(lost=lost):
+                self.follow(set_back(files(built), 3, 20))
+                rows, waited = self.asked()
+                if lost:
+                    # The next packet is not exactly the next one, so the reply can be missing.
+                    self.assertEqual(rows, [("unresolved", 7, None), ("unresolved", 12, None)])
+                else:
+                    # Both times are those of their packets.
+                    self.assertEqual(rows, [("answered", 12, 5), ("open", 7, None)])
+                    # The connection has times of both clocks, so nobody can tell how long.
+                    self.assertEqual(waited, [(None, None)])
+
+    def test_the_end_of_the_recording_is_told_by_the_new_clock(self):
+        built = Plant().connect("a").at(15).read("a").at(16).close("a")
+        built.at(21).connect("b").exchange("b", "0300640001", None).at(28).connect("c")
+        self.follow(set_back(files(built), 3, 20))
+        rows, waited = self.asked(where=dict(client_port=42001))
+        self.assertEqual([row[0] for row in rows], ["open"])
+        # The last packet came at 28, which the clock then called 8. Before it was set back it
+        # had been 16.
+        self.assertEqual(waited, [(8.002, "6999000000")])
+
+    def test_files_in_the_wrong_order_give_no_certain_pair_across_them(self):
+        """Every request in the last second of a file has its reply in the next one."""
+        built = Plant().connect("a")
+        for n in range(4):
+            built.at(10 * n + 5).read("a", 1, n)
+            built.at(10 * n + 9).exchange("a", "0300640001", None, tid=77)
+            built.at(10 * n + 11).exchange("a", None, f"03020{n}00", tid=77)
+        parts = files(built)
+        self.follow({1: parts[1], 2: parts[3], 3: parts[2], 4: parts[4]})
+        rows, _ = self.asked()
+        sure = [row for row in rows if row[0] == "answered"]
+        self.assertTrue(sure)
+        for _, request, response in sure:
+            self.assertLess(request, response)
+            self.assertLess(response, request + 3)

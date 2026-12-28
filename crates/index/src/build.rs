@@ -872,6 +872,7 @@ fn pass(
             };
             packets += 1;
             let time = packet.meta.timestamp.and_then(|t| t.unix_nanos().ok());
+            let frame = global(base, packet.meta.frame)?;
             if let (Some(c), Some(r)) = (&mut carry, &mut rotation) {
                 if packets == 1 && time.is_none() && c.last_ns.is_some() {
                     return Err(crate::chain::bad("chain_untimed_start"));
@@ -879,7 +880,7 @@ fn pass(
                 if let Some(now) = time {
                     if let Some(last) = c.last_ns.filter(|_| !r.observed_time) {
                         if last > now && set_back(source, config, last)? {
-                            state.ledger.boundary()?;
+                            state.ledger.set_back(frame)?;
                             r.clock_boundary = true;
                         }
                     }
@@ -894,7 +895,6 @@ fn pass(
                 Some(map) => (0, map.logical(interface)?),
                 None => interface,
             };
-            let frame = global(base, packet.meta.frame)?;
             state.ledger.sweep(frame, interface, time)?;
             walk.packet(&packet, &mut state, &mut Forward)?;
             state.settle_walk()?;

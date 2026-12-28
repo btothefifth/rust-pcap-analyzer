@@ -216,6 +216,313 @@ fn a_connection_goes_on_if_the_clock_does() {
     }
 }
 
+/// The files of a recorder, each with the time of its first packet. What each connection has in
+/// each of them: the file, the frame of its birth, how it ends there and its packets.
+fn followed(name: &str, files: &[(u32, Vec<Vec<u8>>)]) -> Vec<(u32, u64, String, u64)> {
+    let root = scratch!(name);
+    let mut seen = Vec::new();
+    for (n, (start, frames)) in (1..).zip(files) {
+        // Each time the program begins anew.
+        let chain = chain(&root, files.len() as u32, config("v"));
+        let member = commit(&chain, &root, n, *start, frames);
+        let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+        assert_eq!(chain.verify(source).unwrap(), n);
+        for s in &member.sessions {
+            if s.str_at("transport") == "tcp" {
+                let end = s.str_at("end.reason").to_owned();
+                let (birth, count) = (s.dec_at("birth_frame"), s.dec_at("frames.count"));
+                seen.push((n, birth, end, count));
+            }
+        }
+    }
+    seen
+}
+
+fn said(from: End, to: End, n: u32, m: u32, bytes: &[u8]) -> Vec<u8> {
+    tcp(from, to, n, m, PSH_ACK, bytes)
+}
+
+fn opened() -> Vec<Vec<u8>> {
+    vec![
+        tcp(C, S, 1000, 0, SYN, b""),
+        tcp(S, C, 5000, 1001, SYN_ACK, b""),
+        said(C, S, 1001, 5001, b"ask"),
+    ]
+}
+
+/// The clock of the recorder was set back, and a file without a packet of the connection lies
+/// between. Its next segment has exactly the next number of both sides, or it does not count.
+#[test]
+fn only_the_very_next_segment_goes_on_after_the_clock_was_set_back() {
+    let (open, cut) = ("member_end".to_owned(), "chain_boundary".to_owned());
+    for (next, goes_on) in [
+        (said(S, C, 5001, 1004, b"tell"), true),
+        (said(C, S, 1004, 5001, b"ask"), true),
+        (tcp(S, C, 5001, 1004, FIN_ACK, b""), true),
+        // It does not say what it has got, or has not got the question.
+        (tcp(S, C, 5001, 0, 0x08, b"tell"), false),
+        (said(S, C, 5001, 1001, b"tell"), false),
+        // Something is missing, or it was there before.
+        (said(S, C, 5002, 1004, b"tell"), false),
+        (said(S, C, 5001, 1005, b"tell"), false),
+        (said(C, S, 1001, 5001, b"ask"), false),
+        (tcp(C, S, 1004, 0, SYN, b""), false),
+        // The numbers are right, but nobody opens a connection twice.
+        (tcp(S, C, 5001, 1004, SYN_ACK, b""), false),
+    ] {
+        let files = [
+            (300, opened()),
+            (100, vec![datagram(1)]),
+            (110, vec![next.clone()]),
+        ];
+        let mut expected = vec![(1, 1, open.clone(), 3)];
+        if goes_on {
+            expected.push((3, 1, open.clone(), 1));
+        } else {
+            expected.push((3, 1, cut.clone(), 0));
+            expected.push((3, 5, open.clone(), 1));
+        }
+        assert_eq!(followed("rotation-set-back", &files), expected, "{next:?}");
+    }
+}
+
+/// The clock was set back while two connections of the same ports were open. One was opened after
+/// the other and nobody answered it, so only the other can go on. The times that are left are its
+/// own, and the recorder goes on from them.
+#[test]
+fn of_two_connections_one_goes_on_after_the_clock_was_set_back() {
+    let mut first = opened();
+    first.push(tcp(C, S, 3_000_000_000, 0, SYN, b""));
+    let files = [
+        (300, first),
+        (100, vec![datagram(1)]),
+        (110, vec![datagram(1)]),
+        (120, vec![said(S, C, 5001, 1004, b"tell")]),
+    ];
+    let (open, cut) = ("member_end".to_owned(), "chain_boundary".to_owned());
+    assert_eq!(
+        followed("rotation-two", &files),
+        [
+            (1, 1, open.clone(), 3),
+            (1, 4, open.clone(), 1),
+            (2, 4, cut, 0),
+            (4, 1, open, 1)
+        ]
+    );
+}
+
+/// It is the same if a connection ended after a silence and the one before it stays.
+#[test]
+fn a_connection_that_ended_after_a_silence_leaves_no_time_behind() {
+    let mut first = opened();
+    first.push(tcp(C, S, 3_000_000_000, 0, SYN, b""));
+    let files = [
+        (300, first),
+        // The older connection goes on, and the attempt after it is over.
+        (900, vec![said(S, C, 5001, 1004, b"tell")]),
+        (910, vec![datagram(1)]),
+        (100, vec![datagram(1)]),
+        (110, vec![said(C, S, 1004, 5005, b"ask")]),
+    ];
+    let open = "member_end".to_owned();
+    let seen = followed("rotation-superseded", &files);
+    assert_eq!(seen.last().unwrap(), &(5, 1, open, 1), "{seen:?}");
+}
+
+/// After the clock was set back the later one of two connections is over. What is left counts its
+/// silence by the new time, although its first packets have a later one.
+#[test]
+fn a_connection_that_stays_ends_by_the_new_time() {
+    let files = [
+        (9000, opened()),
+        (100, vec![said(S, C, 5001, 1004, b"tell")]),
+        (101, vec![tcp(C, S, 3_000_000_000, 0, SYN, b"")]),
+        (
+            400,
+            vec![
+                said(C, S, 1004, 5005, b"ask"),
+                tcp(S, C, 5005, 1007, FIN_ACK, b""),
+                tcp(C, S, 1007, 5006, FIN_ACK, b""),
+            ],
+        ),
+        (1000, (0..70).map(datagram).collect()),
+    ];
+    let seen = followed("rotation-stays", &files);
+    let over = "idle_time".to_owned();
+    assert_eq!(seen.last().unwrap(), &(5, 1, over, 0), "{seen:?}");
+}
+
+/// The first to go is the connection without a packet for longest. What ended with the clock change
+/// does not count for the one that stays, neither for an import nor for an audit.
+#[test]
+fn an_audit_makes_room_with_the_same_connection() {
+    let root = scratch!("rotation-audit-room");
+    let mut c = config("v");
+    c.max_sessions = 3;
+    let open = || chain(&root, 3, c.clone());
+    let mut first = opened();
+    first.push(tcp((A, 40_001), S, 1000, 5000, PSH_ACK, b"ask"));
+    first.push(tcp(C, S, 3_000_000_000, 0, SYN, b""));
+    commit(&open(), &root, 1, 300, &first);
+    commit(&open(), &root, 2, 100, &[datagram(1)]);
+    let last = commit(&open(), &root, 3, 101, &[datagram(2)]);
+    assert_eq!(last.sessions[0].dec_at("birth_frame"), 1);
+    let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+    assert_eq!(open().verify(source).unwrap(), 3);
+}
+
+/// What a session shows of a clock that was set back is that its times do not go on.
+#[test]
+fn a_connection_that_went_on_says_that_the_clock_was_set_back() {
+    let root = scratch!("rotation-mark");
+    let chain = chain(&root, 2, config("v"));
+    commit(&chain, &root, 1, 300, &opened());
+    let next = [said(S, C, 5001, 1004, b"tell")];
+    let after = commit(&chain, &root, 2, 100, &next);
+    let marks = after.sessions[0].at("tcp.anomalies").to_string();
+    assert!(marks.contains("capture_clock_reversal"), "{marks}");
+}
+
+/// A connection that waits for its next packet after the clock was set back is the first to go if
+/// there is no room, also in a later file. Nobody knows whether it goes on.
+#[test]
+fn a_connection_that_waits_makes_room_for_others_in_a_later_file() {
+    let root = scratch!("rotation-waits");
+    let mut c = config("v");
+    c.max_sessions = 2;
+    let chain = chain(&root, 3, c);
+    commit(&chain, &root, 1, 300, &opened());
+    commit(&chain, &root, 2, 100, &[datagram(1)]);
+    let last = commit(&chain, &root, 3, 101, &[datagram(1), datagram(2)]);
+    let ends = last.sessions.iter();
+    let ends: Vec<_> = ends
+        .map(|s| (s.dec_at("birth_frame"), s.str_at("end.reason")))
+        .collect();
+    let (cut, open) = ("ledger_cut", "member_end");
+    assert_eq!(ends, [(1, cut), (4, open), (6, open)]);
+    let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+    assert_eq!(chain.verify(source).unwrap(), 3);
+}
+
+/// Two connections were open on the same ports, and the older one ended. An audit reads the files
+/// in one go, and each import begins with a checkpoint that no longer has it. Where a file is
+/// missing both name what ended in the same order, by the first connection that is still there.
+#[test]
+fn an_audit_orders_what_a_missing_file_ended_like_the_imports() {
+    let root = scratch!("rotation-audit");
+    let open = || chain(&root, 4, config("v"));
+    let near = (A, 40_001);
+    let mut first = opened();
+    first.push(said(near, S, 1001, 5001, b"ask"));
+    commit(&open(), &root, 1, 100, &first);
+    // After a silence another connection has the first ports.
+    let second = [
+        tcp(C, S, 2_000_000_000, 0, SYN, b""),
+        tcp(S, C, 5000, 2_000_000_001, SYN_ACK, b""),
+        said(C, S, 2_000_000_001, 5001, b"ask"),
+    ];
+    commit(&open(), &root, 2, 900, &second);
+    assert!(open().prepare_gap(3, 1, 1).unwrap().commit().unwrap());
+    commit(&open(), &root, 4, 1000, &[datagram(1)]);
+    let source = |m: &Member| Ok(root.join(format!("{}.pcap", m.sequence)));
+    assert_eq!(open().verify(source).unwrap(), 4);
+}
+
+/// The last file was written before the second one. Nothing after the second one can go on there,
+/// and nothing after the last one goes on with it as if nothing was between.
+#[test]
+fn a_file_in_the_wrong_place_goes_on_with_nothing() {
+    let files = [
+        (100, opened()),
+        (
+            120,
+            vec![
+                said(C, S, 1007, 5005, b"ask"),
+                said(S, C, 5005, 1010, b"tell"),
+            ],
+        ),
+        (
+            110,
+            vec![
+                said(S, C, 5001, 1004, b"tell"),
+                said(C, S, 1004, 5005, b"ask"),
+            ],
+        ),
+    ];
+    let (open, cut) = ("member_end".to_owned(), "chain_boundary".to_owned());
+    assert_eq!(
+        followed("rotation-order", &files),
+        [
+            (1, 1, open.clone(), 3),
+            (2, 1, open.clone(), 2),
+            (3, 1, cut, 0),
+            (3, 6, open, 2)
+        ]
+    );
+}
+
+/// After the clock was set back, a silence counts by the new time.
+#[test]
+fn a_silence_is_seen_by_the_clock_that_was_set_back() {
+    let reused = tcp(C, S, 900_000_000, 0, SYN, b"");
+    let files = [
+        (9000, opened()),
+        (100, vec![said(S, C, 5001, 1004, b"tell"), datagram(1)]),
+        (1000, (0..70).map(datagram).collect()),
+        (1100, vec![reused, said(C, S, 900_000_001, 77, b"ask")]),
+    ];
+    let seen = followed("rotation-set-back-silence", &files);
+    let last: Vec<_> = seen.iter().filter(|row| row.0 == 4).collect();
+    assert_eq!(last.last().unwrap().3, 2, "{seen:?}");
+    assert_eq!(last[0].2, "idle_time", "{seen:?}");
+}
+
+/// The capture has one direction only. What the other side sent is known from what is
+/// acknowledged, and after a silence it has to go on from there as well.
+#[test]
+fn a_new_connection_with_near_numbers_of_the_only_side_is_another_one() {
+    let first = [
+        said(C, S, 1001, 5001, b"ask"),
+        said(C, S, 1004, 5005, b"ask"),
+    ];
+    let end = "member_end".to_owned();
+    for (ack, goes_on) in [(5009, true), (6000, true), (3_000_000_000, false)] {
+        let files = [
+            (100, first.to_vec()),
+            (9000, vec![said(C, S, 1007, ack, b"ask")]),
+        ];
+        let mut expected = vec![(1, 1, end.clone(), 2)];
+        if goes_on {
+            expected.push((2, 1, end.clone(), 1));
+        } else {
+            expected.push((2, 1, "idle_time".to_owned(), 0));
+            expected.push((2, 3, end.clone(), 1));
+        }
+        assert_eq!(followed("rotation-one-way", &files), expected, "{ack}");
+    }
+    // The other side sent much, of which the capture has nothing.
+    let files = [
+        (
+            100,
+            vec![opened()[0].clone(), said(C, S, 1001, 5001, b"ask")],
+        ),
+        (
+            101,
+            (1..9)
+                .map(|n| tcp(C, S, 1004, 5001 + n * 1_000_000, ACK, b""))
+                .collect(),
+        ),
+        (9000, vec![said(C, S, 1004, 8_005_009, b"ask")]),
+    ];
+    let seen = followed("rotation-one-way-far", &files);
+    assert_eq!(seen.last().unwrap(), &(3, 1, end.clone(), 1), "{seen:?}");
+    // One of these packets can come late, and says nothing new.
+    let mut files = files;
+    files[1].1.push(tcp(C, S, 1004, 5001, ACK, b""));
+    let seen = followed("rotation-one-way-late", &files);
+    assert_eq!(seen.last().unwrap(), &(3, 1, end, 1), "{seen:?}");
+}
+
 /// A small file has too few packets to show how the time goes on before its end.
 #[test]
 fn what_was_silent_ends_with_a_small_file() {

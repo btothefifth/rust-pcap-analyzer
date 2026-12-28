@@ -72,7 +72,8 @@ impl Carry {
         Ok(())
     }
 
-    pub(crate) fn encode(&self, e: &mut IndexEncoder) -> Result<()> {
+    /// Whether the ledger has a last part, as in [`Ledger::encode_state`].
+    pub(crate) fn encode(&self, e: &mut IndexEncoder) -> Result<bool> {
         e.u64(self.through);
         e.option_i128(self.last_ns);
         e.u64(self.births.len() as u64);
@@ -89,6 +90,7 @@ impl Carry {
         d: &mut Decoder<'_, IndexCodec>,
         config: &IndexConfig,
         member: u32,
+        more: bool,
     ) -> Result<Self> {
         let through = d.u64()?;
         let last_ns = d.option_i128()?;
@@ -114,7 +116,7 @@ impl Carry {
                 return Err(bad("checkpoint_birth"));
             }
         }
-        let ledger = Ledger::decode_state(d, config, through)?;
+        let ledger = Ledger::decode_state(d, config, through, more)?;
         if ledger.live_births().into_iter().ne(births.keys().copied()) {
             return Err(bad("checkpoint_births"));
         }

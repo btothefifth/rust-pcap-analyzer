@@ -7,6 +7,7 @@ mod crash;
 mod long;
 mod members;
 mod probe;
+mod random_chains;
 mod range;
 mod reuse;
 mod revision;
