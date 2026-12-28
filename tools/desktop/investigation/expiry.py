@@ -159,6 +159,9 @@ def _choose(repo, state, kept, ready, busy, gone):
             continue
         last = [key for key, version in inputs.items() if only((key, version))]
         reasons = held[pin] + [dict(kind="only_here", input=key) for key in last]
+        if pin == state["current_snapshot"] and not state["inputs"]:
+            # A person can discard it then, and no rule does.
+            reasons.append(dict(kind="current"))
         if pin in busy:
             reasons.append(dict(kind="decoding"))
         if not reasons:

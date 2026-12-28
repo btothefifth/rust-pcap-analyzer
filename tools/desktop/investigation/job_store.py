@@ -1,7 +1,6 @@
 """Create-only replay results. A workspace owns all parent directories."""
 
 import hashlib
-import json
 import os
 import shutil
 import uuid
@@ -19,10 +18,12 @@ from .common import (
     checked,
     digest,
     document_limit,
+    keep_notes,
     kept_notes,
     read,
     read_sealed,
     seal,
+    signed_notes,
     sync,
 )
 
@@ -31,6 +32,9 @@ MANIFEST = "analysis-manifest.json"
 ENDED = {"complete", "failed", "cancelled"}
 STATES = {"queued", "running", "cancelling", "interrupted", *ENDED}
 ATTEMPTS = 3
+# The digest that a result had when it was made, and the same with a digest of its own. An earlier
+# version knows only the first, and compares the whole file.
+ANCHOR, COPY = "analysis-sha256", "analysis-noted"
 # The digest that an earlier result had is in the state too, also while the job runs again.
 _STATE = frozenset(
     (
@@ -103,13 +107,13 @@ def _inventory(directory, *, sealed, durable=True, absent=frozenset()):
     return rows
 
 
-def _manifest(directory, key, details, *, sealed):
+def _manifest(directory, key, details, *, sealed, compared=False):
     files = _inventory(directory, sealed=sealed)
     sha = next(row["sha256"] for row in files if row["path"] == EXPORT)
     _require(sha == details["export_manifest_sha256"])
     boundaries = details["boundaries"]
     _coverage(boundaries)
-    if not sealed:
+    if compared or not sealed:
         export = read(directory / EXPORT)
         replay = read_sealed(directory / "replay.json")
         _require(export["boundaries"] == boundaries == replay["applied_boundaries"])
@@ -193,9 +197,66 @@ def expected(state):
 def forget_failures(root):
     """Let the next search try again what failed because of damaged packets."""
     for path in (Path(root) / "replay-jobs").glob("*/state.json"):
-        state = kept_notes(path, earlier=_STATE)
+        state = _noted(path)
         if state and state.get("state") == "failed" and state.get("error") in DAMAGE:
             path.unlink(missing_ok=True)
+
+
+def _fits(state):
+    """Whether this can be a state that an earlier version wrote, which gave it no digest."""
+    shas = [state.get(name) for name in ("envelope_sha256", "manifest_sha256", "expected_sha256")]
+    return (
+        state.keys() <= _STATE
+        and all(sha is None or HEX.fullmatch(str(sha)) for sha in shas)
+        and isinstance(state.get("issues"), list)
+        and all(isinstance(text, str) for text in [state.get("error") or "", *state["issues"]])
+    )
+
+
+def _noted(path):
+    """The state of a job as far as its file can be believed, or None."""
+    if state := kept_notes(path, earlier=_fits):
+        return state
+    # An earlier version goes on with a state of this one, and keeps the digest that is in it. What
+    # it wrote is as good as a state without one. `mend` compares it with the other records.
+    state, _ = signed_notes(path)
+    with suppress(Problem, KeyError, TypeError, AttributeError):
+        recipe = path.with_name(checked(state["envelope_sha256"]) + ".json")
+        return state if _fits(state) and recipe.is_file() else None
+    return None
+
+
+def _copied(directory):
+    """What the second record of the digest of a result says. It cannot be another word than the one
+    that was written, so it counts more than the first."""
+    found = kept_notes(directory / COPY)
+    if found and found.get("key") == directory.name and HEX.fullmatch(str(found.get("result"))):
+        return found["result"]
+    return None
+
+
+def _plain(directory):
+    """What the first one says, which an earlier version wrote alone."""
+    with suppress(OSError, ValueError, KeyError, TypeError, Problem):
+        found = read(directory / ANCHOR, 1024)
+        return checked(found["sha256"]) if len(found) == 1 else None
+    return None
+
+
+def _anchored(directory):
+    """The digest that the result of a job had when it was made. None if nothing is noted of it."""
+    there = [os.path.lexists(directory / name) for name in (ANCHOR, COPY)]
+    if not any(there):
+        return None
+    sha = _plain(directory)
+    if sha and (not there[1] or _copied(directory) == sha):
+        return sha
+    raise Problem("job_state_invalid", directory.name, "inspect_workspace")
+
+
+def _write_anchor(directory, sha):
+    keep_notes(directory / COPY, dict(key=directory.name, result=sha))
+    publish_state(directory / ANCHOR, dict(sha256=sha))
 
 
 class Store:
@@ -230,7 +291,7 @@ class Store:
         path = self.directory(key) / "state.json"
         if not os.path.lexists(path):
             return None
-        state = kept_notes(path, earlier=_STATE)
+        state = _noted(path)
         if (
             state is None
             or state.get("key") != key
@@ -247,12 +308,7 @@ class Store:
     def anchor(self, key):
         """The digest that a result had when it was made. It outlives the result, so no later and
         different one can take its place in a past finding."""
-        path = self.directory(key) / "analysis-sha256"
-        if not os.path.lexists(path):
-            return None
-        with suppress(OSError, ValueError, KeyError, TypeError, Problem):
-            return checked(read(path, 1024)["sha256"])
-        raise Problem("job_state_invalid", key, "inspect_workspace")
+        return _anchored(self.directory(key))
 
     def expected(self, key):
         """The same, also if only the state of the job still tells it."""
@@ -264,19 +320,34 @@ class Store:
     def known(self, key):
         """Each digest that a readable record gives for the result. If there are two, one record
         is damaged, and the result itself tells which."""
-        found = set()
-        for look in (self.anchor, lambda key: expected(self.state(key))):
-            with suppress(Problem):
-                found.add(look(key))
+        directory, noted = self.directory(key), None
+        with suppress(Problem):
+            noted = expected(self.state(key))
+        copied = _copied(directory)
+        found = {noted, copied or _plain(directory)}
+        if found != {None} and not copied and not noted:
+            found.add(self._told(key))
         return found - {None}
 
+    def _told(self, key):
+        """The digest of a result of which every file says the same as the others. It counts against
+        a lone record of an earlier version, in which one digit can be another one."""
+        path = self.results / key
+        with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, Problem):
+            return digest(_manifest(path, key, read(path / MANIFEST), sealed=True, compared=True))
+        return None
+
     def _anchor(self, key, manifest):
-        path, sha = self.directory(key) / "analysis-sha256", digest(manifest)
-        with suppress(Problem):
-            if self.anchor(key) == sha:
-                return
-        _require(not self.read_only)
-        publish_state(path, dict(sha256=sha))
+        from .repository import set_aside
+
+        directory, sha = self.directory(key), digest(manifest)
+        if self.read_only:
+            _require(sha in self.known(key))
+        elif (_plain(directory), _copied(directory)) != (sha, sha):
+            for path in (directory / ANCHOR, directory / COPY):
+                if path.is_dir():
+                    set_aside(SimpleNamespace(path=self.root), path)
+            _write_anchor(directory, sha)
 
     def mend(self, key):
         """Put away what is noted of a job and cannot be read, or is contradicted by something that
@@ -288,7 +359,7 @@ class Store:
             if found := os.path.lexists(directory):
                 set_aside(SimpleNamespace(path=self.root), directory)
             return found
-        state, anchor = directory / "state.json", directory / "analysis-sha256"
+        state, anchor, copy = (directory / name for name in ("state.json", ANCHOR, COPY))
         for path in directory.glob("*.json"):
             with suppress(OSError, ValueError, Problem):
                 if not HEX.fullmatch(path.stem) or digest(read(path)) == path.stem:
@@ -299,29 +370,35 @@ class Store:
             noted = expected(self.state(key))
         except Problem:
             bad.append(state)
-        try:
-            known = self.anchor(key)
-        except Problem:
-            bad.append(anchor)
-        else:
-            if known and noted and known != noted:
-                bad += self._wrong(key, state, noted, anchor, known)
+        known = _copied(directory) or noted is None and self._told(key) or _plain(directory)
+        if known and noted and known != noted:
+            wrong = self._wrong(key, state, noted, anchor, known)
+            known = None if anchor in wrong else known
+            if state in wrong:
+                noted = None
+                bad.append(state)
+        sha = known or noted
+        there = {path: look(directory) for path, look in ((anchor, _plain), (copy, _copied))}
+        there = {path: says for path, says in there.items() if os.path.lexists(path)}
+        # An earlier version wrote only the first one.
+        incomplete = [*there] == [copy]
+        bad += [path for path, says in there.items() if says != sha]
         for path in bad:
-            set_aside(SimpleNamespace(path=self.root), path)
-        if noted and anchor in bad and state not in bad:
-            publish_state(anchor, dict(sha256=noted))
-        return bool(bad)
+            if os.path.lexists(path):
+                set_aside(SimpleNamespace(path=self.root), path)
+        if sha and (incomplete or anchor in bad or copy in bad):
+            _write_anchor(directory, sha)
+        return bool(bad) or incomplete
 
     def _wrong(self, key, state, noted, anchor, known):
-        """Which of two records is wrong that name different results. A state has its own digest,
-        unless an earlier version wrote it. Then the result can still tell."""
-        with suppress(OSError, ValueError, TypeError):
-            if "sha256" in json.loads(state.read_bytes()):
-                return [anchor]
-        with suppress(OSError, ValueError, Problem):
-            sha = digest(read(self.results / key / MANIFEST))
-            if sha in (noted, known):
-                return [anchor if sha == noted else state]
+        """Which of two records is wrong that name different results. Both have a digest of their
+        own, unless an earlier version wrote them. Then the result can still tell."""
+        if kept_notes(state):
+            return [anchor]
+        if _copied(state.parent):
+            return [state]
+        if (sha := self._told(key)) in (noted, known):
+            return [anchor if sha == noted else state]
         return [state, anchor]
 
     def load(self, job):

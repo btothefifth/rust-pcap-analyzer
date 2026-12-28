@@ -1,5 +1,5 @@
 // Damaged captures: which ones an answer lacks, what is wrong with them, and their repair. And those
-// that changed and were not read since, which an answer rests on.
+// that nobody has read as they are now, which an answer rests on.
 import {count, utcText} from './model.mjs';
 import {button, el, facts, panel} from './ui.mjs';
 
@@ -33,6 +33,7 @@ const DAMAGE_LEFT = {
   folder_moved: 'its folder is a link. Put the folder back in its place',
   original_missing: 'its original is not in the capture directory. If it was moved, enter where it is now',
   original_changed: 'the original has other bytes now',
+  recorder_files: 'its folder has too many files to look through. Enter the file itself',
   original_unreadable: 'the original cannot be read',
   needs_capture: 'it is made from a capture that is damaged too',
   other_bytes: 'these programs make other bytes than those of the import. Use the version that imported it',
@@ -69,7 +70,7 @@ export function damageNotes({damaged_inputs: rows = [], unchecked_inputs: unread
 }
 
 function uncheckedFiles({unchecked}) {
-  return `${count(unchecked)} ${unchecked === 1 ? 'file' : 'files'} not checked since ${unchecked === 1 ? 'it' : 'they'} changed`;
+  return `${count(unchecked)} ${unchecked === 1 ? 'file' : 'files'} not checked yet`;
 }
 
 function leftReason(row) {
@@ -142,8 +143,8 @@ export function damagePanel({request, current, repaired}) {
     }
     if (unread.length) {
       root.append(el('details', {class: 'ws-section tx-caution', open: true, 'data-unchecked': unread.length},
-        el('summary', {}, 'Captures not checked since they changed'),
-        el('p', {class: 'tx-note'}, 'The system says that these files changed, for example after a copy of the workspace. ' +
+        el('summary', {}, 'Captures not checked yet'),
+        el('p', {class: 'tx-note'}, 'Nobody has read these files as they are now, for example after a copy of the workspace. ' +
           'Each operation reads some of them, and verify-workspace reads all of them.'),
         el('ul', {}, unread.map(row => el('li', {}, `${damagedName(row)} · ${uncheckedFiles(row)}`)))));
     }

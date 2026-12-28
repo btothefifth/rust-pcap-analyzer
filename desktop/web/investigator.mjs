@@ -270,7 +270,8 @@ export async function investigator(main, binding) {
       () => openSession(row, pageGuard, query));
     selected.textContent = 'Reading packets…';
     try {
-      selected.replaceChildren(...packetPage(await ask(place), {
+      const data = await ask(place);
+      selected.replaceChildren(...[damageNote(data)].filter(Boolean), ...packetPage(data, {
         go: at => showPackets(row, pageGuard, query, at),
         load: async packet => (await ask({packet})).packets[0],
         back: [back]
@@ -308,7 +309,7 @@ export async function investigator(main, binding) {
       const go = at => showParts(row, pageGuard, query, at);
       const time = investigationInput('parts-time', 'Begin at · UTC', '2024-01-31 08:00:00');
       const known = at => at == null ? 'unknown' : utcText(at);
-      selected.replaceChildren(panel('Parts of the session', `${data.total} parts`),
+      selected.replaceChildren(...[panel('Parts of the session', `${data.total} parts`), damageNote(data)].filter(Boolean),
         el('p', {class: 'tx-note'}, `This session has ${data.packets} packets and is too long to show at once. ` +
           'Each part shows the transactions of some of them.'),
         el('div', {class: 'ws-actions'}, time.control, button('Show parts', () => {
@@ -358,7 +359,7 @@ export async function investigator(main, binding) {
         el('div', {class: 'ws-selection'}, facts({'Snapshot': snapshot, 'Session': row.identity,
           ...link.part && {'Packets of this session': `${link.part.first} to ${link.part.last}`}}),
           el('small', {}, 'Selected source records checked. No whole-object audit asserted.')));
-      selected.append(other());
+      selected.append(...[damageNote(data)].filter(Boolean), other());
       if (data.boundaries?.length) selected.append(el('details', {class: 'ws-section', open: true},
         el('summary', {}, 'Reconstruction boundaries'), jsonPreview(data.boundaries)));
       if (!data.bundles.length) {
@@ -424,7 +425,8 @@ export async function investigator(main, binding) {
           bundle.snapshot_sha256 !== analysis_key) throw Error('snapshot_mismatch');
       selected.replaceChildren(panel('Transaction evidence', data.verification),
         el('div', {class: 'ws-actions'}, button(data.link.part ? 'Open this part of the session' : 'Open the whole session', () =>
-          openSession({identity: session, input: data.link.input, link: data.link}, current, query))));
+          openSession({identity: session, input: data.link.input, link: data.link}, current, query))),
+        ...[damageNote(data)].filter(Boolean));
       showTransactions(data, data.link, guard, query, {analysis_key});
     } catch (error) {
       guard();

@@ -4,6 +4,7 @@ A recorder cannot be asked. A description next to its files says how it names th
 it shows that one is finished. Nothing here guesses that from times, sizes or silence."""
 
 import errno
+import math
 import os
 import re
 import stat
@@ -26,12 +27,6 @@ from .common import (
 SCHEMA = "pcap-evidence.recorder.v1"
 # What the workspace notes about a recorder.
 NOTES = "pcap-evidence.recorder-state.v1"
-_NOTED = frozenset(
-    (
-        *("schema", "waiting", "refused", "changed", "crashes", "history", "round", "decoded"),
-        *("lags", "batch", "error", "decode_storage_full", "decode_error", "seen", "expired"),
-    )
-)
 CHECKSUM = ".sha256"
 SEALED = ("renamed", "next_file", CHECKSUM[1:])
 MAX_FILES = 100_000
@@ -51,9 +46,103 @@ _OPTIONS = dict(
 _NUMBER = "{n}"
 
 
+def _is(*types):
+    def fits(value):
+        finite = type(value) is not float or math.isfinite(value)
+        return type(value) in types and finite
+
+    return fits
+
+
+def _count_from(least):
+    return lambda value: type(value) is int and value >= least
+
+
+def _any(value):
+    return True
+
+
+def _maybe(kind):
+    return lambda value: value is None or kind(value)
+
+
+def _rows(kind):
+    return lambda value: isinstance(value, list) and all(map(kind, value))
+
+
+def _each(kind):
+    return lambda value: isinstance(value, dict) and all(map(kind, value.values()))
+
+
+def _having(**kinds):
+    return lambda value: (
+        isinstance(value, dict)
+        and all(name in value and kind(value[name]) for name, kind in kinds.items())
+    )
+
+
+def _after(value):
+    """The connection that was looked at last, and the first packet of its part."""
+    return (
+        _rows(_maybe(_TEXT))(value)
+        and len(value) == 2
+        and value[0] is not None
+        and (value[1] is None or value[1].isdecimal())
+    )
+
+
+_TEXT, _WHEN, _COUNT, _FLAG = _is(str), _is(int, float), _count_from(0), _is(bool)
+_PROBLEM = _maybe(_having(error=_TEXT))
+_TROUBLES = _having(
+    count=_COUNT,
+    files=_rows(_having(file=_TEXT, same=_TEXT, first=_WHEN, last=_WHEN, times=_COUNT)),
+)
+_ROUND = dict(
+    id=_TEXT,
+    snapshot=_TEXT,
+    through=_maybe(_is(int, str)),
+    results=_each(_any),
+    inputs=_each(_having(files=_COUNT, gaps=_rows(_COUNT), receipts=_TEXT)),
+    failed=_each(_TEXT),
+)
+# What an earlier version noted, which wrote no digest of it. A step relies on all of that. For the
+# last two see `silence` and `expiry`.
+_NOTED = dict(
+    schema=_TEXT,
+    waiting=_each(_WHEN),
+    refused=_each(
+        _having(file=_TEXT, error=_TEXT, signature=_any, programs=_TEXT, since=_WHEN),
+    ),
+    changed=_each(_any),
+    crashes=_each(_COUNT),
+    history=_having(
+        since=_WHEN, kinds=_having(refused=_TROUBLES, changed=_TROUBLES, crashed=_TROUBLES)
+    ),
+    round=_maybe(
+        _having(
+            **_ROUND,
+            files=_COUNT,
+            jobs=_rows(_having(input=_TEXT, since=_COUNT, after=_maybe(_after))),
+        )
+    ),
+    decoded=_maybe(_having(**_ROUND)),
+    lags=_rows(_WHEN),
+    batch=_count_from(1),
+    error=_PROBLEM,
+    decode_storage_full=_FLAG,
+    decode_error=_PROBLEM,
+    seen=_any,
+    expired=_any,
+)
+
+
 def notes(path):
     """The notes about a recorder, or None if there are none that can be used."""
-    return kept_notes(path, NOTES, _NOTED)
+    return kept_notes(path, NOTES, _earlier)
+
+
+def _earlier(found):
+    return found.keys() <= _NOTED.keys() and all(_NOTED[k](v) for k, v in found.items())
 
 
 def _text(value, field, limit):

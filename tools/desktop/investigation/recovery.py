@@ -102,4 +102,15 @@ def after(owner, repo):
 
 def last(repo):
     """That receipt, if it can be read."""
-    return kept_notes(repo.path / RECEIPT, SCHEMA, _FIELDS)
+    return kept_notes(repo.path / RECEIPT, SCHEMA, _earlier)
+
+
+def _earlier(receipt):
+    """Whether this can be one of an earlier version, which gave it no digest."""
+    counts = [receipt.get(name) for name in ("imports", "removed", "bytes", "interrupted_replays")]
+    return (
+        receipt.keys() == _FIELDS
+        and all(type(n) is int and n >= 0 for n in counts)
+        and isinstance(receipt["time"], str)
+        and isinstance(receipt["refused"], dict | None)
+    )

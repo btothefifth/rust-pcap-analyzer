@@ -1,13 +1,17 @@
 """Damaged records of results, of a register map and of what else the program keeps beside the
 captures. What is made from the captures is made again, and the rest concerns only its users."""
 
+import itertools
+import json
 import os
 import shutil
 import unittest
+from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 from tools.desktop.investigation import job_store, retention
-from tools.desktop.investigation.common import Problem, canonical
+from tools.desktop.investigation.common import Problem, canonical, kept_notes
 from tools.desktop.storage import StorageDenied
 from tools.desktop.workspace import Workspace
 from tools.tests import stations
@@ -16,6 +20,8 @@ from tools.tests.test_damage import DAMAGE, POSIX, Damaged, files, flip, lone, s
 from tools.tests.test_damage_notes import bits
 from tools.tests.test_rotation_store import declaration, recorded
 
+# What is noted of a job: its recipe, its state, and the digest of its result twice.
+RECORDS = 4
 FLAWS = (*DAMAGE, lambda path: path.write_bytes(b""), lambda path: path.write_bytes(b"[{}]"))
 
 
@@ -56,7 +62,7 @@ class Results(Damaged):
     def records(self, root):
         key = self.job["key"]
         records = sorted((root / "investigation/replay-jobs" / key).iterdir())
-        self.assertEqual(len(records), 3)
+        self.assertEqual(len(records), RECORDS)
         result = root / "investigation/results" / key
         return [*records, *sorted(p for p in result.rglob("*") if p.is_file())]
 
@@ -73,7 +79,7 @@ class Results(Damaged):
 
     def test_a_flipped_bit_in_a_record(self):
         workspace = self.fresh()
-        for place in self.records(self.base)[:3]:
+        for place in self.records(self.base)[:RECORDS]:
             path = self.root / place.relative_to(self.base)
             for n, raw in enumerate(bits(place.read_bytes(), place.name[-9:])):
                 with self.subTest(file=place.name, raw=raw):
@@ -84,8 +90,133 @@ class Results(Damaged):
                     if n % 20 == 0:
                         self.assertEqual(self.search(workspace.call), self.whole)
 
+    def test_two_damaged_records_of_a_sound_result(self):
+        """One of them can still say something, and that can be wrong."""
+
+        def other_digit(path):
+            """Another digest, as far as anybody can tell from the file alone."""
+            raw = path.read_text()
+            at = raw.rfind(self.job["manifest_sha256"][:8])
+            if at < 0:
+                return flip(path)
+            path.write_text(raw[:at] + ("1" if raw[at] == "0" else "0") + raw[at + 1 :])
+
+        flaws = (other_digit, Path.unlink, truncate)
+        records = [p.relative_to(self.base) for p in self.records(self.base)[:RECORDS]]
+        workspace = self.fresh()
+        good = {name: (self.root / name).read_bytes() for name in records}
+        for one, other in itertools.combinations(records, 2):
+            for first, second in itertools.product(flaws, flaws):
+                with self.subTest(
+                    one=one.name[:15],
+                    first=first.__name__,
+                    other=other.name,
+                    second=second.__name__,
+                ):
+                    first(self.root / one)
+                    second(self.root / other)
+                    found = workspace.call("run-job", self.request)
+                    self.assertEqual(found["state"], "complete")
+                    self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+                    self.assertEqual(self.search(workspace.call), self.whole)
+                    # The next damage would find one record fewer.
+                    for name in records:
+                        self.assertTrue((self.root / name).is_file(), name)
+                    self.assertTrue(workspace.call("verify-workspace", {})["intact"])
+                for name, raw in good.items():
+                    (self.root / name).write_bytes(raw)
+
+    def test_a_state_that_an_earlier_version_wrote_on_is_no_damage(self):
+        """It keeps the digest that is in the file, which is of what the state was before."""
+        workspace = self.fresh()
+        path = next(p for p in self.records(self.root) if p.name == "state.json")
+        good = json.loads(path.read_bytes())
+        for name, change in (
+            ("written on", dict(sha256="0" * 64)),
+            ("without one", dict(sha256=None)),
+            ("tried again", dict(sha256="0" * 64, attempts=1, issues=["job_time_budget"])),
+        ):
+            for lost in (False, True):
+                with self.subTest(state=name, lost=lost):
+                    state = {k: v for k, v in (good | change).items() if v is not None}
+                    path.write_bytes(canonical(state))
+                    if lost:
+                        shutil.rmtree(workspace.repo.path / "results" / self.job["key"])
+                    found = workspace.call("run-job", self.request)
+                    self.assertEqual(found["state"], "complete")
+                    self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+                    self.assertEqual(workspace.call("status", {})["made_again"], [])
+                    report = workspace.call("verify-workspace", {})
+                    self.assertEqual((report["intact"], report["items"]), (True, []))
+        # The digest counts as soon as this program writes the state.
+        self.assertIsNotNone(kept_notes(path))
+
+    def test_such_a_state_is_not_believed_against_the_other_records(self):
+        workspace = self.fresh()
+        path = next(p for p in self.records(self.root) if p.name == "state.json")
+        good = json.loads(path.read_bytes())
+        for change in (
+            dict(manifest_sha256="1" * 64),
+            dict(envelope_sha256="1" * 64),
+            dict(manifest_sha256=["1"]),
+            dict(issues=[3]),
+            dict(issues=None),
+            dict(error=3),
+            dict(attempts=-1),
+            dict(state="done"),
+            dict(other=1),
+        ):
+            for lost in (False, True):
+                with self.subTest(change=change, lost=lost):
+                    path.write_bytes(canonical(good | dict(sha256="0" * 64) | change))
+                    if lost:
+                        shutil.rmtree(workspace.repo.path / "results" / self.job["key"])
+                    found = workspace.call("run-job", self.request)
+                    self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+                    self.assertEqual(self.search(workspace.call), self.whole)
+                    self.assertTrue(workspace.call("verify-workspace", {})["intact"])
+
+    def test_the_one_record_of_an_earlier_version_can_be_wrong(self):
+        """It wrote the digest once and without its own. Then a whole result counts more."""
+        workspace = self.fresh()
+        folder = workspace.repo.path / "replay-jobs" / self.job["key"]
+        good = canonical(dict(sha256=self.job["manifest_sha256"]))
+        for operation in ("run-job", "verify-workspace", "search-transactions"):
+            with self.subTest(operation=operation):
+                for name in ("state.json", "analysis-noted"):
+                    (folder / name).unlink(missing_ok=True)
+                (folder / "analysis-sha256").write_bytes(good)
+                if operation == "search-transactions":
+                    (workspace.repo.path / "search.v1").unlink(missing_ok=True)
+                    self.assertEqual(self.search(workspace.call), self.whole)
+                    (workspace.repo.path / "search.v1").unlink()
+                    (folder / "state.json").unlink(missing_ok=True)
+                    (folder / "analysis-noted").unlink(missing_ok=True)
+                digit = "1" if self.job["manifest_sha256"][9] == "0" else "0"
+                wrong = self.job["manifest_sha256"][:9] + digit + self.job["manifest_sha256"][10:]
+                (folder / "analysis-sha256").write_bytes(canonical(dict(sha256=wrong)))
+                if operation == "verify-workspace":
+                    self.assertTrue(workspace.call(operation, {})["intact"])
+                    self.assertEqual((folder / "analysis-sha256").read_bytes(), good)
+                if operation != "search-transactions":
+                    found = workspace.call("run-job", self.request)
+                    self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+                self.assertEqual(self.search(workspace.call), self.whole)
+                self.assertEqual((folder / "analysis-sha256").read_bytes(), good)
+
+    def test_a_result_that_contradicts_itself_does_not_count_more(self):
+        workspace = self.fresh()
+        folder = workspace.repo.path / "replay-jobs" / self.job["key"]
+        for name in ("state.json", "analysis-noted"):
+            (folder / name).unlink()
+        path = workspace.repo.path / "results" / self.job["key"] / job_store.MANIFEST
+        path.write_bytes(path.read_bytes().replace(b'"boundaries":[', b'"boundaries":[3', 1))
+        found = workspace.call("run-job", self.request)
+        self.assertEqual(found["manifest_sha256"], self.job["manifest_sha256"])
+        self.assertEqual(self.search(workspace.call), self.whole)
+
     def test_status_tells_that_a_record_was_made_again(self):
-        for path in self.records(self.root)[:3]:
+        for path in self.records(self.root)[:RECORDS]:
             with self.subTest(file=path.name):
                 workspace = self.fresh()
                 truncate(path)
@@ -379,6 +510,55 @@ class Pins(Damaged):
                         # Of a rotation it names the last step, whose digest stands for all.
                         self.assertEqual(self.dependencies(workspace), whole)
                 workspace.close()
+
+    def test_a_saved_case_needs_every_record_too(self):
+        """Its pin has the same list, and nobody would ever complete a short one."""
+        workspace = self.fresh()
+        call = workspace.call
+        link = self.links[self.b]
+        bundle = call("open", dict(snapshot=self.pin, link=link))["bundles"][0]["bundle_sha256"]
+        case = dict(
+            snapshot=self.pin,
+            include_raw_bytes=True,
+            selections=[dict(link=link, bundle_sha256=bundle)],
+        )
+        workspace.close()
+        pins = [self.without_a_record("case-export", case)]
+        workspace = self.fresh()
+        whole = workspace.call("case-export", case)
+        self.assertEqual(whole["pin"], pins[0])
+        kinds = Counter(kind for kind, _ in self.held_by(workspace, whole["pin"]))
+        workspace.close()
+        shutil.rmtree(self.base)
+        shutil.copytree(self.root, self.base)
+        pins.append(
+            self.without_a_record(
+                "case-revise", dict(manifest_sha256=whole["manifest_sha256"], note="Later")
+            )
+        )
+        self.assertNotEqual(*pins)
+        self.assertEqual(Counter(kind for kind, _ in self.last), kinds)
+
+    def without_a_record(self, operation, request):
+        """The operation is refused and leaves nothing. With the record it works. Return the pin."""
+        workspace = self.fresh()
+        path = self.files(workspace.repo, self.d)["descriptor"][0]
+        raw = path.read_bytes()
+        path.unlink()
+        before = files(self.root)
+        self.refused(workspace.call, "input_damaged", operation, request)
+        after = files(self.root)
+        for folder in ("cases/", "retention/"):
+            self.assertEqual(*({n for n in names if folder in n} for names in (before, after)))
+        path.write_bytes(raw)
+        pin = workspace.call(operation, request)["pin"]
+        self.last = self.held_by(workspace, pin)
+        workspace.close()
+        return pin
+
+    def held_by(self, workspace, pin):
+        rows = retention.record(workspace.repo.path, pin)["dependencies"]
+        return [(row["kind"], row["key"]) for row in rows]
 
     def dependencies(self, workspace):
         found = workspace.call("pin", dict(snapshot=self.pin))

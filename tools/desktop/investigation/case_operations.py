@@ -128,6 +128,10 @@ def _attachment_kind(category, files, index, sha):
 
 
 def _pin(repo, snapshot, identity=None, files=None, findings=(), results=()):
+    # A pin stays what it is, whatever happens to the files. But a new one would not name the files
+    # of an input without a record, and nothing in it would say so.
+    if unnamed := _unnamed(repo, snapshot):
+        raise health.refusal(unnamed)
     deps = [
         dict(kind=kind, key=key, sha256=sha) for kind, key, sha, _ in dependencies(repo, snapshot)
     ]
@@ -213,14 +217,12 @@ def _impact(repo, pin_id, identity, snapshot, files):
     return retention.impact(repo.path, pin_id, lookup, behind)
 
 
-def _unnamed(repo, snapshot, inputs):
+def _unnamed(repo, snapshot):
     """The reports on the inputs whose record does not say which files belong to them."""
-    versions = repo.load()["snapshots"][digest(snapshot)]
-    return [
-        report
-        for key, report in inputs.damaged.items()
-        if repo.examined(key, versions[key])[0] is None
-    ]
+    state = repo.load()
+    versions = state["snapshots"].get(snapshot, {})
+    lost = {key: v for key, v in versions.items() if repo.examined(key, v)[0] is None}
+    return repo.health(state, lost)
 
 
 def _held(repo, kind="case_revision"):
@@ -359,10 +361,6 @@ def operate(workspace, op, request, current=None):
         return retention.release(repo.path, request["pin"])
     if op == "pin":
         held = _held(repo, "snapshot").get(checked(request["snapshot"]))
-        # A pin stays what it is, whatever happens to the files. But a new one would not name the
-        # files of an input without a record, and nothing in it would say so.
-        if held is None and (unnamed := _unnamed(repo, *current)):
-            raise health.refusal(unnamed)
         found = dict(pin=held or _pin(repo, request["snapshot"]))
         return health.told(found, current[1])
     if op in ("case-export", "case-preview"):
@@ -404,7 +402,7 @@ def operate(workspace, op, request, current=None):
         if op == "case-preview":
             # The same code makes the case, and nothing of it stays here.
             _, _, contents = case_writer.create(workspace, *current, request, preview=True)
-            return dict(contents, snapshot=request["snapshot"])
+            return health.told(dict(contents, snapshot=request["snapshot"]), current[1])
         identity, raw, contents = case_writer.create(workspace, *current, request)
         findings = case_reader.verify(raw, identity)["findings"]
         stored = _store(workspace, raw, identity, True, results)

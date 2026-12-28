@@ -267,11 +267,20 @@ class Replay:
         """The state of a job, unless it failed because the files of its input are damaged."""
         if state["state"] != "failed" or state["error"] not in job_store.DAMAGE:
             return state
+        name, _ = self._input(job)
+        self.repo.doubt({name}, digest([job["key"], state["error"]]))
+        return state
+
+    def _input(self, job):
+        """The name of the input of a job, and all inputs of its snapshot."""
         _, chosen = self.selection(job)
         _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"], partial=True)
-        asked = {key for key, data in inputs.items() if data["generation"] == chosen["generation"]}
-        self.repo.doubt(asked, digest([job["key"], state["error"]]))
-        return state
+        (name,) = [k for k, data in inputs.items() if data["generation"] == chosen["generation"]]
+        return name, inputs
+
+    def _told(self, result, *made):
+        """An answer that rests on the inputs of some jobs."""
+        return health.resting(result, *(self._input(job)[::-1] for job in made))
 
     def opened(self, job, wanted=None):
         """A result that is there, compared with what searches show of it."""
@@ -430,9 +439,7 @@ class Replay:
         """One transaction stays small enough to show, however busy its connection."""
         if not result["bundles"]:
             raise Problem("invalid_request", "bundle_sha256", "restart_query")
-        _, chosen = self.selection(job)
-        _, inputs = self.repo.open_snapshot(self.repo.load(), job["snapshot"], partial=True)
-        (name,) = [k for k, data in inputs.items() if data["entry"] == chosen["entry"]]
+        name, _ = self._input(job)
         link = dict(snapshot=job["snapshot"], input=name, session=job["inputs"]["session"])
         if "part" in job["inputs"]:
             link["part"] = job["inputs"]["part"]
@@ -499,14 +506,16 @@ class Replay:
         if op == "recover-jobs":
             return dict(recovered=self.jobs.recover(retry=self.jobs.run))
         if op == "diff-jobs":
-            return diff.compare(*(self.reopen(self.envelope(request[k])) for k in ("old", "new")))
+            old, new = (self.envelope(request[k]) for k in ("old", "new"))
+            found = diff.compare(self.reopen(old), self.reopen(new))
+            return self._told(found, old, new)
         if op in ("run-job", "submit-job"):
             manifest = self.repo.load()
             current = self.repo.open_snapshot(manifest, request["snapshot"], partial=True)
             job = _request(*current, request)
             parts.vouch(self.workspace, current[1][request["link"]["input"]], job)
             result = self.run(job) if op == "run-job" else self.jobs.submit(job)
-            return dict(result, snapshot=job["snapshot"])
+            return self._told(dict(result, snapshot=job["snapshot"]), job)
         job = self.envelope(request)
         if op == "open-job":
             wanted = checked(request["bundle_sha256"]) if "bundle_sha256" in request else None
@@ -514,10 +523,10 @@ class Replay:
             if result["state"] == "complete":
                 result.update(self.opened(job, wanted)[1])
                 if wanted is not None:
-                    return self._transaction(job, result)
-            return result
+                    result = self._transaction(job, result)
+            return self._told(result, job)
         result = self._sound(job, self.jobs.verify(job))
         if result["state"] == "complete":
             checked_result = self.opened(job)[1]
             result.update(records=checked_result["records"], digests=checked_result["digests"])
-        return dict(result, snapshot=job["snapshot"])
+        return self._told(dict(result, snapshot=job["snapshot"]), job)

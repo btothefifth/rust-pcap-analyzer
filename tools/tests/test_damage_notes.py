@@ -10,6 +10,7 @@ from unittest.mock import patch
 from tools.desktop.investigation import (
     follow,
     health,
+    recorder,
     recovery,
     renewal,
     repository,
@@ -21,7 +22,7 @@ from tools.schemas import Validator
 from tools.tests import ROOT
 from tools.tests.captures import Site
 from tools.tests.test_damage import POSIX, Damaged, flip, lone
-from tools.tests.test_follow import Following
+from tools.tests.test_follow import Following, unsigned
 
 SCHEMAS = ROOT / "docs/schemas"
 SAMPLES = ROOT / "tools/tests/fixtures/schema_samples"
@@ -165,6 +166,93 @@ class RecorderNotes(Following):
             path.write_bytes(good)
         self.write(2)
         self.assertEqual(self.through(self.drain()[0]), (2, 2, 2))
+
+    def test_notes_of_an_earlier_version_that_are_damaged(self):
+        """They have no digest, so each value is looked at before a step relies on it."""
+        self.describe(decode=[502])
+        self.write(1)
+        self.drain()
+        (self.folder / "trace_00002.pcap").write_bytes(b"no capture")
+        self.assertEqual(self.step()["refused"]["count"], 1)
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        good = unsigned(path)
+        decoded = good["decoded"]
+        self.assertEqual(len(good["refused"]), 1)
+        (key,) = decoded["inputs"]
+        good |= dict(
+            crashes={"trace_00002.pcap": 1},
+            changed={"trace_00001.pcap": [1, 2, 3]},
+            lags=[0.25, 1],
+            waiting={"trace_00002.pcap": 1_700_000_000.5},
+            round=dict(
+                decoded,
+                files=1,
+                jobs=[dict(input=key, since=1, after=["0" * 64, "17"])],
+            ),
+        )
+        path.write_bytes(canonical(good))
+        self.assertIsNotNone(recorder.notes(path))
+        self.assertIsNone(self.step()["error"])
+        for name, value in good.items():
+            if name in ("schema", "seen", "expired"):
+                continue
+            for number, wrong in enumerate(self.variants(value)):
+                with self.subTest(name=name, wrong=str(wrong)[:200]):
+                    path.write_bytes(canonical(good | {name: wrong}))
+                    if recorder.notes(path) is None and number % 40:
+                        continue  # The step begins new ones.
+                    report = self.step()
+                    self.assertEqual((report["error"], report["decode_error"]), (None, None))
+                    self.assertEqual(self.through(report)[1], 1)
+
+    def test_a_round_of_an_input_that_nobody_knows(self):
+        """One digit is another one, and an earlier version wrote no digest of its notes."""
+        self.describe(decode=[502])
+        self.write(1)
+        done = self.through(self.drain()[0])
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        good = unsigned(path)
+        (key,) = good["decoded"]["inputs"]
+        jobs = [dict(input=("1" if key[0] == "0" else "0") + key[1:], since=1, after=None)]
+        path.write_bytes(canonical(good | dict(round=dict(good["decoded"], files=1, jobs=jobs))))
+        self.assertIsNotNone(recorder.notes(path))
+        self.assertEqual(self.through(self.drain()[0]), done)
+
+    def variants(self, value):
+        """The same document with another thing in one place at a time."""
+        for other in (None, True, -1, "x", [], {}, [None], {"x": None}, 1.5):
+            if type(other) is not type(value) or not other or not value:
+                yield other
+        if isinstance(value, dict):
+            for name in value:
+                yield {k: v for k, v in value.items() if k != name}
+                for other in self.variants(value[name]):
+                    yield value | {name: other}
+        if isinstance(value, list):
+            for n, one in enumerate(value):
+                for other in self.variants(one):
+                    yield [*value[:n], other, *value[n + 1 :]]
+
+    def test_every_flipped_bit_of_the_punctuation(self):
+        self.describe(decode=[502])
+        self.write(1)
+        self.drain()
+        (path,) = (self.repo.path / follow.FOLDER).iterdir()
+        good = canonical(unsigned(path))
+        kept = 0
+        for at in [n for n, byte in enumerate(good) if byte in b'{}[]",:']:
+            for bit in range(8):
+                raw = bytearray(good)
+                raw[at] ^= 1 << bit
+                path.write_bytes(raw)
+                if recorder.notes(path) is None:
+                    continue  # The step would begin new ones.
+                kept += 1
+                with self.subTest(at=at, bit=bit, around=bytes(raw[max(0, at - 20) : at + 20])):
+                    report = self.step()
+                    self.assertEqual((report["error"], report["decode_error"]), (None, None))
+                    self.assertEqual(self.through(report)[0], 1)
+        self.assertLess(kept, 100)
 
 
 @POSIX

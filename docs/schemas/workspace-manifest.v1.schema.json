@@ -38,9 +38,43 @@
       "type": "integer",
       "minimum": 1
     },
-    "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]}
+    "current_snapshot": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/sha256"}]},
+    "settings": {
+      "description": "What the next snapshot begins with, because the last one was discarded: the members of its analysis that people chose. A state with a current snapshot does not have it, and one of an earlier version never does.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maps", "annotation_revision"],
+      "properties": {
+        "maps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "version", "sha256"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "version": {"type": "string", "minLength": 1},
+              "sha256": {"$ref": "#/$defs/sha256"}
+            }
+          }
+        },
+        "annotation_revision": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$"},
+        "ports": {
+          "description": "Only if they are not the usual ones.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dnp3", "iec104", "modbus"],
+          "properties": {
+            "dnp3": {"$ref": "#/$defs/ports"},
+            "iec104": {"$ref": "#/$defs/ports"},
+            "modbus": {"$ref": "#/$defs/ports"}
+          }
+        }
+      }
+    }
   },
   "$defs": {
+    "ports": {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 1, "maximum": 65535}},
     "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "versions": {"type": "object", "additionalProperties": {"$ref": "#/$defs/sha256"}}
   }

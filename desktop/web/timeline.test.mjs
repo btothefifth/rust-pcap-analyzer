@@ -270,6 +270,6 @@ test('a report that lacks a damaged capture says so above what it has', async ()
   const {press, root} = setup(lacking);
   await press('Show timeline');
   assert.ok(root.textContent.includes('tap is damaged, so its traffic is not here.'), root.textContent);
-  assert.ok(root.textContent.includes('tap: 3 files not checked since they changed'), root.textContent);
+  assert.ok(root.textContent.includes('tap: 3 files not checked yet'), root.textContent);
   assert.ok(!root.textContent.includes('Unexpected timeline schema'));
 });

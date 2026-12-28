@@ -47,7 +47,7 @@
       }
     },
     "unchecked_inputs": {
-      "description": "Inputs that this rests on although some of their captures changed since they were last read in full, for example because the workspace was copied. Nobody knows yet whether these are sound. Without this field there are none.",
+      "description": "Inputs that this rests on although some of their captures were not read in full as they are now, for example because the workspace was copied. Nobody knows yet whether these are sound. Without this field there are none.",
       "type": "array",
       "minItems": 1,
       "items": {

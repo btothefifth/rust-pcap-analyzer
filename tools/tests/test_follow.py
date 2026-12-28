@@ -1253,6 +1253,28 @@ class Expired(Following):
         self.assertEqual(self.later(2 * expiry.GRACE)["done"][0]["discarded"], 1)
         self.assertEqual(self.left(self.status()), [])
 
+    def test_no_rule_discards_the_last_snapshot(self):
+        """A person took all inputs out. What the snapshot says is for them to give up."""
+        self.write(*range(1, 7))
+        self.drain()
+        pin = self.drain()[0]["snapshot"]
+        self.site.call("remove-inputs", dict(inputs=[*self.repo.load()["inputs"]]))
+        for path in self.folder.glob("*.pcap"):
+            path.unlink()
+        for seconds in (expiry.GRACE + 1, 2 * expiry.GRACE, 3 * expiry.GRACE):
+            self.later(seconds)
+            self.assertEqual(self.repo.load()["inputs"], {})
+            self.assertIn(pin, self.pins())
+        self.assertEqual(self.repo.load()["current_snapshot"], pin)
+        # Also if the notes say that an input of it was given up.
+        state, kept = self.repo.load(), expiry.notes()
+        ready = set(state["snapshots"][pin])
+        kept["left"] = {key: dict(first=1, last=2, files=2, since=0, mark=0) for key in ready}
+        chosen = expiry._choose(self.repo, state, kept, ready, set(), ready)
+        self.assertNotIn(pin, chosen)
+        for row in kept["left"].values():
+            self.assertIn(dict(kind="current"), row["held_by"])
+
     def test_a_file_that_never_came_does_not_count(self):
         self.describe(files_per_input=2, keep_files=4, missing_after=1)
         self.write(1, 2, 3, 5, 6)
@@ -1538,7 +1560,8 @@ class Expired(Following):
         self.drain()
         path = self.notes()
         state = unsigned(path)
-        state["round"] = dict(snapshot=first)
+        none = dict.fromkeys(("results", "inputs", "failed"), {})
+        state["round"] = dict(none, id="1", snapshot=first, through=6, files=6, jobs=[])
         other = path.with_name(f"{'a' * 64}.json")
         other.write_bytes(canonical(state))
         self.later()

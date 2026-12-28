@@ -197,16 +197,27 @@ def keep_notes(path, notes):
 
 def kept_notes(path, schema=None, earlier=None):
     """Read what `keep_notes` wrote, or None if this is not exactly that. An earlier version wrote
-    no digest. `earlier` has the names that its notes can have, if they are still taken."""
+    no digest. `earlier` says whether these are notes of such a one, if they are still taken."""
+    found, sha = signed_notes(path)
+    if found is None or found.get("schema") != schema:
+        return None
+    if sha is None:
+        return found if earlier is not None and earlier(found) else None
+    return found if digest(found) == sha else None
+
+
+def signed_notes(path):
+    """What a file of notes says and the digest that it gives for that, right or not. None if it can
+    be no notes at all."""
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_DOC:
-            return None
+            return None, None
         found = json.loads(path.read_bytes())
         sha = found.pop("sha256", None)
-        sound = digest(found) == sha if sha else earlier is not None and found.keys() <= earlier
-        return found if sound and found.get("schema") == schema else None
+        canonical(found)
+        return found, sha
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
-        return None
+        return None, None
 
 
 def read_sealed(path):
