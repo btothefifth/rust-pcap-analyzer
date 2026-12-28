@@ -303,7 +303,7 @@ would not find that. The format of the steps does not change. `verify-workspace`
 | Rows | `search.v1` | `catalog.v1/`, `rows/` | Goes on with its own `search.v1`, or makes it again. Both can lie side by side |
 | Native index | All states | Few | Refuses the snapshot until `restore-states` has run |
 | Name of a replay | With maps | Without maps, with what waits | Makes its own names. Evidence that can be made again is made again |
-| Page of a search | `search-result.v1` | `v2`: `evidence` instead of the single references, then what is not there, no total | |
+| Page of a search | `search-result` | A new version: `evidence` instead of the single references, then what is not there, no total | |
 
 **A new version of the program that decodes is a new analysis.** The owner should know what that costs:
 
