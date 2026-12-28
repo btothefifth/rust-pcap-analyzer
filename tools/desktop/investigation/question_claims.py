@@ -37,6 +37,12 @@ _UNKNOWN = {
     "unresolved": "Its reply is unknown, because packets are missing or could not be decoded, or "
     "because several requests with its transaction ID waited at the same time.",
 }
+# Why a reply that fits could belong to another request.
+_DOUBT = "Packets are missing, or another request with its transaction ID got no reply or two"
+_DOUBTS = {
+    "response_time_before_request": "The reply has an earlier time than the request, because the "
+    "clock was set back or files are in the wrong order"
+}
 # What came when nobody could see a reply any more.
 _UNTIL = {
     "connection_end": "the end of the connection",
@@ -253,16 +259,16 @@ def _nothing(write):
     return text
 
 
-def _reply(write):
+def _reply(write, reason):
     """What became of the request, and how sure that is."""
     outcome, code = write["outcome"], write["exception_code"]
     if outcome == "candidate":
         said = (
             "accepts it" if write["reply"] == "accepted" else f"rejects it with {exception(code)}"
         )
+        why = _DOUBTS.get(reason, _DOUBT)
         return (
-            f"A matching reply {said}. Packets are missing, or another request with its "
-            "transaction ID got no reply or two, so this reply could belong to another request.",
+            f"A matching reply {said}. {why}, so this reply could belong to another request.",
             "candidate",
         )
     if outcome in _UNKNOWN:
@@ -282,14 +288,15 @@ def _statement(about, text, outcome, basis):
     return dict(about=about, text=text, outcome=outcome, label=f"{outcome} ({basis})")
 
 
-def statements(write):
+def statements(item):
     """What was asked, and what became of it. The first can be a fact if the second is not."""
+    write = item["write"]
     text = asked(write)
     if write["framing"] != "verified":
         text += " It is not certain where this message begins."
     return [
         _statement("request", text, write["framing"], "stored_bundle"),
-        _statement("reply", *_reply(write), "stored_bundle"),
+        _statement("reply", *_reply(write, item["pairing_reason"]), "stored_bundle"),
     ]
 
 
@@ -364,7 +371,7 @@ def _check(answer, claim, items):
         text = f"The provider stated a {kind} without evidence from this answer."
         return _unchecked(claim, resolution, text, resolution)
     if kind == "write":
-        actual, parts = cited["write"], statements(cited["write"])
+        actual, parts = cited["write"], statements(cited)
     else:
         actual, parts = cited["matched"], _counted(answer)
     outcome, text = "supported", _text(parts)
@@ -388,7 +395,7 @@ def check(answer, completion):
         if c["kind"] == "write" and c["outcome"] == "supported"
     }
     omitted = [
-        dict(row=row, text=_text(statements(item["write"])))
+        dict(row=row, text=_text(statements(item)))
         for row, item in items.items()
         if row not in reported
     ]

@@ -3,7 +3,8 @@
     "candidate_unverified_boundary": "candidate",
     "matched_by_order": "verified",
     "matched_by_order_unverified_boundary": "candidate",
-    "matching_identifiers_not_causality": "verified"
+    "matching_identifiers_not_causality": "verified",
+    "response_time_before_request": "candidate"
   },
   "ambiguous": [
     "competing_observation",

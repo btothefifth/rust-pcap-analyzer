@@ -40,7 +40,7 @@ use pcap_evidence_core::pipeline::{
 };
 use pcap_evidence_core::provenance::PacketId;
 use pcap_evidence_core::reassembly::ReassemblyEvent;
-use pcap_evidence_core::tcp::FlowKey;
+use pcap_evidence_core::tcp::{FlowKey, OUT_OF_ORDER};
 use pcap_evidence_core::wire::{ChecksumPolicy, Datagram, Endpoint, TcpSegment, UdpDatagram};
 use pcap_evidence_core::{hex, publish, sha256, Error, ErrorCode, Result};
 use std::collections::BTreeMap;
@@ -781,10 +781,6 @@ fn walk_config(config: &IndexConfig, namespace: [u8; 32]) -> WalkConfig {
         },
     }
 }
-
-/// How much earlier than the end of one file the next one can begin. The packets of a recorder can
-/// be a little out of order anywhere, and so between two files. More is a clock that was set back.
-const OUT_OF_ORDER: i128 = 1_000_000_000;
 
 /// Whether the clock of a file was set back after `last`, the time at the end of the file before.
 /// None of its first packets with a time is as late then. One of them alone can have a wrong time,

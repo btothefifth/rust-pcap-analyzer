@@ -257,6 +257,7 @@ fn transactions(
                     acknowledged,
                     // Datagrams have no generation, and no such number.
                     silent: d.generation.is_some() && acknowledged.is_none(),
+                    sent: transaction::sent(message.place(), &d.acknowledgements),
                     missing,
                     transport_loss,
                     // A loss with a known place says nothing about what came before it.

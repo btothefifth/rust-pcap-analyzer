@@ -7,8 +7,14 @@ export const PAIRED = Object.freeze({
   matching_identifiers_not_causality: 'verified',
   matched_by_order: 'verified',
   candidate_unverified_boundary: 'candidate',
-  matched_by_order_unverified_boundary: 'candidate'
+  matched_by_order_unverified_boundary: 'candidate',
+  response_time_before_request: 'candidate'
 });
+/** Why a reply is not verified. `missing` says it for all pairs but those against the time. */
+export function doubt(reason, missing) {
+  return (reason === 'response_time_before_request' ? 'The reply has an earlier time than the request. The clock was set back between them, ' +
+    'or files are in the wrong order.' : missing) + ' The reply could belong to another request.';
+}
 export const SEVERAL = Object.freeze(['competing_observation', 'identifier_reuse',
   'request_response_capture_directions_not_opposite']);
 

@@ -15,7 +15,7 @@
 use crate::{Error, Limits, Result};
 use pcap_evidence_core::provenance::{EvidenceBytes, PacketId};
 use pcap_evidence_core::status::EvidenceStatus;
-use pcap_evidence_core::tcp::{Acknowledgement, Missing};
+use pcap_evidence_core::tcp::{Acknowledgement, Missing, OUT_OF_ORDER};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which list of a transaction a message belongs to.
@@ -130,6 +130,10 @@ pub enum Verdict {
     /// these identifiers has no partner. A device that is one answer behind
     /// looks the same.
     PairByOrderUnverifiedBoundary,
+    /// A pair that would be certain, but the response has an earlier time than the request, by more
+    /// than [`OUT_OF_ORDER`]. The clock was set back between them, or files of a recorder are in
+    /// the wrong order. Then the response can be of another connection with the same numbers.
+    PairAgainstTime,
     /// A unique request and response whose summaries disagree.
     Inconsistent,
     Ambiguous(Ambiguity),
@@ -154,11 +158,12 @@ pub enum Verdict {
 impl Verdict {
     /// Every verdict that is a pair, and how sure each one is. This is the one list of them: the
     /// tables of the search and of the pages are compared with it.
-    pub const PAIRS: [(Self, Association); 4] = [
+    pub const PAIRS: [(Self, Association); 5] = [
         (Self::Pair, Association::Verified),
         (Self::PairByOrder, Association::Verified),
         (Self::PairUnverifiedBoundary, Association::Candidate),
         (Self::PairByOrderUnverifiedBoundary, Association::Candidate),
+        (Self::PairAgainstTime, Association::Candidate),
     ];
     /// Why several messages can belong together in more than one way.
     pub const AMBIGUOUS: [Ambiguity; 3] = [
@@ -190,6 +195,7 @@ impl Verdict {
             Self::PairByOrderUnverifiedBoundary => {
                 (Candidate, "matched_by_order_unverified_boundary")
             }
+            Self::PairAgainstTime => (Candidate, "response_time_before_request"),
             Self::Inconsistent => (Rejected, "inconsistent_response"),
             Self::Ambiguous(Ambiguity::CompetingObservation) => {
                 (Ambiguous, "competing_observation")
@@ -266,6 +272,9 @@ pub struct Context {
     /// No packet of the message says what its sender had. All that a TCP connection carries after
     /// its first packet says it, so nobody can tell what such a response is to.
     pub silent: bool,
+    /// When the first packet of the message was captured, in nanoseconds. `None` if it has no
+    /// time, or no flow tells it.
+    pub sent: Option<i64>,
     /// How many bytes the capture lacks of what the sender had sent before the message,
     /// and of what it had got by then. `None` when that is not known, or when a loss of
     /// the flow has no place.
@@ -296,6 +305,7 @@ impl Context {
             ambiguous: false,
             acknowledged: None,
             silent: false,
+            sent: None,
             missing: None,
             transport_loss: false,
             boundary_verified: true,
@@ -517,6 +527,11 @@ pub fn acknowledged(
         .min()
 }
 
+/// [`Context::sent`] of a message at `place` in its stream.
+pub fn sent(place: Option<Place>, acknowledgements: &[Acknowledgement]) -> Option<i64> {
+    Acknowledgement::find(acknowledgements, place?.first)?.time
+}
+
 /// [`Context::missing`] of a message of one `direction` that ends at `end` in its stream, and
 /// that acknowledged the other stream up to `acknowledged`.
 pub fn missing(
@@ -670,6 +685,8 @@ struct Member<'a, S, R> {
     acknowledged: Option<i64>,
     /// [`Context::silent`], of a response. A request can come with the first packet.
     silent: bool,
+    /// [`Context::sent`]
+    sent: Option<i64>,
     /// [`Context::missing`]
     missing: Option<[u64; 2]>,
     /// [`Context::next_unseen`]
@@ -696,6 +713,7 @@ impl<'a, S, R> Member<'a, S, R> {
             place,
             acknowledged: input.acknowledged,
             silent: input.silent && side == Side::Response,
+            sent: input.sent,
             missing: input.missing,
             next_unseen: input.next_unseen,
             goes_on: input.goes_on,
@@ -1105,6 +1123,14 @@ pub fn correlate<P: Pairing, R: Clone, W: Copy>(
                     Partners::Known | Partners::Possible,
                 ) => Verdict::PairByOrderUnverifiedBoundary,
                 (other, _) => other,
+            };
+            let verdict = match (verdict, requests.as_slice(), responses.as_slice()) {
+                (Verdict::Pair | Verdict::PairByOrder, [request], [response])
+                    if against_time(request.sent, response.sent) =>
+                {
+                    Verdict::PairAgainstTime
+                }
+                (other, ..) => other,
             };
             let partner = match verdict {
                 Verdict::Unanswered | Verdict::MissingInOtherFlow(Side::Response) => {
@@ -1996,6 +2022,14 @@ fn cut<'g, 'a, S, R>(
     pieces.into_iter()
 }
 
+/// Whether a response was captured so long before its request that no recorder explains it.
+fn against_time(request: Option<i64>, response: Option<i64>) -> bool {
+    let times = request.zip(response);
+    times.is_some_and(|(request, response)| {
+        i128::from(request) - i128::from(response) > OUT_OF_ORDER
+    })
+}
+
 fn verdict<P: Pairing, R>(
     pairing: &P,
     requests: &[&Member<'_, P::Summary, R>],
@@ -2197,6 +2231,48 @@ mod tests {
         );
         assert_eq!(verdicts(&TOY, &[request]), [Verdict::Unanswered]);
         assert_eq!(verdicts(&TOY, &[response]), [Verdict::Orphan]);
+    }
+
+    /// A recorder can write packets a little out of order. A response that was there long before the
+    /// request can be one of another connection with the same numbers.
+    #[test]
+    fn a_response_with_an_earlier_time_is_a_candidate_only() {
+        const SECOND: i64 = 1_000_000_000;
+        for (request, response, expected) in [
+            (
+                Some(20 * SECOND),
+                Some(10 * SECOND),
+                Verdict::PairAgainstTime,
+            ),
+            (
+                Some(20 * SECOND + 1),
+                Some(19 * SECOND),
+                Verdict::PairAgainstTime,
+            ),
+            (Some(20 * SECOND), Some(19 * SECOND), Verdict::Pair),
+            (Some(20 * SECOND), Some(9000 * SECOND), Verdict::Pair),
+            (Some(i64::MAX), Some(i64::MIN), Verdict::PairAgainstTime),
+            (None, Some(10 * SECOND), Verdict::Pair),
+            (Some(20 * SECOND), None, Verdict::Pair),
+        ] {
+            let sent = |direction, sent| Context {
+                sent,
+                ..context(direction)
+            };
+            let pair = [
+                (message(1, Side::Request), sent(0, request)),
+                (message(1, Side::Response), sent(1, response)),
+            ];
+            assert_eq!(
+                verdicts(&TOY, &pair),
+                [expected],
+                "{request:?} {response:?}"
+            );
+        }
+        assert_eq!(
+            Association::of_reason("response_time_before_request"),
+            Some(Association::Candidate)
+        );
     }
 
     #[test]

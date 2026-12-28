@@ -122,6 +122,7 @@ impl TransactionCorrelator for IdentifierCorrelator {
                     ambiguous: record.ambiguous,
                     acknowledged: None,
                     silent: false,
+                    sent: None,
                     missing: None,
                     transport_loss: record.transport_loss,
                     boundary_verified: record.boundary_verified,

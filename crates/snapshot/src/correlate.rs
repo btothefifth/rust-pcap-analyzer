@@ -328,6 +328,7 @@ pub(crate) fn transactions_with_flows(
             ambiguous: untimed,
             acknowledged: None,
             silent: false,
+            sent: None,
             missing: None,
             transport_loss,
             // The stream engine's rule: a SYN anchor and no gap, conflict or
@@ -366,6 +367,7 @@ pub(crate) fn transactions_with_flows(
             Context {
                 acknowledged,
                 silent: silent(acknowledged),
+                sent: transaction::sent(place, told),
                 missing,
                 next_unseen: transaction::next_unseen(place, told, goes_on[0]),
                 // A loss with a known place says nothing about what came before it.
@@ -426,6 +428,7 @@ pub(crate) fn transactions_with_flows(
                         context: Context {
                             acknowledged,
                             silent: silent(acknowledged),
+                            sent: transaction::sent(message.place(), told),
                             missing: lacks,
                             next_unseen: transaction::next_unseen(
                                 message.place(),

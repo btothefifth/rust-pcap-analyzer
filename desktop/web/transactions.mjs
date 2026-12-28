@@ -1,7 +1,7 @@
 // Transaction evidence is a separate, deterministic selection over the bound source.
 // Indexed event paging remains available independently in the same view.
 import {jobApi} from './api.mjs';
-import {association} from './pairs.mjs';
+import {association, doubt} from './pairs.mjs';
 import {S, beginInspection, jobBinding, requireBinding} from './state.mjs';
 import {$, button, el, facts, jsonPreview, panel, safe} from './ui.mjs';
 import {evidenceState, referenceChecks, transactionPages, witnessIndex} from './witnesses.mjs';
@@ -229,9 +229,8 @@ function transactionDetail(bundle, binding, selected, settings, workspace) {
     layer('02', 'Decoded values', undecoded, fields,
       !bundle.fields.length ? el('small', {}, 'No decoded fields in this transaction.') : null),
     layer('03', 'Transaction pairing', pairing,
-      state === 'candidate' ? el('small', {}, 'Part of the connection was not captured',
-        pair.reason.startsWith('matched_by_order') ? `, or a request with this ${NUMBER[bundle.protocol]} got no reply or two` : '',
-        '. The reply could belong to another request.') : null,
+      state === 'candidate' ? el('small', {}, doubt(pair.reason, 'Part of the connection was not captured' +
+        (pair.reason.startsWith('matched_by_order') ? `, or a request with this ${NUMBER[bundle.protocol]} got no reply or two` : '') + '.')) : null,
       pair.boundaries.length ? el('small', {}, 'Limiting boundaries · ', pair.boundaries.join(', ')) : null),
     overlay);
   show(initial.subject, initial.control);

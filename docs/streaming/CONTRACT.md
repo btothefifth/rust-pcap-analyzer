@@ -254,6 +254,10 @@ rendered `transaction:unit:function` text.
   a message out of pairing as `ambiguous_stream_context`: a packet without an exact time in
   both engines, or more than one selected analyzer in the stream engine. A capture clock that
   ran backwards does not: what each packet acknowledges tells which message came first.
+- A pair that would be verified has the reason `response_time_before_request`, and is a candidate, if the first packet
+  of the response was captured more than a second before the first one of the request. The packets of one
+  recorder are not so far out of order, also with two interfaces. So the clock was set back between them, or files are in the wrong
+  order. A device that always begins with the same numbers can then have sent the response in another connection.
 - A response acknowledges the bytes of its request. So one whose packets do not acknowledge
   a request cannot answer it, and one that does can, even if a capture that merges both
   directions holds the request later. A request and a response that are kept apart by this are
@@ -417,6 +421,7 @@ status and reason.
 | pair, unverified boundary | `candidate` | `candidate_unverified_boundary` |
 | pair by order | `candidate` | `matched_by_order` |
 | pair by order, unverified boundary | `candidate` | `matched_by_order_unverified_boundary` |
+| pair against the time | `candidate` | `response_time_before_request` |
 | inconsistent | `rejected` | `inconsistent_response` |
 | competing observation | `ambiguous` | `competing_observation` |
 | identifier reuse | `ambiguous` | `identifier_reuse` |

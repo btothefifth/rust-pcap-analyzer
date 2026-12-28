@@ -94,7 +94,7 @@ workspace keeps two facts of every row, and all screens, exports and rules use t
 | `association` | Meaning |
 | --- | --- |
 | `verified` | The capture has the start of the connection and everything that was sent before this reply. The reply answers this request, by its number or by the order of a client that waits for each reply. |
-| `candidate` | It fits this request, but it could answer another one. Something before it is missing, or another request with the same number got no reply or two. |
+| `candidate` | It fits this request, but it could answer another one. Something before it is missing, another request with the same number got no reply or two, or its time is earlier than that of the request. |
 | `ambiguous` | Several requests or replies fit, and none is chosen. |
 | `none` | There is no reply, or a reply without its request. |
 
@@ -111,8 +111,10 @@ that a message begins there, since the bytes could be the middle of a longer one
   without a reply before the cut is `unresolved` and not `open`, as is a reply without its request after it.
   All later replies are candidates. The same holds if the clock was set back by more than a second from one file to
   the next, or two files are in the wrong order, unless the next packet of the connection has
-  [exactly the next numbers](../index/CHAIN.md#a-clock-that-was-set-back). Then the pair is as certain as any other, and
-  its reply can have an earlier time than its request. The page says so.
+  [exactly the next numbers](../index/CHAIN.md#a-clock-that-was-set-back).
+- A reply that was captured more than a second before its request is a candidate (`response_time_before_request`), also if all
+  numbers fit. The clock was set back between them, or files are in the wrong order. A device that begins each connection with
+  the same numbers can have sent it in another one. The pairs before and after it are as certain as any other.
 - A pause does not end a connection. A reply can come hours after its request, also in a later file, if the numbers of its
   bytes [go on where the connection was](../index/CONTRACT.md#silence-of-a-tcp-connection). If they go on after a hole, a
   packet is missing, and the later replies are candidates. If the program had to stop following a

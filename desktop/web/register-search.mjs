@@ -1,5 +1,5 @@
 // Find reads and writes by device, address, value, outcome and time.
-import {NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm, plain} from './pairs.mjs';
+import {doubt, NO_REPLY, NO_REPLY_CHOICES, noReplyText, outcomeTerm, plain} from './pairs.mjs';
 import {MATCH_CHOICES, PERIOD_HINT, SEARCH_PAGE, VALUE_CHOICES, deviceInput, deviceTerms, periodField, periodInputs, periodTerms,
   rowTime, searchPanel, wholeNumber} from './search-panel.mjs';
 import {button, el} from './ui.mjs';
@@ -95,7 +95,8 @@ function registerRow(row, reading, open, waited) {
       el('small', {}, asked, row.server.address, ' · Unit ', row.unit_id, ' · Function ', row.source_function,
         byOrder ? el('span', {title: 'The client reuses one transaction ID. The reply is the next one after the request.'},
           ' · Matched by order') : '',
-        candidate ? el('span', {title: 'The start of the connection or some packets before this reply are missing, or a request with this transaction ID got no reply or two. The reply could belong to another request.'},
+        candidate ? el('span', {title: doubt(row.pairing_reason,
+          'The start of the connection or some packets before this reply are missing, or a request with this transaction ID got no reply or two.')},
           ' · Reply not verified') : '',
         row.outcome === 'answered_later' ? el('span', {title: 'So many packets are between them that they were decoded apart.'},
           ' · Its reply is a row of its own') : '',

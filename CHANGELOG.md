@@ -7,7 +7,9 @@
   has the boundary `chain_gap` now and pins the files from the missing one on.
 - A clock that was set back between two files of a recorder no longer ends a TCP connection whose next packet has
   [exactly the next numbers](docs/index/CHAIN.md#a-clock-that-was-set-back) of both sides. Before, each connection was cut there,
-  and all later replies in it were candidates. Any other connection is still cut, so files in the wrong order give no certain pair. The time until when nobody replied is
+  and all later replies in it were candidates. Any other connection is still cut. A reply that was captured more than a second before its
+  request is a candidate with the new reason `response_time_before_request`, also inside one file. So files in the wrong order give no certain pair
+  across their border, even if a device begins each connection with the same numbers. The time until when nobody replied is
   that of the last clock, and a wait across the change has no length. Before, it was measured between two clocks.
 - With one direction only, the index compares after a silence what that side acknowledges with what it acknowledged before.
   Before, it did not see a new connection whose own numbers were near, and divided one whose other side had sent more than 4 MiB.

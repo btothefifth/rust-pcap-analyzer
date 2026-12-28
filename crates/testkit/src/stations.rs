@@ -191,11 +191,12 @@ impl<'a, E> Talk<'a, E> {
 }
 
 /// What a pair is called: the first two if it is certain.
-pub const PAIRS: [&str; 4] = [
+pub const PAIRS: [&str; 5] = [
     "matching_identifiers_not_causality",
     "matched_by_order",
     "candidate_unverified_boundary",
     "matched_by_order_unverified_boundary",
+    "response_time_before_request",
 ];
 
 /// How long a client waits.
