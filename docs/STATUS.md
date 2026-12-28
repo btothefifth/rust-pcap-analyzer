@@ -5,6 +5,8 @@ and what is not done. [Is it ready for production?](product/READINESS.md) gives 
 each use and what is missing for it. [What is still open](product/OUTSTANDING.md) lists the known
 faults, limits and missing pieces, with a next step for each. Dated reviews and receipts from earlier work are in
 [`archive/2026/`](archive/2026/); they describe past states of the code.
+[Offline completion: where the work stopped](archive/2026/implementation/OFFLINE_COMPLETION_PAUSE.md) lists
+the branches that are begun and not merged, the faults known in them, and how to go on.
 
 The [product roadmap](product/product-strategy-and-local-first-roadmap.pdf)
 sets out the intended workflow. This page records its current limits.
