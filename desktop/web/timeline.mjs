@@ -67,7 +67,7 @@ function processValue(model) {
 
 // Why a write has no reply here.
 const REPLY_WORDS = {
-  no_response_before_the_recording_ends: 'No reply up to the end of the recording. The connection had not ended',
+  no_response_so_far: 'No reply in the files that were read together. One can still have come',
   no_response_before_the_connection_ended: 'No reply before the connection ended',
   response_in_a_later_part: 'Replied much later, in another part of the connection',
   response_may_be_missing: 'Reply unknown, it can be in packets that are missing'

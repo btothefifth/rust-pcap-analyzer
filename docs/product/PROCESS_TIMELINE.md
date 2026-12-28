@@ -110,8 +110,8 @@ a reply can come so late that it is decoded in [another part](../search/TRANSACT
 If that part still shows the write, the timeline has the reply like any other. If not, the reason
 is `response_in_a_later_part`, or `response_may_be_missing` if packets are missing or
 several requests with the same number waited. `no_response_before_the_connection_ended` means that
-the whole connection has no reply. `no_response_before_the_recording_ends` means that there is none
-in what was recorded, and that the connection had not ended.
+the whole connection has no reply. `no_response_so_far` means that there is none
+in what was recorded of the connection, and that no end of it was recorded.
 
 ## Pages and limits
 

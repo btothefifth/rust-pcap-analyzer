@@ -120,8 +120,8 @@ test('the result of a check says no more than what was checked', () => {
     /There is no pair of a request and its reply\. \(unpaired, no_response\)/);
 });
 
-test('a timeline of another version is not said to be made again', () => {
+test('a timeline of another version is said to have other reasons', () => {
   const told = fields => checkedCase(outcome(fields)).textContent;
-  assert.match(told({timeline_rebuilt: false}), /The timeline was not made again, because another version/);
+  assert.match(told({timeline_rebuilt: false}), /Another version of this program made the timeline\. .*other reasons for some rows/);
   for (const fields of [{}, {timeline_rebuilt: true}]) assert.doesNotMatch(told(fields), /timeline/);
 });

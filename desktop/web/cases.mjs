@@ -50,8 +50,8 @@ export function checkedCase(data) {
       : 'Checksums: its files belong together. No digest was given, so this does not show that it is the case that was sent to you.',
     checkedPackets(findings),
     ...new Set(findings.map(decodedAgain)),
-    data.timeline_rebuilt === false && 'The timeline was not made again, because another version of this program made it. ' +
-      'The packets and replies that it names were checked.',
+    data.timeline_rebuilt === false && 'Another version of this program made the timeline. Its rows, values, times and changes are those that ' +
+      'this version finds in the packets of the case. It gives other reasons for some rows.',
     whole && 'Somebody else can decode it again without the capture files and without a network, with the same programs.',
     ...lacks(findings.map(row => row.closure)),
     ...new Set(findings.map(row => 'Request and reply: ' + pairText(row.pairing))),

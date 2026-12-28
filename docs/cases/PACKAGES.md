@@ -119,6 +119,11 @@ the packets before it. Its link says under `start` what they showed: where the f
 which requests still waited. The certainty of its pairs rests on that, and only somebody with the capture
 files can check it. A check gives such a finding `declared_start`: true, and the desktop says it too.
 
+A check makes a [timeline](../product/PROCESS_TIMELINE.md) again from the packets of its case. If another version of the
+program made it, the reasons of its rows can have other words. All else has to be the same: every row with its address, words,
+time and status, the values, the changes and what is left out. Then `timeline_rebuilt` is false, and the desktop says so.
+If anything else differs, the case is refused with `case_mismatch`.
+
 If the devices listen on [other ports than usual](../product/INVESTIGATOR.md#devices-on-other-ports), the case names
 them, and a check gives them as `declared_ports`. For Modbus they decide which end of a connection is the
 device, so with a wrong port the case can call the client a device. The packets do not show that.

@@ -208,15 +208,35 @@ class TimelineCases(unittest.TestCase):
         found = case_reader.verify(raw, name)
         self.assertEqual((found["timeline"], found["timeline_rebuilt"]), (report, False))
         self.assertEqual({f["derived"] for f in found["findings"]}, {"recomputed"})
-        # What it says of itself has to agree, and its rows have to be of results in the case.
-        for change in (
-            dict(key=digest("another report")),
-            dict(projection=timeline.identity()),
-            dict(rows=[dict(report["rows"][0], analysis_key=digest("another result"))]),
-        ):
+        # What it says of itself has to agree, and all else that it says is made again.
+        rows = report["rows"]
+        at = next(i for i, row in enumerate(rows) if row["kind"] == "write_unconfirmed")
+        year_2001 = dict(rows[at]["time"], unix_ns="1000000000000000000")
+
+        def other(**fields):
+            return dict(rows=[*rows[:at], dict(rows[at], **fields), *rows[at + 1 :]])
+
+        changed = next(i for i, row in enumerate(rows) if row["kind"] == "change_observed")
+        before = json.loads(canonical(rows[changed]))
+        before["before"]["row"]["raw_words"] = [4242]
+        value = [dict(report["interpretations"][0], value="4242"), *report["interpretations"][1:]]
+        for what, change in dict(
+            key=dict(key=digest("another report")),
+            projection=dict(projection=timeline.identity()),
+            result=other(analysis_key=digest("another result")),
+            status=other(kind="write_acknowledged", status="write_acknowledged"),
+            address=other(address=4242),
+            words=other(raw_words=["dead"]),
+            time=other(time=year_2001),
+            before=dict(rows=[*rows[:changed], before, *rows[changed + 1 :]]),
+            left_out=dict(rows=rows[1:]),
+            value=dict(interpretations=value),
+            wire=dict(wire=report["wire"][1:]),
+            history=dict(history=[]),
+        ).items():
             with (
-                self.subTest([*change]),
-                self.assertRaisesRegex(Problem, "case_mismatch|closure_claim_unsupported"),
+                self.subTest(what),
+                self.assertRaisesRegex(Problem, "case_mismatch"),
             ):
                 case_reader.verify(_resealed(raw, dict(report, **change)))
 

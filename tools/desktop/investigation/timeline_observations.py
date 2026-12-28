@@ -31,7 +31,7 @@ def _row(base, kind, time, references, *, reason=None, **extra):
 
 # What became of a write without a reply, if nothing in its own part of the connection says it.
 _WITHOUT_REPLY = dict(
-    open="no_response_before_the_recording_ends",
+    open="no_response_so_far",
     unanswered="no_response_before_the_connection_ended",
     answered_later="response_in_a_later_part",
     unresolved="response_may_be_missing",

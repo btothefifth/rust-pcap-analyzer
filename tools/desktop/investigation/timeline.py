@@ -153,17 +153,19 @@ def build(
     limits=None,
     candidates=False,
     omitted=(),
+    projection=None,
 ):
     """Results are (input id, Replay.opened(job)[1]) pairs, one for each selected session or
     part of a long one. The parts of a session come in their order. `omitted` names long
-    sessions that were left out. `candidates` also compares values whose reply is not verified."""
+    sessions that were left out. `candidates` also compares values whose reply is not verified.
+    `projection` is what a saved report says of the program that made it, to compare it with."""
     _require(type(candidates) is bool, "candidates")
     pin = digest(snapshot)
     selector = {} if selector is None else selector
     filters = {} if filters is None else filters
     limits = {} if limits is None else limits
     window = _validate(selector, filters, bin_ns, limits, inputs)
-    spec = identity()
+    spec = projection or identity()
     if snapshot["projections"]["derived"].get("timeline", spec) != spec:
         raise Problem("projection_mismatch", "timeline", "refresh")
     request = dict(selector=selector, filters=filters, bin_ns=bin_ns, candidates=candidates)
