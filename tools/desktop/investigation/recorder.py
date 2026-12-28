@@ -7,6 +7,7 @@ import errno
 import os
 import re
 import stat
+from datetime import datetime
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
@@ -25,12 +26,16 @@ _FIELDS = {"schema", "capture_point", "recording", "files", "sealed"}
 _OPTIONS = dict(
     folder=None,
     first=None,
+    since=None,
+    until=None,
     missing_after=None,
     files_per_input=MAX_MEMBERS,
     keep_files=None,
     decode=(),
 )
 _NUMBER = "{n}"
+# A time in a name, from the year to the second.
+_TIME = re.compile(r"(?<![0-9])([0-9]{4})" + r"[-_.: T]?([0-9]{2})" * 5 + "(?![0-9])")
 
 
 def _text(value, field, limit):
@@ -42,6 +47,16 @@ def _text(value, field, limit):
 def _count(value, field, low, high):
     need(type(value) is int and low <= value <= high, field)
     return value
+
+
+def when(digits):
+    """The same 14 digits if they are a time, or None."""
+    try:
+        # It would read a month or a day of one digit too.
+        datetime.strptime(digits, "%Y%m%d%H%M%S")
+    except (TypeError, ValueError):
+        return None
+    return digits if len(digits) == 14 else None
 
 
 class Names:
@@ -60,6 +75,8 @@ class Names:
         self.pattern = pattern
         rules = {_NUMBER: r"([0-9]{1,15})", "*": ".*?"}
         self.rule = re.compile("".join(rules.get(p) or re.escape(p) for p in parts), re.DOTALL)
+        rules = {_NUMBER: "[0-9]{1,15}", "*": "(.*?)"}
+        self.free = re.compile("".join(rules.get(p) or re.escape(p) for p in parts), re.DOTALL)
 
     def place(self, name):
         """Where a file belongs: its number, or its name where names have the order."""
@@ -67,6 +84,16 @@ class Names:
         if found is None:
             return None
         return int(found[1]) if self.numbered else name
+
+    def time(self, name):
+        """The time that a name says where the pattern has `*`, from the year to the second in 14
+        digits, by the clock of the recorder. None if there is none."""
+        found = self.free.fullmatch(name)
+        for text in found.groups() if found else ():
+            for digits in _TIME.findall(text):
+                if (time := when("".join(digits))) is not None:
+                    return time
+        return None
 
     def name(self, place, like):
         """What a file that never came would be called, as far as the pattern says."""
@@ -84,6 +111,10 @@ class Recorder(NamedTuple):
     folder: str
     sealed: str
     first: int | None
+    # The files of this recording by the time in their names, from the first one to before the
+    # second one. None for no limit.
+    since: str | None
+    until: str | None
     missing_after: int | None
     files_per_input: int
     # How many of the newest files the workspace keeps at least. None for all.
@@ -110,6 +141,16 @@ class Recorder(NamedTuple):
     def object(self, name):
         return dict(store="local", key=f"{self.folder}/{name}", version=self.version)
 
+    def covers(self, name):
+        """Whether a file in the folder can be of this run of the recorder. One without a time
+        stays with the first run, where it was before somebody described the next one."""
+        if self.since is None and self.until is None:
+            return True
+        time = self.names.time(name)
+        if time is None:
+            return self.since is None
+        return (self.since or "") <= time < (self.until or "A")
+
     def place(self, obj):
         """The place of an imported file, if it is one of this recorder."""
         folder, _, name = obj["key"].rpartition("/")
@@ -130,6 +171,14 @@ def load(root, path):
         raise
     except ValueError:
         found = None
+    recorder = check(found, path)
+    if found.get("folder") is not None:
+        incoming(root, found["folder"])
+    return recorder
+
+
+def check(found, path):
+    """What a description says. `path` is where it is, or will be."""
     need(isinstance(found, dict) and found.get("schema") == SCHEMA, "schema")
     need(_FIELDS <= found.keys() <= _FIELDS | _OPTIONS.keys(), "recorder")
     found = _OPTIONS | found
@@ -139,11 +188,14 @@ def load(root, path):
     if folder is None:
         folder = PurePosixPath(path).parent.as_posix()
     else:
-        incoming(root, _text(folder, "folder", 1024))
-        folder = PurePosixPath(folder).as_posix()
+        folder = PurePosixPath(_text(folder, "folder", 1024)).as_posix()
     if found["first"] is not None:
         need(names.numbered, "first")
         _count(found["first"], "first", 0, 10**15 - 1)
+    for field in ("since", "until"):
+        if found[field] is not None:
+            need("*" in names.pattern and when(found[field]) is not None, field)
+    need(None in (found["since"], found["until"]) or found["since"] < found["until"], "until")
     if found["missing_after"] is not None:
         _count(found["missing_after"], "missing_after", 1, MAX_FILES)
     each = _count(found["files_per_input"], "files_per_input", 1, MAX_MEMBERS)
@@ -170,6 +222,8 @@ def load(root, path):
         folder=folder,
         sealed=found["sealed"],
         first=found["first"],
+        since=found["since"],
+        until=found["until"],
         missing_after=found["missing_after"],
         files_per_input=each,
         keep_files=found["keep_files"],
@@ -225,7 +279,7 @@ def scan(root, recorder):
                 if entry.name.endswith(CHECKSUM):
                     sums.add(entry.name.removesuffix(CHECKSUM))
                 place = recorder.names.place(entry.name)
-                if place is None:
+                if place is None or not recorder.covers(entry.name):
                     continue
                 try:
                     entry.name.encode()
@@ -246,7 +300,8 @@ def scan(root, recorder):
     except OSError as error:
         raise unreadable("folder", error) from error
     writing = None
-    if recorder.sealed == "next_file" and found:
+    # With an end the recorder has begun another run, so all files of this one are finished.
+    if recorder.sealed == "next_file" and found and recorder.until is None:
         writing = found.pop(max(found))
     elif recorder.sealed == "sha256":
         open_ = [place for place, name in found.items() if name not in sums]

@@ -91,6 +91,21 @@ test('a time without a recording says how much is known of it', async () => {
   assert.ok(text().includes('1 × · last before file 11: it was started again'), text());
 });
 
+test('what a person has to decide comes with its command', async () => {
+  const command = 'python3 -B -m tools.desktop.recording go-on --capture-root captures --after N -- line4/recorder.json';
+  const again = {first_file: 'trace_00001_20300102010000.pcap', since: '20300102010000', files: 2, command: 'new-run command'};
+  const {text} = await opened(() => [{path: 'line4/recorder.json', report: report({condition: 'waiting', new_run: again,
+    stopped_by: {reason: 'missing_file', place: 7, later_files: 2, goes_on_after: null, command},
+    too_late: {count: 1, first: [again.first_file]}})}]);
+  for (const part of ['Stopped at 7: a file is missing. It waits for a good one, and 2 later files wait with it. To go on ' +
+      'without such a file, set missing_after in line4/recorder.json.', 'run: ' + command + ' with your number in the place of N.',
+    'The recorder was probably started again: trace_00001_20300102010000.pcap has a lower number than an earlier file. ' +
+      '2 files since then are not imported. Nothing is joined by itself.', 'run: new-run command to make them']) {
+    assert.ok(text().includes(part), part + ' in ' + text());
+  }
+  assert.ok(!text().includes('Not imported:'));
+});
+
 test('trouble stays on the page after its file has gone', async () => {
   const none = {count: 0, latest: []};
   const history = {since: 1, refused: {count: 3, latest: [{file: 't5', error: 'truncated'}]},

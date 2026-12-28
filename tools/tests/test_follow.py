@@ -501,7 +501,11 @@ class Gaps(Following):
         self.assertEqual(report["condition"], "waiting")
         self.assertEqual(
             report["stopped_by"],
-            dict(reason="missing_file", place=2, later_files=2, goes_on_after=None),
+            dict(reason="missing_file", place=2, later_files=2, goes_on_after=None)
+            | dict(
+                command="python3 -B -m tools.desktop.recording go-on --capture-root captures "
+                "--after N -- line4/recorder.json"
+            ),
         )
         self.assertEqual(report["pending"]["files"], 2)
         self.assertFalse(self.step()["done"])

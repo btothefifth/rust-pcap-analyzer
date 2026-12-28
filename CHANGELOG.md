@@ -25,14 +25,20 @@
   time was `complete` without a word. Files that are in a workspace already lack the times for this. The schemas of search
   results and answers to questions have optional members for it, which earlier schemas refuse. `pcap-index survey` of a recorder that
   says when it ran is a `capture-survey.v2`.
-- A recorder no longer stops for good with `checkpoint_ledger` if a connection was opened anew on the same ports and nobody answered,
-  and the older one then went on or the clock was set back. One that stopped goes on after this update.
-- `verify-chain` no longer finds a difference in a good chain if a new connection followed on the same ports after a silence and a file
-  is missing later. It numbered the connections in another order than the import.
+- If a recorder was [started again](docs/product/RECORDER.md#a-recorder-that-is-started-again) and the names of its files have a time, the
+  status (`new_run`) and the desktop name the first file of the new run and a command. It writes a second description for the new run and
+  ends the old one before it. New in a description are `since` and `until`. Before, somebody had to write a pattern or
+  move files. Nothing is joined or changed without the command.
+- If a missing or refused file [holds back all later ones](docs/product/RECORDER.md#go-on-without-a-file), the status and the desktop name
+  the setting `missing_after` and the command that sets it. Before, the desktop only said that the import waits. The default is the same.
 - A checkpoint of a chain can have one more part for these two, and then it has version 2. A program that knows only version 1
   refuses it, and this one goes on with both. A version that this program does not know is `checkpoint_version` instead of damage.
   [Which existing chains](docs/index/CHAIN.md#resume-and-audit) `verify-chain` finds a difference in is listed: also one where a file
   ends between a request and its reply in a connection from before the recording.
+- A recorder no longer stops for good with `checkpoint_ledger` if a connection was opened anew on the same ports and nobody answered,
+  and the older one then went on or the clock was set back. One that stopped goes on after this update.
+- `verify-chain` no longer finds a difference in a good chain if a new connection followed on the same ports after a silence and a file
+  is missing later. It numbered the connections in another order than the import.
 - The [check of a recorder](docs/product/READINESS.md#run-the-check) compares every message and every point of Modbus, DNP3 and
   IEC 104 with a list of what was sent. Before, it did so for Modbus polls only, and had no IEC 104 traffic. It counts apart what is
   right, uncertain, falsely certain, wrong, missing, there twice and sent by nobody, and names the first ones. Each packet is

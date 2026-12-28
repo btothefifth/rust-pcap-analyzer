@@ -20,6 +20,9 @@ const RECORDER_STOPS = {
   numbers_jump: 'the numbers jump too far'
 };
 
+// The server does not say where the captures are.
+const RUN = 'In the folder of the program, with the capture root that it was started with, run:';
+
 function recorderDelay(seconds) {
   if (seconds == null) return 'Unknown';
   if (seconds < 90) return seconds.toFixed(seconds < 10 ? 1 : 0) + ' s';
@@ -97,12 +100,14 @@ function recorderExpired({files, through, still_there: left}) {
   return lines.join(' · ');
 }
 
-function recorderTrouble(report) {
+function recorderTrouble(report, path) {
   const found = [];
-  const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late} = report;
+  const {stopped_by: stop, error, missing, refused, changed_after_import: changed, too_late: late, new_run: again} = report;
   if (error) found.push(recorderError(error));
   if (stop) {
-    const after = stop.goes_on_after == null ? 'It waits until this is settled.'
+    const after = stop.goes_on_after == null ? `It waits for a good one, and ${count(stop.later_files)} later files wait with it. ` +
+      `To go on without such a file, set missing_after in ${path}. It is the number of later files that must be there first. ` +
+      `${RUN} ${stop.command} with your number in the place of N.`
       : `It goes on after ${stop.goes_on_after} later files. ${stop.later_files} came.`;
     found.push(`Stopped at ${stop.place}: ${RECORDER_STOPS[stop.reason] ?? stop.reason}. ` +
       (stop.later_files == null ? 'It needs a decision.' : after));
@@ -113,7 +118,11 @@ function recorderTrouble(report) {
   if (missing?.count) found.push(`Given up: ${count(missing.count)} (${missing.first.join(', ')})`);
   for (const row of refused?.first ?? []) found.push(`Refused: ${row.file} · ${row.error} · ${row.action}`);
   if (changed?.count) found.push(`Written again after the import: ${changed.first.join(', ')}`);
-  if (late?.count) {
+  if (again) {
+    found.push(`The recorder was probably started again: ${again.first_file} has a lower number than an earlier file. ` +
+      `${count(again.files)} files since then are not imported. Nothing is joined by itself. ${RUN} ${again.command} ` +
+      'to make them a recording of their own. Then follow the new description too.');
+  } else if (late?.count) {
     found.push(`Not imported: ${late.first.join(', ')}. They come before files that are in the workspace already, ` +
       'or before the first one of the description. If the recorder was started again and counts from the beginning, describe the new run as a new ' +
       'recording, with a pattern or a folder that finds only its files.');
@@ -134,7 +143,7 @@ function recorderStatus({path, report, seconds_since_report: age, seconds_in_ste
   if (!report) {
     return el('div', {class: 'ws-section'}, el('p', {class: 'ws-message'}, path + ' · starting' + began));
   }
-  const lines = recorderTrouble(report);
+  const lines = recorderTrouble(report, path);
   if (age > RECORDER_SILENCE) {
     lines.unshift(`No report for ${recorderDelay(age)}. ` +
       'A step takes that long, waits for other work in this workspace, or hangs.');

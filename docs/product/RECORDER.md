@@ -37,6 +37,7 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `sealed` | How the recorder shows that a file is finished. See below. |
 | `folder` | Where the files are, under the capture root. Without it, the folder of the description. |
 | `first` | The first number to expect. Without it, the first file that is there. |
+| `since`, `until` | Only the files from this time on, or before this time, as their names say it. See [below](#a-recorder-that-is-started-again). |
 | `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
 | `keep_files` | Give up what is older than so many of the newest files. Without it, the workspace keeps all. See [below](#give-up-old-files-by-a-rule). |
@@ -59,7 +60,9 @@ recorder really does:
 names that have only a time in them, such as `site_*.pcap`, it takes the files in the order of
 their names and cannot know that one is missing.
 
-**A recorder that is started again** counts from the beginning. Nobody can tell then which file goes
+### A recorder that is started again
+
+It counts from the beginning. Nobody can tell then which file goes
 on from which. So the import stops as soon as two files have the same number, also if one of them is
 imported already and no longer in the folder. It cannot notice a new run whose numbers meet none
 of the earlier ones, for example if the follower did not run while the first files of the new run
@@ -68,6 +71,29 @@ pattern or folder that finds only its files. This works only if the names differ
 else, such as the time. A recorder that writes the same names again replaces its files, and the
 follower lists them as `changed_after_import`. Files of a new run whose numbers come before the first imported
 file are not imported. They are listed as `too_late`, and the desktop says so.
+
+If the names have a number and, in the place of `*`, a time such as `20300102010000` (signs between the parts do no harm), the names show
+the new run: a later file has a lower number. `new_run` in the status and the desktop then name its first file
+and a command. Nothing changes until somebody runs it, in the folder of this program:
+
+```bash
+python3 -B -m tools.desktop.recording new-run --capture-root captures \
+  --since 20300102010000 -- line4/recorder.json
+```
+
+It writes `line4/recorder-20300102010000.json` beside the old description, with a `recording` name of its own and `since`, and sets
+`until` in the old one. So each finds only its files, also in the same folder. Both descriptions stay. **Follow the new one too**, with
+`--follow` or a second command. The old one stops waiting, and with `next_file` its last file counts as finished. No connection goes
+on from one recording into the other.
+
+- The times are compared as the names have them, by the clock of the recorder. If it was set back, or in the hour that comes twice
+  in autumn, look at the names first. Only a run that begins after all files of this recording in the workspace is offered.
+- Without a time in the names nothing is offered. The same holds if a file from after the restart was imported as one of the old run.
+- A file whose name has a number and no time stays with the old run, because nobody can say when it began. If it is of the new
+  one, the old one lists it as `too_late` or waits with `two_files_one_number`. Rename it then.
+- If the time is so early that the workspace has a file from after it already, following the new description stops with
+  `file_of_another_recording`, and nothing is imported twice. Delete that description, take `until` out of the old one and choose a later time.
+- To run the command again does no harm. If the new description is there, `changed` is null.
 
 ## Run it
 
@@ -187,6 +213,7 @@ file, or what the follower itself printed, can tell.
 | `pauses` | Where the recorder [stood still](#when-the-recorder-stood-still) between two files: how often, and the latest 20 with the first file after each. |
 | `missing`, `refused` | Files that never came, and files that cannot be imported, with the reason. |
 | `changed_after_import` | Files in the folder that are different now from what was imported. |
+| `new_run` | Where the recorder was [probably started again](#a-recorder-that-is-started-again): the first file, its time, how many files there are since then, and the command that makes them a new recording. `null` if nothing shows it. |
 | `too_late` | Files without a place: they come before the first imported one or before `first` of the description, or their input was removed. Also files with a number that [the rule](#give-up-old-files-by-a-rule) gave up, if they are not the files that it gave up. |
 | `expired` | What [the rule](#give-up-old-files-by-a-rule) of `keep_files` removed: how many `inputs` and `files`, and the last file `through` which that is so. `next` lists the inputs that the next step gives up, also those that somebody removed by hand before, and `still_there` those that take space until a snapshot or something that cites one is gone. |
 | `history` | Files that were `refused`, `changed` after the import, or `crashed` a program, also if they have left the folder since. Each has a count and the latest 20, with the time of the first and the last try. |
@@ -210,7 +237,7 @@ begins when they move up.
 Nothing tells the follower that a recorder has stopped. It only sees that no file comes any more, and that none
 changes. If this lasts three times as long as usual, and longer than a minute, `silent` says so, and the desktop
 shows a warning. What is usual is told from the last 11 files, also those that have left the folder. It needs three.
-This is a hint and no error: `condition` stays as it is. If the recording has ended on purpose, ignore it.
+A description with `until` never has this warning, because its files go on in another recording. This is a hint and no error: `condition` stays as it is. If the recording has ended on purpose, ignore it.
 
 - When a file came or changed is taken from the file system, which notes that by itself. So a wrong clock on the
   recorder, or a copy with the time of the original, hides no silence and makes none. If that cannot be true, because
@@ -281,14 +308,15 @@ a look, and so does `silent` with any of them.
 | Status | Cause | What to do |
 | --- | --- | --- |
 | `silent` | No new file has come for [much longer than usual](#when-no-file-comes-any-more). | Check whether the recorder still runs and can write to the folder. |
-| `too_late` | Files come before those in the workspace, or before `first` of the description. An input that you removed has such files too. | Nothing, if you do not need them. If the recorder was started again and counts from the beginning, [describe the new run](#describe-the-recorder) as a new `recording`, with a pattern or folder that finds only its files. |
-| `waiting`, `missing_file` | A number is missing and later ones are there. | Put the file into the folder. If it is lost, set `missing_after` to a small number. The gap stays visible in every result that it touches. |
-| `waiting`, `refused_file` | A file is damaged or its checksum is wrong. | Replace the file. It is tried again when it changes. Set `missing_after` to go on without it. |
+| `too_late` | Files come before those in the workspace, or before `first` of the description. An input that you removed has such files too. | Nothing, if you do not need them. If the recorder was started again and counts from the beginning, [describe the new run](#a-recorder-that-is-started-again) as a new `recording`. `new_run` has the command if the names show it. |
+| `waiting`, `missing_file` | A number is missing and later ones are there. | Put the file into the folder. If it is lost, [go on without it](#go-on-without-a-file). The gap stays visible in every result that it touches. |
+| `waiting`, `refused_file` | A file is damaged or its checksum is wrong. | Replace the file. It is tried again when it changes. Or [go on without it](#go-on-without-a-file). |
 | `waiting`, `refused_file`, `file_unreadable` | The system does not let the follower read the file or its checksum. `errno` has the reason. | Allow it. The file is tried again when it changes, and once a minute. |
 | `waiting`, `missing_file`, and `file_name` under `refused` | A name has bytes that are not UTF-8, so no document can hold it. | Rename the file. |
-| `waiting`, `two_files_one_number` | Two names have one number. The recorder was probably [started again](#describe-the-recorder). | Move away the one that does not belong, or start a new `recording`. |
+| `waiting`, `two_files_one_number` | Two names have one number. The recorder was probably [started again](#a-recorder-that-is-started-again). | Move away the one that does not belong, or start a new `recording`. `new_run` has the command if the names show it. |
 | `waiting`, `numbers_jump` | More than 1,024 numbers are missing. | The recorder counts differently now. Start a new `recording`. |
 | `failing`, `recorder_missing` | The description or the folder is not there. | Check the path and whether the storage is mounted. |
+| `failing`, `file_of_another_recording` | A file from after `since` is in the workspace already, as one of the old run. `file` and `input` name it. | [Choose a later time](#a-recorder-that-is-started-again). |
 | `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
 | `failing`, `workspace_disk_budget` | The workspace or the disk is full. While a run of **Analyze** goes on in the desktop, it has almost all of the free space. | Wait for the end of the run. Otherwise [make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
 | `failing`, `workspace_disk_budget` with `"limit":"entries"` | The workspace holds too many [files and directories](#limits). More disk space does not help. | [Remove old inputs](#make-room) and discard the snapshots that still have them. |
@@ -298,6 +326,21 @@ a look, and so does `silent` with any of them.
 | `failing`, only `decode_error` | The files are imported, but not decoded. | Look at the reason. Damaged results are made again by themselves. If `invalid_projection` stays, they are damaged [again and again](DEPLOYMENT.md#what-needs-no-repair), so check the disk. |
 | `failing`, `port_of_two_protocols` as `decode_error` | A port of this recorder has another protocol in the workspace. New files are imported as before, but not decoded as this description says. With `too_many_ports` there would be more than 128. | Correct the description, or the [ports of the workspace](INVESTIGATOR.md#devices-on-other-ports). |
 | `failing`, any other | One step failed. The report has the reason. | It tries again, after 2 seconds at first and after a minute at most. A file that ends the program three times is refused. |
+
+### Go on without a file
+
+A file that is missing or refused holds back all later ones until it comes, unless the description has `missing_after`. Nothing sets that by
+itself, because a file that is only late could then be left out. It is the number of later files that
+must be there before the import goes on. `stopped_by` in the status and the desktop have the command:
+
+```bash
+python3 -B -m tools.desktop.recording go-on --capture-root captures \
+  --after N -- line4/recorder.json
+```
+
+Put a number in the place of `N`. A small one waits less. A large one gives a late file more time, and with a new file each minute 20 are 20
+minutes. The number holds for every file that is missing from then on, not only for this one. A running
+follower reads it at its next step.
 
 A file that arrives late takes its place if its gap is known and the files after it can
 still be matched with it. The files after it are then indexed again. If it cannot,
@@ -371,7 +414,7 @@ decoded results. **If the recorder has deleted the file too, the traffic is gone
   follows that one any more. Discard it by hand if nobody needs it. While a snapshot
   is being decoded, `held_by` says `decoding`.
 - Files that are older than the rule and still in the folder are not imported again. If the recorder is started again
-  with low numbers, the new files are not imported either, and `too_late` names them. Give it a new `recording`.
+  with low numbers, the new files are not imported either, and `too_late` names them. [Describe the new run](#a-recorder-that-is-started-again).
 - If the notes of the follower are lost and no snapshot has the old inputs any more, `too_late` names the old files too.
 - If you raise the number later, what is gone does not come back. What waits to go stays, if the rule would keep it now. The
   same holds if you remove newer inputs by hand. If you take out the rule, let the follower make one more step. Before

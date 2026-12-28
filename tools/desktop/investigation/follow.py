@@ -9,9 +9,11 @@ results are looked up. The history says since when it goes back."""
 import copy
 import hashlib
 import secrets
+import shlex
 import shutil
 import time
 from contextlib import contextmanager
+from itertools import pairwise
 from typing import NamedTuple
 
 from ..resources import publish_state
@@ -143,7 +145,8 @@ class Follower:
     def __init__(self, workspace, request):
         need(request.keys() == {"path"}, "request")
         self.workspace, self.repo = workspace, workspace.repo
-        self.recorder = recorders.load(workspace.capture_root, request["path"])
+        self.about = request["path"]
+        self.recorder = recorders.load(workspace.capture_root, self.about)
         self.path = self.repo.path / FOLDER / f"{self.recorder.key}.json"
         self.executables = snapshots.executable_hashes(workspace.native.paths)
         self.programs = digest(self.executables)
@@ -194,11 +197,13 @@ class Follower:
         self.state["seen"] = silence.note(
             self.state["seen"], self.files, self.recorder, time.time()
         )
+        self.others = {}
         self.inputs = self._inputs(self.manifest["inputs"])
         self.gaps, self.have = {}, {}
         for one in self.inputs:
             for n, (place, row) in enumerate(zip(one.places, one.data["objects"], strict=True), 1):
                 (self.gaps if row["status"] == "gap" else self.have)[place] = one, n
+        self._apart()
         self.claims = self._claims()
         self.ahead, self.late, self.ignored = self._sort()
 
@@ -213,6 +218,9 @@ class Follower:
                     self._unread(key, version, report)
                 continue
             if declared["members"][0]["object"]["version"] != recorder.version:
+                if recorder.since and data["entry"]["capture_point"] == recorder.point:
+                    rows = (row for row in data["objects"] if row["status"] != "gap")
+                    self.others |= {row["object"]["key"]: key for row in rows}
                 continue
             header = declared["header"]
             places = [recorder.place(row["object"]) for row in declared["members"]]
@@ -224,6 +232,15 @@ class Follower:
                 broken = report["state"] != health.INTACT
                 found.append(Input(key, data, places, report if broken else None))
         return sorted(found, key=lambda one: one.places[0])
+
+    def _apart(self):
+        """A new run begins after all files that the workspace has from the one before. Otherwise
+        a file would be in both recordings."""
+        for place, name in sorted(self.files.sealed.items()):
+            key = self.recorder.object(name)["key"]
+            if key in self.others and place not in self.have:
+                details = dict(file=name, input=self.others[key])
+                raise Problem("file_of_another_recording", "since", "choose_later_time", **details)
 
     def _unread(self, key, version, report):
         """An input whose record is damaged. If it can be one of this recorder, nobody knows
@@ -365,6 +382,9 @@ class Follower:
             if recorder.missing_after is not None and later >= recorder.missing_after:
                 items.append(Item(place, name, lost=True))
                 return None
+            if recorder.missing_after is None:
+                # `N` is for a person to choose.
+                why["command"] = self._command("go-on", "--after", "N")
             return _stop(
                 "refused_file" if name else "missing_file",
                 place,
@@ -400,6 +420,45 @@ class Follower:
             last = place
         # Nothing comes after it, so it says nothing about a file in between.
         return items, None if claimed is None else self._claimed(claimed)
+
+    def _command(self, verb, *words):
+        """What a person can run to change the description. Nobody else does."""
+        root = self.workspace.capture_root.name
+        command = ["python3", "-B", "-m", "tools.desktop.recording", verb, "--capture-root", root]
+        return shlex.join([*command, *words, "--", self.about])
+
+    def _new_run(self):
+        """Where the recorder was started again, if files without a place and the times in the
+        names show it: a later file has a lower number."""
+        names, files = self.recorder.names, self.files
+        both = *self.claims.values(), *files.twice.values()
+        trouble = {*self.ignored, *(name for claimed in both for name in claimed)}
+        if not trouble or not names.numbered:
+            return None
+        mine = {
+            one.data["objects"][n - 1]["object"]["key"].rpartition("/")[2]
+            for one, n in self.have.values()
+        }
+        there = {*files.sealed.values(), *trouble, files.writing} - {None}
+        found = sorted((time, names.place(n), n) for n in there | mine if (time := names.time(n)))
+        # If the workspace took a file from after the restart for one of this recording, a person
+        # has to look. So the new run begins after all that it has. A clock that was set back
+        # before that, as in autumn, does not matter then.
+        last = max((time for time, _, name in found if name in mine), default="")
+        for before, (since, place, _) in pairwise(found):
+            if place <= before[1] and since > max(before[0], last):
+                break
+        else:
+            return None
+        begun = [name for time, _, name in found if time >= since]
+        if trouble.isdisjoint(begun):
+            return None
+        return dict(
+            first_file=begun[0],
+            since=since,
+            files=len(begun),
+            command=self._command("new-run", "--since", since),
+        )
 
     def _claimed(self, place):
         return _stop("two_files_one_number", place, files=self.claims[place])
@@ -1133,6 +1192,8 @@ class Follower:
         else:
             condition = "current"
         newest, silent = silence.said(self.state["seen"])
+        if self.recorder.until is not None:
+            silent = None  # Its files go on in another recording.
         counts = recorder_counts.totals(self.inputs, SHOWN)
         refused = [_view(row) for row in self.state["refused"].values()]
         refused += [
@@ -1181,6 +1242,8 @@ class Follower:
             refused=_some(refused),
             changed_after_import=_some(sorted(self.state["changed"])),
             too_late=_some(self.ignored),
+            # A proposal. Somebody has to run its command.
+            new_run=self._new_run(),
             history=_past(self.state["history"]),
             expired=expired,
             inputs=[one.key for one in self.inputs],
