@@ -84,7 +84,7 @@ of each kind:
 - `process_range` uses values from paired responses that a register map
   interprets. Another map version or unit of measure starts a new comparison.
 - `scope.capture_point` is the name given at import. Different points, VLANs,
-  tunnels and interfaces are never mixed. Different files from one point are.
+  tunnels and interfaces are never mixed. The two ports of a [declared line](RECORDER.md#a-line-on-two-ports) are one place. Different files from one point are.
 - `baseline` and `held_out` are windows in Unix nanoseconds. They include
   their start and exclude their end. Both consist of whole bins of `bin_ns`,
   counted from Unix time zero.
@@ -119,8 +119,8 @@ things uncover a bin:
 - a connection that could not be evaluated;
 - a packet with data that [belongs to no connection](../search/TRANSACTIONS.md#what-is-in-no-session), if it has a
   port of Modbus or an end that speaks Modbus somewhere in the files, or if nobody can tell (`unassigned_frame`). This
-  happens when a device goes on after a reset. It uncovers the servers with this address and VLAN on every interface and in
-  every tunnel, or all if it does not say.
+  happens when a device goes on after a reset. It uncovers the server with this address on the same interface or line, in the
+  same VLAN and tunnel. If it does not say where it belongs, it uncovers all that it could be;
   Encrypted Wi-Fi frames do not count, because nobody can read them;
 - for `process_range`, a response without its request or a register without a map;
 - a message that is not verified, unless the rule has the `certainty` `candidate`;

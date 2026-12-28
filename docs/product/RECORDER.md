@@ -38,6 +38,7 @@ This one suits `dumpcap -i eth1 -b duration:60 -w line4.pcapng`, which writes
 | `folder` | Where the files are, under the capture root. Without it, the folder of the description. |
 | `first` | The first number to expect. Without it, the first file that is there. |
 | `missing_after` | Go on without a missing or refused file after this many later ones. Without it, wait for a person. |
+| `line` | That two ports are [one line](#a-line-on-two-ports). Only with `recorder.v2`. |
 | `files_per_input` | Start a new input of the workspace after so many files, at most 1,024. |
 | `keep_files` | Give up what is older than so many of the newest files. Without it, the workspace keeps all. See [below](#give-up-old-files-by-a-rule). |
 | `decode` | TCP ports of Modbus, DNP3 and IEC 104 servers to decode in advance, so that a search does not have to. A list, or the ports of each protocol. See [below](#decode-in-advance). |
@@ -68,6 +69,64 @@ pattern or folder that finds only its files. This works only if the names differ
 else, such as the time. A recorder that writes the same names again replaces its files, and the
 follower lists them as `changed_after_import`. Files of a new run whose numbers come before the first imported
 file are not imported. They are listed as `too_late`, and the desktop says so.
+
+## A line on two ports
+
+A tap is a small box in a cable that copies what goes through it. It often gives out the two directions on two plugs. Each
+port of the recorder then has one half of every connection, and no request is paired with its reply. A search for
+registers says so and names the two ports. It joins nothing by itself, because two lines with the same addresses look alike.
+
+If you know that the two ports are one line, say it. The description needs `recorder.v2` and a `line`:
+
+```json
+{
+  "schema": "pcap-evidence.recorder.v2",
+  "capture_point": "line 4 tap",
+  "recording": "line4-b",
+  "files": "line4_{n}_*.pcapng",
+  "sealed": "next_file",
+  "line": {"sides": ["eth1", "eth2"], "vlans": [], "tolerance_seconds": 10}
+}
+```
+
+| Field of `line` | Meaning |
+| --- | --- |
+| `sides` | The two interfaces as the files name them. If they have no names, or both have the same one, their numbers in the first file, such as `[0, 1]`. Their order only matters for `vlans`. |
+| `vlans` | Normally `[]`: both directions have the same VLAN marks, or none. If a switch marks one direction only, name the networks that belong together, first those of the first side: `[[[], [20]]]` says that what is unmarked on `eth1` is VLAN 20 on `eth2`. |
+| `tolerance_seconds` | How far apart the clocks of the two ports can be, from 1 to 3,600. For two ports of one computer 10 is plenty. |
+
+**Step by step**
+
+1. Look at the cables. The two plugs of one tap are one line. Two mirror ports of a switch may be two lines.
+2. Let the recorder write both ports into one file, for example `dumpcap -i eth1 -i eth2 -b duration:60 -w line4.pcapng`. That
+   works better than two recordings.
+3. Import some files with a description without `line`, and search for a register. The answer shows a `declaration` if
+   the ports look like one line.
+4. Write the `line` into the description and give the recording a **new name**. The files are imported once more, as another
+   input. What was imported before stays as it was, with its snapshots and cases.
+5. Search again and look at a reply that you know. If it is wrong, go back: put the old description back and open the earlier
+   snapshot, and [remove the new input](#give-up-old-files-by-hand).
+
+**Two recordings.** If two programs write a file for each port, put both words into the name, in the order of `sides`:
+
+```json
+"files": "line4_{east|west}_{n}.pcap",
+"line": {"sides": ["east", "west"], "vlans": [], "tolerance_seconds": 60}
+```
+
+Files with the same number belong together and take turns, first `east`, then `west`. Both programs have to start at the same number and
+change to a new file at about the same time. The tolerance has to cover the length of a file and the difference of the two clocks. The
+status says `7 west` for a place. Nothing is imported before there is a file of each side, and a missing file of one side ends the
+connections of both. If one file has thousands of packets of a connection, most of its pairs stay uncertain, because the
+halves lie too far apart. No pair is wrong because of that. So keep the files short, or join them first, for example with
+`mergecap`.
+
+**If the declaration is wrong**, no pair is certain. The program looks whether each direction came in on a side of its own and whether a
+reply came long before its request, and says `line_sides_disagree` or `line_clocks_disagree` for the connection. The time
+between a request and its reply comes from two clocks here, so it is only as good as they are.
+
+A computer that records all its devices at once, as `tcpdump -i any` does, writes them into one interface. Such a file cannot be a side.
+[ADR 0009](../adr/0009-one-line-two-ports.md) has the exact rules.
 
 ## Run it
 
@@ -254,8 +313,11 @@ a look, and so does `silent` with any of them.
 | `waiting`, `missing_file`, and `file_name` under `refused` | A name has bytes that are not UTF-8, so no document can hold it. | Rename the file. |
 | `waiting`, `two_files_one_number` | Two names have one number. The recorder was probably [started again](#describe-the-recorder). | Move away the one that does not belong, or start a new `recording`. |
 | `waiting`, `numbers_jump` | More than 1,024 numbers are missing. | The recorder counts differently now. Start a new `recording`. |
+| `waiting`, `other_side_missing` | Of a [line in two recordings](#a-line-on-two-ports) only one has files. | Check that the other recorder runs, and that the two words in `files` are right. |
+| `failing`, `line_side_unclear` | The files do not have an interface with the name in `side`, or have several. | Correct `sides` in the description. A number says which one it is if the names do not. |
+| `failing`, `line_link_types` | The two sides have different link types, or one of them holds several devices. | Record each port by its own name and not as `any`. |
 | `failing`, `recorder_missing` | The description or the folder is not there. | Check the path and whether the storage is mounted. |
-| `failing`, `recorder_changed` | The capture point, pattern or folder changed under the same `recording`. | Give the new one its own `recording` name. |
+| `failing`, `recorder_changed` | The capture point, pattern, folder or line changed under the same `recording`. | Give the new one its own `recording` name. |
 | `failing`, `workspace_disk_budget` | The workspace or the disk is full. While a run of **Analyze** goes on in the desktop, it has almost all of the free space. | Wait for the end of the run. Otherwise [make room](#make-room) or allow more: with `--disk-budget` for the desktop and `--disk-bytes` for the commands. If only a late file has no room, newer ones are still imported and decoded. |
 | `failing`, `workspace_disk_budget` with `"limit":"entries"` | The workspace holds too many [files and directories](#limits). More disk space does not help. | [Remove old inputs](#make-room) and discard the snapshots that still have them. |
 | `failing`, `input_limit` | The workspace has 64 inputs, and the next file needs a new one. | Remove [old inputs](#give-up-old-files-by-hand). Old files still go by a [rule](#give-up-old-files-by-a-rule), if there is one. If `files_per_input` is small, a larger one lasts longer. |
@@ -379,11 +441,9 @@ then decode what they need.
   connections so make two pairs, and an input holds about 32,000 of them.
 - A file may have 1 GiB. A workspace may have 262,144 files and directories, and one file
   of a recorder takes about 25 of them. That is about 10,000 files.
-- Both directions of a line must arrive on one interface. A tap, a small box that copies a line, often gives
-  them out on two plugs. If the recorder writes them as two interfaces, as `dumpcap -i eth1 -i eth2`
-  does, no request is paired with its reply. Use a tap or a mirror port of a switch that puts both on one
-  plug, or let the system join the two into one interface, on Linux for example with a bond. Neither
-  was tried with this program.
+- If the two directions of a line arrive on two interfaces, requests have their replies only if somebody
+  [declares the line](#a-line-on-two-ports). This was tried with synthetic files and with no real tap. A description can have one
+  line. Another line needs a description with a capture point or recording of its own.
 - A new input also starts when the interfaces of a file differ from those before.
 - Only Modbus over TCP, DNP3 over TCP and IEC 104 can be decoded in advance.
 - The follower needs a local workspace. A [shared one](SHARED.md) has its own workers.

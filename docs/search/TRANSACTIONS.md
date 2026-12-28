@@ -272,6 +272,21 @@ quiet hour in it was recorded. A timeline and the quality view do not have `left
 does not cover the times of those that can have a message of its server, and has each later fragment of that server
 among them. The `scope` of the selector is not applied to packets without a session.
 
+## Signs of a line on two ports
+
+If the snapshot has connections that look like halves, or like copies, the answer has `two_ports`. It is a hint for people. No row changes, and
+`coverage` and `reasons` do not either. The sessions of the selected captures are compared, up to `compared`.
+
+- `lines`: two interfaces, or two captures, whose connections fit together. At least nine of ten connections with one direction
+  on the one have the other direction on the other, and hardly any is whole. `connections` counts them, and each port says how many
+  it has whole and half. `declaration` is what the [description of the recorder](../product/RECORDER.md#a-line-on-two-ports) has to say to
+  join them. If `only_candidate` is false, an interface fits several others, as with equal addresses on several lines. Then only
+  the cables tell.
+- `one_way`: an interface that never has more than one direction, where nothing else has the other. That is no loss of
+  packets. The other direction was not recorded.
+- `twice`: connections with the same ends, times and sizes, once with a VLAN mark and once without it or with another one. A switch
+  can copy a packet before and after it adds the mark. Both stay, are listed and are counted, and neither proves the other.
+
 ## Long connections
 
 One replay holds about 2,000 polls of one register. A longer connection is divided

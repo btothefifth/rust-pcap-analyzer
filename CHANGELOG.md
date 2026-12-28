@@ -2,6 +2,16 @@
 
 ## Unreleased — workspace refactor and cleanup
 
+- Two network ports with one direction of a line each can be [declared as one line](docs/product/RECORDER.md#a-line-on-two-ports), also if two
+  recordings have them. Requests and replies are then paired, and each packet keeps its own interface, file and time. The declaration names VLAN
+  marks that only one side has, and how far apart the clocks can be. If the packets contradict it, no pair is certain. Before, every connection
+  appeared as two halves. New formats, only if there is a line: `pcap-evidence.recorder.v2`, `pcap-evidence.capture-chain.v2`, and `line` and
+  `lines` in the manifest of an export. Everything without a line stays as it was.
+- A search says in [`two_ports`](docs/search/TRANSACTIONS.md#signs-of-a-line-on-two-ports) if two ports look like the two directions of one line, with
+  the declaration that would join them, if a port has one direction only, and if traffic is there twice, with and without a VLAN mark. It changes
+  nothing by itself. The desktop shows it.
+- A packet that belongs to no connection makes the time of a [baseline](docs/product/BASELINES.md#what-counts-as-covered) uncertain only for the
+  device in its own place: the same interface or line, VLAN and tunnel. Before, it did so for every device with the same address and VLAN.
 - The [check of a recorder](docs/product/READINESS.md#run-the-check) compares every message and every point of Modbus, DNP3 and
   IEC 104 with a list of what was sent. Before, it did so for Modbus polls only, and had no IEC 104 traffic. It counts apart what is
   right, uncertain, falsely certain, wrong, missing, there twice and sent by nobody, and names the first ones. Each packet is

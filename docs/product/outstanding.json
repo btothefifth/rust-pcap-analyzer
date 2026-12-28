@@ -275,17 +275,25 @@
    "step": "observers",
    "priority": "P0",
    "needs": [
-    "code"
+    "code",
+    "outside"
    ],
    "offline_goal": "Detect warning, explicit versioned mapping, both directions and 20/20 oracle, retain scope, no auto join.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_two_ports (Joined, Wrong, Described, Signs); chain::declaration::tests; chain_scope::the_sides_of_a_line_go_on_as_one_connection_with_a_clock_each; engine::replay::tests::a_line_joins_its_sides_unless_the_packets_contradict_it",
+     "fixture": "tools/tests/test_two_ports.py"
+    }
+   ],
+   "left": "A real tap or mirror port. A form on the page that writes the declaration, checks it before the import and takes it back. Long connections in two recordings that take turns stay uncertain, because their halves come into different parts. A description has one line."
   },
   {
    "id": "B2",
@@ -418,14 +426,21 @@
     "code"
    ],
    "offline_goal": "Diagnostic possible duplicate; declared normalization only; preserve separate raw observations.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
-   "left": null
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_two_ports.Signs.test_the_same_traffic_with_and_without_a_mark",
+     "fixture": "tools/tests/test_two_ports.py"
+    }
+   ],
+   "left": "Both copies are named and still counted. Nobody can declare yet that one of them is to be left out."
   },
   {
    "id": "B9",
@@ -1038,13 +1053,20 @@
     "code"
    ],
    "offline_goal": "Full capture/interface/logical/network/VLAN/tunnel key; no cross-scope taint/merge.",
-   "implemented": false,
-   "tested": false,
+   "implemented": true,
+   "tested": true,
    "measured": false,
    "offline_qualified": false,
    "externally_qualified": false,
    "deferred": false,
-   "evidence": [],
+   "evidence": [
+    {
+     "pull_request": 0,
+     "commit": null,
+     "check": "tools.tests.test_baseline.Coverage.test_equal_addresses_elsewhere_are_another_device; tools.tests.test_unassigned.Files.test_the_scope_of_a_packet_is_the_one_that_the_index_gives; tools.tests.test_two_ports.Devices",
+     "fixture": "tools/tests/test_baseline.py"
+    }
+   ],
    "left": null
   },
   {
