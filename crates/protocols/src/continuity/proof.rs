@@ -1141,6 +1141,102 @@ mod tests {
         }
     }
 
+    /// A command of IEC 104 to a station about its object 9, what the station says of it, or a report.
+    fn about(side: usize, type_id: u8, cause: u8, station: u16) -> Packet {
+        let [low, high] = station.to_le_bytes();
+        let asdu = [type_id, 1, cause, 0, low, high, 9, 0, 0, 1];
+        (side, [&[0x68, 14, 0, 0, 0, 0][..], &asdu].concat(), false)
+    }
+
+    /// Give the IEC 104 messages their numbers. Whoever sends one has got all before it.
+    fn numbered(mut packets: Vec<Packet>) -> Vec<Packet> {
+        let mut sent = [0u16; 2];
+        for (side, bytes, _) in &mut packets {
+            for message in bytes.chunks_mut(16) {
+                let numbers = [sent[*side], sent[1 - *side]].map(|n| (n << 1).to_le_bytes());
+                message[2..6].copy_from_slice(&numbers.concat());
+                sent[*side] = (sent[*side] + 1) & 0x7fff;
+            }
+        }
+        packets
+    }
+
+    fn waits(reader: &Continuity, key: &str) -> bool {
+        let key = key.parse().unwrap();
+        reader.waiting().any(|other| other == key)
+    }
+
+    /// The capture lacks a command to every station and one to a station. Each station confirms the
+    /// first one, so two confirmations are not of two commands.
+    #[test]
+    fn many_stations_can_confirm_one_missing_command() {
+        for both in [false, true] {
+            let mut packets = vec![about(0, 45, 6, 1), about(1, 45, 7, 1)];
+            let mut lost = about(0, 100, 6, 0xffff);
+            lost.2 = true;
+            if both {
+                lost.1.extend(about(0, 45, 6, 1).1);
+            }
+            packets.push(lost);
+            packets.extend([about(1, 100, 7, 1), about(1, 100, 7, 2)]);
+            for _ in 0..80 {
+                packets.extend([about(0, 46, 6, 1), about(1, 46, 7, 1)]);
+            }
+            let reader = read(Wire::Iec104, &numbered(packets));
+            assert_eq!(reader.sequences().is_ok(), !both);
+            // A third station can still confirm it.
+            assert!(both || waits(&reader, "c0:65535:100:0:9"));
+            assert!(!waits(&reader, "c0:1:46:0:9"));
+        }
+    }
+
+    /// The numbers of IEC 104 begin again after 32,768 messages.
+    #[test]
+    fn a_gap_with_room_for_all_numbers_says_nothing() {
+        for (count, known) in [(1, false), (32_767, false), (32_768, false), (0, true)] {
+            let mut packets = vec![about(0, 45, 6, 1), about(1, 45, 7, 1)];
+            let commands = (0..count).flat_map(|_| about(0, 46, 6, 1).1).collect();
+            packets.push((0, commands, true));
+            for _ in 0..80 {
+                packets.extend([about(0, 45, 6, 1), about(1, 45, 7, 1)]);
+            }
+            let reader = read(Wire::Iec104, &numbered(packets));
+            assert_eq!(reader.sequences().is_ok(), known, "{count}");
+        }
+    }
+
+    /// The device sends an old reply again, just when the capture lacks a request to which it
+    /// never replies.
+    #[test]
+    fn a_repeated_reply_is_no_proof() {
+        for repeated in [80, 60] {
+            let mut packets = polls(0, |n| n as u16, &[88]);
+            packets[89] = packets[2 * (repeated / 2) + 1].clone();
+            assert_eq!(again(&packets), None, "{repeated}");
+        }
+    }
+
+    /// Two requests wait. The capture lacks the long reply to one of them, and the device sends it
+    /// once more when everything is certain again.
+    #[test]
+    fn a_reply_that_comes_twice_leaves_only_its_own_number_open() {
+        let long = [&[3, 200][..], &[0; 200]].concat();
+        let asked = [&[3, 0, 0, 0, 100][..], &[3, 0, 0, 0, 1]];
+        let mut packets = polls(0, |n| n as u16, &[]);
+        let asked = [9001, 9002].into_iter().zip(asked);
+        let asked = asked.map(|(id, pdu)| (0, adu(id, pdu), false));
+        packets.splice(20..20, asked);
+        packets.insert(40, (1, adu(9001, &long), true));
+        let mut twice = packets.clone();
+        twice.insert(400, (1, adu(9001, &long), false));
+        for (packets, waiting) in [(packets, 2), (twice, 2)] {
+            let reader = read(Wire::Modbus { server: 1 }, &packets);
+            assert!(reader.sequences().is_ok());
+            assert_eq!(reader.waiting().count(), waiting);
+            assert!(reader.save(&mut Encoder::default()).is_ok());
+        }
+    }
+
     /// Each poll looks good, and has the value of the one before it.
     #[test]
     fn good_polls_prove_nothing() {
