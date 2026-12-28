@@ -822,6 +822,13 @@ fn the_numbers_of_a_packet_tell_which_connection_it_is_of() {
             next_of_old,
             first,
         ),
+        // An answer without its SYN: a late copy, or a new connection whose SYN was lost.
+        (
+            "old-next-stray-answer",
+            &[old, &[(false, 4900, 1001, SYN_ACK, b"")]],
+            next_of_old,
+            0,
+        ),
         // The new one acknowledges what the capture lacks of its server.
         (
             "new-unseen-answer",

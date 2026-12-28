@@ -197,6 +197,74 @@ class Reuse(unittest.TestCase):
                 found, how, coverage, _ = self.look(built)
                 self.assertEqual((found, how, coverage), (said, {"verified"}, "complete"))
 
+    def certain(self, built):
+        """What is called certain, the values without a question, and if anything is missing."""
+        site = Site(self, {})
+        rotated(site, *files(built))
+        site.pin = site.call("refresh", {})["snapshot"]
+        coverage = site.search(relation="exchanges")["coverage"]
+        rows = pages(site)
+        sure = [(r["address"], int(r["value"])) for r in rows if r["association"] == "verified"]
+        return sure, [int(row["value"]) for row in rows if row["address"] is None], coverage
+
+    def test_a_new_connection_whose_first_packet_was_lost(self):
+        """It goes on where the old one ended, and that one waits for an answer or not. The answer
+        of the server can also be a late copy: the packets do not tell, so nothing after it is
+        certain, and the search says that something is missing or shows an answer alone."""
+        for waits, back, lost in itertools.product((0, 2), (0, 1), range(4)):
+            built = Plant().connect("a", port=42000)
+            for n in range(3):
+                built.read("a", n, 1000 + n, tid=n)
+            for n in range(3, 3 + waits):
+                built.exchange("a", f"03{n:04x}0001", None, tid=n)
+            client, server = built.connections["a"]["sequence"]
+            if waits:
+                client -= 12 * back
+            built.now += 20 * SECOND
+            built.connect("a", port=42000, sequence=(client - 1, server - 1), handshake=False)
+            built.send("a", 0, flags=SYN, lost=True)
+            built.send("a", 1, flags=SYN_ACK)
+            built.send("a", 0, flags=ACK, lost=lost & 1)
+            built.read("a", 100, 1100, tid=3, lost=(0, 1) if lost & 2 else (0,))
+            for n in range(101, 104):
+                built.read("a", n, 1000 + n, tid=n - 97)
+            with self.subTest(waits=waits, back=back, lost=lost):
+                sure, alone, coverage = self.certain(built)
+                self.assertEqual([row for row in sure if row[1] != 1000 + row[0]], [])
+                if alone != [1100]:
+                    self.assertEqual(coverage, "incomplete")
+
+    def test_an_opening_with_a_question_in_it(self):
+        """The first packet can have data. A client that gets no answer sends it again, and a
+        device that always starts with the same number begins a new connection with it."""
+        ask = [build.modbus_adu(bytes.fromhex(f"03{n:04x}0001"), 0, 1) for n in (0, 100)]
+        for again, answered in itertools.product((0.2, 20), (True, False)):
+            built = Plant().connect("a", port=42000, handshake=False)
+            built.send("a", 0, ask[0], flags=SYN)
+            if again > 1:
+                built.send("a", 1, flags=SYN_ACK)
+                built.send("a", 0, flags=ACK)
+                built.now += round(again * SECOND)
+                built.connect("a", port=42000)
+                built.send("a", 0, ask[1], lost=not answered)
+                value = 1100
+            else:
+                built.now += round(again * SECOND)
+                built.records.append((built.now, *built.records[0][1:]))
+                built.send("a", 1, flags=SYN_ACK)
+                built.send("a", 0, flags=ACK)
+                value = 1000
+            built.send("a", 1, build.modbus_adu(bytes.fromhex(f"0302{value:04x}"), 0, 1))
+            for n in range(101, 104):
+                built.read("a", n, 1000 + n)
+            with self.subTest(again=again, answered=answered):
+                sure, _, coverage = self.certain(built)
+                self.assertEqual([row for row in sure if row[1] != 1000 + row[0]], [])
+                if again < 1:
+                    self.assertEqual((len(sure), coverage), (4, "complete"))
+                else:
+                    self.assertEqual(coverage, "incomplete")
+
     def test_the_last_byte_of_a_connection_is_missed_with_and_without_its_end(self):
         """No message of a protocol that is decoded here ends one byte earlier. The byte number of
         the closing packet alone would not tell: it can be the one of a byte or of the end."""

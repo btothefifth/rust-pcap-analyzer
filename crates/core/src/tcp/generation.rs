@@ -819,13 +819,26 @@ impl GenerationState {
     /// Whether a segment lies before the first byte of one of the sides, as its SYN tells it.
     /// No loss explains that.
     fn begins_after(&self, direction: usize, segment: &TcpSegment) -> bool {
-        let before = |side: usize, n: u32| {
-            self.syn[side].is_some_and(|isn| sequence_delta(n, isn).is_ok_and(|far| far < 0))
+        let far = |side: usize, n: u32| {
+            let isn = self.syn[side].filter(|_| !self.moved_far(side))?;
+            sequence_delta(n, isn).ok()
         };
-        before(direction, segment.data_sequence())
+        // One that asks if the other side is there can have the number of the SYN.
+        far(direction, segment.data_sequence()).is_some_and(|far| far < 0)
             || segment.ack()
-                && (before(1 - direction, segment.acknowledgement)
-                    || self.syn[1 - direction] == Some(segment.acknowledgement))
+                && far(1 - direction, segment.acknowledgement).is_some_and(|far| far <= 0)
+    }
+    /// The numbers begin again after 4 GB. Behind a quarter of that nobody can tell any more
+    /// what lies before the first one.
+    fn moved_far(&self, side: usize) -> bool {
+        self.frontier[side].is_some_and(|f| f.advanced >= 1 << 30)
+    }
+    /// Whether a side has sent something before this number, which is that of the byte after a
+    /// SYN. Nobody sends anything before the SYN.
+    fn sent_before(&self, side: usize, first: u32) -> bool {
+        self.moved_far(side)
+            || self.anchors[side]
+                .is_some_and(|at| sequence_delta(first, at).is_ok_and(|far| far > 0))
     }
     /// Whether an attempt has the first packets of this connection, which was recorded without
     /// them. A new connection would begin after them.
@@ -1670,11 +1683,8 @@ impl<'a, F: Fn(usize) -> &'a GenerationState> OwnershipPolicy for FlowOwnership<
         {
             return Ok(Class::Excluded);
         }
-        // No side sends anything before its SYN.
-        let sent_before = f.anchors[direction].is_some_and(|first| {
-            sequence_delta(segment.data_sequence(), first).is_ok_and(|far| far > 0)
-        });
-        if c.syn() && f.syn[direction].map_or(sent_before, |isn| isn != c.sequence) {
+        let sent_before = || f.sent_before(direction, segment.data_sequence());
+        if c.syn() && f.syn[direction].map_or_else(sent_before, |isn| isn != c.sequence) {
             return Ok(Class::Excluded);
         }
         placements.push(());
