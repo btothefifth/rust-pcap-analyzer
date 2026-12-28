@@ -1,6 +1,7 @@
 # ADR 0007 — Decode a long recording once, and keep what was found small
 
-Proposed. The first four steps are built and a part of the sixth, see [the order](#order). This extends
+Proposed. The first four steps are built and a part of the sixth, see [the order](#order).
+[ADR 0009](0009-storage-that-grows.md) says how to build the rest. This extends
 [ADR 0005](0005-query-storage.md) and [ADR 0006](0006-rotation-store.md) and keeps both.
 
 ## Problem
