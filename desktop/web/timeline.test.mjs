@@ -98,7 +98,7 @@ test('mapped points, exact clocks, scope bands and history keep the exported row
 test('a write without a reply says what became of it in plain words', async () => {
   const data = structuredClone(sample);
   const write = data.rows.find(r => r.kind === 'write_requested');
-  const reasons = {no_response_before_the_recording_ends: /No reply up to the end of the recording\. The connection had not ended/,
+  const reasons = {no_response_so_far: /No reply in the files that were read together\. One can still have come/,
     no_response_before_the_connection_ended: /No reply before the connection ended/,
     response_in_a_later_part: /Replied much later/, response_may_be_missing: /it can be in packets that are missing/};
   const rows = Object.keys(reasons).map(reason => ({...write, id: reason, kind: 'write_unconfirmed', address: null, reason}));
